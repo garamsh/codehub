@@ -24,3 +24,7 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # The pins test the minimum major (ADR 0022) and the one garam runs.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
