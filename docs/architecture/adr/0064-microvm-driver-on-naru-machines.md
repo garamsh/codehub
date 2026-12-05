@@ -16,11 +16,14 @@ naru's Machine API was read at naru `main` = `c99665536a3688fff564c734764beced86
 - A Machine's microVM leaves its host only under its `networkPolicy`, and reaches no other Machine but through naru's proxy.
 - A Machine that stops on its own while desired running is started again, at most once a minute (§State, Restarts). The status carries no exit code.
 - A Machine with no host that fits waits `pending` with a reason.
+- `POST .../machines/{name}/exec` runs a command in a running Machine for at most 600 seconds, takes no input, and returns the exit code with standard output and standard error whole, at most 16 MiB together. The entrypoint's own output and exit code are not returned. naru's lead confirmed these bounds, and that create, run and delete are on naru `main`, on 2026-12-05 (relayed to codehub's coordinator).
+- Volumes survive a stop, a start and a move and go with the Machine; a snapshot of them can seed a new Machine (`fromSnapshot`). No volume is shared by several Machines.
 
 Alternatives not taken:
 
 - **A VMM codehub drives** (Firecracker, Cloud Hypervisor or QEMU, with a jailer). codehub would place microVMs, account for host capacity, build root filesystems, wire networking and clean up after lost hosts: what naru and mvmd already do, a second time. The runner would need `/dev/kvm` and privileged host access, which a Kubernetes Pod should not hold.
 - **mvmd's runtime API directly.** It runs microVMs on one host; naru's layering sends every use through the Machine API so that placement and moves stay naru's (`machines.md` §Layers).
+- **A Machine with a long-lived entrypoint, and the job run by exec**, as naru's lead suggested for CI. A job longer than 600 seconds would be split into execs or run detached and polled by short execs, its output would come back whole and bounded at 16 MiB, and the runner would carry every byte: a second result path beside the job API, used by this driver alone. With the agent as the entrypoint (ADR 0062), the job runs as long as its timeout and reports to the server, and no async exec is asked of naru.
 - **Kata Containers through the Kubernetes driver as the only VM isolation.** It is kept as the Kubernetes driver's `vm` option (ADR 0063), but on aurora it needs nested virtualisation inside naru's guests, and it would make Kubernetes a dependency of VM isolation.
 
 ## Decision
@@ -47,6 +50,8 @@ Alternatives not taken:
 - the runner deletes the Machine when its heartbeat answers `ended`, normally well within the minute before a restart.
 
 A run-once option, or an entrypoint exit code in the status, is asked of naru's lead and would be an addition to `v1alpha1`; the driver would use it without a new decision here.
+
+**`check-executor`** (ADR 0047) on this driver creates the Machine with a long-lived entrypoint, runs the check's command by one exec, which bounds it at 600 seconds, its default timeout, prints the exit code and output the exec returns, and deletes the Machine.
 
 **Caches.** Cache trees come through the job API (ADR 0049). A working-cache volume attached to the Machine, in place of downloaded trees, is executor caches' (#330), bound to mvmd's disk clones (garamsh/mvmd#833).
 
