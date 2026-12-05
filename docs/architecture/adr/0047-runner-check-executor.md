@@ -1,6 +1,6 @@
 # ADR 0047: `codehub-runner check-executor` runs one job with a given command through the configured executor, without a server
 
-> Status: accepted
+> Status: accepted; the gaon cleanup clause superseded by ADR-0062
 > Date: 2026-11-13
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
