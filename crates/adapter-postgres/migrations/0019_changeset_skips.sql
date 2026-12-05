@@ -1,8 +1,12 @@
 -- Skip lists over first parents (ADR 0081): each changeset's depth and one jump pointer after
 -- Myers (1983). Derived data, so rebuildable from `changesets`.
 
+-- The one lock on an existing table, the foreign key's on `repositories`, is taken after the
+-- backfill and given up on after a bounded wait.
+set local lock_timeout = '5s';
+
 create table changeset_skips (
-    repository bigint not null references repositories (id),
+    repository bigint not null,
     changeset bytea not null check (length(changeset) = 32),
     depth bigint not null check (depth >= 0),
     parent bytea check (length(parent) = 32),
@@ -64,3 +68,6 @@ end
 $$;
 
 drop index changeset_skips_backfill_depth;
+
+alter table changeset_skips
+    add foreign key (repository) references repositories (id);
