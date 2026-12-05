@@ -1,28 +1,13 @@
-//! Moving a pointer forward along `main`: the first-parent descent and the compare-and-swap loop
-//! that `last-green` and the cache refs share.
+//! Moving a pointer forward along `main`: the compare-and-swap loop that `last-green` and the
+//! cache refs share.
 
 use std::future::Future;
 
 use crate::domain::address::Address;
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError};
-
-/// Whether `candidate` is a strict first-parent descendant of `current`.
-pub(crate) async fn descends(
-    log: &dyn ChangesetLog,
-    repository: RepositoryId,
-    candidate: Address,
-    current: Address,
-) -> Result<bool, ChangesetLogError> {
-    let mut at = candidate;
-    while at != current {
-        match log.get(repository, at).await?.parents.first() {
-            Some(parent) => at = *parent,
-            None => return Ok(false),
-        }
-    }
-    Ok(candidate != current)
-}
+use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
+use crate::use_case::ancestry::is_first_parent_ancestor;
 
 /// Points a pointer at `candidate`, unless it already points at `candidate` or at a descendant of
 /// it, following first parents. `read` returns the changeset the pointer is at, and `swap`
@@ -31,16 +16,17 @@ pub(crate) async fn descends(
 ///
 /// # Errors
 ///
-/// The failure of the changeset log, or of `read` or `swap`.
+/// The failure of the changeset log or of derived data, or of `read` or `swap`.
 pub(crate) async fn advance_forward<E, R, RF, S, SF>(
     log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
     repository: RepositoryId,
     candidate: Address,
     read: R,
     swap: S,
 ) -> Result<(), E>
 where
-    E: From<ChangesetLogError>,
+    E: From<ChangesetLogError> + From<DerivedDataError>,
     R: Fn() -> RF,
     RF: Future<Output = Result<Option<Address>, E>>,
     S: Fn(Option<Address>) -> SF,
@@ -48,8 +34,11 @@ where
 {
     loop {
         let current = read().await?;
+        // The pointer only moves to a strict first-parent descendant of where it is.
         if let Some(current) = current
-            && !descends(log, repository, candidate, current).await?
+            && (candidate == current
+                || !is_first_parent_ancestor::<E>(log, derived, repository, current, candidate)
+                    .await?)
         {
             return Ok(());
         }

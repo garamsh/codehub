@@ -68,7 +68,8 @@ fn entry(name: &str, actions: &[ImageAction]) -> GrantedEntry {
 }
 
 /// A caller is granted the image actions it holds on the repository a scope names, and an admin
-/// both; a member holding neither, and a non member, are granted none.
+/// all of them; `delete` goes with `push`. A member holding neither, and a non member, are
+/// granted none.
 pub async fn a_caller_is_granted_the_image_actions_it_holds<H: Deployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
@@ -88,7 +89,7 @@ pub async fn a_caller_is_granted_the_image_actions_it_holds<H: Deployment>() {
     admin.grant(&cat, "", Access::ImagePush).await;
     admin.grant(&dan, "", Access::Write).await;
     let (service, issuance) = service(&harness, harness.authorisation().clone());
-    let scope = ["repository:acme/app/web:pull,push"];
+    let scope = ["repository:acme/app/web:pull,push,delete"];
 
     let granted = |caller| {
         let (service, issuance) = (&service, &issuance);
@@ -100,18 +101,33 @@ pub async fn a_caller_is_granted_the_image_actions_it_holds<H: Deployment>() {
     );
     assert_eq!(
         granted(&cat).await,
-        [entry("acme/app/web", &[ImageAction::Push])]
+        [entry(
+            "acme/app/web",
+            &[ImageAction::Push, ImageAction::Delete]
+        )]
     );
     assert_eq!(
         granted(&ada).await,
         [entry(
             "acme/app/web",
-            &[ImageAction::Pull, ImageAction::Push]
+            &[ImageAction::Pull, ImageAction::Push, ImageAction::Delete]
         )]
     );
     // Control: the holder of `write`, and a non member, are granted nothing on the same scope.
     assert_eq!(granted(&dan).await, [entry("acme/app/web", &[])]);
     assert_eq!(granted(&eve).await, [entry("acme/app/web", &[])]);
+    // `delete` asked alone is decided as a push is.
+    let delete_only = carried(
+        &service,
+        &issuance,
+        &cat,
+        &["repository:acme/app/web:delete"],
+    )
+    .await;
+    assert_eq!(
+        delete_only.entries,
+        [entry("acme/app/web", &[ImageAction::Delete])]
+    );
     // Control: an action the scope does not ask for is not granted, though it is held.
     let pull_only = carried(&service, &issuance, &ada, &["repository:acme/app/web:pull"]).await;
     assert_eq!(
@@ -139,7 +155,6 @@ pub async fn a_scope_that_cannot_be_granted_is_answered_like_a_denied_one<H: Dep
         "repository:acme/app:pull,push",
         "repository:ACME/app/web:pull,push",
         "repository:acme/app/web:*",
-        "repository:acme/app/web:delete",
         "registry:catalog:*",
         "registry:acme/app/web:pull",
     ];

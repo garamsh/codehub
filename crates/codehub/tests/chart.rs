@@ -284,3 +284,75 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
         assert!(refusal.contains(what), "{set}: {refusal}");
     }
 }
+
+#[test]
+fn renders_the_garbage_collection_allowed_to_patch_the_registry_deployment_only() {
+    let objects = render(&[]);
+
+    let rules = &object(&objects, "Role", "codehub-registry-gc")["rules"];
+    assert_eq!(rules.as_sequence().unwrap().len(), 1, "{rules:?}");
+    assert_eq!(
+        rules[0]["resourceNames"],
+        serde_norway::from_str::<Value>("[codehub-registry]").unwrap()
+    );
+    assert_eq!(
+        rules[0]["resources"],
+        serde_norway::from_str::<Value>("[deployments]").unwrap()
+    );
+    let job = &object(&objects, "CronJob", "codehub-registry-gc")["spec"];
+    assert_eq!(job["schedule"], "0 3 * * 0");
+    assert_eq!(job["concurrencyPolicy"], "Forbid");
+    assert_eq!(
+        job["jobTemplate"]["spec"]["template"]["spec"]["serviceAccountName"],
+        "codehub-registry-gc"
+    );
+    // Control: it can be turned off.
+    let without = render(&["--set", "registry.gc.enabled=false"]);
+    assert!(!without.iter().any(|o| o["kind"] == "CronJob"));
+}
+
+/// The garbage collection's script run with a `kubectl` that records its arguments and with
+/// `registry` as the registry binary: its exit status and the recorded calls.
+#[cfg(test)]
+fn collect(registry: &str) -> (bool, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("registry-gc-{registry}"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let log = directory.join("calls");
+    let _ = std::fs::remove_file(&log);
+    let kubectl = directory.join("kubectl");
+    std::fs::write(&kubectl, "#!/bin/sh\necho \"$*\" >>\"$CALLS\"\n").unwrap();
+    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let status = Command::new("sh")
+        .arg(format!("{CHART}/files/registry-gc.sh"))
+        .env(
+            "PATH",
+            format!("{}:{}", directory.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("CALLS", &log)
+        .env("DEPLOYMENT", "codehub-registry")
+        .env("REGISTRY_BINARY", registry)
+        .env("REGISTRY_CONFIG", "config.yml")
+        .env("ROLLOUT_TIMEOUT", "1m")
+        .status()
+        .unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    (status.success(), calls.lines().map(str::to_owned).collect())
+}
+
+#[test]
+fn leaves_the_registry_writable_whether_the_collection_succeeds_or_fails() {
+    let expected = [
+        "set env deployment/codehub-registry REGISTRY_STORAGE_MAINTENANCE_READONLY={enabled: true}",
+        "rollout status deployment/codehub-registry --timeout=1m",
+        "set env deployment/codehub-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-",
+        "rollout status deployment/codehub-registry --timeout=1m",
+    ];
+    for (registry, succeeds) in [("true", true), ("false", false)] {
+        let (succeeded, calls) = collect(registry);
+        assert_eq!(succeeded, succeeds, "{registry}");
+        assert_eq!(calls, expected, "{registry}");
+    }
+}

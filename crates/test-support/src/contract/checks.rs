@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use app::domain::address::Address;
+use app::domain::ancestry::Skip;
 use app::domain::file::{File, FileKind};
 use app::domain::file_version::FileVersionNode;
 use app::domain::job::{
@@ -1833,6 +1834,23 @@ impl DerivedData for CountingTrees {
         address: Address,
     ) -> Result<FileVersionNode, DerivedDataError> {
         self.inner.file_version_node(repository, address).await
+    }
+
+    async fn put_skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+        skip: Skip,
+    ) -> Result<(), DerivedDataError> {
+        self.inner.put_skip(repository, changeset, skip).await
+    }
+
+    async fn skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<Option<Skip>, DerivedDataError> {
+        self.inner.skip(repository, changeset).await
     }
 }
 

@@ -530,10 +530,10 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
 
 /// A decision over `inner` that counts the calls deciding many resources and the paths decided
 /// one at a time.
-struct CountsCalls {
-    inner: Arc<dyn AuthorisationDecision>,
-    many: AtomicU32,
-    single_paths: AtomicU32,
+pub(super) struct CountsCalls {
+    pub(super) inner: Arc<dyn AuthorisationDecision>,
+    pub(super) many: AtomicU32,
+    pub(super) single_paths: AtomicU32,
 }
 
 #[async_trait::async_trait]

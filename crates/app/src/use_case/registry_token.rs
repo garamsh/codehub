@@ -141,8 +141,11 @@ impl RegistryToken for RegistryTokenService {
                     if scope.asks(ImageAction::Pull) && allowed(&pull, at) {
                         actions.push(ImageAction::Pull);
                     }
-                    if scope.asks(ImageAction::Push) && allowed(&push, at) {
-                        actions.push(ImageAction::Push);
+                    // Deleting is allowed where pushing is (ADR 0073).
+                    for action in [ImageAction::Push, ImageAction::Delete] {
+                        if scope.asks(action) && allowed(&push, at) {
+                            actions.push(action);
+                        }
                     }
                 }
                 GrantedEntry {

@@ -25,7 +25,7 @@ use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{LandError, Landing};
 use crate::use_case::land::land;
 use crate::use_case::landing_attempts::LandingAttempts;
-use crate::use_case::last_green::{LastGreenError, move_refs};
+use crate::use_case::last_green::move_refs;
 use crate::use_case::read_file::file_at;
 use crate::use_case::source_control::{AfterLanding, AfterLandingError};
 use crate::use_case::tree_checks::{
@@ -158,15 +158,6 @@ impl From<DerivedDataError> for ProgressError {
 impl From<ChangesetLogError> for ProgressError {
     fn from(error: ChangesetLogError) -> Self {
         Self::Log(error)
-    }
-}
-
-impl From<LastGreenError> for ProgressError {
-    fn from(error: LastGreenError) -> Self {
-        match error {
-            LastGreenError::Queue(error) => Self::Queue(error),
-            LastGreenError::Log(error) => Self::Log(error),
-        }
     }
 }
 
@@ -332,8 +323,9 @@ impl PostLandChecks {
                 settled |= adapters.queue.resolve(job.id, resolution).await?;
             }
             if !settled {
-                move_refs(
+                move_refs::<ProgressError>(
                     &*adapters.log,
+                    &*adapters.derived,
                     &*adapters.queue,
                     repository,
                     changeset,

@@ -11,7 +11,9 @@ imagePullSecrets: []
 # Settings of the server, every one a CODEHUB_ variable (docs/guide/deployment.md). Each role takes
 # the ones it uses and ignores the rest, so one list serves every role. The chart sets the
 # listening address, PostgreSQL and the object store from the sections below; anything else,
-# the identity and authorisation settings among them, is given here.
+# the identity and authorisation settings among them, is given here. Against garam,
+# CODEHUB_AUTHZEN_CLIENT_ID is left out: under the grn profile it defaults to
+# grn:{organisation}/iam/installation/codehub (ADR 0070).
 config: {}
 # Settings that are secrets, each read from a Secret: [{name: CODEHUB_..., secretName: ..., key: ...}].
 secretEnv: []
@@ -240,6 +242,26 @@ registry:
     hostnames: []
   nodeSelector: {}
   tolerations: []
+  # The garbage collection of the registry (ADR 0073), a CronJob that renders where the registry
+  # is enabled: it makes the registry read-only, runs `registry garbage-collect --delete-untagged`
+  # and makes it writable again. Pushes are refused meanwhile, pulls go on, and a manifest with no
+  # tag is removed.
+  gc:
+    enabled: true
+    # Cron syntax, in the cluster's time zone: weekly by default.
+    schedule: "0 3 * * 0"
+    # How long the rollout to read-only may take.
+    rolloutTimeout: 5m
+    # How long the whole run may take; at the deadline the registry is made writable again.
+    activeDeadlineSeconds: 3600
+    # An image holding `kubectl` and a shell; the registry's own binary is copied beside it.
+    kubectlImage:
+      repository: alpine/kubectl
+      tag: "1.34.2"
+      digest: sha256:96a7d245a74d461925a56e3024d2f027c2a7a822b3e9e0117ec558db42de9c35
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}
 
 # An example of a runner as a Deployment (ADR 0034): it polls the server's runner API and runs
 # jobs with the host driver. Its principal must be registered as a runner of the organisation.
