@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::domain::address::Address;
+use crate::domain::ancestry::Skip;
 use crate::domain::blame::Blame;
 use crate::domain::file_version::FileVersionNode;
 use crate::domain::path::Path;
@@ -85,6 +86,30 @@ pub trait DerivedData: Send + Sync {
         repository: RepositoryId,
         address: Address,
     ) -> Result<FileVersionNode, DerivedDataError>;
+
+    /// Records `skip` as `changeset`'s skip list entry. The entry is a function of the
+    /// changeset, so recording it again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn put_skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+        skip: Skip,
+    ) -> Result<(), DerivedDataError>;
+
+    /// `changeset`'s skip list entry; `None` where it has not been derived.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<Option<Skip>, DerivedDataError>;
 
     /// Records `blame` as the blame of the file-version node `node`. A node's blame is a function
     /// of the node, so one already recorded stays.

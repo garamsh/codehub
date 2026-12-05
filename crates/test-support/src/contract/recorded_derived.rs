@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use app::domain::address::Address;
+use app::domain::ancestry::Skip;
 use app::domain::blame::Blame;
 use app::domain::file_version::FileVersionNode;
 use app::domain::path::Path;
@@ -111,5 +112,22 @@ impl DerivedData for RecordedDerived {
         node: Address,
     ) -> Result<Option<Blame>, DerivedDataError> {
         self.inner.blame(repository, node).await
+    }
+
+    async fn put_skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+        skip: Skip,
+    ) -> Result<(), DerivedDataError> {
+        self.inner.put_skip(repository, changeset, skip).await
+    }
+
+    async fn skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<Option<Skip>, DerivedDataError> {
+        self.inner.skip(repository, changeset).await
     }
 }
