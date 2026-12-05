@@ -128,6 +128,8 @@ impl Garam {
                 ("CODEHUB_AUTHZEN_KEY_ID", kid),
                 ("CODEHUB_AUTHZEN_ISSUER", self.issuer.clone()),
                 ("CODEHUB_AUTHZEN_AUDIENCE", "policy".to_owned()),
+                // The pinned garam images predate garam#2085 and know only the service principal.
+                // Drop this setting with the pin that has it, and the default applies (ADR 0070).
                 (
                     "CODEHUB_AUTHZEN_CLIENT_ID",
                     "grn:{organisation}/iam/service/codehub".to_owned(),
