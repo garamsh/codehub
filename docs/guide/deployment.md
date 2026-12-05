@@ -1,6 +1,6 @@
 # Deployment
 
-How to run the codehub server and runner images: what each image holds, what it is configured with, what it needs, and what to probe.
+How to run the codehub server and runner images and copy `ch` from its image: what each image holds, what it is configured with, what it needs, and what to probe.
 
 This file is the contract between codehub and whoever declares its deployment. Its two settings tables are compared with `codehub all --help` and `codehub-runner --help` by `crates/codehub/tests/deployment.rs` and `crates/codehub-runner/tests/deployment.rs`, and the Roles column of the server table with each role's own `--help`, so a setting added or removed in code, or moved between roles, fails the tests until this file says so.
 
@@ -23,20 +23,29 @@ This file is the contract between codehub and whoever declares its deployment. I
 
 ## Images
 
-A tag `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` of this repository publishes both images, tagged with the version (the tag without its `v`) and never `latest` (`.github/workflows/release.yml`). N is a positive number with no leading zero. A tag with a suffix makes a GitHub pre-release that is not marked latest; any other tag publishes nothing. Each is built from the repository root with the Dockerfile named below.
+A tag `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` of this repository publishes the three images below, tagged with the version (the tag without its `v`) and never `latest` (`.github/workflows/release.yml`). N is a positive number with no leading zero. A tag with a suffix makes a GitHub pre-release that is not marked latest; any other tag publishes nothing. Each is built from the repository root with the Dockerfile named below.
 
 | Image | Dockerfile | Entrypoint | Notes |
 |---|---|---|---|
 | `codehub/server:<version>` | `deploy/server.Dockerfile` | `/usr/local/bin/codehub` | Exposes port 8080. |
 | `codehub/runner:<version>` | `deploy/runner.Dockerfile` | `/usr/local/bin/codehub-runner` | Holds `/bin/sh` and coreutils, which the host driver runs a job's command under. |
+| `codehub/ch:<version>` | `deploy/ch.Dockerfile` | `/usr/local/bin/ch` | Holds only the statically linked `ch`, for other images to copy (below). |
+
+Another image takes `ch` by the digest the GitHub release names, from the registry of the images:
+
+```dockerfile
+COPY --from=<registry>/codehub/ch@sha256:<digest> /usr/local/bin/ch /usr/local/bin/ch
+```
+
+`ch` verifies TLS against the certificates of the image it runs in, so that image needs CA certificates, which `codehub/ch` does not hold. All three images are linux/amd64.
 
 The same tag publishes the Helm chart as an OCI artifact, `codehub/charts/codehub:<version>`, in the registry of the images, with the chart's `version` and `appVersion` set to the release version and its digest in the GitHub release. Pull it by that digest: the repository is tag-immutable, so a version is pushed once.
 
-- Both run as user 10001, not root, and are based on `debian:trixie-slim` with CA certificates.
-- Both carry `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels.
+- The server and runner images run as user 10001, not root, and are based on `debian:trixie-slim` with CA certificates. `codehub/ch` is based on `scratch`, with user 10001.
+- All three carry `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels.
 - No address, URL or secret is set at build time. Every setting comes from the variables below at run.
 - The container takes a role first (`api`, `runner-api`, `worker`, `migrate` or `all`), then that role's options, after the entrypoint; with no role it runs `all`.
-- A push that fails between the two images leaves only the server published. The repositories are tag-immutable, so a re-run cannot repair it and the repair is the next version.
+- A push that fails partway leaves the images pushed before it published, in the order server, runner, `ch`. The repositories are tag-immutable, so a re-run cannot repair it and the repair is the next version.
 
 ## Server roles
 
