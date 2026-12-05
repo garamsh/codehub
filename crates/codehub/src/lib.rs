@@ -22,7 +22,8 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresRateAllowance, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::path::PathError;
@@ -40,6 +41,7 @@ use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod database_timing;
 mod overload;
 mod postgres;
 mod readiness;
@@ -47,7 +49,7 @@ mod registry;
 mod settings;
 mod telemetry;
 
-pub use overload::{OverloadOptions, TimingOptions};
+pub use overload::{OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 pub use registry::{RegistryError, RegistryOptions};
@@ -535,6 +537,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )
         }),
     );
+    let rate_allowance = Arc::new(PostgresRateAllowance::new(&database));
     let (authorisation, changes): Selected = match selection.authorisation {
         AuthorisationMode::Postgres => (
             Arc::new(Observed::new(
@@ -619,7 +622,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             schema: Arc::new(database),
             objects: Some(probed),
         }),
-        limits: overload.limits(),
+        limits: overload.limits(rate_allowance),
     };
     let (router, delivering) = match routes {
         Routes::Api => (adapter_http::api_router(state), None),

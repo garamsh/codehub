@@ -1015,6 +1015,8 @@ mod tests {
 
     use clap::CommandFactory;
 
+    use crate::overload::RateScope;
+
     use super::*;
 
     fn config(postgres_url: &str) -> AllOptions {
@@ -1105,6 +1107,7 @@ mod tests {
             overload: OverloadOptions {
                 rate_limit_per_second: NonZeroU32::MIN,
                 rate_limit_burst: NonZeroU32::MIN,
+                rate_limit_scope: RateScope::Process,
                 max_body_size: NonZeroUsize::MIN,
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,

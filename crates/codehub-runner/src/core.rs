@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use tokio::time::{MissedTickBehavior, interval_at};
+use tracing::Instrument;
 
 use crate::executor::{End, Execution, Executor, ExecutorError, Stop, StopSignal};
 use crate::job_source::{
@@ -38,7 +39,10 @@ pub async fn run(
 ) -> Result<(), SourceError> {
     loop {
         match source.claim().await {
-            Ok(Some(job)) => run_job(source, executor, &job).await,
+            Ok(Some(job)) => {
+                let span = tracing::info_span!("job", job.id = job.id.value());
+                run_job(source, executor, &job).instrument(span).await;
+            }
             Ok(None) => {}
             Err(error) if mode == Mode::Once => return Err(error),
             Err(error) => {
@@ -64,7 +68,9 @@ async fn run_job(source: &dyn JobSource, executor: &dyn Executor, job: &Job) {
         ),
     }
     let (signal, stop) = Stop::channel();
-    let execution = executor.run(job, stop);
+    let execution = executor
+        .run(job, stop)
+        .instrument(tracing::info_span!("execute"));
     tokio::pin!(execution);
     let result = tokio::select! {
         result = &mut execution => result,

@@ -39,7 +39,7 @@ use axum::routing;
 
 use crate::problem::Problem;
 
-pub use crate::overload::{InFlight, Limits, RateLimiter};
+pub use crate::overload::{Admission, InFlight, Limits};
 
 /// The OpenAPI 3.1 document of the API, served at `/v1/openapi.json`.
 pub const OPENAPI: &str = include_str!("../openapi.json");

@@ -209,6 +209,8 @@ impl Database {
         let pool = PgPoolOptions::new()
             .max_connections(options.pool_size)
             .acquire_timeout(options.acquire_timeout)
+            // An event for every acquire, which times each one (ADR 0063).
+            .acquire_time_level(log::LevelFilter::Debug)
             .after_connect(move |connection, _| {
                 Box::pin(async move {
                     if primary::in_recovery(statements, connection).await? {
@@ -345,6 +347,7 @@ fn replica_pool(url: &str, options: &PostgresOptions<'_>) -> Result<Replica, Dat
         pool: PgPoolOptions::new()
             .max_connections(options.pool_size)
             .acquire_timeout(options.acquire_timeout.min(REPLICA_ACQUIRE))
+            .acquire_time_level(log::LevelFilter::Debug)
             .connect_lazy_with(hosts.remove(0)),
         down_until: Arc::new(Mutex::new(None)),
     })
