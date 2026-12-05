@@ -453,16 +453,38 @@ impl TokenUser {
         all.extend(arguments);
         let mut command = self.ch.command(&all);
         command.current_dir(dir);
-        let child = command.spawn().unwrap();
-        let output = tokio::time::timeout(BOUND, child.wait_with_output())
-            .await
-            .unwrap_or_else(|_| panic!("ch {arguments:?} did not finish within the bound"))
-            .unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: output.stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }
+        finish(command, arguments).await
+    }
+
+    /// Runs `ch` with `arguments` alone, the server and the token file named by `CH_SERVER` and
+    /// `CH_TOKEN_FILE`, as a harness starts it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ch` cannot be started or does not finish within the bound.
+    pub async fn ch_from_environment(&self, arguments: &[&str]) -> Run {
+        let mut command = self.ch.command(arguments);
+        command
+            .env("CH_SERVER", &self.server)
+            .env("CH_TOKEN_FILE", &self.token_file)
+            .env_remove("CH_TOKEN_ENV")
+            .env_remove("CH_EXCHANGE_ENDPOINT");
+        finish(command, arguments).await
+    }
+
+    /// Writes `token` over the token file, as a harness renews it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be written.
+    pub fn renew(&self, token: &str) {
+        std::fs::write(&self.token_file, token).unwrap();
+    }
+
+    /// The user's own directory.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        self.ch.home()
     }
 
     /// Runs `ch` as [`TokenUser::ch`] does, expects exit 0 and returns its stdout as text.
@@ -519,5 +541,19 @@ impl TokenUser {
     pub async fn stage(&self, draft: &str, path: &str, content: &str) {
         let run = self.put(draft, path, content).await;
         assert_eq!(run.code, Some(0), "ch put {path}: {}", run.stderr);
+    }
+}
+
+/// Runs `command`, `ch` with `arguments`, to its end within the bound.
+async fn finish(mut command: tokio::process::Command, arguments: &[&str]) -> Run {
+    let child = command.spawn().unwrap();
+    let output = tokio::time::timeout(BOUND, child.wait_with_output())
+        .await
+        .unwrap_or_else(|_| panic!("ch {arguments:?} did not finish within the bound"))
+        .unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }

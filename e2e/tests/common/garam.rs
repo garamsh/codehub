@@ -161,6 +161,55 @@ impl Garam {
         )
     }
 
+    /// Starts the built `codehub` with garam as its issuer and the built-in grants deciding, for
+    /// a subject the pinned policy service has no entity type for.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `Server::start` does.
+    pub fn server_with_built_in_grants(&self, database: &TestDatabase) -> Server {
+        Server::start_with(
+            database,
+            vec![
+                ("CODEHUB_OIDC_ISSUER", self.issuer.clone()),
+                ("CODEHUB_OIDC_AUDIENCE", AUDIENCE.to_owned()),
+                ("SSL_CERT_FILE", env("CODEHUB_GARAM_E2E_CA")),
+            ],
+        )
+    }
+
+    /// A token for codehub's audience in the shape of a bot's workspace token (garam-bot
+    /// ADR 0054): `sub` the bot, `act.sub` the place, no `cnf`, expiring `expires_in` seconds
+    /// from now and issued an hour before that.
+    ///
+    /// The pinned images cannot issue one (their exchange has no bots), so the test signs it with
+    /// the issuer's key, whose public half codehub reads from garam's key set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the key set or the signing key cannot be read, or `openssl` cannot sign.
+    pub fn bot_token(&self, bot: &str, place: &str, expires_in: i64) -> String {
+        let expires = now().checked_add_signed(expires_in).unwrap();
+        self.signed(&json!({
+            "iss": self.issuer, "aud": AUDIENCE, "sub": bot, "act": {"sub": place},
+            "iat": expires - 3600, "exp": expires, "jti": rand_hex(8)
+        }))
+    }
+
+    /// `claims` as a JWT signed with the issuer's key.
+    fn signed(&self, claims: &Value) -> String {
+        let jwks: Value =
+            serde_json::from_slice(&std::fs::read(self.dir.join("issuer-jwks.json")).unwrap())
+                .unwrap();
+        let header = URL_SAFE_NO_PAD.encode(
+            json!({"alg": "RS256", "kid": jwks["keys"][0]["kid"], "typ": "JWT"}).to_string(),
+        );
+        let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let signing_input = format!("{header}.{claims}");
+        let signature = sign(&self.key("signing.pem"), signing_input.as_bytes());
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
     /// Runs `sql` in garam's database `database` (`garam` or `policy`) and returns its output.
     ///
     /// # Panics
@@ -341,26 +390,11 @@ impl Garam {
     ///
     /// The call is made with `curl`, because the status arrives in a trailer.
     fn grpc(&self, method: &str, message: &[u8]) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let jwks: Value =
-            serde_json::from_slice(&std::fs::read(self.dir.join("issuer-jwks.json")).unwrap())
-                .unwrap();
-        let header = URL_SAFE_NO_PAD.encode(
-            json!({"alg": "RS256", "kid": jwks["keys"][0]["kid"], "typ": "JWT"}).to_string(),
-        );
-        let claims = URL_SAFE_NO_PAD.encode(
-            json!({
-                "iss": self.issuer, "aud": "policy", "sub": "platform",
-                "iat": now, "exp": now + 120, "jti": rand_hex(8)
-            })
-            .to_string(),
-        );
-        let signing_input = format!("{header}.{claims}");
-        let signature = sign(&self.key("signing.pem"), signing_input.as_bytes());
-        let jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
+        let now = now();
+        let jwt = self.signed(&json!({
+            "iss": self.issuer, "aud": "policy", "sub": "platform",
+            "iat": now, "exp": now + 120, "jti": rand_hex(8)
+        }));
 
         let mut frame = vec![0];
         frame.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
@@ -514,6 +548,14 @@ fn bounded(program: &str) -> Command {
     let mut command = Command::new("timeout");
     command.arg(BOUND.as_secs().to_string()).arg(program);
     command
+}
+
+/// Seconds since the Unix epoch.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 /// `n` random bytes in hex.
