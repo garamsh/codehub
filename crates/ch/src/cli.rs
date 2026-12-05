@@ -262,7 +262,7 @@ pub enum Command {
 pub struct Release {
     /// The name after `release/`; may hold `/`.
     pub name: String,
-    /// The changeset to point at; `last-green` where absent.
+    /// The changeset to point at; where absent, `last-green`, or that of the ref's folder.
     pub changeset: Option<String>,
     /// When creating the ref, bound it by this folder's last-green.
     #[arg(long, value_name = "FOLDER")]

@@ -80,7 +80,7 @@ impl<H: Deployment> Admin<'_, H> {
         self.try_grant(member, path, access).await.unwrap();
     }
 
-    async fn try_grant(
+    pub(crate) async fn try_grant(
         &self,
         member: &Caller,
         path: &str,

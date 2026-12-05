@@ -4105,7 +4105,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/refs": {
       "get": {
-        "summary": "List the refs the caller may read: `main`, `last-green` and the release refs.",
+        "summary": "List the refs the caller may read: `main`, `last-green`, the folder last-greens and the release refs.",
         "parameters": [
           {
             "name": "org",
@@ -4290,7 +4290,7 @@
             }
           },
           "409": {
-            "description": "The ref is not as expected, or the target is behind it or not on `main` at or before last-green.",
+            "description": "The ref is not as expected, or the target is behind it or not on `main` at or before the bounding last-green.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5974,7 +5974,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "`main`, `last-green` or `release/<name>`."
+            "description": "`main`, `last-green`, `last-green/<folder>` or `release/<name>`."
           },
           "changeset": {
             "$ref": "#/components/schemas/Address"

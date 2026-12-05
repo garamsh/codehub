@@ -46,19 +46,19 @@ pub(super) async fn release(
             "a release ref keeps the folder it was created with; drop --folder".to_owned(),
         ));
     }
-    let bound_by_folder =
-        folder.is_some() || held.as_ref().is_some_and(|held| held.folder.is_some());
     let target = match &arguments.changeset {
         Some(changeset) => changeset.clone(),
-        None if bound_by_folder => {
-            return Err(Failure::Usage(
-                "name the changeset: the last-green of a folder cannot be read yet".to_owned(),
-            ));
+        None => {
+            let held_folder = held.as_ref().and_then(|held| held.folder.as_deref());
+            let bound = match folder.as_deref().or(held_folder) {
+                Some(folder) => format!("last-green/{folder}"),
+                None => "last-green".to_owned(),
+            };
+            find(&api, repository, &bound)
+                .await?
+                .map(|bound| bound.changeset)
+                .ok_or_else(|| Failure::Other(format!("there is no {bound} yet")))?
         }
-        None => find(&api, repository, "last-green")
-            .await?
-            .map(|last_green| last_green.changeset)
-            .ok_or_else(|| Failure::Other("there is no last-green yet".to_owned()))?,
     };
     let body = PutReleaseRef {
         target,

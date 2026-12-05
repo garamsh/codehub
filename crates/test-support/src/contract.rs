@@ -20,6 +20,7 @@ pub mod object_store;
 pub mod outbox;
 mod recorded_derived;
 pub mod registry_token;
+pub mod release_refs;
 pub mod reverts;
 pub mod runner_deployment;
 pub mod runners;

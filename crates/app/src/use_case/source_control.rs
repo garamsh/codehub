@@ -33,8 +33,8 @@ use crate::port::driving::access::AccessError;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
     DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk,
-    Workspace, WorkspaceError,
+    Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
+    WorkspaceError,
 };
 use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
 use crate::use_case::blame::file_blame;
@@ -809,13 +809,27 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         caller: &Caller,
         repository: RepositoryId,
     ) -> Result<Refs, SourceControlError> {
-        self.names(caller, repository).await?;
+        let (organisation, name) = self.names(caller, repository).await?;
+        let folders = self.log.folder_refs(repository).await;
+        let mut folders = folders.map_err(ReleaseError::from)?;
+        let readable = allowed_paths(
+            &*self.authorisation,
+            caller.principal(),
+            &organisation,
+            &name,
+            repository,
+            Access::Read,
+            folders.keys(),
+        )
+        .await?;
+        folders.retain(|folder, _| readable.contains(folder));
         let main = self.log.read_ref(repository, Ref::Main).await;
         let last_green = self.log.read_ref(repository, Ref::LastGreen).await;
         let releases = self.releases.list(repository).await;
         Ok(Refs {
             main: main.map_err(ReleaseError::from)?,
             last_green: last_green.map_err(ReleaseError::from)?,
+            folders,
             releases: releases.map_err(ReleaseError::from)?,
         })
     }

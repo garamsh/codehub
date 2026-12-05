@@ -494,7 +494,6 @@ impl From<ReleaseError> for Problem {
             | ReleaseError::Backward { .. }
             | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ReleaseError::Missing(_) => Self::not_found(error.to_string()),
-            ReleaseError::NoFolderLastGreen => Self::bad_request(error.to_string()),
             ReleaseError::Log(error) => error.into(),
             ReleaseError::Derived(error) => error.into(),
             ReleaseError::Refs(_) => Self::internal(),

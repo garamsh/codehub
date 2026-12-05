@@ -252,7 +252,8 @@ pub trait SourceControl: Send + Sync {
         path: &Path,
     ) -> Result<FileBlame, SourceControlError>;
 
-    /// The refs of `repository` the caller may read: `main`, `last-green` and the release refs.
+    /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
+    /// folder it may read, and the release refs.
     ///
     /// # Errors
     ///
@@ -302,6 +303,8 @@ pub struct Refs {
     pub main: Option<Address>,
     /// Where `last-green` points; `None` before a changeset passed.
     pub last_green: Option<Address>,
+    /// The last-green of each folder that has one and that the caller may read.
+    pub folders: BTreeMap<Path, Address>,
     /// The release refs, in name order.
     pub releases: Vec<ReleaseRef>,
 }
@@ -347,8 +350,6 @@ pub enum ReleaseError {
         /// Where the bounding last-green points; `None` while nothing has passed.
         last_green: Option<Address>,
     },
-    /// The ref names a folder, and this server keeps no last-green per folder.
-    NoFolderLastGreen,
     /// The changeset log failed, or holds no changeset the check passed through.
     Log(ChangesetLogError),
     /// Derived data failed.
@@ -378,9 +379,6 @@ impl fmt::Display for ReleaseError {
                 "the target is not on main at or before last-green, {last_green}"
             ),
             Self::NotGreen { last_green: None } => f.write_str("there is no last-green yet"),
-            Self::NoFolderLastGreen => {
-                f.write_str("a release ref of a folder is not supported yet")
-            }
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Refs(error) => write!(f, "{error}"),

@@ -114,15 +114,15 @@ impl Releasing<'_> {
     }
 
     /// Requires `target` to be on `main`'s first-parent chain at or before the last-green that
-    /// bounds a ref of `folder`. The bound only moves forward, so what holds here still holds
-    /// when the ref is changed.
+    /// bounds a ref of `folder`. A last-green never moves back, so what holds here still
+    /// holds when the ref is changed.
     async fn require_green(
         &self,
         repository: RepositoryId,
         folder: Option<&Path>,
         target: Address,
     ) -> Result<(), ReleaseError> {
-        let bound = self.log.read_ref(repository, bound_ref(folder)?).await?;
+        let bound = self.log.read_ref(repository, bound_ref(folder)).await?;
         let green = match bound {
             Some(bound) => {
                 is_first_parent_ancestor::<ReleaseError>(
@@ -145,9 +145,9 @@ impl Releasing<'_> {
 }
 
 /// The ref that bounds a release ref of `folder`.
-fn bound_ref(folder: Option<&Path>) -> Result<Ref, ReleaseError> {
+fn bound_ref(folder: Option<&Path>) -> Ref {
     match folder {
-        None => Ok(Ref::LastGreen),
-        Some(_) => Err(ReleaseError::NoFolderLastGreen),
+        None => Ref::LastGreen,
+        Some(folder) => Ref::FolderLastGreen(folder.clone()),
     }
 }

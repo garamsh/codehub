@@ -858,7 +858,7 @@ pub struct RunFiles {
 /// A ref in a listing of them.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ListedRef {
-    /// `main`, `last-green` or `release/<name>`.
+    /// `main`, `last-green`, `last-green/<folder>` or `release/<name>`.
     pub name: String,
     /// The changeset's address.
     pub changeset: String,

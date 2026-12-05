@@ -49,8 +49,17 @@ impl From<Refs> for RefsBody {
                     folder: None,
                 })
             });
+        let folders = refs
+            .folders
+            .into_iter()
+            .map(|(folder, target)| ListedRefBody {
+                name: format!("last-green/{folder}"),
+                changeset: target.to_string(),
+                folder: None,
+            });
         Self {
             refs: moved_by_the_server
+                .chain(folders)
                 .chain(refs.releases.into_iter().map(ListedRefBody::from))
                 .collect(),
         }
