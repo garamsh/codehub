@@ -510,6 +510,7 @@ impl PostLandChecks {
             version: 0,
             base: Some(job.changeset),
             description: String::new(),
+            recorded_at: timestamp,
             changes: undo,
         };
         let landing = Landing { message, timestamp };

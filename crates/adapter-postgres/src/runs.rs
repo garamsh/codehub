@@ -486,6 +486,34 @@ pub(crate) async fn latest(
         .transpose()
 }
 
+/// The identifiers of the runs of the workspace that have not ended.
+pub(crate) async fn open(
+    pool: &PgPool,
+    statements: Statements,
+    repository: RepositoryId,
+    principal: &Principal,
+    draft: &DraftName,
+    instance: Instance,
+) -> Result<Vec<RunId>, JobQueueError> {
+    statements
+        .query_as::<(i64,)>(
+            "select id from runs where repository = $1 and issuer = $2 and subject = $3 \
+         and draft = $4 and instance = $5 and state <> all($6) order by id",
+        )
+        .bind(conversion::repository_column(repository).map_err(backend)?)
+        .bind(principal.issuer())
+        .bind(principal.subject())
+        .bind(draft.as_str())
+        .bind(number(instance.get(), "instance")?)
+        .bind(ended_columns())
+        .fetch_all(pool)
+        .await
+        .map_err(backend)?
+        .into_iter()
+        .map(|(id,)| unsigned(id, "identifier").map(RunId::new).map_err(backend))
+        .collect()
+}
+
 fn runners(held: &[RegistrationId]) -> Result<Vec<i64>, JobQueueError> {
     held.iter()
         .map(|runner| number(runner.value(), "registration"))

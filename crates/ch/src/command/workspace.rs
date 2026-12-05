@@ -83,6 +83,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         root,
         repository: repository.clone(),
         draft: arguments.draft.clone(),
+        instance: workspace.instance,
         base: workspace.base.clone(),
         prefix,
         phase: Phase::Open,
@@ -136,12 +137,22 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
     view.save()
 }
 
+/// The version of the view's workspace, where it is still the instance the view was opened on.
+async fn ensure_current(api: &Api<'_>, view: &View) -> Result<u64, Failure> {
+    let held = api
+        .find_workspace(&view.repository, &view.draft)
+        .await?
+        .map(|workspace| (workspace.instance, workspace.version));
+    view.version_of(held)
+}
+
 /// Records what the view holds that its last snapshot did not.
 pub(super) async fn snapshot(
     context: &Context,
     api: &Api<'_>,
     view: &mut View,
 ) -> Result<(), Failure> {
+    ensure_current(api, view).await?;
     let rules = Rules::read(&view.root)?;
     let current = view.scan(&rules)?;
     let plan = view.plan(current);
@@ -361,6 +372,18 @@ pub(super) async fn land(
         writeln!(out, "{}", landed.changeset)?;
         Ok(())
     }
+}
+
+/// Closes the workspace of `view` without landing it, and the view with it. What the view holds
+/// is not sent first.
+pub(super) async fn discard(context: &Context, view: View) -> Result<(), Failure> {
+    let mut view = view.ensure_open()?;
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let version = ensure_current(&api, &view).await?;
+    api.discard(&view.repository, &view.draft, version).await?;
+    view.phase = Phase::Closed;
+    view.save()
 }
 
 #[cfg(test)]
