@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use app::domain::address::Address;
 use app::domain::ancestry::Skip;
+use app::domain::blame::Blame;
 use app::domain::file_version::FileVersionNode;
 use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
@@ -19,6 +20,7 @@ pub struct MemoryDerivedData {
     file_versions: Mutex<BTreeMap<(RepositoryId, Address), BTreeMap<Path, Address>>>,
     file_version_nodes: Mutex<BTreeMap<(RepositoryId, Address), FileVersionNode>>,
     skips: Mutex<BTreeMap<(RepositoryId, Address), Skip>>,
+    blames: Mutex<BTreeMap<(RepositoryId, Address), Blame>>,
 }
 
 #[async_trait::async_trait]
@@ -114,5 +116,25 @@ impl DerivedData for MemoryDerivedData {
         changeset: Address,
     ) -> Result<Option<Skip>, DerivedDataError> {
         Ok(lock(&self.skips).get(&(repository, changeset)).copied())
+    }
+
+    async fn put_blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+        blame: Blame,
+    ) -> Result<(), DerivedDataError> {
+        lock(&self.blames)
+            .entry((repository, node))
+            .or_insert(blame);
+        Ok(())
+    }
+
+    async fn blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+    ) -> Result<Option<Blame>, DerivedDataError> {
+        Ok(lock(&self.blames).get(&(repository, node)).cloned())
     }
 }
