@@ -279,6 +279,42 @@ pub async fn release_refs_are_read_with_read_and_changed_with_release<H: Deploym
     assert!(create(&repo, &bob, "v2", first, None).await.is_ok());
 }
 
+/// A reader of one folder is listed that folder's refs and the refs of no folder, and no other
+/// folder's.
+pub async fn a_folder_reader_lists_no_other_folders_refs<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, second, _] = three(&repo, &ada).await;
+    pass(&repo, Ref::LastGreen, second).await;
+    pass(&repo, Ref::FolderLastGreen(folder("src")), first).await;
+    pass(&repo, Ref::FolderLastGreen(folder("docs")), first).await;
+    create(&repo, &ada, "all", first, None).await.unwrap();
+    create(&repo, &ada, "docs", first, Some(folder("docs")))
+        .await
+        .unwrap();
+    create(&repo, &ada, "src", first, Some(folder("src")))
+        .await
+        .unwrap();
+    let admin = Admin {
+        harness: &harness,
+        caller: &ada,
+    };
+    admin.add(&bob, Role::Member).await;
+    admin.grant(&bob, "docs", Access::Read).await;
+
+    let refs = harness.source_control().refs(&bob, repo.id).await.unwrap();
+
+    assert_eq!(refs.last_green, Some(second));
+    assert_eq!(
+        refs.folders.into_keys().collect::<Vec<_>>(),
+        [folder("docs")]
+    );
+    let listed: Vec<ReleaseName> = refs.releases.into_iter().map(|held| held.name).collect();
+    assert_eq!(listed, [name("all"), name("docs")]);
+}
+
 /// `release` is granted for the whole repository only, and no other action includes it or is
 /// included by it.
 pub async fn release_is_its_own_action_on_the_whole_repository<H: Deployment>() {

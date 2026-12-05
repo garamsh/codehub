@@ -40,3 +40,8 @@ async fn release_refs_are_read_with_read_and_changed_with_release() {
 async fn release_is_its_own_action_on_the_whole_repository() {
     release_refs::release_is_its_own_action_on_the_whole_repository::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_folder_reader_lists_no_other_folders_refs() {
+    release_refs::a_folder_reader_lists_no_other_folders_refs::<Harness>().await;
+}

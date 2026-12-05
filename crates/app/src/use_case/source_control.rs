@@ -812,6 +812,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         let folders = self.log.folder_refs(repository).await;
         let mut folders = folders.map_err(ReleaseError::from)?;
+        let releases = self.releases.list(repository).await;
+        let mut releases = releases.map_err(ReleaseError::from)?;
         let readable = allowed_paths(
             &*self.authorisation,
             caller.principal(),
@@ -819,18 +821,27 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             &name,
             repository,
             Access::Read,
-            folders.keys(),
+            folders.keys().chain(
+                releases
+                    .iter()
+                    .filter_map(|release| release.folder.as_ref()),
+            ),
         )
         .await?;
+        // A ref of a folder is listed to those who read the folder; a ref of none, like `main`
+        // and `last-green`, to every reader of the repository.
         folders.retain(|folder, _| readable.contains(folder));
+        releases.retain(|release| {
+            let folder = release.folder.as_ref();
+            folder.is_none_or(|folder| readable.contains(folder))
+        });
         let main = self.log.read_ref(repository, Ref::Main).await;
         let last_green = self.log.read_ref(repository, Ref::LastGreen).await;
-        let releases = self.releases.list(repository).await;
         Ok(Refs {
             main: main.map_err(ReleaseError::from)?,
             last_green: last_green.map_err(ReleaseError::from)?,
             folders,
-            releases: releases.map_err(ReleaseError::from)?,
+            releases,
         })
     }
 
