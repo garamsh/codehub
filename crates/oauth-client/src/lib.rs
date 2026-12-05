@@ -10,16 +10,16 @@
 //!
 //! The client id is sent as the `client_id` parameter. The assertion's `iss` and `sub` are the
 //! client id, its `aud` is the issuer identifier as one string, its lifetime is 30 seconds, it
-//! carries a fresh `jti`, and its header has `typ` `client-authentication+jwt` and, where
-//! configured, `kid`. The algorithm follows the key: ES256 for a P-256 key and RS256 for an RSA
-//! key, both PEM PKCS#8.
+//! carries a fresh `jti`, and its header has `typ` `client-authentication+jwt` and the `kid` of
+//! the key that signed it. The assertion is signed by a [`jwt_signer::Signer`], with a key in a
+//! file or in OpenBao Transit (ADR 0068); the algorithm follows the key.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use jwt_signer::Signer;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -51,10 +51,8 @@ pub enum Authentication {
     PrivateKeyJwt {
         /// The client id with [`ORGANISATION_PLACEHOLDER`] where the organisation goes.
         client_id_template: String,
-        /// The private key, PEM PKCS#8, RSA or P-256.
-        key_pem: Vec<u8>,
-        /// The `kid` header of the assertion, none where absent.
-        key_id: Option<String>,
+        /// What signs the assertion.
+        signer: Arc<dyn Signer>,
         /// The issuer identifier of the token endpoint's server, the assertion's `aud`.
         issuer: String,
     },
@@ -179,9 +177,7 @@ enum Credentials {
     },
     Assertion {
         client_id_template: String,
-        key: EncodingKey,
-        algorithm: Algorithm,
-        key_id: Option<String>,
+        signer: Arc<dyn Signer>,
         issuer: String,
     },
 }
@@ -229,9 +225,8 @@ impl TokenClient {
     ///
     /// # Errors
     ///
-    /// [`InvalidClient`] where the HTTP client cannot be built, where the key is not a PEM PKCS#8
-    /// RSA or P-256 private key, or where the client id template has no
-    /// [`ORGANISATION_PLACEHOLDER`].
+    /// [`InvalidClient`] where the HTTP client cannot be built, or where the client id template
+    /// has no [`ORGANISATION_PLACEHOLDER`].
     pub fn new(
         token_endpoint: &str,
         audience: Option<String>,
@@ -250,8 +245,7 @@ impl TokenClient {
             },
             Authentication::PrivateKeyJwt {
                 client_id_template,
-                key_pem,
-                key_id,
+                signer,
                 issuer,
             } => {
                 if !client_id_template.contains(ORGANISATION_PLACEHOLDER) {
@@ -259,12 +253,9 @@ impl TokenClient {
                         "the client id template has no {ORGANISATION_PLACEHOLDER}"
                     )));
                 }
-                let (key, algorithm) = signing_key(&key_pem)?;
                 Credentials::Assertion {
                     client_id_template,
-                    key,
-                    algorithm,
-                    key_id,
+                    signer,
                     issuer,
                 }
             }
@@ -379,14 +370,11 @@ impl TokenClient {
             }
             Credentials::Assertion {
                 client_id_template,
-                key,
-                algorithm,
-                key_id,
+                signer,
                 issuer,
             } => {
                 let client_id = client_id_template.replace(ORGANISATION_PLACEHOLDER, organisation);
-                let assertion =
-                    sign_assertion(key, *algorithm, key_id.as_deref(), issuer, &client_id)?;
+                let assertion = sign_assertion(signer.as_ref(), issuer, &client_id).await?;
                 form.push(("client_id", client_id));
                 form.push(("client_assertion_type", CLIENT_ASSERTION_TYPE.to_owned()));
                 form.push(("client_assertion", assertion));
@@ -425,11 +413,9 @@ impl TokenClient {
     }
 }
 
-/// The assertion by which the client `client_id` authenticates, signed with `key`.
-fn sign_assertion(
-    key: &EncodingKey,
-    algorithm: Algorithm,
-    key_id: Option<&str>,
+/// The assertion by which the client `client_id` authenticates, signed by `signer`.
+async fn sign_assertion(
+    signer: &dyn Signer,
     issuer: &str,
     client_id: &str,
 ) -> Result<String, TokenError> {
@@ -437,9 +423,6 @@ fn sign_assertion(
         .duration_since(UNIX_EPOCH)
         .map_err(failed)?
         .as_secs();
-    let mut header = Header::new(algorithm);
-    header.typ = Some(ASSERTION_TYPE.to_owned());
-    header.kid = key_id.map(str::to_owned);
     let claims = Claims {
         iss: client_id,
         sub: client_id,
@@ -448,25 +431,8 @@ fn sign_assertion(
         exp: issued_at + ASSERTION_LIFETIME.as_secs(),
         jti: jti()?,
     };
-    jsonwebtoken::encode(&header, &claims, key).map_err(failed)
-}
-
-/// The signing key of `pem` and the algorithm that follows it, found by signing once.
-fn signing_key(pem: &[u8]) -> Result<(EncodingKey, Algorithm), InvalidClient> {
-    let candidates = [
-        (EncodingKey::from_ec_pem(pem), Algorithm::ES256),
-        (EncodingKey::from_rsa_pem(pem), Algorithm::RS256),
-    ];
-    for (key, algorithm) in candidates {
-        if let Ok(key) = key
-            && jsonwebtoken::encode(&Header::new(algorithm), &serde_json::json!({}), &key).is_ok()
-        {
-            return Ok((key, algorithm));
-        }
-    }
-    Err(InvalidClient(
-        "the key is not a PEM PKCS#8 private key, RSA or P-256".to_owned(),
-    ))
+    let claims = serde_json::to_value(&claims).map_err(failed)?;
+    signer.sign(ASSERTION_TYPE, &claims).await.map_err(failed)
 }
 
 /// A random identifier for one assertion, 128 bits in hexadecimal.
@@ -525,68 +491,6 @@ mod tests {
         let mut names: Vec<_> = tokens.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["fresh", "new", "unbounded"]);
-    }
-
-    fn client_with(key_pem: Vec<u8>) -> Result<TokenClient, InvalidClient> {
-        TokenClient::new(
-            "http://token.test/token",
-            None,
-            Authentication::PrivateKeyJwt {
-                client_id_template: "grn:{organisation}/iam/installation/codehub".to_owned(),
-                key_pem,
-                key_id: None,
-                issuer: "https://garam.test".to_owned(),
-            },
-            None,
-            Duration::from_secs(10),
-        )
-    }
-
-    /// `der` as a PEM `PRIVATE KEY` block.
-    fn pem(der: &[u8]) -> Vec<u8> {
-        use base64::Engine as _;
-
-        let body = base64::engine::general_purpose::STANDARD.encode(der);
-        format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n").into_bytes()
-    }
-
-    #[test]
-    fn refuses_a_key_that_is_not_pem_pkcs8() {
-        let ec = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
-            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            &aws_lc_rs::rand::SystemRandom::new(),
-        )
-        .unwrap();
-        let der_without_pem = ec.as_ref().to_vec();
-
-        assert!(matches!(
-            client_with(b"not a key".to_vec()),
-            Err(InvalidClient(_))
-        ));
-        // A key's bytes that are not PEM are refused too, and the same key as PEM is accepted.
-        assert!(matches!(
-            client_with(der_without_pem),
-            Err(InvalidClient(_))
-        ));
-        assert!(client_with(pem(ec.as_ref())).is_ok());
-    }
-
-    #[test]
-    fn follows_the_algorithm_of_the_key() {
-        use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
-
-        let rsa = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
-        let rsa = AsDer::<Pkcs8V1Der>::as_der(&rsa).unwrap();
-        let ec = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
-            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            &aws_lc_rs::rand::SystemRandom::new(),
-        )
-        .unwrap();
-
-        let (_, algorithm) = signing_key(&pem(rsa.as_ref())).unwrap();
-        assert_eq!(algorithm, Algorithm::RS256);
-        let (_, algorithm) = signing_key(&pem(ec.as_ref())).unwrap();
-        assert_eq!(algorithm, Algorithm::ES256);
     }
 
     #[test]

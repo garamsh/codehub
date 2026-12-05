@@ -2,17 +2,17 @@
 
 use std::fmt::Write;
 
-use reqwest::{Client, Method, RequestBuilder, Response};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
-    Access, Blame, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant,
-    History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run, RunFiles,
-    Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, Upload,
-    Workspace,
+    Access, Blame, Checks, Created, CreatedRepository, Deleted, Description, Diff, File, Files,
+    Grant, History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run,
+    RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod,
+    Upload, Workspace,
 };
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
@@ -60,7 +60,11 @@ impl<'a> Api<'a> {
     }
 
     async fn send(request: RequestBuilder, operation: Operation) -> Result<Response, Failure> {
-        let response = request.send().await?;
+        Self::accept(request.send().await?, operation).await
+    }
+
+    /// The response where it succeeded, and otherwise the failure its problem means.
+    async fn accept(response: Response, operation: Operation) -> Result<Response, Failure> {
         if response.status().is_success() {
             return Ok(response);
         }
@@ -159,6 +163,53 @@ impl<'a> Api<'a> {
         };
         let path = format!("orgs/{}/repos", encode(&repository.organisation));
         self.call(Method::POST, &path, Some(&body), Operation::Other)
+            .await
+    }
+
+    /// Deletes an organisation and its repositories.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn delete_organisation(&self, name: &str) -> Result<Deleted, Failure> {
+        let path = format!("orgs/{}", encode(name));
+        self.call(Method::DELETE, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Undeletes an organisation.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn undelete_organisation(&self, name: &str) -> Result<Created, Failure> {
+        let path = format!("orgs/{}/undelete", encode(name));
+        self.call(Method::POST, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Deletes a repository.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn delete_repository(&self, repository: &RepositoryRef) -> Result<Deleted, Failure> {
+        let path = repo_path(repository);
+        self.call(Method::DELETE, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Undeletes a repository.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn undelete_repository(
+        &self,
+        repository: &RepositoryRef,
+    ) -> Result<CreatedRepository, Failure> {
+        let path = format!("{}/undelete", repo_path(repository));
+        self.call(Method::POST, &path, None::<&()>, Operation::Other)
             .await
     }
 
@@ -326,6 +377,45 @@ impl<'a> Api<'a> {
     ) -> Result<Workspace, Failure> {
         let path = draft_path(repository, draft);
         self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// The workspace `draft`; `None` where the server answers that there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn find_workspace(
+        &self,
+        repository: &RepositoryRef,
+        draft: &str,
+    ) -> Result<Option<Workspace>, Failure> {
+        let path = draft_path(repository, draft);
+        let response = self.request(Method::GET, &path).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(
+            Self::accept(response, Operation::Other)
+                .await?
+                .json()
+                .await?,
+        ))
+    }
+
+    /// Closes `draft` without landing it, where it is at `version`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails, as where the workspace moved.
+    pub async fn discard(
+        &self,
+        repository: &RepositoryRef,
+        draft: &str,
+        version: u64,
+    ) -> Result<(), Failure> {
+        let path = draft_path(repository, draft);
+        self.delete_with_query(&path, &[("version", &version.to_string())])
             .await
     }
 

@@ -9,13 +9,18 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
 
+use app::domain::deletion::Retention;
+use app::domain::name::{OrganisationName, RepositoryName};
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use oauth_client::{Authentication, PinnedCa};
+use jwt_signer::TransitSettings;
+use oauth_client::PinnedCa;
 
-use crate::overload::{OverloadOptions, TimingOptions};
+use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
 use crate::{Error, RegistryOptions};
@@ -28,6 +33,14 @@ const DEFAULT_HEARTBEAT_INTERVAL: NonZeroU32 = NonZeroU32::MIN.saturating_add(4)
 
 /// The default of `--runner-lease`, in seconds.
 const DEFAULT_LEASE: NonZeroU32 = NonZeroU32::MIN.saturating_add(29);
+
+/// The default of `--workspace-idle-days`.
+const DEFAULT_WORKSPACE_IDLE_DAYS: u32 = 30;
+
+/// The most `--workspace-idle-days` takes: a century, far inside what the store can date.
+const MAX_WORKSPACE_IDLE_DAYS: i64 = 36_500;
+
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// The default of `--directory-delivery-wait`, in seconds.
 const DEFAULT_DELIVERY_WAIT: u64 = 2;
@@ -80,6 +93,43 @@ pub enum AuthzenClientAuthentication {
     ClientSecret,
     /// A signed assertion (`private_key_jwt`), one client and token per organisation.
     PrivateKeyJwt,
+}
+
+/// Where a key that signs is held (ADR 0068).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum SignerKind {
+    /// A PEM PKCS#8 key in a file.
+    File,
+    /// A key in OpenBao Transit, which never leaves it.
+    Transit,
+}
+
+/// The ServiceAccount token a pod's Kubernetes mounts by default.
+const SERVICE_ACCOUNT_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+/// Where OpenBao Transit is and how codehub logs in to it, shared by every key held there
+/// (ADR 0068); read only where a key's signer is `transit`.
+#[derive(Args, Debug)]
+pub struct TransitOptions {
+    /// OpenBao's base URL, such as `https://openbao.openbao:8200`.
+    #[arg(long, env = "CODEHUB_TRANSIT_ADDR")]
+    pub transit_addr: Option<String>,
+    /// The path the Transit secrets engine is mounted at.
+    #[arg(long, env = "CODEHUB_TRANSIT_MOUNT", default_value = "transit")]
+    pub transit_mount: String,
+    /// The path OpenBao's Kubernetes auth method is mounted at.
+    #[arg(long, env = "CODEHUB_TRANSIT_AUTH_PATH", default_value = "kubernetes")]
+    pub transit_auth_path: String,
+    /// The Kubernetes auth role codehub logs in as.
+    #[arg(long, env = "CODEHUB_TRANSIT_ROLE")]
+    pub transit_role: Option<String>,
+    /// The pod's ServiceAccount token, which codehub logs in with; read again at each login.
+    #[arg(long, env = "CODEHUB_TRANSIT_TOKEN_FILE", default_value = SERVICE_ACCOUNT_TOKEN)]
+    pub transit_token_file: PathBuf,
+    /// The path of a PEM file of one or several certificates; where given, OpenBao's certificate
+    /// must chain to one of them and the system roots are not trusted for it (ADR 0059).
+    #[arg(long, env = "CODEHUB_TRANSIT_CA_FILE")]
+    pub transit_ca_file: Option<PathBuf>,
 }
 
 /// Where repository and organisation changes are delivered (ADR 0044).
@@ -153,6 +203,8 @@ pub enum Role {
     Migrate(MigrateOptions),
     /// Migrate, then run every role in this process.
     All(AllOptions),
+    /// Export a repository as a bundle, or import one, and exit.
+    Bundle(BundleOptions),
 }
 
 /// The options of `api`.
@@ -177,6 +229,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -184,6 +238,8 @@ pub struct ApiOptions {
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
+    #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
@@ -233,6 +289,10 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
+    #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -275,6 +335,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -283,7 +345,137 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
+}
+
+/// The options of `bundle`.
+#[derive(Args, Debug)]
+pub struct BundleOptions {
+    /// What to do with a bundle.
+    #[command(subcommand)]
+    pub(crate) command: BundleCommand,
+}
+
+impl BundleOptions {
+    /// The logging options of the command.
+    pub(crate) fn telemetry(&self) -> &TelemetryOptions {
+        match &self.command {
+            BundleCommand::Export(options) => &options.deployment.telemetry,
+            BundleCommand::Import(options) => &options.deployment.telemetry,
+        }
+    }
+}
+
+/// The operator's bundle commands (ADR 0071).
+#[derive(Subcommand, Debug)]
+pub enum BundleCommand {
+    /// Write a repository as a full bundle into an OCI image layout.
+    Export(BundleExportOptions),
+    /// Create a new repository from a bundle in an OCI image layout, in an existing organisation.
+    Import(BundleImportOptions),
+}
+
+/// The options of `bundle export`.
+#[derive(Args, Debug)]
+pub struct BundleExportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The organisation of the repository to export.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The repository to export.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The layout to write: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub to: BundleDestination,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The options of `bundle import`.
+#[derive(Args, Debug)]
+pub struct BundleImportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The layout to read: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub from: BundleDestination,
+    /// The organisation the new repository goes in.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The name of the new repository.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The name of the bundle in the layout; the newest where none is given.
+    #[arg(long)]
+    pub bundle: Option<String>,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The deployment a bundle command works on.
+#[derive(Args, Debug)]
+pub struct BundleDeploymentOptions {
+    #[command(flatten)]
+    pub(crate) telemetry: TelemetryOptions,
+    #[command(flatten)]
+    pub(crate) database: DatabaseOptions,
+    #[command(flatten)]
+    pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) timeouts: ObjectTimeoutOptions,
+}
+
+/// How an `s3://` layout is reached where that differs from the object store.
+#[derive(Args)]
+pub struct BundleDestinationOptions {
+    /// The URL of the layout's S3-compatible store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ENDPOINT")]
+    pub bundle_s3_endpoint: Option<String>,
+    /// The region of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_REGION")]
+    pub bundle_s3_region: Option<String>,
+    /// The access key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ACCESS_KEY")]
+    pub bundle_s3_access_key: Option<String>,
+    /// The secret key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_SECRET_KEY", hide_env_values = true)]
+    pub bundle_s3_secret_key: Option<String>,
+}
+
+/// Where a bundle layout is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BundleDestination {
+    /// A directory of the local filesystem.
+    Directory(PathBuf),
+    /// A prefix of a bucket.
+    Prefix {
+        /// The bucket.
+        bucket: String,
+        /// The prefix, empty for the bucket's root.
+        prefix: String,
+    },
+}
+
+impl FromStr for BundleDestination {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let Some(rest) = text.strip_prefix("s3://") else {
+            return Ok(Self::Directory(PathBuf::from(text)));
+        };
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() {
+            return Err("an s3 destination names a bucket: s3://bucket/prefix");
+        }
+        Ok(Self::Prefix {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        })
+    }
 }
 
 /// Where a serving role listens.
@@ -420,11 +612,19 @@ pub struct AuthzenClientOptions {
     /// assertion of one client per organisation (`private-key-jwt`).
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::ClientSecret)]
     pub authzen_client_authentication: AuthzenClientAuthentication,
+    /// Where the key that signs the assertions is held: a file (`file`) or OpenBao Transit
+    /// (`transit`, which needs `--authzen-client-authentication private-key-jwt`).
+    #[arg(long, env = "CODEHUB_AUTHZEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
+    pub authzen_signer: SignerKind,
     /// The path of the PEM PKCS#8 private key that signs the assertions; required with
-    /// `--authzen-client-authentication private-key-jwt`. The key is read from the file, never
-    /// from a setting's value.
+    /// `--authzen-client-authentication private-key-jwt` and `--authzen-signer file`. The key is
+    /// read from the file, never from a setting's value.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_FILE")]
     pub authzen_key_file: Option<PathBuf>,
+    /// The name of the Transit key that signs the assertions; required with
+    /// `--authzen-signer transit`.
+    #[arg(long, env = "CODEHUB_AUTHZEN_TRANSIT_KEY")]
+    pub authzen_transit_key: Option<String>,
     /// The path of a PEM file of one or several certificates; where given, the token endpoint's
     /// certificate must chain to one of them and the system roots are not trusted for it (ADR
     /// 0059). Read at start; a rotated file needs a restart.
@@ -435,7 +635,8 @@ pub struct AuthzenClientOptions {
     /// are not trusted for them (ADR 0059). Read at start; a rotated file needs a restart.
     #[arg(long, env = "CODEHUB_AUTHZEN_CA_FILE")]
     pub authzen_ca_file: Option<PathBuf>,
-    /// The `kid` header of the assertions, such as the key's RFC 7638 thumbprint; optional.
+    /// The `kid` of the key file, where a name other than its RFC 7638 thumbprint is already
+    /// registered; optional, and refused with `--authzen-signer transit`.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_ID")]
     pub authzen_key_id: Option<String>,
     /// The issuer identifier of the token endpoint's authorization server, the assertions'
@@ -445,6 +646,31 @@ pub struct AuthzenClientOptions {
     /// Sent as the token request's `audience` parameter where given.
     #[arg(long, env = "CODEHUB_AUTHZEN_AUDIENCE")]
     pub authzen_audience: Option<String>,
+    /// OpenBao Transit, where `--authzen-signer transit`.
+    #[command(flatten)]
+    pub transit: TransitOptions,
+}
+
+/// When an idle workspace expires (ADR 0075).
+#[derive(Args, Debug)]
+pub struct ExpiryOptions {
+    /// The days a workspace may go with nothing recorded into it before it is closed without
+    /// landing; 0 never closes one. A workspace with a run that has not ended stays.
+    #[arg(
+        long,
+        env = "CODEHUB_WORKSPACE_IDLE_DAYS",
+        default_value_t = DEFAULT_WORKSPACE_IDLE_DAYS,
+        value_parser = clap::value_parser!(u32).range(0..=MAX_WORKSPACE_IDLE_DAYS)
+    )]
+    pub workspace_idle_days: u32,
+}
+
+impl ExpiryOptions {
+    /// The idle time after which a workspace expires; `None` where none does.
+    pub(crate) fn idle(&self) -> Option<Duration> {
+        (self.workspace_idle_days > 0)
+            .then(|| Duration::from_secs(u64::from(self.workspace_idle_days) * SECONDS_PER_DAY))
+    }
 }
 
 /// How a landing is retried.
@@ -454,6 +680,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// How long deleted organisations and repositories are kept.
+#[derive(Args, Debug)]
+pub struct RetentionOptions {
+    /// How long, in seconds, a deleted organisation or repository can be undeleted before its
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
+    #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
+    pub deletion_retention_seconds: u64,
 }
 
 /// How runners claim jobs.
@@ -536,6 +771,26 @@ impl fmt::Debug for ObjectOptions {
     }
 }
 
+impl fmt::Debug for BundleDestinationOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            bundle_s3_endpoint,
+            bundle_s3_region,
+            bundle_s3_access_key,
+            bundle_s3_secret_key,
+        } = self;
+        f.debug_struct("BundleDestinationOptions")
+            .field("bundle_s3_endpoint", bundle_s3_endpoint)
+            .field("bundle_s3_region", bundle_s3_region)
+            .field("bundle_s3_access_key", bundle_s3_access_key)
+            .field(
+                "bundle_s3_secret_key",
+                &bundle_s3_secret_key.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
+}
+
 impl fmt::Debug for IdentityOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
@@ -574,12 +829,15 @@ impl fmt::Debug for AuthzenClientOptions {
             authzen_client_secret,
             authzen_profile,
             authzen_client_authentication,
+            authzen_signer,
             authzen_key_file,
+            authzen_transit_key,
             authzen_token_ca_file,
             authzen_ca_file,
             authzen_key_id,
             authzen_issuer,
             authzen_audience,
+            transit,
         } = self;
         f.debug_struct("AuthzenClientOptions")
             .field("authzen_token_endpoint", authzen_token_endpoint)
@@ -593,12 +851,15 @@ impl fmt::Debug for AuthzenClientOptions {
                 "authzen_client_authentication",
                 authzen_client_authentication,
             )
+            .field("authzen_signer", authzen_signer)
             .field("authzen_key_file", authzen_key_file)
+            .field("authzen_transit_key", authzen_transit_key)
             .field("authzen_token_ca_file", authzen_token_ca_file)
             .field("authzen_ca_file", authzen_ca_file)
             .field("authzen_key_id", authzen_key_id)
             .field("authzen_issuer", authzen_issuer)
             .field("authzen_audience", authzen_audience)
+            .field("transit", transit)
             .finish()
     }
 }
@@ -641,7 +902,7 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) url: &'a str,
     pub(crate) token_endpoint: &'a str,
     /// How the token client authenticates, the key file already read.
-    pub(crate) authentication: Authentication,
+    pub(crate) authentication: ClientAuthentication,
     /// The only authorities the token endpoint is trusted through, none for the system roots.
     pub(crate) token_ca: Option<PinnedCa>,
     /// The only authorities the decision point and garam's policy service are trusted through,
@@ -653,11 +914,39 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) garam_url: Option<&'a str>,
 }
 
+/// How the token client authenticates, as selected; the composition site builds the signer.
+pub(crate) enum ClientAuthentication {
+    /// HTTP Basic, with a client id and secret that serve every organisation.
+    Secret {
+        client_id: String,
+        client_secret: String,
+    },
+    /// A signed assertion, one client per organisation (`private_key_jwt`).
+    Assertion {
+        client_id_template: String,
+        issuer: String,
+        signer: SignerMode,
+    },
+}
+
+/// The signer selected for a key, with what it needs.
+pub(crate) enum SignerMode {
+    /// A PEM key, read from its file, named by `kid` where given and else by its thumbprint.
+    File { pem: Vec<u8>, kid: Option<String> },
+    /// A key in OpenBao Transit.
+    Transit {
+        settings: TransitSettings,
+        /// The only authorities OpenBao is trusted through, none for the system roots.
+        ca: Option<PinnedCa>,
+        key: String,
+    },
+}
+
 /// Delivering changes to garam, for the role that delivers and decides nothing.
 pub(crate) struct GaramDelivery<'a> {
     pub(crate) token_endpoint: &'a str,
     /// How the token client authenticates, the key file already read.
-    pub(crate) authentication: Authentication,
+    pub(crate) authentication: ClientAuthentication,
     /// The only authorities the token endpoint is trusted through, none for the system roots.
     pub(crate) token_ca: Option<PinnedCa>,
     /// The only authorities garam's policy service is trusted through, none for the system roots.
@@ -834,7 +1123,7 @@ fn select_identity(options: &IdentityOptions) -> Result<IdentityMode<'_>, Error>
 const CLIENT_ID_SETTING: &str = "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)";
 
 /// The token endpoint and how the token client authenticates to it, the key file read.
-fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication), Error> {
+fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentication), Error> {
     let token_endpoint = require(
         &client.authzen_token_endpoint,
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
@@ -847,7 +1136,13 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                      CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
                 ));
             }
-            Authentication::ClientSecret {
+            if client.authzen_signer == SignerKind::Transit {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_SIGNER=transit needs \
+                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
+                ));
+            }
+            ClientAuthentication::Secret {
                 client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
                 client_secret: require(
                     &client.authzen_client_secret,
@@ -857,6 +1152,10 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             }
         }
         AuthzenClientAuthentication::PrivateKeyJwt => {
+            let issuer = require(
+                &client.authzen_issuer,
+                "--authzen-issuer (CODEHUB_AUTHZEN_ISSUER)",
+            )?;
             let client_id_template = match client.authzen_profile {
                 AuthzenProfile::Grn => client
                     .authzen_client_id
@@ -864,27 +1163,79 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                     .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
                 AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
             };
+            ClientAuthentication::Assertion {
+                client_id_template: client_id_template.to_owned(),
+                issuer: issuer.to_owned(),
+                signer: select_authzen_signer(client)?,
+            }
+        }
+    };
+    Ok((token_endpoint, authentication))
+}
+
+/// The signer of the AuthZEN client's assertions: its key file read, or its Transit key named.
+fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Error> {
+    match client.authzen_signer {
+        SignerKind::File => {
             let key_file = client
                 .authzen_key_file
                 .as_ref()
                 .ok_or(Error::MissingSetting(
                     "--authzen-key-file (CODEHUB_AUTHZEN_KEY_FILE)",
                 ))?;
-            let issuer = require(
-                &client.authzen_issuer,
-                "--authzen-issuer (CODEHUB_AUTHZEN_ISSUER)",
-            )?;
-            let key_pem =
+            let pem =
                 std::fs::read(key_file).map_err(|error| Error::KeyFile(key_file.clone(), error))?;
-            Authentication::PrivateKeyJwt {
-                client_id_template: client_id_template.to_owned(),
-                key_pem,
-                key_id: client.authzen_key_id.clone(),
-                issuer: issuer.to_owned(),
-            }
+            Ok(SignerMode::File {
+                pem,
+                kid: client.authzen_key_id.clone(),
+            })
         }
+        SignerKind::Transit => {
+            // A Transit key is named by its thumbprint alone, and no file holds it (ADR 0068).
+            if client.authzen_key_id.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_KEY_ID names a key file; \
+                     CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
+                ));
+            }
+            if client.authzen_key_file.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_KEY_FILE goes with CODEHUB_AUTHZEN_SIGNER=file, \
+                     not transit",
+                ));
+            }
+            let key = require(
+                &client.authzen_transit_key,
+                "--authzen-transit-key (CODEHUB_AUTHZEN_TRANSIT_KEY)",
+            )?;
+            select_transit(&client.transit, key)
+        }
+    }
+}
+
+/// The Transit signer of `key`, with the settings every Transit key shares.
+fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+    let settings = TransitSettings {
+        address: require(
+            &transit.transit_addr,
+            "--transit-addr (CODEHUB_TRANSIT_ADDR)",
+        )?
+        .to_owned(),
+        mount: transit.transit_mount.clone(),
+        auth_path: transit.transit_auth_path.clone(),
+        role: require(
+            &transit.transit_role,
+            "--transit-role (CODEHUB_TRANSIT_ROLE)",
+        )?
+        .to_owned(),
+        token_file: transit.transit_token_file.clone(),
     };
-    Ok((token_endpoint, authentication))
+    let ca = read_ca(transit.transit_ca_file.as_ref(), "CODEHUB_TRANSIT_CA_FILE")?;
+    Ok(SignerMode::Transit {
+        settings,
+        ca,
+        key: key.to_owned(),
+    })
 }
 
 /// The authorities in the PEM file a CA setting names, none where it is unset.
@@ -1064,6 +1415,12 @@ mod tests {
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
             },
+            expiry: ExpiryOptions {
+                workspace_idle_days: 30,
+            },
+            retention: RetentionOptions {
+                deletion_retention_seconds: 1,
+            },
             runner: RunnerOptions {
                 runner_claim_hold: 1,
                 runner_heartbeat_interval: NonZeroU32::MIN,
@@ -1100,12 +1457,22 @@ mod tests {
                 authzen_client_secret: Some("authzen-secret-value".to_owned()),
                 authzen_profile: AuthzenProfile::Plain,
                 authzen_client_authentication: AuthzenClientAuthentication::ClientSecret,
+                authzen_signer: SignerKind::File,
                 authzen_key_file: Some(PathBuf::from("/keys/authzen-key-visible.pem")),
+                authzen_transit_key: None,
                 authzen_token_ca_file: None,
                 authzen_ca_file: None,
                 authzen_key_id: Some("authzen-kid-visible".to_owned()),
                 authzen_issuer: Some("http://garam.example".to_owned()),
                 authzen_audience: Some("authzen-audience-visible".to_owned()),
+                transit: TransitOptions {
+                    transit_addr: Some("https://openbao.example:8200".to_owned()),
+                    transit_mount: "transit".to_owned(),
+                    transit_auth_path: "kubernetes".to_owned(),
+                    transit_role: Some("codehub-transit".to_owned()),
+                    transit_token_file: PathBuf::from(SERVICE_ACCOUNT_TOKEN),
+                    transit_ca_file: None,
+                },
             },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
@@ -1123,8 +1490,10 @@ mod tests {
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
                 identity_timeout_seconds: 1,
-                s3_connect_timeout_seconds: 1,
-                s3_timeout_seconds: 1,
+                objects: ObjectTimeoutOptions {
+                    s3_connect_timeout_seconds: 1,
+                    s3_timeout_seconds: 1,
+                },
             },
             timing: TimingOptions {
                 authzen_timeout_seconds: 1,
@@ -1138,7 +1507,11 @@ mod tests {
         let args = ["codehub"].into_iter().chain(args.iter().copied());
         match Cli::try_from_args(args.map(OsString::from)).unwrap().role {
             Role::All(options) => options,
-            other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Worker(_) | Role::Migrate(_)) => {
+            other @ (Role::Api(_)
+            | Role::RunnerApi(_)
+            | Role::Worker(_)
+            | Role::Migrate(_)
+            | Role::Bundle(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -1261,6 +1634,8 @@ mod tests {
             "registry-key-id",
         ];
         let landing = ["landing-attempts"];
+        let expiry = ["workspace-idle-days"];
+        let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1284,6 +1659,8 @@ mod tests {
                 &directory_settings,
                 &creation_wait,
                 &registry_settings,
+                &expiry,
+                &retention,
                 &backlog,
                 &migration,
             ]),
@@ -1370,6 +1747,30 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_expire_after_thirty_days_unless_set_and_never_at_zero() {
+        let idle = |words: &[&str]| {
+            let line = command_line(
+                &[
+                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    words,
+                ]
+                .concat(),
+            );
+            match Cli::try_from_args(line).map(|cli| cli.role) {
+                Ok(Role::Worker(options)) => Some(options.expiry.idle()),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            idle(&[]),
+            Some(Some(Duration::from_secs(30 * 24 * 60 * 60)))
+        );
+        assert_eq!(idle(&["--workspace-idle-days=0"]), Some(None));
+        assert_eq!(idle(&["--workspace-idle-days=36501"]), None);
+    }
+
+    #[test]
     fn the_worker_checks_what_delivering_to_garam_needs() {
         let parse = |words: &[&str]| {
             let line = command_line(
@@ -1381,7 +1782,11 @@ mod tests {
             );
             match Cli::try_from_args(line).unwrap().role {
                 Role::Worker(options) => options,
-                other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Migrate(_) | Role::All(_)) => {
+                other @ (Role::Api(_)
+                | Role::RunnerApi(_)
+                | Role::Migrate(_)
+                | Role::All(_)
+                | Role::Bundle(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -1500,6 +1905,91 @@ mod tests {
         config.authzen.authzen_client_authentication = AuthzenClientAuthentication::PrivateKeyJwt;
         config.authzen.authzen_key_file = Some(key_file());
         config.directory.directory_changes = DirectoryChangesMode::Garam;
+    }
+
+    /// Settings of the `grn` profile whose assertions a Transit key signs.
+    fn transit(config: &mut AllOptions) {
+        grn(config);
+        config.authzen.authzen_key_file = None;
+        config.authzen.authzen_signer = SignerKind::Transit;
+        config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
+        config.authzen.transit.transit_addr = Some("https://openbao.openbao:8200".to_owned());
+        config.authzen.transit.transit_role = Some("codehub-transit".to_owned());
+    }
+
+    #[test]
+    fn names_the_setting_a_transit_signer_lacks() {
+        // The control: the complete Transit settings are accepted, and name no key file.
+        assert_eq!(refusal(transit), None);
+        let cases: [(&str, Change, &str); 3] = [
+            (
+                "transit key",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_transit_key = None;
+                },
+                "--authzen-transit-key (CODEHUB_AUTHZEN_TRANSIT_KEY)",
+            ),
+            (
+                "transit address",
+                |config| {
+                    transit(config);
+                    config.authzen.transit.transit_addr = None;
+                },
+                "--transit-addr (CODEHUB_TRANSIT_ADDR)",
+            ),
+            (
+                "transit role",
+                |config| {
+                    transit(config);
+                    config.authzen.transit.transit_role = None;
+                },
+                "--transit-role (CODEHUB_TRANSIT_ROLE)",
+            ),
+        ];
+        for (case, change, setting) in cases {
+            let message = refusal(change).unwrap_or_default();
+            assert!(message.contains(setting), "{case}: {message}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_transit_signer_beside_a_key_file_or_a_client_secret() {
+        assert_eq!(refusal(transit), None);
+        let cases: [(&str, Change, &str); 3] = [
+            (
+                "a key file",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_key_file = Some(key_file());
+                },
+                "CODEHUB_AUTHZEN_KEY_FILE goes with CODEHUB_AUTHZEN_SIGNER=file, not transit",
+            ),
+            (
+                "a key id",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_key_id = Some("k1".to_owned());
+                },
+                "CODEHUB_AUTHZEN_KEY_ID names a key file; \
+                 CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
+            ),
+            (
+                "a client secret",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_profile = AuthzenProfile::Plain;
+                    config.directory.directory_changes = DirectoryChangesMode::None;
+                    config.authzen.authzen_client_authentication =
+                        AuthzenClientAuthentication::ClientSecret;
+                },
+                "CODEHUB_AUTHZEN_SIGNER=transit needs \
+                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
+            ),
+        ];
+        for (case, change, expected) in cases {
+            assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
     }
 
     /// A readable file in the temporary directory, written once so that parallel tests read it
@@ -1713,7 +2203,7 @@ mod tests {
             assert!(
                 matches!(
                     mode.authentication,
-                    Authentication::PrivateKeyJwt { ref client_id_template, .. }
+                    ClientAuthentication::Assertion { ref client_id_template, .. }
                         if client_id_template == expected
                 ),
                 "{set:?}"
@@ -1734,7 +2224,10 @@ mod tests {
         };
         assert!(matches!(
             mode.authentication,
-            Authentication::PrivateKeyJwt { ref key_pem, .. } if key_pem == b"key-bytes"
+            ClientAuthentication::Assertion {
+                signer: SignerMode::File { ref pem, .. },
+                ..
+            } if pem == b"key-bytes"
         ));
 
         let missing = std::env::temp_dir().join("codehub-no-such-key-file.pem");
@@ -1826,5 +2319,21 @@ mod tests {
             administration(|config| config.authorisation.authorisation = Authorisation::Authzen),
             Some(Administration::External)
         );
+    }
+
+    #[test]
+    fn reads_an_s3_destination_as_a_bucket_and_prefix_and_anything_else_as_a_directory() {
+        assert_eq!(
+            "s3://backups/codehub/acme".parse(),
+            Ok(BundleDestination::Prefix {
+                bucket: "backups".to_owned(),
+                prefix: "codehub/acme".to_owned(),
+            })
+        );
+        assert_eq!(
+            "./layout".parse(),
+            Ok(BundleDestination::Directory(PathBuf::from("./layout")))
+        );
+        assert!("s3:///prefix".parse::<BundleDestination>().is_err());
     }
 }

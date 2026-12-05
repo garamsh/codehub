@@ -7,6 +7,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 ## Contents
 - Images
 - Server roles
+- Exporting and importing a repository
 - Kubernetes
 - Secret contract
 - Server settings
@@ -48,11 +49,27 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `worker` | The background work: delivering the directory outbox (ADR 0044). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and delivers the outbox, in one process. |
+| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
 - Each role takes only the options its row in the table below lists, and refuses another with exit code 2. An environment variable of an option a role does not take is ignored.
 - `api` and `runner-api` serve the probes below on the listening address, as `worker` does for its own.
+
+## Exporting and importing a repository
+
+`codehub bundle export` writes a repository as a full bundle into an OCI image layout (ADR 0071), and `codehub bundle import` creates a new repository from a bundle in one. Both run once and exit, and reach PostgreSQL and the object store as the roles do, so they take `--postgres-*`, `--s3-*` and `--log-*` settings; neither migrates the database.
+
+```sh
+codehub bundle export --organisation acme --repository widgets --to /var/backups/widgets
+codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
+```
+
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
+- The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
+- A bundle is not encrypted; encrypt the destination at rest.
+- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
 
 ## Kubernetes
 
@@ -63,7 +80,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`httpRoute.enabled`), both, or neither where the cluster routes by its own means. Each is off by default, and enabling both renders both.
 
 - **Choose `ingress`** where the cluster's entry is an ingress controller, and `httpRoute` where it is a Gateway (ADR 0058). Enable both only while moving from one to the other, on different hosts.
-- **Both split the same way:** `/v1/runner/` goes to `runner-api` and the rest of `/v1/` to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
+- **Both split the same way:** `/v1/runner/` goes to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
@@ -92,6 +109,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api` | where `registry.enabled` |
 | `registry.keySecret` (`jwksKey`) | `jwks.json` | The JWKS of that key's public half, whose `kid` is `registry.keyId`. | JSON (RFC 7517) | registry | where `registry.enabled`; the same Secret as `pemKey` |
 | `authzen.keySecret` | `key.pem` | The private key that signs the `private-key-jwt` assertions (ADR 0042); mounted at `/etc/codehub/authzen/key.pem`, named by `CODEHUB_AUTHZEN_KEY_FILE`. | PEM PKCS#8, RSA or P-256 | `api`, `runner-api`, `worker` | where `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` is `private-key-jwt`; nothing is mounted where it names none |
+| `transit.caSecret` | `ca.crt` | The certificate authorities OpenBao's certificate must chain to (ADR 0068); mounted at `/etc/codehub/transit-ca/ca.crt`, named by `CODEHUB_TRANSIT_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; read only where `authzen.signer` is `transit`, and OpenBao is trusted through the system roots where it names none |
 | `authzen.tokenCaSecret` | `ca.crt` | The certificate authorities the token endpoint's certificate must chain to, in place of the system roots (ADR 0059); mounted at `/etc/codehub/authzen-token-ca/ca.crt`, named by `CODEHUB_AUTHZEN_TOKEN_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; the token endpoint is trusted through the system roots where it names none |
 | `authzen.caSecret` | `ca.crt` | The certificate authorities the decision point's and garam's policy service's certificates must chain to, in place of the system roots (ADR 0059); mounted at `/etc/codehub/authzen-ca/ca.crt`, named by `CODEHUB_AUTHZEN_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; the policy service is trusted through the system roots where it names none |
 | `secretEnv[]` | the entry's `key` | Any secret setting of the server, such as `CODEHUB_AUTHZEN_CLIENT_SECRET`, as the variable the entry names. | string | api, runner-api, worker | no |
@@ -103,7 +121,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
   - `codehub-s3`, key `secret-key`, for both `s3.secretKeySecret` and `registry.storage.secretKeySecret`; its identity is scoped to the buckets `codehub` and `codehub-registry`.
   - `codehub-registry-http`, key `secret`, so `registry.httpSecret.key` is `secret`.
   - `codehub-registry-signing`, keys `key.pem` and `jwks.json`, so `registry.keySecret.pemKey` is `key.pem`.
-  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint.
+  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint. With `authzen.signer: transit` this Secret is not used: the key is aurora's Transit key `codehub-authzen` (mount `transit`, Kubernetes auth role `codehub-transit` bound to the ServiceAccount `codehub-api`), and garam reads its public keys from `/.well-known/jwks.json` (ADR 0068).
   - `garam-policy-ca`, key `ca.crt`, for `authzen.caSecret`: the CA of garam's policy service, which serves the decision point and the directory changes. `garam-server-root`, key `ca.crt`, for `authzen.tokenCaSecret`: the root CA of garam's token endpoint. Both are in namespace `codehub`, and each holds one or several certificates (discussioncomment-19779859, 2026-11-21).
   - `ecr-pull`, in `imagePullSecrets`.
 - **codehub's principal in garam** (ADR 0070): a garam with garam#2085 knows `grn:<org>/iam/installation/codehub`, the default under the `grn` profile, so `CODEHUB_AUTHZEN_CLIENT_ID` is left unset; a deployment that sets `grn:{organisation}/iam/service/codehub` removes it when garam moves to that release. A garam without it needs that value set.
@@ -129,6 +147,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--postgres-read-url` | `CODEHUB_POSTGRES_READ_URL` | yes | api, runner-api, all | A read replica; serves only immutable address-keyed reads, a miss is read from the primary. Unset serves every read from the primary. |
 | `--postgres-migrate-url` | `CODEHUB_POSTGRES_MIGRATE_URL` | yes | migrate, all | The URL migrations use, a direct connection to the primary where the main URL is a pooler (migrations take a session advisory lock). Unset uses `--postgres-url`. |
 | `--landing-attempts` | `CODEHUB_LANDING_ATTEMPTS` | no | api, runner-api, all | How often a landing is tried while `main` moves under it (ADR 0036). |
+| `--deletion-retention-seconds` | `CODEHUB_DELETION_RETENTION_SECONDS` | no | api, worker, all | Seconds a deleted organisation or repository can be undeleted before its purge is due, default 604800 (7 days); a purge is never due sooner than 300 seconds after the deletion (ADR 0072). |
 | `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
 | `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
 | `--backlog-interval` | `CODEHUB_BACKLOG_INTERVAL` | no | worker, all | Seconds, 1 to 120, between reads of the queue depth and age and the directory outbox size, 15 by default (ADR 0056). |
@@ -173,11 +192,20 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authzen-key-file` | `CODEHUB_AUTHZEN_KEY_FILE` | no | api, runner-api, worker, all | The path of the PEM PKCS#8 RSA or P-256 private key that signs the assertions; required with `private-key-jwt`. The key is read from the file, never from a setting. |
 | `--authzen-token-ca-file` | `CODEHUB_AUTHZEN_TOKEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the token endpoint's certificate must chain to one of them and the system roots are not trusted for it. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
 | `--authzen-ca-file` | `CODEHUB_AUTHZEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the decision point's and garam's policy service's certificates must chain to one of them and the system roots are not trusted for them. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
+| `--authzen-signer` | `CODEHUB_AUTHZEN_SIGNER` | no | api, runner-api, worker, all | What signs the assertions (ADR 0068): `file` (default), the key of `CODEHUB_AUTHZEN_KEY_FILE`, or `transit`, the OpenBao Transit key `CODEHUB_AUTHZEN_TRANSIT_KEY`, which needs `private-key-jwt` and refuses a key file or a key id. |
+| `--authzen-transit-key` | `CODEHUB_AUTHZEN_TRANSIT_KEY` | no | api, runner-api, worker, all | The Transit key that signs the assertions, such as `codehub-authzen`; required with `transit`. |
+| `--transit-addr` | `CODEHUB_TRANSIT_ADDR` | no | api, runner-api, worker, all | OpenBao's base URL; required where a signer is `transit`. |
+| `--transit-mount` | `CODEHUB_TRANSIT_MOUNT` | no | api, runner-api, worker, all | The path the Transit engine is mounted at, default `transit`. |
+| `--transit-auth-path` | `CODEHUB_TRANSIT_AUTH_PATH` | no | api, runner-api, worker, all | The path OpenBao's Kubernetes auth is mounted at, default `kubernetes`. |
+| `--transit-role` | `CODEHUB_TRANSIT_ROLE` | no | api, runner-api, worker, all | The Kubernetes auth role to log in as; required where a signer is `transit`. |
+| `--transit-token-file` | `CODEHUB_TRANSIT_TOKEN_FILE` | no | api, runner-api, worker, all | The ServiceAccount token logged in with, read again at each login; default `/var/run/secrets/kubernetes.io/serviceaccount/token`. |
+| `--transit-ca-file` | `CODEHUB_TRANSIT_CA_FILE` | no | api, runner-api, worker, all | The PEM file of the CAs OpenBao's certificate must chain to, in place of the system roots. |
 | `--authzen-key-id` | `CODEHUB_AUTHZEN_KEY_ID` | no | api, runner-api, worker, all | The `kid` header of the assertions, such as the key's RFC 7638 thumbprint; optional. |
 | `--authzen-issuer` | `CODEHUB_AUTHZEN_ISSUER` | no | api, runner-api, worker, all | The issuer identifier of the token endpoint's authorization server, the assertions' `aud`; required with `private-key-jwt`. |
 | `--authzen-audience` | `CODEHUB_AUTHZEN_AUDIENCE` | no | api, runner-api, worker, all | Sent as the token request's `audience` parameter where given. |
 | `--directory-changes` | `CODEHUB_DIRECTORY_CHANGES` | no | api, worker, all | Where repository and organisation changes go: `none` (default) or `garam`, garam's `ApplyEntityChanges` with the organisation's token. `garam` needs `CODEHUB_AUTHZEN_PROFILE=grn`, or the server refuses to start (ADR 0044). `none` accepts and discards every entry the outbox holds, so enable `garam` before creating any repository garam must know: one created under `none` is never sent later. |
 | `--directory-garam-url` | `CODEHUB_DIRECTORY_GARAM_URL` | no | api, worker, all | The base URL of garam's policy service, which the entity changes are sent to; required with `garam`. |
+| `--workspace-idle-days` | `CODEHUB_WORKSPACE_IDLE_DAYS` | no | api, worker, all | Days, at most 36500, a workspace may go with nothing recorded into it before it is closed without landing, 30 by default; `0` never closes one. `worker` and `all` close them; `api` answers when a workspace expires, so give `api` and `worker` the same value (ADR 0075). |
 | `--directory-delivery-wait` | `CODEHUB_DIRECTORY_DELIVERY_WAIT` | no | api, all | Seconds, at most 3600, creating a repository waits for its change to reach the receiver, 2 by default; the creation is answered either way, and an undelivered change is retried. |
 | `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, all | The `iss` of the tokens the registry's token endpoint issues, which the registry's `auth.token.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
 | `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |

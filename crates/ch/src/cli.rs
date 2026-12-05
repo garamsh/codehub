@@ -173,6 +173,8 @@ pub enum Command {
     Put(Put),
     /// Land a draft, or the workspace of the view the working directory is in.
     Land(Land),
+    /// Close a draft without landing it, or the workspace of the view the working directory is in.
+    Discard(Discard),
     /// List the paths of the repository's `main`, one per line.
     Find(Find),
     /// Replace exact text in one file of a draft.
@@ -388,6 +390,14 @@ pub struct Land {
     pub draft: String,
 }
 
+/// Arguments of `discard`.
+#[derive(Debug, Args)]
+pub struct Discard {
+    /// The draft to discard; in a view the view's draft is discarded.
+    #[arg(long, default_value = "default")]
+    pub draft: String,
+}
+
 /// Arguments of `run`.
 #[derive(Debug, Args)]
 pub struct Run {
@@ -445,6 +455,16 @@ pub enum OrgCommand {
         /// The organisation's name.
         organisation: String,
     },
+    /// Delete an organisation and its repositories; undelete it until the purge is due.
+    Delete {
+        /// The organisation's name.
+        organisation: String,
+    },
+    /// Undelete an organisation and the repositories deleted with it.
+    Undelete {
+        /// The organisation's name.
+        organisation: String,
+    },
 }
 
 /// A verb on repositories.
@@ -452,6 +472,16 @@ pub enum OrgCommand {
 pub enum RepoCommand {
     /// Create a repository.
     Create {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
+    /// Delete a repository; undelete it until the purge is due.
+    Delete {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
+    /// Undelete a repository.
+    Undelete {
         /// The repository, as `<org>/<repo>`.
         repository: RepositoryRef,
     },

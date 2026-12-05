@@ -1,7 +1,8 @@
-//! Organisations and repositories.
+//! Organisations and repositories: creating, deleting and undeleting them.
 
 use std::sync::Arc;
 
+use app::domain::timestamp::rfc3339;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, parse};
 use crate::problem::Problem;
+use crate::source_control::now;
 
 #[derive(Deserialize)]
 pub struct NewName {
@@ -26,6 +28,21 @@ pub struct CreatedRepository {
     name: String,
     /// The repository's identity, which a decision point may name it by.
     id: u64,
+}
+
+/// What a deletion answers.
+#[derive(Serialize)]
+pub struct Deleted {
+    /// When the purge is due, RFC 3339 in UTC.
+    purge_at: String,
+}
+
+impl Deleted {
+    fn due(purge_at: i64) -> Json<Self> {
+        Json(Self {
+            purge_at: rfc3339(purge_at),
+        })
+    }
 }
 
 pub async fn create_organisation(
@@ -60,4 +77,61 @@ pub async fn create_repository(
             id: id.value(),
         }),
     ))
+}
+
+pub async fn delete_organisation(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params(organisation): Params<String>,
+) -> Result<Json<Deleted>, Problem> {
+    let name = parse("organisation name", &organisation)?;
+    let purge_at = ports
+        .repositories
+        .delete_organisation(&caller, &name, now())
+        .await?;
+    Ok(Deleted::due(purge_at))
+}
+
+pub async fn undelete_organisation(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params(organisation): Params<String>,
+) -> Result<Json<Created>, Problem> {
+    let name = parse("organisation name", &organisation)?;
+    ports
+        .repositories
+        .undelete_organisation(&caller, &name)
+        .await?;
+    Ok(Json(Created { name: organisation }))
+}
+
+pub async fn delete_repository(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+) -> Result<Json<Deleted>, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let name = parse("repository name", &repository)?;
+    let purge_at = ports
+        .repositories
+        .delete_repository(&caller, &organisation, &name, now())
+        .await?;
+    Ok(Deleted::due(purge_at))
+}
+
+pub async fn undelete_repository(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+) -> Result<Json<CreatedRepository>, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let name = parse("repository name", &repository)?;
+    let id = ports
+        .repositories
+        .undelete_repository(&caller, &organisation, &name)
+        .await?;
+    Ok(Json(CreatedRepository {
+        name: repository,
+        id: id.value(),
+    }))
 }

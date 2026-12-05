@@ -32,6 +32,12 @@ pub enum Action {
     /// Push images of the repository to the registry (ADR 0053); asked of a
     /// [`Resource::Repository`]. No other action includes it, `ImagePull` included.
     ImagePush,
+    /// Delete the organisation, and undelete it (ADR 0072); asked of an
+    /// [`Resource::Organisation`]. No other action includes it.
+    DeleteOrganisation,
+    /// Delete the repository, and undelete it (ADR 0072); asked of a [`Resource::Repository`]. No
+    /// other action includes it.
+    DeleteRepository,
 }
 
 /// What the action is on.

@@ -11,6 +11,7 @@ pub mod access;
 pub mod blame;
 pub mod cache_refs;
 pub mod checks;
+pub mod deletion;
 pub mod history;
 pub mod job_api;
 pub mod landing;
@@ -33,6 +34,7 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::credential::Credential;
+use app::domain::deletion::Retention;
 use app::domain::file::{File, FileKind};
 use app::domain::name::{DraftName, OrganisationName, RepositoryName};
 use app::domain::path::Path;
@@ -59,8 +61,10 @@ use app::port::driving::source_control::{SourceControl, SourceControlError};
 use app::use_case::administration::Administration;
 use app::use_case::assembly::Assembly;
 use app::use_case::authentication::AuthenticationService;
+use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::relay::{Delivery, DirectoryRelay, RelayEnvironment};
+use app::use_case::relay::{Delivery, DirectoryRelay};
 use app::use_case::repositories::RepositoriesService;
 use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
 
@@ -133,8 +137,8 @@ pub trait Deployment: Sized + Send + Sync {
     /// The check definitions.
     fn definitions(&self) -> &Arc<Self::Definitions>;
 
-    /// Writes the entry of a further change to `repository`, as the repository directory does for
-    /// a deletion once repositories can be deleted, and returns it.
+    /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
+    /// it.
     fn write_change(
         &self,
         repository: RepositoryId,
@@ -161,9 +165,11 @@ pub trait Deployment: Sized + Send + Sync {
             delivery: self.delivery().clone(),
             identity: self.identity().clone(),
             administration: Administration::BuiltIn,
+            retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
             attempts: LandingAttempts::default(),
             lease: LEASE,
+            idle_expiry: None,
         }
     }
 
@@ -195,6 +201,7 @@ pub trait Deployment: Sized + Send + Sync {
                 derived: assembly.derived,
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
+                queue: assembly.queue,
                 directory: assembly.directory,
                 authorisation: assembly.authorisation,
             },
@@ -260,7 +267,7 @@ pub struct Repo<'a, H> {
 /// The environment of a relay that runs in the real time of the test.
 pub struct RealTime;
 
-impl RelayEnvironment for RealTime {
+impl BackgroundEnvironment for RealTime {
     fn now(&self) -> i64 {
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -275,6 +282,46 @@ impl RelayEnvironment for RealTime {
     fn log(&self, line: &str) {
         eprintln!("{line}");
     }
+}
+
+/// The environment of an expiry sweep in a test: a clock at the second given, and sleeps that
+/// never end.
+pub struct At(pub i64);
+
+impl BackgroundEnvironment for At {
+    fn now(&self) -> i64 {
+        self.0
+    }
+
+    fn sleep(&self, _duration: std::time::Duration) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+
+    fn log(&self, line: &str) {
+        eprintln!("{line}");
+    }
+}
+
+/// How long the workspaces of a test go idle before a sweep expires them.
+pub const IDLE: std::time::Duration = std::time::Duration::from_secs(100);
+
+/// Expiry over `drafts` and `deployment`'s other adapters, sweeping as of `now`.
+pub async fn sweep<D: Deployment>(
+    deployment: &D,
+    drafts: std::sync::Arc<dyn DraftStore>,
+    now: i64,
+) {
+    WorkspaceExpiry::new(
+        ExpiryAdapters {
+            drafts,
+            queue: deployment.queue().clone(),
+            cache_refs: deployment.cache_refs().clone(),
+        },
+        std::sync::Arc::new(At(now)),
+        IDLE,
+    )
+    .sweep()
+    .await;
 }
 
 /// A receiver that refuses every repository change, and counts the attempts.
@@ -310,7 +357,7 @@ impl DirectoryChanges for Holding {
 /// sleeps that never end.
 pub struct Frozen;
 
-impl RelayEnvironment for Frozen {
+impl BackgroundEnvironment for Frozen {
     fn now(&self) -> i64 {
         i64::MIN
     }

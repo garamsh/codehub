@@ -7,6 +7,7 @@ mod extract;
 mod health;
 mod job_api;
 mod jobs;
+mod jwks;
 mod members;
 mod observe;
 mod overload;
@@ -39,6 +40,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
+use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
@@ -144,7 +146,11 @@ routes! {
     "/v1/openapi.json" => get(openapi);
     "/v1/principal" => get(principal::own);
     "/v1/orgs" => post(repositories::create_organisation);
+    "/v1/orgs/{org}" => delete(repositories::delete_organisation);
+    "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
     "/v1/orgs/{org}/repos" => post(repositories::create_repository);
+    "/v1/orgs/{org}/repos/{repo}" => delete(repositories::delete_repository);
+    "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
         put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
@@ -153,7 +159,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
-        put(workspace::open), get(workspace::read);
+        put(workspace::open), get(workspace::read), delete(workspace::discard);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/description" => put(workspace::describe);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot" => post(workspace::snapshot);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/changes/{*path}" =>
@@ -169,6 +175,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/checks" => get(checks::list);
     "/v1/orgs/{org}/repos/{repo}/jobs/{id}/cancel" => post(checks::cancel);
     "/v1/orgs/{org}/repos/{repo}/refs/{name}" => get(checks::reference);
+    "/v1/orgs/{org}/repos/{repo}/refs/last-green/{*path}" => get(checks::folder_reference);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs" => post(runs::start);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs/latest" => get(runs::latest);
@@ -212,6 +219,11 @@ routes! {
 routes! {
     METRICS_ROUTES, metrics_routed, Arc<dyn Scrape>;
     "/metrics" => get(observe::scrape);
+}
+
+routes! {
+    JWKS_ROUTES, jwks_routed, Arc<dyn Signer>;
+    "/.well-known/jwks.json" => get(jwks::keys);
 }
 
 async fn openapi() -> impl IntoResponse {
@@ -291,4 +303,11 @@ pub fn health_router(readiness: Arc<dyn Readiness>) -> Router {
 /// outside `/v1`, needs no token and is not itself observed (ADR 0056).
 pub fn metrics_router(scrape: Arc<dyn Scrape>) -> Router {
     metrics_routed().with_state(scrape)
+}
+
+/// The router of `/.well-known/jwks.json` over `signer`, to merge into the router of a role that
+/// publishes the keys its tokens are verified with: it is outside `/v1` and needs no token
+/// (ADR 0068).
+pub fn jwks_router(signer: Arc<dyn Signer>) -> Router {
+    jwks_routed().with_state(signer)
 }

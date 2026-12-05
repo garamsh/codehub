@@ -360,7 +360,9 @@ impl JobQueue for PostgresJobQueue {
                          and r.organisation = j.organisation \
                          and (r.repository is null or r.repository = j.repository) \
                          and j.check_labels <@ r.labels \
-                     where j.state = 'queued')",
+                     where j.state = 'queued' \
+                     and not exists (select 1 from repositories d \
+                         where d.id = j.repository and d.deleted_at is not null))",
                 )
                 .bind(&ids)
                 .fetch_one(&self.pool)
@@ -384,6 +386,8 @@ impl JobQueue for PostgresJobQueue {
                      and (r.repository is null or r.repository = j.repository) \
                      and j.check_labels <@ r.labels \
                  where j.state = 'queued' \
+                     and not exists (select 1 from repositories d \
+                         where d.id = j.repository and d.deleted_at is not null) \
                  order by j.id, r.id \
                  limit 1 \
                  for update of j skip locked) \
@@ -788,6 +792,24 @@ impl JobQueue for PostgresJobQueue {
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
         runs::latest(
+            &self.pool,
+            self.statements,
+            repository,
+            principal,
+            draft,
+            instance,
+        )
+        .await
+    }
+
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        runs::open(
             &self.pool,
             self.statements,
             repository,

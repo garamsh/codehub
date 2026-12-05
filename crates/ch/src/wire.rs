@@ -17,6 +17,13 @@ pub struct Created {
     pub name: String,
 }
 
+/// What a deletion answers.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Deleted {
+    /// When the purge is due, RFC 3339 in UTC.
+    pub purge_at: String,
+}
+
 /// A repository the server created.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreatedRepository {
@@ -529,6 +536,10 @@ pub struct Workspace {
     pub base: Option<String>,
     /// The description.
     pub description: String,
+    /// When a change was last recorded into it, or when it opened, in Unix seconds.
+    pub recorded_at: i64,
+    /// When it expires unless recorded into, in Unix seconds; absent where it does not expire.
+    pub expires_at: Option<i64>,
     /// The changed paths, in path order.
     pub changes: Vec<ChangedPath>,
 }

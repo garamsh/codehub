@@ -3,9 +3,11 @@
 pub mod address;
 pub mod ancestry;
 pub mod blame;
+pub mod bundle;
 pub mod changeset;
 pub mod check;
 pub mod credential;
+pub mod deletion;
 pub mod derivation;
 pub mod diff;
 pub mod draft;
@@ -23,4 +25,5 @@ pub mod repository;
 pub mod revert;
 pub mod run;
 pub mod runner;
+pub mod timestamp;
 pub mod tree;

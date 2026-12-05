@@ -14,9 +14,9 @@ use app::port::driven::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
 use app::port::driven::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
-use app::use_case::relay::{
-    Delivery, DirectoryRelay, FIRST_BACKOFF, LEASE, MAX_BACKOFF, Pass, RelayEnvironment,
-};
+#[cfg(test)]
+use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::relay::{Delivery, DirectoryRelay, FIRST_BACKOFF, LEASE, MAX_BACKOFF, Pass};
 use common::Harness;
 use test_support::contract::Deployment;
 
@@ -52,7 +52,7 @@ impl Manual {
 }
 
 #[cfg(test)]
-impl RelayEnvironment for Manual {
+impl BackgroundEnvironment for Manual {
     fn now(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
