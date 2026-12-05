@@ -55,8 +55,14 @@ pub(crate) async fn defect(
     }
     for chunk in list.chunks() {
         let address = Address::from_digest(chunk.digest);
-        if !objects.exists(repository, address).await? {
-            return Ok(Some(Defect::Missing(address)));
+        // The list's lengths are what sizes and offsets are read from, so each must be true.
+        match objects.size(repository, address).await {
+            Ok(size) if size == u64::from(chunk.length) => {}
+            Ok(_) => return refused(FileRefusal::ChunkLengthMismatch(address)),
+            Err(ObjectStoreError::NotFound(address)) => {
+                return Ok(Some(Defect::Missing(address)));
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(None)

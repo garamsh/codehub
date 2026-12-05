@@ -1529,6 +1529,16 @@ pub async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say<H: D
         let to = from + chunk.length as usize;
         upload(&repo, &bytes[from..to], FileKind::Regular).await;
     }
+    let mut chunks = list.chunks().to_vec();
+    let last = chunks.last_mut().unwrap();
+    last.length += 1;
+    let short = Address::from_digest(last.digest);
+    let overstated = ChunkList::new(chunks).unwrap().encode();
+    let overstated = upload(&repo, &overstated, FileKind::Regular).await.content;
+    assert_eq!(
+        refused(chunked(overstated)).await,
+        WorkspaceError::FileRefused(overstated, FileRefusal::ChunkLengthMismatch(short))
+    );
     let edits = vec![("big", Edit::Record(Change::File(chunked(content))))];
     snapshot(&repo, &ada, "large", edits).await.unwrap();
 }
