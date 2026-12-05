@@ -1784,15 +1784,15 @@ async fn hands_a_run_to_a_host_runner_which_reports_it_and_the_changes_are_writt
     assert_eq!(started.status, StatusCode::OK, "{}", started.body);
     let id = started.body["id"].as_u64().unwrap();
 
-    // A runner that states `gaon` is never handed it.
-    let gaon = api
+    // An executor the server does not know is refused, and the run stays queued for the next.
+    let unknown = api
         .post(
             "/v1/runner/jobs/claim",
             &runner,
-            json!({"executor": "gaon"}),
+            json!({"executor": "other"}),
         )
         .await;
-    assert_eq!(gaon.status, StatusCode::NO_CONTENT, "{}", gaon.body);
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
     let claimed = api
         .post(
             "/v1/runner/jobs/claim",

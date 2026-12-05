@@ -116,7 +116,7 @@ fn report_of(job: &Job, result: Result<Execution, ExecutorError>) -> Report {
             let (status, exit_code) = match end {
                 End::Exited(0) => (Status::Passed, Some(0)),
                 End::Exited(code) => (Status::Failed, Some(code)),
-                End::Signalled => (Status::Failed, None),
+                End::Signalled(_) => (Status::Failed, None),
                 End::Stopped(StopReason::TimedOut) => (Status::TimedOut, None),
                 End::Stopped(StopReason::Cancelled) => (Status::Cancelled, None),
             };
@@ -296,7 +296,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_command_ended_by_a_signal_is_reported_failed_without_a_code() {
         let source = Source::with_job();
-        run(&source, &quick(End::Signalled), Mode::Once)
+        run(&source, &quick(End::Signalled(9)), Mode::Once)
             .await
             .unwrap();
         let [report] = source.reported().try_into().unwrap();

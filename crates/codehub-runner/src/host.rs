@@ -701,7 +701,12 @@ fn classify(status: ExitStatus, is_run: bool) -> End {
     match (status.code(), status.signal()) {
         (Some(code), _) => End::Exited(code),
         (None, Some(number)) if is_run => End::Exited(128 + number),
-        (None, _) => End::Signalled,
+        // A status with neither a code nor a signal does not occur once the child was waited on.
+        (None, number) => End::Signalled(
+            number
+                .and_then(|number| u8::try_from(number).ok())
+                .unwrap_or(u8::MAX),
+        ),
     }
 }
 

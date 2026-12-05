@@ -51,11 +51,3 @@ fn an_executor_error_exits_125_with_the_error_on_standard_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("the job's directory failed"), "{stderr}");
 }
-
-#[test]
-fn the_gaon_executor_is_refused_at_start_without_its_settings() {
-    let output = check(&["--command", "true", "--executor", "gaon"]);
-    assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--gaon-url"), "{stderr}");
-}

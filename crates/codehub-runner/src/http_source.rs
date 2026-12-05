@@ -20,7 +20,7 @@ use crate::token::TokenSource;
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How long the upload of one file may take.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How long any other request may take. A heartbeat that waits longer than the server's lease
 /// would let the job be handed to another runner while this one still runs it.
@@ -61,7 +61,7 @@ struct WireRunJob {
 }
 
 #[derive(Deserialize)]
-struct WireRunCache {
+pub(crate) struct WireRunCache {
     path: String,
     files: Vec<WireFile>,
 }
@@ -81,7 +81,7 @@ struct WireCheck {
 }
 
 #[derive(Deserialize)]
-struct WireFile {
+pub(crate) struct WireFile {
     path: String,
     address: String,
     executable: bool,
@@ -89,15 +89,15 @@ struct WireFile {
 }
 
 #[derive(Deserialize)]
-struct WireGrant {
-    url: String,
-    headers: Vec<WireHeader>,
+pub(crate) struct WireGrant {
+    pub(crate) url: String,
+    pub(crate) headers: Vec<WireHeader>,
 }
 
 #[derive(Deserialize)]
-struct WireHeader {
-    name: String,
-    value: String,
+pub(crate) struct WireHeader {
+    pub(crate) name: String,
+    pub(crate) value: String,
 }
 
 #[derive(Deserialize)]
@@ -127,13 +127,13 @@ struct WireResult<'a> {
 }
 
 #[derive(Serialize)]
-struct WireObjects {
+pub(crate) struct WireObjects {
     downloaded: usize,
     from_cache: usize,
 }
 
 impl WireObjects {
-    fn of(counts: Option<ObjectCounts>) -> Self {
+    pub(crate) fn of(counts: Option<ObjectCounts>) -> Self {
         let counts = counts.unwrap_or_default();
         Self {
             downloaded: counts.downloaded,
@@ -156,13 +156,13 @@ struct WireRunReport {
 }
 
 #[derive(Serialize)]
-struct WireStream {
+pub(crate) struct WireStream {
     address: String,
     cut: bool,
 }
 
 impl WireStream {
-    fn of(stream: Option<&Stream>) -> Option<Self> {
+    pub(crate) fn of(stream: Option<&Stream>) -> Option<Self> {
         stream.map(|stream| Self {
             address: stream.address.to_string(),
             cut: stream.cut,
@@ -171,14 +171,14 @@ impl WireStream {
 }
 
 #[derive(Serialize)]
-struct WireChange {
+pub(crate) struct WireChange {
     path: String,
     kind: &'static str,
     address: Option<String>,
 }
 
 impl WireChange {
-    fn of(change: &Change) -> Self {
+    pub(crate) fn of(change: &Change) -> Self {
         match change {
             Change::Written(file) => Self {
                 path: file.path.to_string(),
@@ -209,14 +209,14 @@ const fn outcome_name(status: Status, exit_code: Option<i32>) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct WireProduced {
+pub(crate) struct WireProduced {
     path: String,
     address: String,
     executable: bool,
 }
 
 impl WireProduced {
-    fn of(files: &[ProducedFile]) -> Vec<Self> {
+    pub(crate) fn of(files: &[ProducedFile]) -> Vec<Self> {
         files
             .iter()
             .map(|file| Self {
@@ -229,33 +229,33 @@ impl WireProduced {
 }
 
 #[derive(Serialize)]
-struct WireUploads {
-    files: Vec<WireUpload>,
+pub(crate) struct WireUploads {
+    pub(crate) files: Vec<WireUpload>,
 }
 
 #[derive(Serialize)]
-struct WireUpload {
-    address: String,
-    size: usize,
+pub(crate) struct WireUpload {
+    pub(crate) address: String,
+    pub(crate) size: usize,
 }
 
 #[derive(Deserialize)]
-struct WireUploadGrants {
-    grants: Vec<WireUploadGrant>,
+pub(crate) struct WireUploadGrants {
+    pub(crate) grants: Vec<WireUploadGrant>,
 }
 
 #[derive(Deserialize)]
-struct WireUploadGrant {
-    address: String,
-    grant: WireGrant,
+pub(crate) struct WireUploadGrant {
+    pub(crate) address: String,
+    pub(crate) grant: WireGrant,
 }
 
-fn address(text: &str) -> Result<Address, SourceError> {
+pub(crate) fn address(text: &str) -> Result<Address, SourceError> {
     text.parse()
         .map_err(|error| SourceError::Malformed(format!("{text:?}: {error}")))
 }
 
-fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
+pub(crate) fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
     files
         .into_iter()
         .map(|file| {
@@ -280,7 +280,23 @@ fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
         .collect()
 }
 
-fn wire_paths(texts: Vec<String>) -> Result<Vec<crate::job_source::RelativePath>, SourceError> {
+pub(crate) fn wire_caches(caches: Vec<WireRunCache>) -> Result<Vec<RunCache>, SourceError> {
+    caches
+        .into_iter()
+        .map(|cache| {
+            Ok(RunCache {
+                path: cache.path.parse().map_err(|error| {
+                    SourceError::Malformed(format!("{:?}: {error}", cache.path))
+                })?,
+                files: wire_files(cache.files)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn wire_paths(
+    texts: Vec<String>,
+) -> Result<Vec<crate::job_source::RelativePath>, SourceError> {
     texts
         .into_iter()
         .map(|text| {
@@ -297,18 +313,7 @@ impl WireRunJob {
             Some(text) => address(text)?,
             None => Address::new([0; 32]),
         };
-        let caches = self
-            .caches
-            .into_iter()
-            .map(|cache| {
-                Ok(RunCache {
-                    path: cache.path.parse().map_err(|error| {
-                        SourceError::Malformed(format!("{:?}: {error}", cache.path))
-                    })?,
-                    files: wire_files(cache.files)?,
-                })
-            })
-            .collect::<Result<Vec<_>, SourceError>>()?;
+        let caches = wire_caches(self.caches)?;
         let run = RunWork {
             draft: self.draft,
             add: wire_paths(self.add)?,
@@ -527,7 +532,10 @@ impl HttpJobSource {
 }
 
 /// Every object a report names, with its bytes.
-fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<(Address, &'a [u8])> {
+pub(crate) fn objects_of<'a>(
+    produced: &'a Produced,
+    run: Option<&'a RunOutcome>,
+) -> Vec<(Address, &'a [u8])> {
     let mut objects: Vec<(Address, &[u8])> = produced
         .outputs
         .iter()
@@ -553,7 +561,6 @@ impl JobSource for HttpJobSource {
         let body = self.executor.map(|executor| WireClaimRequest {
             executor: match executor {
                 ExecutorKind::Host => "host",
-                ExecutorKind::Gaon => "gaon",
             },
         });
         let response = self

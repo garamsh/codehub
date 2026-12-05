@@ -1,190 +1,297 @@
-//! Tests of the single-job mode: it runs real commands and posts to a stub listener.
+//! Tests of the job agent: it runs real commands against a stub of the job API and the object
+//! store.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::routing::post as post_route;
+use axum::http::{Method, StatusCode, Uri};
+use serde_json::{Value, json};
+use sha2::Digest as _;
 
-use crate::job_source::JobId;
+use crate::job_source::Address;
 
 use super::*;
 
-type Seen = Arc<Mutex<Vec<(String, Posted)>>>;
-
-async fn listen() -> (String, Seen) {
-    let seen = Seen::default();
-    let app = Router::new()
-        .route(
-            "/results/{id}",
-            post_route(
-                |State(seen): State<Seen>, headers: HeaderMap, body: axum::body::Bytes| async move {
-                    let bearer = headers
-                        .get("authorization")
-                        .and_then(|value| value.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned();
-                    seen.lock()
-                        .unwrap()
-                        .push((bearer, serde_json::from_slice(&body).unwrap()));
-                },
-            ),
-        )
-        .with_state(seen.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{address}"), seen)
+/// What the stub answers and what it was sent.
+#[derive(Default)]
+struct Stub {
+    description: Value,
+    /// The status of every describe.
+    describe_refused: Option<StatusCode>,
+    /// How many reports are answered with 503 before one is taken.
+    failing_reports: usize,
+    /// The bytes served as the one file.
+    file: Vec<u8>,
+    /// Every request: its method, path and body.
+    seen: Vec<(Method, String, Vec<u8>)>,
 }
 
-/// A job of its own `id`: the host driver names a job's directory by it, so tests that run at
-/// once need ids that differ.
-fn job(id: u64, command: &str) -> Job {
-    Job {
-        id: JobId::new(id),
-        organisation: "acme".into(),
-        repository: 42,
-        changeset: Address::new([9; 32]),
-        check: "unit".into(),
-        folder: String::new(),
-        outputs: Vec::new(),
-        caches: Vec::new(),
-        command: command.into(),
-        heartbeat_interval: Duration::from_secs(5),
-        files: Vec::new(),
-        run: None,
+type Shared = Arc<Mutex<Stub>>;
+
+async fn answer(
+    State(stub): State<Shared>,
+    method: Method,
+    uri: Uri,
+    body: axum::body::Bytes,
+) -> (StatusCode, Vec<u8>) {
+    let mut stub = stub.lock().unwrap();
+    let path = uri.path().to_owned();
+    stub.seen
+        .push((method.clone(), path.clone(), body.to_vec()));
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/v1/runner/job/7") => match stub.describe_refused {
+            Some(status) => (status, Vec::new()),
+            None => (
+                StatusCode::OK,
+                serde_json::to_vec(&stub.description).unwrap(),
+            ),
+        },
+        ("GET", "/file") => (StatusCode::OK, stub.file.clone()),
+        ("POST", "/v1/runner/job/7/uploads") => {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let grants: Vec<Value> = request["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| {
+                    let url = format!("{}/stored", stub.description["base"].as_str().unwrap());
+                    json!({"address": file["address"], "grant": {"url": url, "headers": []}})
+                })
+                .collect();
+            let body = serde_json::to_vec(&json!({ "grants": grants })).unwrap();
+            (StatusCode::OK, body)
+        }
+        ("PUT", "/stored") => (StatusCode::OK, Vec::new()),
+        ("POST", "/v1/runner/job/7/result") => {
+            if stub.failing_reports > 0 {
+                stub.failing_reports -= 1;
+                (StatusCode::SERVICE_UNAVAILABLE, Vec::new())
+            } else {
+                (StatusCode::NO_CONTENT, Vec::new())
+            }
+        }
+        _ => (StatusCode::NOT_FOUND, Vec::new()),
     }
 }
 
-fn write(name: &str, description: &Description) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("run-job-test-{}-{name}", std::process::id()));
-    std::fs::write(&path, serde_json::to_vec(description).unwrap()).unwrap();
+/// A directory of this test's own.
+fn scratch(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("run-job-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
     path
 }
 
-#[test]
-fn a_description_gives_back_the_job_it_was_made_from() {
-    let mut original = job(11, "make test");
-    original.files.push(JobFile {
-        path: "a/b.sh".parse().unwrap(),
-        address: Address::new([4; 32]),
-        executable: true,
-        download: Download {
-            url: "http://objects/x".into(),
-            headers: vec![("x-grant".into(), "ok".into())],
+fn address_of(bytes: &[u8]) -> String {
+    Address::new(sha2::Sha256::digest(bytes).into()).to_string()
+}
+
+/// The description of check job 7 that runs `command` with one file `input`.
+fn description(base: &str, command: &str, input: &[u8]) -> Value {
+    json!({
+        "base": base,
+        "kind": "check",
+        "id": 7,
+        "command": command,
+        "timeout": 60,
+        "env": {
+            "CODEHUB_ORGANISATION": "acme",
+            "CODEHUB_REPOSITORY": "42",
+            "CODEHUB_CHANGESET": address_of(b"changeset"),
+            "CODEHUB_CHECK": "unit",
+            "CODEHUB_FOLDER": "",
         },
-    });
-    let text = serde_json::to_vec(&Description::new(&original, "u".into(), "s".into())).unwrap();
-    let back: Description = serde_json::from_slice(&text).unwrap();
-    let job = back.job().unwrap();
-    assert_eq!(job.id, original.id);
-    assert_eq!(job.command, "make test");
-    assert_eq!(job.changeset, original.changeset);
-    let file = &job.files[0];
-    assert_eq!(file.path.to_string(), "a/b.sh");
-    assert_eq!(file.address, Address::new([4; 32]));
-    assert!(file.executable);
-    assert_eq!(
-        file.download.headers,
-        [("x-grant".to_owned(), "ok".to_owned())]
-    );
-}
-
-#[tokio::test]
-async fn the_end_and_output_of_the_command_are_posted_with_the_result_secret() {
-    let (base, seen) = listen().await;
-    let url = format!("{base}/results/12");
-    let description = Description::new(&job(12, "echo hello; exit 3"), url, "the-secret".into());
-    let _ = run_within(&write("posts", &description), Duration::from_secs(5))
-        .await
-        .unwrap();
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].0, "Bearer the-secret");
-    assert_eq!(seen[0].1.end, PostedEnd::Exited(3), "{}", seen[0].1.output);
-    assert_eq!(seen[0].1.output, "hello\n");
-}
-
-#[tokio::test]
-async fn a_result_that_cannot_be_posted_is_a_failure() {
-    let description = Description::new(&job(13, "true"), "http://127.0.0.1:1/x".into(), "s".into());
-    let error = run_within(&write("unposted", &description), Duration::from_millis(100))
-        .await
-        .unwrap_err();
-    assert!(error.contains("posting the result failed"), "{error}");
-}
-
-/// A listener that answers every post with `status`, and the URL to post to.
-async fn answering(status: u16) -> String {
-    let status = axum::http::StatusCode::from_u16(status).unwrap();
-    let app = Router::new().route("/results/{id}", post_route(move || async move { status }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{address}/results/14")
-}
-
-#[tokio::test]
-async fn a_conflict_from_the_listener_is_a_posted_result_and_an_unauthorised_is_not() {
-    let window = Duration::from_millis(100);
-    let conflict = Description::new(&job(14, "true"), answering(409).await, "s".into());
-    let _ = run_within(&write("conflict", &conflict), window)
-        .await
-        .unwrap();
-    let refused = Description::new(&job(15, "true"), answering(401).await, "s".into());
-    let error = run_within(&write("refused", &refused), window)
-        .await
-        .unwrap_err();
-    assert!(error.contains("401"), "{error}");
-}
-
-#[tokio::test]
-async fn a_file_that_is_not_a_description_is_a_failure() {
-    let path = std::env::temp_dir().join(format!("run-job-test-{}-garbage", std::process::id()));
-    std::fs::write(&path, "not json").unwrap();
-    let error = run_within(&path, Duration::from_millis(100))
-        .await
-        .unwrap_err();
-    assert!(error.contains("not a job description"), "{error}");
-}
-
-#[test]
-fn the_files_a_job_posts_come_back_addressed_by_their_bytes() {
-    let produced = Produced {
-        outputs: vec![ProducedFile {
-            path: "web/dist/a".parse().unwrap(),
-            address: Address::new(sha2::Sha256::digest(b"alpha").into()),
-            executable: true,
-            bytes: b"alpha".to_vec(),
+        "outputs": ["out"],
+        "caches": [],
+        "files": [{
+            "path": "input",
+            "address": address_of(input),
+            "executable": false,
+            "download": {"url": format!("{base}/file"), "headers": []},
         }],
-        caches: Vec::new(),
-    };
-    let posted = Posted {
-        end: PostedEnd::Exited(0),
-        output: String::new(),
-        produced: PostedProduced::of(&produced),
-    };
-    let text = serde_json::to_string(&posted).unwrap();
-    let execution = Execution::from(serde_json::from_str::<Posted>(&text).unwrap());
+    })
+}
+
+/// A stub that describes a job running `command`, and the settings that reach it.
+async fn serve(name: &str, command: &str) -> (Shared, RunJob, PathBuf) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let stub: Shared = Arc::new(Mutex::new(Stub {
+        description: description(&base, command, b"input bytes"),
+        file: b"input bytes".to_vec(),
+        ..Stub::default()
+    }));
+    let app = Router::new().fallback(answer).with_state(stub.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let directory = scratch(name);
+    std::fs::write(directory.join("token"), "job-token\n").unwrap();
+    let settings = settings(&directory, Some(base));
+    (stub, settings, directory)
+}
+
+fn settings(directory: &Path, server: Option<String>) -> RunJob {
+    RunJob {
+        server,
+        job: Some(7),
+        token_file: directory.join("token"),
+        description: directory.join("job.json"),
+        termination_log: directory.join("termination-log"),
+    }
+}
+
+const QUICK: Retry = Retry {
+    window: Duration::from_secs(5),
+    pause: Duration::from_millis(10),
+};
+
+fn requests(stub: &Shared, method: &str, path: &str) -> Vec<Vec<u8>> {
+    stub.lock()
+        .unwrap()
+        .seen
+        .iter()
+        .filter(|(seen, at, _)| seen.as_str() == method && at == path)
+        .map(|(_, _, body)| body.clone())
+        .collect()
+}
+
+fn reported(stub: &Shared) -> Value {
+    let reports = requests(stub, "POST", "/v1/runner/job/7/result");
+    serde_json::from_slice(reports.last().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_command_runs_its_outputs_are_uploaded_and_its_code_is_reported_and_returned() {
+    let (stub, settings, directory) =
+        serve("runs", "mkdir out; cp input out/copy; echo done; exit 4").await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(4));
+    assert_eq!(requests(&stub, "PUT", "/stored"), [b"input bytes".to_vec()]);
+    let report = reported(&stub);
+    assert_eq!(report["end"], json!({"kind": "exited", "code": 4}));
+    assert_eq!(report["output_tail"], "done\n");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_command_a_signal_ends_is_reported_with_the_signal() {
+    let (stub, settings, directory) = serve("signal", "kill -9 $$").await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(137));
     assert_eq!(
-        (execution.end, execution.produced),
-        (End::Exited(0), produced)
+        reported(&stub)["end"],
+        json!({"kind": "signalled", "signal": 9})
     );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_contract_variable_or_token_is_refused_naming_it_before_any_call() {
+    let (stub, complete, directory) = serve("missing", "true").await;
+    let no_server = RunJob {
+        server: None,
+        ..complete.clone()
+    };
+    let error = agent(&no_server, QUICK).await.unwrap_err();
+    assert!(error.contains("CODEHUB_SERVER"), "{error}");
+    let no_job = RunJob {
+        job: None,
+        ..complete.clone()
+    };
+    let error = agent(&no_job, QUICK).await.unwrap_err();
+    assert!(error.contains("CODEHUB_JOB"), "{error}");
+    let no_token = RunJob {
+        token_file: directory.join("absent"),
+        ..complete.clone()
+    };
+    let error = agent(&no_token, QUICK).await.unwrap_err();
+    assert!(error.contains("token"), "{error}");
+    assert!(stub.lock().unwrap().seen.is_empty());
+    // The control: with all three, the job runs.
+    assert_eq!(agent(&complete, QUICK).await, Ok(0));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_token_refused_at_describe_runs_no_command() {
+    let marker = scratch("refused-marker").join("ran");
+    let command = format!("touch {}", marker.display());
+    let (stub, settings, directory) = serve("refused", &command).await;
+    stub.lock().unwrap().describe_refused = Some(StatusCode::UNAUTHORIZED);
+    let error = agent(&settings, QUICK).await.unwrap_err();
+    assert!(error.contains("401"), "{error}");
+    assert!(!marker.exists());
+    assert_eq!(stub.lock().unwrap().seen.len(), 1, "401 is not made again");
+    // The control: with the token taken, the same command leaves the marker.
+    stub.lock().unwrap().describe_refused = None;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert!(marker.exists());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_file_whose_bytes_do_not_match_its_address_stops_the_command_from_running() {
+    let marker = scratch("mismatch-marker").join("ran");
+    let command = format!("touch {}", marker.display());
+    let (stub, settings, directory) = serve("mismatch", &command).await;
+    stub.lock().unwrap().file = b"other bytes".to_vec();
+    assert_eq!(agent(&settings, QUICK).await, Ok(125));
+    assert!(!marker.exists());
+    let report = reported(&stub);
+    assert_eq!(report["end"], json!({"kind": "not_started"}));
+    let tail = report["output_tail"].as_str().unwrap();
+    assert!(tail.contains("input"), "{tail}");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
+    let (stub, settings, directory) = serve("retry", "exit 3").await;
+    stub.lock().unwrap().failing_reports = 2;
+    assert_eq!(agent(&settings, QUICK).await, Ok(3));
+    assert_eq!(requests(&stub, "POST", "/v1/runner/job/7/result").len(), 3);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_report_never_taken_within_the_window_is_a_failure() {
+    let (stub, settings, directory) = serve("gives-up", "true").await;
+    stub.lock().unwrap().failing_reports = usize::MAX;
+    let short = Retry {
+        window: Duration::from_millis(100),
+        pause: Duration::from_millis(10),
+    };
+    let error = agent(&settings, short).await.unwrap_err();
+    assert!(error.contains("503"), "{error}");
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
-fn files_that_cannot_be_read_end_the_command_as_failed_whatever_its_code() {
-    let posted = Posted {
-        end: PostedEnd::Exited(0),
-        output: "out".into(),
-        produced: serde_json::from_value(serde_json::json!({
-            "outputs": [{"path": "../escape", "executable": false, "bytes": ""}],
-            "caches": []
-        }))
-        .unwrap(),
-    };
-    let execution = Execution::from(posted);
-    assert_eq!(execution.end, End::Signalled);
-    assert_eq!(execution.produced, Produced::default());
+fn a_failed_call_is_made_again_for_30_seconds() {
+    assert_eq!(Retry::default().window, Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn with_no_server_the_described_job_runs_and_its_output_is_the_termination_message() {
+    let directory = scratch("from-file");
+    let mut described = description("http://unused", "echo from the file; exit 2", b"");
+    described["files"] = json!([]);
+    std::fs::write(
+        directory.join("job.json"),
+        serde_json::to_vec(&described).unwrap(),
+    )
+    .unwrap();
+    let settings = settings(&directory, None);
+    assert_eq!(agent(&settings, QUICK).await, Ok(2));
+    assert_eq!(
+        std::fs::read_to_string(&settings.termination_log).unwrap(),
+        "from the file\n"
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_termination_message_is_the_end_of_the_output_from_a_character_start() {
+    assert_eq!(tail("abc", 8), "abc");
+    assert_eq!(tail("abcdef", 3), "def");
+    assert_eq!(tail("aé", 1), "");
+    assert_eq!(tail("éab", 3), "ab");
 }

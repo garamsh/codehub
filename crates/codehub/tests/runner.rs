@@ -166,6 +166,49 @@ async fn wait_gone(pid: u32) -> bool {
 }
 
 #[tokio::test]
+async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_is_taken() {
+    let world = World::new(&[]).await;
+    // The command passes only where the changeset's file was fetched, and the check passes only
+    // where the report was taken, which the server refuses unless each output was uploaded.
+    let definitions = "[[check]]\nname = \"unit\"\n\
+        command = \"mkdir out && cp .codehub/checks.toml out/copy\"\n\
+        timeout = 60\noutputs = [\"out\"]\n";
+    let changeset = world
+        .alice
+        .land_files(
+            "acme",
+            "app",
+            "work",
+            &[(".codehub/checks.toml", definitions)],
+        )
+        .await;
+    let bob = Client::new(&world.server.base, Some(world.bob_token.clone()));
+    let (status, job) = bob.send(Method::POST, "/v1/runner/jobs/claim", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let token_file = world.dir.join("job-token");
+    std::fs::write(&token_file, job["token"].as_str().unwrap()).unwrap();
+
+    let id = job["id"].as_u64().unwrap().to_string();
+    let config = Config::try_parse_from([
+        "codehub-runner",
+        "run-job",
+        "--server",
+        &world.server.base,
+        "--job",
+        &id,
+        "--token-file",
+        token_file.to_str().unwrap(),
+    ])
+    .unwrap();
+    let _ = tokio::time::timeout(RUN_BOUND, codehub_runner::run(config))
+        .await
+        .expect("the agent did not finish in time")
+        .unwrap();
+
+    assert_eq!(world.check(&changeset).await["state"], "passed");
+}
+
+#[tokio::test]
 async fn a_landing_queues_a_job_that_a_claim_returns() {
     let world = World::new(&[]).await;
     let definitions = "[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
