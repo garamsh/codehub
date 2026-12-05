@@ -9,6 +9,7 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -22,6 +23,8 @@ use crate::lock;
 struct Jobs {
     issued: u64,
     held: BTreeMap<JobId, Job>,
+    instances: BTreeMap<(RegistrationId, InstanceName), i64>,
+    assigned: BTreeMap<JobId, InstanceName>,
     runs: BTreeMap<RunId, Run>,
     reserved: BTreeSet<(RepositoryId, Address)>,
     /// The token hash of the latest claim of each job and run, by number.
@@ -46,6 +49,24 @@ impl Jobs {
         if matches!(reporter, Reporter::Job(_)) {
             self.reported.insert(number);
         }
+    }
+
+    /// The registration holding the job or run numbered `job`.
+    fn runner_of(&self, job: JobId) -> Option<RegistrationId> {
+        if let Some(found) = self.held.get(&job) {
+            return matches!(found.state, JobState::Running { .. })
+                .then_some(found.runner)
+                .flatten();
+        }
+        self.runs
+            .get(&RunId::new(job.value()))
+            .filter(|run| {
+                matches!(
+                    run.state,
+                    RunState::Running { .. } | RunState::Reporting { .. }
+                )
+            })
+            .and_then(|run| run.runner)
     }
 
     /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
@@ -581,6 +602,83 @@ impl JobQueue for MemoryJobQueue {
                 token,
             })
         }))
+    }
+
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        for registration in registrations {
+            held.instances
+                .insert((*registration, instance.clone()), now);
+        }
+        Ok(())
+    }
+
+    async fn assign(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        instance: Option<&InstanceName>,
+    ) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        if held
+            .runner_of(job)
+            .is_some_and(|runner| registrations.contains(&runner))
+        {
+            match instance {
+                Some(instance) => held.assigned.insert(job, instance.clone()),
+                None => held.assigned.remove(&job),
+            };
+        }
+        Ok(())
+    }
+
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        let Some(runner) = held
+            .runner_of(job)
+            .filter(|runner| registrations.contains(runner))
+        else {
+            return Ok(());
+        };
+        if let Some(instance) = held.assigned.get(&job).cloned() {
+            held.instances.insert((runner, instance), now);
+        }
+        Ok(())
+    }
+
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError> {
+        let held = lock(&self.jobs);
+        Ok(held
+            .instances
+            .iter()
+            .filter(|((registration, _), _)| registrations.contains(registration))
+            .map(|((registration, name), seen_at)| InstanceRecord {
+                registration: *registration,
+                name: name.clone(),
+                seen_at: *seen_at,
+                holds: held
+                    .assigned
+                    .iter()
+                    .filter(|(job, instance)| {
+                        *instance == name && held.runner_of(**job) == Some(*registration)
+                    })
+                    .map(|(job, _)| *job)
+                    .collect(),
+            })
+            .collect())
     }
 
     async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {

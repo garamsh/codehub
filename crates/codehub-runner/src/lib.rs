@@ -121,8 +121,17 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         (None, None) => TokenSource::File(PathBuf::new()),
     };
     let server = config.server.ok_or(Error::Missing("--server"))?;
-    let source: Arc<dyn JobSource> =
-        Arc::new(HttpJobSource::new(http.clone(), &server, tokens).with_executor(config.executor));
+    let name = config.name.unwrap_or_else(|| {
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned()
+    });
+    let source: Arc<dyn JobSource> = Arc::new(
+        HttpJobSource::new(http.clone(), &server, tokens)
+            .with_executor(config.executor)
+            .with_instance(name),
+    );
     let mode = if config.once {
         Mode::Once
     } else {

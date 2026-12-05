@@ -13,15 +13,15 @@ use crate::api::{Api, transfer};
 use crate::cache::Cache;
 use crate::cli::{
     Checks, ChecksCommand, Cli, Command, Credentials, Discard, Land, Login, MemberCommand,
-    OrgCommand, Put, RepoCommand, Role as CliRole, RunnerCommand,
+    OrgCommand, PoolArguments, PoolCommand, Put, RepoCommand, Role as CliRole, RunnerCommand,
 };
 use crate::failure::Failure;
 use crate::login;
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
-    Access, Blame, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
-    ReasonKind, Revert, Role, Runner, StagedFile, Upload,
+    Access, Blame, Check, Grant, Kind, Member, NewPool, NewRunner, Plan, PlanOutcome, PlanReason,
+    PoolRules, Principal, ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
 mod edit;
@@ -89,6 +89,7 @@ pub async fn execute(
         } => undelete_repository(context, &repository, json, out).await,
         Command::Member { command } => member(context, command).await,
         Command::Runner { command } => runner(context, command, json, out).await,
+        Command::Pool { command } => pool(context, command, json, out).await,
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
         Command::Fetch(arguments) => run::fetch(context, &arguments).await,
         Command::Checks(arguments) => checks(context, &arguments, json, out).await,
@@ -641,10 +642,69 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
 
 /// The scope of a registration as `runner list` prints it.
 fn scope(runner: &Runner) -> String {
-    runner.repository_id.map_or_else(
-        || "organisation".to_owned(),
-        |id| format!("repository:{id}"),
-    )
+    format!("pool:{}", runner.pool)
+}
+
+fn pool_rules(arguments: PoolArguments) -> PoolRules {
+    PoolRules {
+        repositories: (!arguments.repositories.is_empty()).then_some(arguments.repositories),
+        kinds: arguments.kinds,
+        least_isolation: arguments.isolation,
+    }
+}
+
+async fn pool(
+    context: &Context,
+    command: PoolCommand,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let organisation = &session.repository()?.organisation;
+    let api = session.api(context);
+    let changed = match command {
+        PoolCommand::Create { name, rules } => {
+            let new = NewPool {
+                name,
+                rules: pool_rules(rules),
+            };
+            api.create_pool(organisation, &new).await?
+        }
+        PoolCommand::Change { name, rules } => {
+            api.change_pool(organisation, &name, &pool_rules(rules))
+                .await?
+        }
+        PoolCommand::List => {
+            let pools = api.pools(organisation).await?.pools;
+            if json {
+                return print_json(out, &pools);
+            }
+            for pool in &pools {
+                let repositories = pool.repository_ids.as_ref().map_or_else(
+                    || "all".to_owned(),
+                    |ids| {
+                        ids.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    },
+                );
+                writeln!(
+                    out,
+                    "{} {} {} {repositories}",
+                    pool.name, pool.kinds, pool.least_isolation
+                )?;
+            }
+            return Ok(());
+        }
+        PoolCommand::Remove { name } => return api.remove_pool(organisation, &name).await,
+    };
+    if json {
+        print_json(out, &changed)
+    } else {
+        writeln!(out, "{}", changed.name)?;
+        Ok(())
+    }
 }
 
 async fn runner(
@@ -662,12 +722,14 @@ async fn runner(
             issuer,
             labels,
             repository,
+            pool,
         } => {
             let new = NewRunner {
                 issuer,
                 subject,
                 labels,
                 repository,
+                pool,
             };
             let runner = api.register_runner(organisation, &new).await?;
             if json {

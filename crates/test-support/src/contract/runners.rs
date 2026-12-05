@@ -4,9 +4,13 @@ use crate::contract::runner_deployment::{
     RunnerDeployment, check, definitions, labels, land, land_checks, organisation, runner, text,
 };
 use app::domain::job::{Heartbeat, JobId};
+use app::domain::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::port::driven::check_definitions::CheckDefinitions;
+use app::port::driven::runner_registry::RunnerRegistryError;
 use app::port::driving::jobs::{Jobs, JobsError};
 use app::port::driving::repositories::Repositories;
+use app::port::driving::runners::PoolRequest;
+use app::port::driving::runners::Scope;
 use app::port::driving::runners::{Runners, RunnersError};
 
 /// An organisation administrator registers a runner, lists it, and removes it, after which the
@@ -20,14 +24,20 @@ pub async fn an_administrator_registers_lists_and_removes_a_runner<H: RunnerDepl
 
     let id = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("bot"), labels(&["linux"]))
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("bot"),
+            labels(&["linux"]),
+        )
         .await
         .unwrap();
     let listed = harness.runners().list(&ada, &acme).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
-    assert_eq!(listed[0].registered.principal, H::principal("bot"));
-    assert_eq!(listed[0].registered.labels, labels(&["linux"]));
+    assert_eq!(listed[0].principal, H::principal("bot"));
+    assert_eq!(listed[0].labels, labels(&["linux"]));
 
     let bot = harness.caller("bot").await;
     assert!(harness.jobs().claim(&bot, 0).await.unwrap().is_some());
@@ -55,12 +65,24 @@ pub async fn each_registration_gets_its_own_identifier<H: RunnerDeployment>() {
     let acme = organisation("acme");
     let first = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("one"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("one"),
+            labels(&[]),
+        )
         .await
         .unwrap();
     let second = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("two"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("two"),
+            labels(&[]),
+        )
         .await
         .unwrap();
     assert_ne!(first, second);
@@ -74,14 +96,26 @@ pub async fn a_caller_who_does_not_administer_may_not_manage_runners<H: RunnerDe
     let acme = organisation("acme");
     let id = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("bot"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("bot"),
+            labels(&[]),
+        )
         .await
         .unwrap();
     let eve = harness.caller("eve").await;
 
     let register = harness
         .runners()
-        .register(&eve, &acme, None, &H::principal("eve"), labels(&[]))
+        .register(
+            &eve,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("eve"),
+            labels(&[]),
+        )
         .await;
     assert!(
         matches!(register, Err(RunnersError::Access(_))),
@@ -182,7 +216,7 @@ pub async fn a_runner_claims_only_jobs_within_its_scope<H: RunnerDeployment>() {
         .register(
             &ada,
             &acme,
-            Some(&other),
+            &Scope::Repository(other.clone()),
             &H::principal("scoped"),
             labels(&[]),
         )
@@ -231,4 +265,141 @@ pub async fn a_claim_lists_the_files_of_the_changeset<H: RunnerDeployment>() {
         .find(|f| f.path.to_string() == "src/a.txt")
         .unwrap();
     assert_eq!(a.size, 5);
+}
+
+/// A request for a pool of every repository.
+fn pool(kinds: PoolKinds, least_isolation: Isolation) -> PoolRequest {
+    PoolRequest {
+        repositories: None,
+        kinds,
+        least_isolation,
+    }
+}
+
+/// An administrator creates, changes, lists and removes a pool; a taken name, a pool with a
+/// registration and a caller who does not administer are refused.
+pub async fn an_administrator_manages_pools<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let acme = organisation("acme");
+    let runners = harness.runners();
+    let name: PoolName = "builders".parse().unwrap();
+    let rules = pool(PoolKinds::Checks, Isolation::None);
+
+    let eve = harness.caller("eve").await;
+    let refused = runners.create_pool(&eve, &acme, &name, rules.clone()).await;
+    assert!(
+        matches!(refused, Err(RunnersError::Access(_))),
+        "{refused:?}"
+    );
+
+    runners
+        .create_pool(&ada, &acme, &name, rules.clone())
+        .await
+        .unwrap();
+    let again = runners.create_pool(&ada, &acme, &name, rules).await;
+    assert_eq!(
+        again.unwrap_err(),
+        RunnersError::Registry(RunnerRegistryError::PoolExists(name.clone()))
+    );
+
+    let changed = runners
+        .change_pool(&ada, &acme, &name, pool(PoolKinds::Runs, Isolation::Vm))
+        .await
+        .unwrap();
+    assert_eq!(changed.rules.least_isolation, Isolation::Vm);
+    assert_eq!(runners.pools(&ada, &acme).await.unwrap(), [changed]);
+
+    let id = runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Pool(name.clone()),
+            &H::principal("bot"),
+            labels(&[]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        runners.remove_pool(&ada, &acme, &name).await.unwrap_err(),
+        RunnersError::Registry(RunnerRegistryError::PoolInUse(name.clone()))
+    );
+    let elsewhere = runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &H::principal("bot"),
+            labels(&[]),
+        )
+        .await;
+    assert_eq!(
+        elsewhere.unwrap_err(),
+        RunnersError::Registry(RunnerRegistryError::InAnotherPool(
+            PoolName::organisation_wide()
+        ))
+    );
+
+    runners.remove(&ada, &acme, id).await.unwrap();
+    runners.remove_pool(&ada, &acme, &name).await.unwrap();
+    assert!(runners.pools(&ada, &acme).await.unwrap().is_empty());
+}
+
+/// A job goes only to a runner whose pool admits its kind and repository and whose stated
+/// isolation reaches the pool's least; the instance that takes it is recorded as holding it.
+pub async fn a_pool_routes_by_kind_repository_and_isolation<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let acme = organisation("acme");
+    let runners = harness.runners();
+    land_checks(&repo, &ada, "checks", &[check("unit")]).await;
+    let name: PoolName = "isolated".parse().unwrap();
+    // No repository listed is admitted.
+    let nothing = PoolRequest {
+        repositories: Some(Vec::new()),
+        ..pool(PoolKinds::Checks, Isolation::Container)
+    };
+    runners
+        .create_pool(&ada, &acme, &name, nothing)
+        .await
+        .unwrap();
+    runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Pool(name.clone()),
+            &H::principal("bot"),
+            labels(&[]),
+        )
+        .await
+        .unwrap();
+    let bot = harness.caller("bot").await;
+    let statement = RunnerStatement {
+        isolation: Isolation::Vm,
+        instance: Some("one".parse().unwrap()),
+    };
+
+    assert_eq!(
+        harness.jobs().claim(&bot, 0).await.unwrap_err(),
+        JobsError::BelowIsolation(Isolation::None)
+    );
+    let repository_refused = harness.jobs().claim_as(&bot, &statement, 1).await;
+    assert!(repository_refused.unwrap().is_none());
+
+    for (kinds, claimed) in [(PoolKinds::Runs, false), (PoolKinds::Checks, true)] {
+        runners
+            .change_pool(&ada, &acme, &name, pool(kinds, Isolation::Container))
+            .await
+            .unwrap();
+        let job = harness.jobs().claim_as(&bot, &statement, 2).await.unwrap();
+        assert_eq!(job.is_some(), claimed, "{kinds:?}");
+    }
+
+    let listed = runners.pool_runners(&ada, &acme, &name).await.unwrap();
+    let instance = &listed[0].instances[0];
+    assert_eq!(instance.name.as_str(), "one");
+    assert_eq!(instance.seen_at, 2);
+    assert_eq!(instance.holds.len(), 1);
 }

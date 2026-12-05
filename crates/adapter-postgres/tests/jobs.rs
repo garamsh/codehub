@@ -12,7 +12,7 @@ use app::domain::check::{CheckDefinition, CheckKey, Command, Timeout};
 use app::domain::job::{Heartbeat, Job, JobState, NewJob, Resolution, StopReason};
 use app::domain::job_token::{JOB_TOKEN_BYTES, JobToken, JobTokenHash};
 use app::domain::name::Label;
-use app::domain::runner::{NewRegistration, Registration};
+use app::domain::runner::{NewRegistration, Placement, Registration};
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::runner_registry::RunnerRegistry;
@@ -48,13 +48,19 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
         )
         .await
         .unwrap();
-    let registered = NewRegistration {
+    let new = NewRegistration {
         organisation: "acme".parse().unwrap(),
-        repository: None,
+        placement: Placement::Organisation,
         principal: Harness::principal("bot"),
         labels: BTreeSet::<Label>::new(),
     };
-    let id = harness.registry.register(registered.clone()).await.unwrap();
+    harness.registry.register(new.clone()).await.unwrap();
+    let registration = harness
+        .registry
+        .of_principal(&new.principal)
+        .await
+        .unwrap()
+        .remove(0);
     let new: Vec<NewJob> = (0..count)
         .map(|n| NewJob {
             organisation: "acme".parse().unwrap(),
@@ -94,7 +100,7 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
         .unwrap();
     assert_eq!(held.len(), count);
     assert!(held.iter().all(|job| job.state == JobState::Queued));
-    (Registration { id, registered }, held)
+    (registration, held)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

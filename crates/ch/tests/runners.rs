@@ -40,14 +40,14 @@ async fn registers_lists_and_removes_a_runner() {
 
     let issuer = Server::ISSUER;
     let expected = format!(
-        "{first} organisation {issuer} runner-one gpu,linux\n{second} organisation {issuer} runner-two -\n"
+        "{first} pool:default {issuer} runner-one gpu,linux\n{second} pool:default {issuer} runner-two -\n"
     );
     assert_eq!(ada.ok(&["runner", "list"]).await, expected);
 
     ada.ok(&["runner", "remove", first]).await;
     assert_eq!(
         ada.ok(&["runner", "list"]).await,
-        format!("{second} organisation {issuer} runner-two -\n")
+        format!("{second} pool:default {issuer} runner-two -\n")
     );
 
     // The control: a registration that is gone is not found.
@@ -128,4 +128,41 @@ async fn refuses_a_non_admin_the_runner_verbs_with_exit_5() {
     let removal = bob.ch(&["runner", "remove", id.trim()]).await;
     assert_eq!(removal.code, Some(5), "{}", removal.stderr);
     assert_eq!(ada.ok(&["runner", "list"]).await.lines().count(), 1);
+}
+
+#[tokio::test]
+async fn creates_lists_and_registers_into_a_pool() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+
+    ada.ok(&[
+        "pool",
+        "create",
+        "builders",
+        "--kinds",
+        "checks",
+        "--isolation",
+        "none",
+    ])
+    .await;
+    assert_eq!(
+        ada.ok(&["pool", "list"]).await,
+        "builders checks none all\n"
+    );
+
+    let issuer = Server::ISSUER;
+    let id = ada
+        .ok(&[
+            "runner", "register", "pooled", "--issuer", issuer, "--pool", "builders",
+        ])
+        .await;
+    assert_eq!(
+        ada.ok(&["runner", "list"]).await,
+        format!("{} pool:builders {issuer} pooled -\n", id.trim())
+    );
+
+    // A pool with a registration stays.
+    let refused = ada.ch(&["pool", "remove", "builders"]).await;
+    assert_ne!(refused.code, Some(0), "{}", refused.stderr);
 }

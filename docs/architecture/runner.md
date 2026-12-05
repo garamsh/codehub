@@ -7,7 +7,7 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
 ### Model
 
 - **Runners follow the GitHub Actions self-hosted model in shape** (ADR 0009): a runner polls outbound for jobs, the server never connects to a runner, jobs are routed by labels, and runners can run outside the server's host.
-- **A runner is a registered principal** (ADR 0034). It calls with a bearer token from the configured issuer, verified like any caller (`access.md`). An organisation admin registers a principal (issuer and subject) as a runner of the organisation, or of one repository in it, with a set of labels. Registering, removing and listing take the administer-runners action on the organisation. There is no registration token, no runner credential issued by codehub, and no mutual TLS. ADR 0080 replaces the scope with a pool (§Pools); until #337 builds it, the scope above is what runs.
+- **A runner is a registered principal** (ADR 0034). It calls with a bearer token from the configured issuer, verified like any caller (`access.md`). An organisation admin registers a principal (issuer and subject) as a runner of the organisation in one of its pools (§Pools), with a set of labels. Registering, removing and listing take the administer-runners action on the organisation. There is no registration token, no runner credential issued by codehub, and no mutual TLS.
 - **The runner speaks the HTTP JSON API under `/v1/runner/`** (ADR 0034):
   - a long-poll claim the server holds for a configured time, answered with a job or with none;
   - a heartbeat while the job runs, answered with continue, stop (cancelled or timed out) or `ended` when the job's agent has reported (ADR 0077);
@@ -15,22 +15,21 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
   - a release that gives a held job back to the queue unchanged (ADR 0080);
   - a question of which of the named jobs a runner of the caller's organisations still holds, `POST /v1/runner/jobs/held`, which a driver's sweep asks before it removes what a job left (ADR 0080).
 - **The job API under `/v1/runner/job/{id}`** (ADR 0077) is the job's own agent's: describe, grant uploads and report. It accepts only the job token of the claim now holding the job, and no other route accepts that token. A claim's answer carries the token, 32 random bytes of which the server keeps only the SHA-256, compared in constant time. It is refused once the job ends, is cancelled, times out or is released, and once the lease or the deadline has passed, whether or not expiry has acted. A report naming an object the store lacks ends nothing.
-- **Routing.** A job carries its organisation, repository and labels. It goes only to a runner registered for that organisation or that repository, whose labels include every label of the job. A principal with no registration is refused.
+- **Routing.** A job carries its organisation, repository and labels. It goes only to a runner of that organisation as §Pools says. A principal with no registration is refused.
 - **The runner is the binary `codehub-runner`**, a package beside `ch` (library and binary), holding the runner core, its two ports and their adapters. It authenticates with a token read again from a file before each request, or by the OAuth client-credentials grant with the secret read from a named environment variable, never logged and not passed into the job command's environment (the host driver does not keep it from a command run as the same user). Its options are `--server`, `--work-dir`, `--once` and `--executor` (`host` or `gaon` today; `host`, `kubernetes` or `machine` as decided, `execution.md`), with each driver's settings, and, as decided by ADR 0080, `--name`, `--max-jobs` and `--drain-timeout`. `codehub-runner run-job` is the job agent an isolating driver starts in the job's environment (ADR 0077; today it is the gaon form of ADR 0046), and `codehub-runner check-executor --command <command>` runs one job with no files and that command through the configured executor, contacting no codehub server, and exits with the command's code, so that an operator can check an executor's setup before registering a runner (ADR 0047). The server's `CODEHUB_RUNNER_CLAIM_HOLD`, `CODEHUB_RUNNER_HEARTBEAT_INTERVAL` and `CODEHUB_RUNNER_LEASE` settings configure the claim hold, the heartbeat interval it asks of runners, and the lease; `codehub` refuses to start where the lease does not exceed the heartbeat interval.
 
 ### Pools (ADR 0080)
 
-Decided, and built by #337.
-
 - **A pool** belongs to an organisation, by a name unique in it, and holds the repositories it admits (all, or a listed set), the job kinds it admits (checks, runs, or both) and its least isolation (`none`, `container` or `vm`; required, no default). Organisation admins administer pools under the administer-runners action; a pool with registrations is not removed.
 - **A registration** names a principal, one pool of the organisation, and labels; a principal is in at most one pool per organisation.
-- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less is refused.
+- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less than every pool of the caller asks is refused; one stating no isolation counts as `none`, or `vm` for the executor `gaon`. A runner whose executor is `gaon` is handed no run, which that driver cannot carry.
+- A registration that names no pool joins `default`, or `repository-<id>` where it names a repository, making the pool where it is missing.
 - **Migration.** An organisation-wide registration moves to a pool `default` (all repositories, both kinds), a repository registration to a pool `repository-<id>`; both take `none`.
 - Pools are per organisation; none is shared across organisations.
 
 ### Runner instances (ADR 0080)
 
-Decided, and built by #337.
+Decided by ADR 0080 and built by #337; the instance name and its record are built.
 
 - **A runner is a persistent process**; each job gets a fresh environment, removed after it (`execution.md`). One-job runners are not used.
 - **An instance name** (`--name`, by default the host name) is unique among a pool's instances and labels what the instance creates. Several instances may share one principal. The server records each instance's last claim or heartbeat and its held jobs, shown in the pool's listing.
@@ -42,7 +41,7 @@ Decided, and built by #337.
 
 ### Job lifecycle
 
-A job is queued for each post-land check of a landing whose key has not passed, once every check it needs has passed (`source-control.md`, ADR 0035, ADR 0049), and for each run of a workspace, as an unnamed check on it, routed by the labels of `.codehub/run.toml` and handed only to a runner whose executor is `host`, which a runner states when it claims (ADR 0051). ADR 0077 lifts that restriction once the job API carries a run's report, and ADR 0080 lets a pool refuse runs instead. Either job is then:
+A job is queued for each post-land check of a landing whose key has not passed, once every check it needs has passed (`source-control.md`, ADR 0035, ADR 0049), and for each run of a workspace, as an unnamed check on it, routed by the labels of `.codehub/run.toml` and handed to a runner as §Pools routes it (ADR 0077, ADR 0080). Either job is then:
 - **claimed** by a matching runner, which holds a lease renewed by heartbeats; the claim also issues the job token an isolating driver's environment reports with (ADR 0077);
 - **returned to the queue** when the lease passes without a heartbeat;
 - **ended as timed out** past its timeout;
@@ -89,7 +88,7 @@ The runner stops its job when a heartbeat answers stop.
 
 Declared in the application's terms (`docs/architecture/structure.md`).
 
-- **Runner registry** (server side): register, remove and list registrations, and find a principal's registrations; as decided by ADR 0080, also pools and the instances' last contact. Adapters: PostgreSQL (ADR 0013) and in-memory.
+- **Runner registry** (server side): register, remove and list registrations, and find a principal's registrations; as decided by ADR 0080, also pools. The job queue holds each instance's last contact and which instance holds a job. Adapters: PostgreSQL (ADR 0013) and in-memory.
 - **Job queue** (server side): the job records. It serves these operations:
   - record a changeset's jobs, waiting until the checks they need have ended, then queue, skip or pass each from the result cache;
   - hand the oldest matching job to a claiming runner;

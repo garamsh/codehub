@@ -3,15 +3,18 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use app::domain::job::JobId;
 use app::domain::name::{Label, RepositoryName};
+use app::domain::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
 use app::domain::runner::{Registration, RegistrationId};
+use app::port::driving::runners::{PoolRequest, PoolRunner, Scope};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Body, Params, PrincipalBody, find, parse};
+use crate::extract::{Authenticated, Body, Params, PrincipalBody, parse};
 use crate::problem::Problem;
 
 #[derive(Deserialize)]
@@ -20,12 +23,15 @@ pub struct NewRunner {
     principal: PrincipalBody,
     labels: Vec<String>,
     repository: Option<String>,
+    pool: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct RegistrationBody {
     id: u64,
     organisation: String,
+    pool: String,
+    /// The pool's repository where it admits exactly one.
     repository_id: Option<u64>,
     issuer: String,
     subject: String,
@@ -39,15 +45,146 @@ pub struct RegistrationsBody {
 
 impl From<Registration> for RegistrationBody {
     fn from(registration: Registration) -> Self {
-        let registered = registration.registered;
+        let repository_id = match &registration.pool.rules.repositories {
+            PoolRepositories::Listed(listed) if listed.len() == 1 => {
+                listed.first().map(|repository| repository.value())
+            }
+            PoolRepositories::Listed(_) | PoolRepositories::All => None,
+        };
         Self {
             id: registration.id.value(),
-            organisation: registered.organisation.to_string(),
-            repository_id: registered.repository.map(|repository| repository.value()),
-            issuer: registered.principal.issuer().to_owned(),
-            subject: registered.principal.subject().to_owned(),
-            labels: registered.labels.iter().map(ToString::to_string).collect(),
+            organisation: registration.organisation.to_string(),
+            pool: registration.pool.name.to_string(),
+            repository_id,
+            issuer: registration.principal.issuer().to_owned(),
+            subject: registration.principal.subject().to_owned(),
+            labels: registration
+                .labels
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
+    }
+}
+
+/// What a pool admits, as a request says it.
+#[derive(Deserialize)]
+pub struct PoolRulesBody {
+    /// The repositories by name; absent for all of them.
+    repositories: Option<Vec<String>>,
+    kinds: String,
+    least_isolation: String,
+}
+
+impl PoolRulesBody {
+    fn request(self) -> Result<PoolRequest, Problem> {
+        let repositories = self
+            .repositories
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|name| parse::<RepositoryName>("repository name", name))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        Ok(PoolRequest {
+            repositories,
+            kinds: parse::<PoolKinds>("pool kind", &self.kinds)?,
+            least_isolation: parse::<Isolation>("isolation", &self.least_isolation)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewPool {
+    name: String,
+    #[serde(flatten)]
+    rules: PoolRulesBody,
+}
+
+#[derive(Serialize)]
+pub struct PoolBody {
+    name: String,
+    /// `null` for every repository.
+    repository_ids: Option<Vec<u64>>,
+    kinds: &'static str,
+    least_isolation: &'static str,
+}
+
+impl From<Pool> for PoolBody {
+    fn from(pool: Pool) -> Self {
+        let repository_ids = match pool.rules.repositories {
+            PoolRepositories::All => None,
+            PoolRepositories::Listed(listed) => Some(
+                listed
+                    .into_iter()
+                    .map(|repository| repository.value())
+                    .collect(),
+            ),
+        };
+        Self {
+            name: pool.name.to_string(),
+            repository_ids,
+            kinds: pool.rules.kinds.as_str(),
+            least_isolation: pool.rules.least_isolation.as_str(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct PoolsBody {
+    pools: Vec<PoolBody>,
+}
+
+#[derive(Serialize)]
+pub struct InstanceBody {
+    name: String,
+    /// The last claim or heartbeat, in seconds since 1970-01-01T00:00:00Z.
+    seen_at: i64,
+    jobs: Vec<u64>,
+}
+
+#[derive(Serialize)]
+pub struct PoolRunnerBody {
+    #[serde(flatten)]
+    registration: RegistrationBody,
+    instances: Vec<InstanceBody>,
+}
+
+#[derive(Serialize)]
+pub struct PoolRunnersBody {
+    runners: Vec<PoolRunnerBody>,
+}
+
+impl From<PoolRunner> for PoolRunnerBody {
+    fn from(runner: PoolRunner) -> Self {
+        Self {
+            registration: runner.registration.into(),
+            instances: runner
+                .instances
+                .into_iter()
+                .map(|instance| InstanceBody {
+                    name: instance.name.to_string(),
+                    seen_at: instance.seen_at,
+                    jobs: instance.holds.into_iter().map(JobId::value).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Where a registration goes: a pool, or no named pool for one repository or all of them.
+fn scope(pool: Option<&str>, repository: Option<&str>) -> Result<Scope, Problem> {
+    match (pool, repository) {
+        (Some(pool), None) => Ok(Scope::Pool(parse::<PoolName>("pool name", pool)?)),
+        (None, Some(repository)) => Ok(Scope::Repository(parse::<RepositoryName>(
+            "repository name",
+            repository,
+        )?)),
+        (None, None) => Ok(Scope::Organisation),
+        (Some(_), Some(_)) => Err(Problem::bad_request(
+            "a registration names a pool or a repository, not both".to_owned(),
+        )),
     }
 }
 
@@ -64,30 +201,104 @@ pub async fn register(
         .map(|label| parse::<Label>("label", label))
         .collect::<Result<BTreeSet<_>, _>>()?;
     let principal = new.principal.principal()?;
-    let named = new
-        .repository
-        .as_deref()
-        .map(|repository| parse::<RepositoryName>("repository name", repository))
-        .transpose()?;
-    let repository = match new.repository.as_deref() {
-        Some(repository) => Some(find(&ports, &caller, &organisation, repository).await?),
-        None => None,
-    };
+    let scope = scope(new.pool.as_deref(), new.repository.as_deref())?;
     let id = ports
         .runners
-        .register(&caller, &name, named.as_ref(), &principal, labels.clone())
+        .register(&caller, &name, &scope, &principal, labels)
         .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(RegistrationBody {
-            id: id.value(),
-            organisation: name.to_string(),
-            repository_id: repository.map(|repository| repository.value()),
-            issuer: principal.issuer().to_owned(),
-            subject: principal.subject().to_owned(),
-            labels: labels.iter().map(ToString::to_string).collect(),
-        }),
-    ))
+    let registration = ports
+        .runners
+        .list(&caller, &name)
+        .await?
+        .into_iter()
+        .find(|registration| registration.id == id)
+        // Removed between the two calls.
+        .ok_or_else(Problem::internal)?;
+    Ok((StatusCode::CREATED, Json(registration.into())))
+}
+
+pub async fn create_pool(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params(organisation): Params<String>,
+    Body(new): Body<NewPool>,
+) -> Result<(StatusCode, Json<PoolBody>), Problem> {
+    let pool = ports
+        .runners
+        .create_pool(
+            &caller,
+            &parse("organisation name", &organisation)?,
+            &parse::<PoolName>("pool name", &new.name)?,
+            new.rules.request()?,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(pool.into())))
+}
+
+pub async fn change_pool(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, pool)): Params<(String, String)>,
+    Body(rules): Body<PoolRulesBody>,
+) -> Result<Json<PoolBody>, Problem> {
+    let pool = ports
+        .runners
+        .change_pool(
+            &caller,
+            &parse("organisation name", &organisation)?,
+            &parse::<PoolName>("pool name", &pool)?,
+            rules.request()?,
+        )
+        .await?;
+    Ok(Json(pool.into()))
+}
+
+pub async fn remove_pool(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, pool)): Params<(String, String)>,
+) -> Result<StatusCode, Problem> {
+    ports
+        .runners
+        .remove_pool(
+            &caller,
+            &parse("organisation name", &organisation)?,
+            &parse::<PoolName>("pool name", &pool)?,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn pools(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params(organisation): Params<String>,
+) -> Result<Json<PoolsBody>, Problem> {
+    let pools = ports
+        .runners
+        .pools(&caller, &parse("organisation name", &organisation)?)
+        .await?;
+    Ok(Json(PoolsBody {
+        pools: pools.into_iter().map(Into::into).collect(),
+    }))
+}
+
+pub async fn pool_runners(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, pool)): Params<(String, String)>,
+) -> Result<Json<PoolRunnersBody>, Problem> {
+    let runners = ports
+        .runners
+        .pool_runners(
+            &caller,
+            &parse("organisation name", &organisation)?,
+            &parse::<PoolName>("pool name", &pool)?,
+        )
+        .await?;
+    Ok(Json(PoolRunnersBody {
+        runners: runners.into_iter().map(Into::into).collect(),
+    }))
 }
 
 pub async fn list(

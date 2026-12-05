@@ -208,6 +208,15 @@ fn image_by_digest(text: &str) -> Result<String, String> {
     }
 }
 
+/// An instance name as the server takes one.
+fn instance_name(text: &str) -> Result<String, String> {
+    if !text.is_empty() && text.len() <= 253 && text.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(text.to_owned())
+    } else {
+        Err("an instance name is 1 to 253 printable ASCII bytes with no space".to_owned())
+    }
+}
+
 /// A gaon label value, not empty: at most 63 characters of alphanumerics, `-`, `_` and `.`,
 /// beginning and ending with an alphanumeric.
 fn label_value(text: &str) -> Result<String, String> {
@@ -289,6 +298,11 @@ pub struct Config {
     )]
     pub executor: ExecutorKind,
 
+    /// This runner process's instance name, unique among the instances of its pool; the host
+    /// name where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_NAME", value_parser = instance_name)]
+    pub name: Option<String>,
+
     /// The gaon driver's settings.
     #[command(flatten)]
     pub gaon: GaonConfig,
@@ -307,6 +321,7 @@ impl fmt::Debug for Config {
             object_cache_size,
             once,
             executor,
+            name,
             gaon,
         } = self;
         f.debug_struct("Config")
@@ -320,6 +335,7 @@ impl fmt::Debug for Config {
             .field("object_cache_size", object_cache_size)
             .field("once", once)
             .field("executor", executor)
+            .field("name", name)
             .field("gaon", gaon)
             .finish()
     }

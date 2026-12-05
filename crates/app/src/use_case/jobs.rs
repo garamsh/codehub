@@ -14,6 +14,7 @@ use crate::domain::job::{
 };
 use crate::domain::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::path::{Path, PathError, Prefix};
+use crate::domain::pool::RunnerStatement;
 use crate::domain::principal::{Caller, Principal};
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{RunId, RunOutcome, RunReport};
@@ -121,6 +122,27 @@ impl JobsService {
         } else {
             Ok(registrations)
         }
+    }
+
+    /// The registrations of `principal` a claim by `runner` takes jobs for: those whose pool
+    /// takes its isolation. Records its instance as heard from.
+    async fn claimants(
+        &self,
+        principal: &Principal,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Vec<Registration>, JobsError> {
+        let mut registrations = self.registrations(principal).await?;
+        registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
+        if registrations.is_empty() {
+            return Err(JobsError::BelowIsolation(runner.isolation));
+        }
+        if let Some(instance) = &runner.instance {
+            self.queue
+                .attend(&ids(&registrations), instance, now)
+                .await?;
+        }
+        Ok(registrations)
     }
 
     /// Acts on time having passed to `now`, for the checks' jobs and for the runs.
@@ -389,8 +411,13 @@ fn ids(registrations: &[Registration]) -> Vec<RegistrationId> {
 
 #[async_trait::async_trait]
 impl Jobs for JobsService {
-    async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+    async fn claim_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<Claimed>, JobsError> {
+        let registrations = self.claimants(caller.principal(), runner, now).await?;
         self.expire(now).await?;
         let token = job_token()?;
         let Some(job) = self
@@ -400,16 +427,35 @@ impl Jobs for JobsService {
         else {
             return Ok(None);
         };
+        self.queue
+            .assign(job.id, &ids(&registrations), runner.instance.as_ref())
+            .await?;
         let files = self.files(&job).await?;
         Ok(Some(Claimed { job, token, files }))
     }
 
-    async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+    async fn claim_run_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<ClaimedRun>, JobsError> {
+        let registrations = self.claimants(caller.principal(), runner, now).await?;
         self.expire(now).await?;
-        self.runs
+        let claimed = self
+            .runs
             .claim(&registrations, job_token()?, now, self.lease)
-            .await
+            .await?;
+        if let Some(claimed) = &claimed {
+            self.queue
+                .assign(
+                    JobId::new(claimed.run.id.value()),
+                    &ids(&registrations),
+                    runner.instance.as_ref(),
+                )
+                .await?;
+        }
+        Ok(claimed)
     }
 
     async fn heartbeat(
@@ -426,10 +472,17 @@ impl Jobs for JobsService {
             .heartbeat_run(RunId::new(job.value()), &runners, now, self.lease)
             .await
         {
-            Err(JobQueueError::NotFound(_)) => {}
-            answer => return Ok(answer?),
+            Err(JobQueueError::NotFound(_)) => {
+                let answer = self.queue.heartbeat(job, &runners, now, self.lease).await?;
+                self.queue.touch(job, &runners, now).await?;
+                Ok(answer)
+            }
+            answer => {
+                let answer = answer?;
+                self.queue.touch(job, &runners, now).await?;
+                Ok(answer)
+            }
         }
-        Ok(self.queue.heartbeat(job, &runners, now, self.lease).await?)
     }
 
     async fn upload_grants(
@@ -500,7 +553,7 @@ impl Jobs for JobsService {
         self.expire(now).await?;
         let organisations: Vec<_> = registrations
             .into_iter()
-            .map(|registration| registration.registered.organisation)
+            .map(|registration| registration.organisation)
             .collect();
         Ok(self.queue.held_among(&jobs, &organisations).await?)
     }

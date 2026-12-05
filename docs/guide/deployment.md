@@ -215,6 +215,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 
 ## Runner options
 
+A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have (`ch pool create <name> --kinds both --isolation none`, then `ch runner register <subject> --pool <name>`). The host executor states the isolation `none` and `gaon` states `vm`.
+
 The runner is configured by options, and by the variables where the table gives one. It needs one source of tokens: either `--token-file`, or `--token-endpoint` with `--client-id` and `--client-secret-env`, not both. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
 | Option | Variable | Secret | Purpose |
@@ -226,6 +228,7 @@ The runner is configured by options, and by the variables where the table gives 
 | `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
 | `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's directory is made; the system's temporary directory where absent. |
 | `--object-cache-size` | `CODEHUB_RUNNER_OBJECT_CACHE_SIZE` | no | The most bytes of files the host executor keeps in `objects/` under the work directory between jobs, default 10737418240 (10 GiB); after each job the least recently used are removed until it fits. |
+| `--name` | `CODEHUB_RUNNER_NAME` | no | The instance name sent with each claim, unique among the runners of one pool: 1 to 253 printable ASCII characters with no space; the host name where absent. |
 | `--once` | - | no | Claim once, run the job, and exit. |
 | `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine, or `gaon`, a run-once MicroVM on gaon (ADR 0046). `gaon` needs the seven gaon options below, and the runner refuses to start without any one. |
 | `--gaon-url` | `CODEHUB_RUNNER_GAON_URL` | no | The gaon API server's root URL, `https://` and ending in `/apis/compute.gaon.garam.sh/v1alpha1`; the runner sends its token only over https. |

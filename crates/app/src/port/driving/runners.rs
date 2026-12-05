@@ -4,33 +4,131 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::domain::name::{Label, OrganisationName, RepositoryName};
+use crate::domain::pool::{InstanceRecord, Isolation, Pool, PoolKinds, PoolName};
 use crate::domain::principal::{Caller, Principal};
 use crate::domain::runner::{Registration, RegistrationId};
+use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::repository_directory::DirectoryError;
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
+
+/// Which pool a registration joins, as the caller says it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Scope {
+    /// The pool of this name.
+    Pool(PoolName),
+    /// No named pool, for every repository of the organisation.
+    Organisation,
+    /// No named pool, for this repository alone.
+    Repository(RepositoryName),
+}
+
+/// What a caller says a pool admits.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PoolRequest {
+    /// The repositories by name; `None` for all of them.
+    pub repositories: Option<Vec<RepositoryName>>,
+    /// The kinds of job.
+    pub kinds: PoolKinds,
+    /// The weakest isolation a runner may state.
+    pub least_isolation: Isolation,
+}
+
+/// A registration of a pool and what the server last heard from its instances.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PoolRunner {
+    /// The registration.
+    pub registration: Registration,
+    /// Its instances, by name.
+    pub instances: Vec<InstanceRecord>,
+}
 
 /// What the outside asks of an organisation's runners. Each operation needs the caller to be
 /// allowed to administer the organisation's runners.
 #[async_trait::async_trait]
 pub trait Runners: Send + Sync {
-    /// Registers `principal` as a runner of `organisation` offering `labels`, for the checks of
-    /// `repository` or, where it is `None`, of every repository of the organisation. Returns the
-    /// registration's identifier.
+    /// Registers `principal` as a runner of `organisation` offering `labels`, in the pool
+    /// `scope` says. Returns the registration's identifier.
     ///
     /// # Errors
     ///
     /// [`RunnersError::Access`] where `caller` may not administer the runners of `organisation`,
-    /// and [`RunnersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where
-    /// `organisation` holds no such repository.
+    /// [`RunnersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where
+    /// `organisation` holds no such repository, and [`RunnersError::Registry`] with
+    /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`].
     async fn register(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        repository: Option<&RepositoryName>,
+        scope: &Scope,
         principal: &Principal,
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError>;
+
+    /// Makes the pool `name` of `organisation`.
+    ///
+    /// # Errors
+    ///
+    /// [`RunnersError::Access`] as above, [`RunnersError::Directory`] where a listed repository
+    /// is not the organisation's, and [`RunnersError::Registry`] with
+    /// [`RunnerRegistryError::PoolExists`].
+    async fn create_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+        request: PoolRequest,
+    ) -> Result<Pool, RunnersError>;
+
+    /// Replaces what the pool `name` admits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runners::create_pool`], with [`RunnerRegistryError::NoPool`] for the registry's.
+    async fn change_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+        request: PoolRequest,
+    ) -> Result<Pool, RunnersError>;
+
+    /// Removes the pool `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`RunnersError::Access`] as above, and [`RunnersError::Registry`] with
+    /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::PoolInUse`].
+    async fn remove_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+    ) -> Result<(), RunnersError>;
+
+    /// The pools of `organisation`, by name.
+    ///
+    /// # Errors
+    ///
+    /// [`RunnersError::Access`] as above.
+    async fn pools(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<Pool>, RunnersError>;
+
+    /// The registrations in the pool `name`, oldest first, each with its instances.
+    ///
+    /// # Errors
+    ///
+    /// [`RunnersError::Access`] as above, and [`RunnersError::Registry`] with
+    /// [`RunnerRegistryError::NoPool`].
+    async fn pool_runners(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+    ) -> Result<Vec<PoolRunner>, RunnersError>;
 
     /// Removes the registration `id` of `organisation`.
     ///
@@ -67,6 +165,8 @@ pub enum RunnersError {
     Directory(DirectoryError),
     /// The runner registry refused or failed.
     Registry(RunnerRegistryError),
+    /// The job queue, which holds the instances, failed.
+    Queue(JobQueueError),
 }
 
 impl fmt::Display for RunnersError {
@@ -75,6 +175,7 @@ impl fmt::Display for RunnersError {
             Self::Access(error) => write!(f, "{error}"),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
+            Self::Queue(error) => write!(f, "{error}"),
         }
     }
 }
@@ -85,6 +186,7 @@ impl std::error::Error for RunnersError {
             Self::Access(error) => Some(error),
             Self::Directory(error) => Some(error),
             Self::Registry(error) => Some(error),
+            Self::Queue(error) => Some(error),
         }
     }
 }
@@ -104,5 +206,11 @@ impl From<DirectoryError> for RunnersError {
 impl From<RunnerRegistryError> for RunnersError {
     fn from(error: RunnerRegistryError) -> Self {
         Self::Registry(error)
+    }
+}
+
+impl From<JobQueueError> for RunnersError {
+    fn from(error: JobQueueError) -> Self {
+        Self::Queue(error)
     }
 }

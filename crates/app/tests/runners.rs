@@ -45,3 +45,13 @@ async fn a_runner_claims_only_jobs_within_its_scope() {
 async fn a_claim_lists_the_files_of_the_changeset() {
     runners::a_claim_lists_the_files_of_the_changeset::<Harness>().await;
 }
+
+#[tokio::test]
+async fn an_administrator_manages_pools() {
+    runners::an_administrator_manages_pools::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_pool_routes_by_kind_repository_and_isolation() {
+    runners::a_pool_routes_by_kind_repository_and_isolation::<Harness>().await;
+}

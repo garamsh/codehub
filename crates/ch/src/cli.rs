@@ -243,6 +243,12 @@ pub enum Command {
         #[command(subcommand)]
         command: RunnerCommand,
     },
+    /// Act on the runner pools of the selected repository's organisation.
+    Pool {
+        /// The verb.
+        #[command(subcommand)]
+        command: PoolCommand,
+    },
     /// Run a command on a runner against the workspace, write its changes back, and exit with its
     /// code (122 to 126 where `ch` has something to say; see the exit codes below).
     Run(Run),
@@ -305,8 +311,11 @@ pub enum RunnerCommand {
         #[arg(long = "label")]
         labels: Vec<String>,
         /// Register for this repository of the organisation only.
-        #[arg(long = "repo")]
+        #[arg(long = "repo", conflicts_with = "pool")]
         repository: Option<String>,
+        /// Register into this pool.
+        #[arg(long)]
+        pool: Option<String>,
     },
     /// List the organisation's runners: id, scope, issuer, subject and labels.
     List,
@@ -315,6 +324,48 @@ pub enum RunnerCommand {
         /// The registration's id.
         id: u64,
     },
+}
+
+/// A verb on runner pools.
+#[derive(Debug, Subcommand)]
+pub enum PoolCommand {
+    /// Make a pool.
+    Create {
+        /// The pool's name.
+        name: String,
+        /// What the pool admits.
+        #[command(flatten)]
+        rules: PoolArguments,
+    },
+    /// Replace what a pool admits.
+    Change {
+        /// The pool's name.
+        name: String,
+        /// What the pool admits.
+        #[command(flatten)]
+        rules: PoolArguments,
+    },
+    /// List the organisation's pools: name, kinds, least isolation and repository ids.
+    List,
+    /// Remove a pool that has no registrations.
+    Remove {
+        /// The pool's name.
+        name: String,
+    },
+}
+
+/// What a pool admits.
+#[derive(Debug, Args)]
+pub struct PoolArguments {
+    /// A repository the pool admits; without any it admits all of them.
+    #[arg(long = "repo")]
+    pub repositories: Vec<String>,
+    /// The kinds of job: checks, runs or both.
+    #[arg(long, value_parser = ["checks", "runs", "both"])]
+    pub kinds: String,
+    /// The weakest isolation a runner may state: none, container or vm.
+    #[arg(long, value_parser = ["none", "container", "vm"])]
+    pub isolation: String,
 }
 
 /// Arguments of `login`.

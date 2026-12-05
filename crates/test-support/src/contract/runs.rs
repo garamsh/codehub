@@ -31,6 +31,7 @@ use app::port::driven::membership::{Access, Role};
 use app::port::driving::access::AccessError;
 use app::port::driving::jobs::{Jobs, JobsError, Upload};
 use app::port::driving::runners::Runners;
+use app::port::driving::runners::Scope;
 use app::port::driving::runs::{Runs, RunsError, StartRun, StreamDownloads};
 use app::port::driving::source_control::SourceControl;
 
@@ -1368,12 +1369,24 @@ pub async fn the_lowest_registration_takes_a_job<H: RunnerDeployment>() {
     let bot = H::principal("bot");
     let lowest = harness
         .runners()
-        .register(&ada, &organisation("acme"), None, &bot, BTreeSet::new())
+        .register(
+            &ada,
+            &organisation("acme"),
+            &Scope::Organisation,
+            &bot,
+            BTreeSet::new(),
+        )
         .await
         .unwrap();
     let higher = harness
         .runners()
-        .register(&ada, &organisation("acme"), None, &bot, BTreeSet::new())
+        .register(
+            &ada,
+            &organisation("acme"),
+            &Scope::Organisation,
+            &bot,
+            BTreeSet::new(),
+        )
         .await
         .unwrap();
     assert!(lowest < higher);

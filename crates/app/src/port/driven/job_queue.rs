@@ -12,6 +12,7 @@ use crate::domain::draft::Instance;
 use crate::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Resolution};
 use crate::domain::job_token::JobTokenHash;
 use crate::domain::name::{DraftName, OrganisationName};
+use crate::domain::pool::{InstanceName, InstanceRecord};
 use crate::domain::principal::Principal;
 use crate::domain::repository::RepositoryId;
 use crate::domain::revert::Revert;
@@ -335,6 +336,54 @@ pub trait JobQueue: Send + Sync {
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError>;
+
+    /// Records that the instance `instance` of each of `registrations` was heard from at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError>;
+
+    /// Records which instance holds `job`, a job one of `registrations` has just claimed; `None`
+    /// where the claim named none.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn assign(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        instance: Option<&InstanceName>,
+    ) -> Result<(), JobQueueError>;
+
+    /// Records that the instance holding `job` for one of `registrations` was heard from at
+    /// `now`; nothing where the claim named no instance.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError>;
+
+    /// The instances of `registrations`, by registration then name, each with the jobs it holds.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError>;
 
     /// Gives the running job or run `job` back to the queue, unchanged and with no runner, where
     /// one of `runners` holds it.

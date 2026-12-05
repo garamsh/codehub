@@ -305,7 +305,7 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    $ ch runner register "$CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB" --issuer "$CODEHUB_TEST_KEYCLOAK_ISSUER"
    1
    $ ch runner list
-   1 organisation http://127.0.0.1:18081/realms/codehub 00000000-0000-4000-8000-0000000000b0 -
+   1 pool:default http://127.0.0.1:18081/realms/codehub 00000000-0000-4000-8000-0000000000b0 -
    ```
 
 2. Start `codehub-runner` in a third terminal, from the repository root, with bob's token in a file. It stays in the foreground and prints a line when a job starts and when it ends, for example `job 1 ended: Passed`. The token expires after a few minutes and the runner reads the file again before each request, so write the token again with the same `curl` when `ch checks` stops making progress:
