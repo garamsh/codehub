@@ -8,7 +8,7 @@
 //! failure is logged with the repository and the sequence.
 
 use std::collections::BTreeMap;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::directory_changes::DirectoryChanges;
 use crate::port::driven::directory_outbox::DirectoryOutbox;
+use crate::use_case::environment::BackgroundEnvironment;
 
 /// How long a repository is held back after its first failed delivery.
 pub const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -28,19 +29,6 @@ pub const IDLE_WAIT: Duration = Duration::from_secs(1);
 /// take in the garam adapter: at worst two token requests and two posts, each bounded at 10 s, is
 /// 40 s, and the claim is 60 s so that no other holder claims the entries meanwhile.
 pub const LEASE: Duration = Duration::from_secs(60);
-
-/// What the relay takes from outside the application: the time, a way to wait, and where its
-/// log lines go.
-pub trait RelayEnvironment {
-    /// Seconds since 1970-01-01T00:00:00Z.
-    fn now(&self) -> i64;
-
-    /// Completes after `duration`.
-    fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
-
-    /// Writes one line to the log.
-    fn log(&self, line: &str);
-}
 
 /// What the creation of a repository asks once it has committed.
 #[async_trait::async_trait]
@@ -112,7 +100,7 @@ fn seconds(duration: Duration) -> i64 {
 
 impl<E> DirectoryRelay<E>
 where
-    E: RelayEnvironment + Send + Sync,
+    E: BackgroundEnvironment + Send + Sync,
 {
     /// Delivers pending entries until the future is dropped.
     pub async fn run(&self) {
@@ -187,7 +175,7 @@ where
 #[async_trait::async_trait]
 impl<E> Delivery for DirectoryRelay<E>
 where
-    E: RelayEnvironment + Send + Sync,
+    E: BackgroundEnvironment + Send + Sync,
 {
     /// One pass over `repository`'s entries, left where `creation_wait` ends. The claim lasts as
     /// long as the wait, so a pass left unfinished does not hold the relay off for long.

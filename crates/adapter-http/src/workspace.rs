@@ -54,6 +54,8 @@ pub struct WorkspaceBody {
     version: u64,
     base: Option<String>,
     description: String,
+    recorded_at: i64,
+    expires_at: Option<i64>,
     changes: Vec<ChangedPathBody>,
 }
 
@@ -64,6 +66,8 @@ impl From<Workspace> for WorkspaceBody {
             version: workspace.version,
             base: workspace.base.map(|base| base.to_string()),
             description: workspace.description,
+            recorded_at: workspace.recorded_at,
+            expires_at: workspace.expires_at,
             changes: workspace
                 .changes
                 .into_iter()
@@ -76,6 +80,11 @@ impl From<Workspace> for WorkspaceBody {
                 .collect(),
         }
     }
+}
+
+#[derive(Deserialize)]
+pub struct DiscardQuery {
+    version: u64,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +220,20 @@ pub async fn read(
         .workspace(&caller, repository, &draft_name(&draft)?)
         .await?;
     Ok(Json(workspace.into()))
+}
+
+pub async fn discard(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, draft)): Params<(String, String, String)>,
+    Queried(query): Queried<DiscardQuery>,
+) -> Result<StatusCode, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    ports
+        .source_control
+        .discard(&caller, repository, &draft_name(&draft)?, query.version)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn describe(

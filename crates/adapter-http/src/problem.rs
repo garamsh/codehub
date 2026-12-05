@@ -456,6 +456,7 @@ impl From<SourceControlError> for Problem {
             SourceControlError::History(error) => error.into(),
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
+            SourceControlError::Discard(_) => Self::internal(),
         }
     }
 }

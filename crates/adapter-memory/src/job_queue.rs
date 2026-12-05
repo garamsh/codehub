@@ -318,6 +318,27 @@ impl JobQueue for MemoryJobQueue {
             .cloned())
     }
 
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        Ok(lock(&self.jobs)
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                !run.state.ended()
+                    && run.request.repository == repository
+                    && run.request.principal == *principal
+                    && run.request.draft == *draft
+                    && run.request.instance == instance
+            })
+            .map(|(id, _)| *id)
+            .collect())
+    }
+
     async fn claim_run(
         &self,
         registrations: &[Registration],

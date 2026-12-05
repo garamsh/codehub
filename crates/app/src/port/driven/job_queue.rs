@@ -190,6 +190,20 @@ pub trait JobQueue: Send + Sync {
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError>;
 
+    /// The identifiers, ascending, of the runs of `principal`'s opening `instance` of the
+    /// workspace `draft` in `repository` that have not ended.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError>;
+
     /// Takes the queued run with the lowest identifier that one of `registrations` may take, as
     /// [`Registration::takes_run`] says, and holds it for the first such registration for `lease`
     /// seconds from `now`. Its deadline is its timeout from `now`. `None` where none is queued.

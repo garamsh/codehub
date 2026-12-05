@@ -69,6 +69,7 @@ pub(crate) async fn workspace(
     repository: RepositoryId,
     draft: &Draft,
     changed: &[Changed<'_>],
+    expires_at: Option<i64>,
 ) -> Result<Workspace, WorkspaceError> {
     let mut changes = Vec::new();
     for one in changed {
@@ -88,6 +89,8 @@ pub(crate) async fn workspace(
         version: draft.version,
         base: draft.base,
         description: draft.description.clone(),
+        recorded_at: draft.recorded_at,
+        expires_at,
         changes,
     })
 }
