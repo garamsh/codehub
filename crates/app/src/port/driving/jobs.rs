@@ -18,6 +18,7 @@ use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::chunk_download::ChunkDownload;
 use crate::port::driving::revert::RevertError;
 
 /// What a registered runner asks of the application. Each operation is refused with
@@ -164,12 +165,17 @@ pub struct ClaimedFile {
     pub path: Path,
     /// The file's mode.
     pub kind: FileKind,
-    /// The address of the file's bytes, which a runner checks what it downloads against.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// The address of the file's bytes, or of its chunk list, which a runner checks what it
+    /// downloads against.
     pub address: Address,
     /// The file's size in bytes.
     pub size: u64,
-    /// A grant to download the file's bytes.
+    /// A grant to download the object at `address`.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a runner's call was refused or failed.

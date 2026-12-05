@@ -187,6 +187,7 @@ version = "0.0.0"
 dependencies = [
  "adapter-memory",
  "async-trait",
+ "chunking",
  "gix-imara-diff",
  "metrics",
  "metrics-exporter-prometheus",
@@ -444,6 +445,7 @@ dependencies = [
  "app",
  "axum",
  "base64 0.23.1",
+ "chunking",
  "clap",
  "ignore",
  "reqwest",
@@ -477,6 +479,14 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "chunking"
+version = "0.0.0"
+dependencies = [
+ "fastcdc",
+ "sha2",
 ]
 
 [[package]]
@@ -579,6 +589,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "chunking",
  "clap",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -987,6 +998,12 @@ dependencies = [
  "left-right",
  "smallvec",
 ]
+
+[[package]]
+name = "fastcdc"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0431c3132902a1bed6fe77dcfa5d03844e083f263b81288246a2d43dd7d4b2ad"
 
 [[package]]
 name = "find-msvc-tools"
@@ -3316,6 +3333,7 @@ dependencies = [
  "adapter-memory",
  "app",
  "async-trait",
+ "chunking",
  "clap",
  "futures-util",
  "rcgen",

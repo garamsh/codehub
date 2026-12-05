@@ -99,3 +99,8 @@ async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft
     workspace::a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say() {
+    workspace::a_snapshot_takes_only_content_stored_as_the_chunking_rules_say::<Harness>().await;
+}

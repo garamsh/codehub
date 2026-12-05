@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+chunking = { path = "../chunking" }
 adapter-memory = { path = "../adapter-memory" }
 app = { path = "../app" }
 async-trait.workspace = true

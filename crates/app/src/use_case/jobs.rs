@@ -27,12 +27,14 @@ use crate::port::driven::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
+use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
 };
 use crate::use_case::cache_refs::advance;
 use crate::use_case::post_land_checks::PostLandChecks;
 use crate::use_case::run_jobs::RunJobs;
+use crate::use_case::stored_file::{self, chunk_downloads, defect};
 use crate::use_case::tree_checks::{Files, Resolved, resolve, walk_files};
 
 /// The driven ports the jobs are built over.
@@ -70,9 +72,20 @@ pub struct JobsService {
     checks: Arc<PostLandChecks>,
     runs: RunJobs,
     lease: i64,
+    max_file_size: u64,
 }
 
 impl JobsService {
+    /// These jobs taking files of at most `max_file_size` bytes from a runner.
+    #[must_use]
+    pub fn with_max_file_size(self, max_file_size: u64) -> Self {
+        Self {
+            runs: self.runs.with_max_file_size(max_file_size),
+            max_file_size,
+            ..self
+        }
+    }
+
     /// Jobs over `adapters`, where a claim or a heartbeat holds a job for `lease` seconds and the
     /// ending of a job is settled by `checks`.
     pub fn new(adapters: JobsAdapters, checks: Arc<PostLandChecks>, lease: i64) -> Self {
@@ -106,6 +119,7 @@ impl JobsService {
             checks,
             runs,
             lease,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
         }
     }
 }
@@ -192,7 +206,7 @@ pub(crate) async fn store_tree(
     Ok(derived.root)
 }
 
-/// `file` at `path`, with its size and a grant to download it.
+/// `file` at `path`, with its size and grants to download it.
 pub(crate) async fn claimed_file(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
@@ -202,9 +216,11 @@ pub(crate) async fn claimed_file(
     Ok(ClaimedFile {
         path,
         kind: file.kind,
+        chunked: file.chunked,
         address: file.content,
-        size: objects.size(repository, file.content).await?,
+        size: stored_file::size(objects, repository, file).await?,
         download: objects.download_grant(repository, file.content).await?,
+        chunks: chunk_downloads(objects, repository, file).await?,
     })
 }
 
@@ -260,14 +276,17 @@ impl JobsService {
         Ok(files)
     }
 
-    /// Whether every file of `produced` is in the object store.
+    /// Whether every file of `produced` may enter a tree, its content in the object store.
     async fn stored(
         &self,
         repository: RepositoryId,
         produced: &Produced,
     ) -> Result<bool, JobsError> {
         for file in produced.outputs.iter().chain(&produced.caches) {
-            if !self.objects.exists(repository, file.file.content).await? {
+            if defect(&*self.objects, repository, file.file, self.max_file_size)
+                .await?
+                .is_some()
+            {
                 return Ok(false);
             }
         }

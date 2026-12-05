@@ -32,6 +32,7 @@ fn path(text: &str) -> Path {
 
 fn version(text: &str) -> FileVersion {
     FileVersion {
+        chunked: false,
         kind: FileKind::Regular,
         content: text.as_bytes().to_vec(),
     }

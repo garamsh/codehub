@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse, parse_prefix};
 use crate::problem::Problem;
-use crate::source_control::{GrantBody, KindBody};
+use crate::source_control::{ChunkBody, GrantBody, KindBody, chunk_bodies};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +45,9 @@ pub struct ChangedPathBody {
     path: String,
     status: StatusBody,
     kind: KindBody,
+    chunked: bool,
     download: Option<GrantBody>,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Serialize)]
@@ -71,7 +73,9 @@ impl From<Workspace> for WorkspaceBody {
                     path: changed.path.to_string(),
                     status: changed.status.into(),
                     kind: changed.kind.into(),
+                    chunked: changed.chunked,
                     download: changed.download.map(GrantBody::from),
+                    chunks: chunk_bodies(changed.chunks),
                 })
                 .collect(),
         }
@@ -86,7 +90,12 @@ pub struct DescriptionBody {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum ActionBody {
-    File { kind: KindBody, content: String },
+    File {
+        kind: KindBody,
+        #[serde(default)]
+        chunked: bool,
+        content: String,
+    },
     Delete,
     Restore,
 }
@@ -163,8 +172,10 @@ pub struct FilesQuery {
 pub struct ListedFileBody {
     path: String,
     kind: KindBody,
+    chunked: bool,
     content: String,
     download: GrantBody,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Serialize)]
@@ -177,8 +188,10 @@ impl From<ListedFile> for ListedFileBody {
         Self {
             path: file.path.to_string(),
             kind: file.kind.into(),
+            chunked: file.chunked,
             content: file.content.to_string(),
             download: file.download.into(),
+            chunks: chunk_bodies(file.chunks),
         }
     }
 }
@@ -244,8 +257,13 @@ pub async fn snapshot(
     for change in snapshot.changes {
         let path: Path = parse("path", &change.path)?;
         let edit = match change.action {
-            ActionBody::File { kind, content } => Edit::Record(Change::File(File {
+            ActionBody::File {
+                kind,
+                chunked,
+                content,
+            } => Edit::Record(Change::File(File {
                 kind: kind.into(),
+                chunked,
                 content: parse("address", &content)?,
             })),
             ActionBody::Delete => Edit::Record(Change::Deletion),

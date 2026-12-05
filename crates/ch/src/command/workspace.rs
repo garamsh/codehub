@@ -7,18 +7,45 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{Context, Session, address, print_json};
+use super::{Context, Session, print_json};
 use crate::api::{Api, transfer};
 use crate::cli::Open;
+use crate::content::{Remote, Store, identify_file, receive_file};
 use crate::failure::Failure;
-use crate::view::{Entry, Phase, Rules, View, file_path, write_file};
-use crate::wire::{
-    ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange, TransferGrant, Upload,
-};
+use crate::view::{Entry, Phase, Rules, View, file_path};
+use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange, TransferGrant};
 
 /// The bytes `grant` lets `ch` download.
 pub(super) async fn download(context: &Context, grant: &TransferGrant) -> Result<Vec<u8>, Failure> {
     transfer(&context.http, grant, Vec::new()).await
+}
+
+/// Writes the content of `remote` at `path` of `view`, and says what the view then holds there.
+pub(super) async fn place(
+    context: &Context,
+    view: &View,
+    path: &str,
+    kind: Kind,
+    remote: Remote<'_>,
+    expected: Option<&str>,
+) -> Result<Entry, Failure> {
+    let target = file_path(&view.root, path)?;
+    let executable = kind == Kind::Executable;
+    let identity = receive_file(
+        context,
+        remote,
+        &view.staging(),
+        &target,
+        executable,
+        expected,
+    )
+    .await?;
+    view.keep_list(&identity)?;
+    Ok(Entry {
+        kind,
+        chunked: identity.chunked(),
+        content: identity.content,
+    })
 }
 
 /// Opens the workspace and writes its view into `arguments.directory`.
@@ -72,11 +99,24 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
     for file in listed {
         let entry = Entry {
             kind: file.kind,
+            chunked: file.chunked,
             content: file.content,
         };
         if !changed.contains_key(file.path.as_str()) {
-            let bytes = download(context, &file.download).await?;
-            write_file(&view.root, &file.path, entry.kind, &bytes)?;
+            let remote = Remote {
+                download: &file.download,
+                chunked: file.chunked,
+                chunks: &file.chunks,
+            };
+            place(
+                context,
+                &view,
+                &file.path,
+                entry.kind,
+                remote,
+                Some(&entry.content),
+            )
+            .await?;
             view.recorded.insert(file.path.clone(), entry.clone());
         }
         view.base_files.insert(file.path, entry);
@@ -85,15 +125,13 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         let Some(grant) = &change.download else {
             continue;
         };
-        let bytes = download(context, grant).await?;
-        write_file(&view.root, &change.path, change.kind, &bytes)?;
-        view.recorded.insert(
-            change.path.clone(),
-            Entry {
-                kind: change.kind,
-                content: address(&bytes),
-            },
-        );
+        let remote = Remote {
+            download: grant,
+            chunked: change.chunked,
+            chunks: &change.chunks,
+        };
+        let entry = place(context, &view, &change.path, change.kind, remote, None).await?;
+        view.recorded.insert(change.path.clone(), entry);
     }
     view.save()
 }
@@ -110,24 +148,26 @@ pub(super) async fn snapshot(
     if plan.changes.is_empty() {
         return Ok(());
     }
+    let store = Store {
+        context,
+        api,
+        repository: &view.repository,
+    };
     for change in &plan.changes {
         let SnapshotChange::File { path, content, .. } = change else {
             continue;
         };
         let target = file_path(&view.root, path)?;
-        let bytes = std::fs::read(&target)
-            .map_err(|error| Failure::Other(format!("{}: {error}", target.display())))?;
-        if &address(&bytes) != content {
+        let identity = identify_file(&target)?;
+        if &identity.content != content {
             return Err(Failure::Other(format!(
                 "{path} changed while it was being snapshotted; run the command again"
             )));
         }
-        let upload = Upload {
-            address: content.clone(),
-            size: bytes.len() as u64,
-        };
-        let grant = api.request_upload(&view.repository, &upload).await?;
-        transfer(&context.http, &grant, bytes).await?;
+        store
+            .upload_file(&target, &identity, view.held_chunks(path))
+            .await?;
+        view.keep_list(&identity)?;
     }
     let snapshot = Snapshot {
         changes: plan.changes,
@@ -262,25 +302,39 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
     let target = file_path(&view.root, path)?;
     let api = session.api(context);
     let held = view.base_files.get(path).cloned();
-    let bytes = match (&held, &view.base) {
+    let listed = match (&held, &view.base) {
         (Some(_), Some(base)) => {
             let files = api.files(&view.repository, base, path).await?.files;
             let file = files
-                .iter()
+                .into_iter()
                 .find(|file| file.path == path)
                 .ok_or_else(|| Failure::Other(format!("the base no longer lists {path}")))?;
-            Some(download(context, &file.download).await?)
+            Some(file)
         }
         (Some(_), None) | (None, _) => None,
     };
     api.restore(&view.repository, &view.draft, path).await?;
     // The state is saved before the view's file changes, so a failed write leaves the edit for
-    // the next snapshot to send.
-    match (held, bytes) {
-        (Some(entry), Some(bytes)) => {
+    // the next snapshot to send again.
+    match (held, listed) {
+        (Some(entry), Some(file)) => {
+            let remote = Remote {
+                download: &file.download,
+                chunked: file.chunked,
+                chunks: &file.chunks,
+            };
             view.recorded.insert(path.to_owned(), entry.clone());
             view.save()?;
-            write_file(&view.root, path, entry.kind, &bytes)
+            place(
+                context,
+                &view,
+                path,
+                entry.kind,
+                remote,
+                Some(&entry.content),
+            )
+            .await?;
+            Ok(())
         }
         (Some(_), None) | (None, _) => {
             view.recorded.remove(path);

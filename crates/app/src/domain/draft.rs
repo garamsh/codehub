@@ -109,6 +109,7 @@ mod tests {
 
     fn file(content: &str, kind: FileKind) -> File {
         File {
+            chunked: false,
             kind,
             content: Address::of(content.as_bytes()),
         }

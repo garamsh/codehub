@@ -2,19 +2,19 @@
 //! are written back into the view, and the output files of a run.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use super::workspace::{download, snapshot};
-use super::{Context, Session, address, print_json};
+use super::workspace::{download, place, snapshot};
+use super::{Context, Session, print_json};
 use crate::api::Api;
 use crate::cli::{Fetch, Run as RunArguments};
+use crate::content::{Remote, receive_file};
 use crate::failure::{
     EXIT_RUN_CONFLICT, EXIT_RUN_LOST, EXIT_RUN_NOT_STARTED, EXIT_RUN_STOPPED,
     EXIT_RUN_WRITE_DENIED, Failure,
 };
 use crate::state::RepositoryRef;
-use crate::view::{Entry, View, write_file};
+use crate::view::{Entry, View};
 use crate::wire::{
     Kind, NotWrittenReason, Run, RunChange, RunChangeKind, RunOutcome, RunResult, RunState,
     RunStreamRead, StartRun, WriteBackOutcome,
@@ -331,45 +331,51 @@ async fn write_change(
         RunChangeKind::Regular => Kind::Regular,
         RunChangeKind::Executable => Kind::Executable,
     };
-    let bytes = changed_bytes(context, api, view, changed, path).await?;
-    let content = address(&bytes);
-    if change.address.as_deref() != Some(content.as_str()) {
-        return Err(Failure::Other(format!(
-            "the workspace's {path} is not what the run wrote"
-        )));
-    }
-    write_file(&view.root, path, kind, &bytes)?;
-    view.recorded
-        .insert(path.to_owned(), Entry { kind, content });
+    let expected = change
+        .address
+        .as_deref()
+        .ok_or_else(|| Failure::Other(format!("the run names no content for {path}")))?;
+    let entry = write_held(context, api, view, changed, path, kind, expected).await?;
+    view.recorded.insert(path.to_owned(), entry);
     Ok(())
 }
 
-/// The bytes the workspace holds at `path`: its change's, or else its base's where the run put
-/// the base's content back.
-async fn changed_bytes(
+/// Writes into the view what the workspace holds at `path`, which is at `expected`: its change's
+/// content, or else its base's where the run put the base's content back.
+async fn write_held(
     context: &Context,
     api: &Api<'_>,
     view: &View,
     changed: &[crate::wire::ChangedPath],
     path: &str,
-) -> Result<Vec<u8>, Failure> {
-    if let Some(grant) = changed
+    kind: Kind,
+    expected: &str,
+) -> Result<Entry, Failure> {
+    let missing = || Failure::Other(format!("the workspace holds no {path}"));
+    if let Some((held, download)) = changed
         .iter()
         .find(|held| held.path == path)
-        .and_then(|held| held.download.as_ref())
+        .and_then(|held| Some((held, held.download.as_ref()?)))
     {
-        return download(context, grant).await;
+        let remote = Remote {
+            download,
+            chunked: held.chunked,
+            chunks: &held.chunks,
+        };
+        return place(context, view, path, kind, remote, Some(expected)).await;
     }
-    let base = view
-        .base
-        .as_deref()
-        .ok_or_else(|| Failure::Other(format!("the workspace holds no {path}")))?;
+    let base = view.base.as_deref().ok_or_else(missing)?;
     let files = api.files(&view.repository, base, path).await?.files;
     let file = files
         .iter()
         .find(|file| file.path == path)
-        .ok_or_else(|| Failure::Other(format!("the workspace holds no {path}")))?;
-    download(context, &file.download).await
+        .ok_or_else(missing)?;
+    let remote = Remote {
+        download: &file.download,
+        chunked: file.chunked,
+        chunks: &file.chunks,
+    };
+    place(context, view, path, kind, remote, Some(expected)).await
 }
 
 /// Downloads the file, or the files under the directory, `arguments.path` of a run's output tree.
@@ -417,22 +423,22 @@ pub(super) async fn fetch(context: &Context, arguments: &Fetch) -> Result<(), Fa
         targets.push((file, target));
     }
     for (file, target) in targets {
-        let bytes = download(context, &file.download).await?;
-        if address(&bytes) != file.address {
-            return Err(Failure::Other(format!(
-                "{} is not what the run's output tree holds",
-                file.path
-            )));
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| Failure::Other(format!("{}: {error}", parent.display())))?;
-        }
-        std::fs::write(&target, &bytes)
-            .map_err(|error| Failure::Other(format!("{}: {error}", target.display())))?;
-        let mode = if file.executable { 0o755 } else { 0o644 };
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
-            .map_err(|error| Failure::Other(format!("{}: {error}", target.display())))?;
+        let remote = Remote {
+            download: &file.download,
+            chunked: file.chunked,
+            chunks: &file.chunks,
+        };
+        let mut staging = target.clone().into_os_string();
+        staging.push(".ch-partial");
+        receive_file(
+            context,
+            remote,
+            Path::new(&staging),
+            &target,
+            file.executable,
+            Some(&file.address),
+        )
+        .await?;
     }
     Ok(())
 }

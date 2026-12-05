@@ -20,6 +20,7 @@ use crate::port::driven::draft_store::DraftStoreError;
 use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driving::access::AccessError;
+use crate::port::driving::chunk_download::ChunkDownload;
 
 /// What a caller asks to run.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -41,8 +42,10 @@ pub struct OutputFile {
     pub path: Path,
     /// The file.
     pub file: File,
-    /// Permission to download its content.
+    /// Permission to download its content, the chunk list of a chunked file.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Permission to download a run's output streams.

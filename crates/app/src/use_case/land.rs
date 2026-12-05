@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
+use chunking::{ChunkList, WHOLE_FILE_MAX};
 use tracing::Instrument;
 
 use crate::domain::address::Address;
@@ -18,7 +19,7 @@ use crate::domain::tree::{DeriveError, Tree, Trees};
 use crate::observability;
 use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::derived_data::DerivedData;
-use crate::port::driven::object_store::ObjectStore;
+use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::read_file::file_at;
@@ -221,6 +222,7 @@ async fn version(
 ) -> Result<FileVersion, LandError> {
     Ok(FileVersion {
         kind: file.kind,
+        chunked: file.chunked,
         content: objects.get(repository, file.content).await?,
     })
 }
@@ -244,11 +246,41 @@ async fn stored(
 ) -> Result<Change, LandError> {
     Ok(match change {
         merge::Change::Delete => Change::Deletion,
-        merge::Change::Write(version) => Change::File(File {
-            kind: version.kind,
-            content: objects.put(repository, version.content).await?,
-        }),
+        merge::Change::Write(version) => {
+            // A text merge can outgrow what one blob holds (ADR 0082).
+            let cut = !version.chunked
+                && u64::try_from(version.content.len()).is_ok_and(|size| size > WHOLE_FILE_MAX);
+            let content = if cut {
+                put_chunked(objects, repository, &version.content).await?
+            } else {
+                objects.put(repository, version.content).await?
+            };
+            Change::File(File {
+                kind: version.kind,
+                chunked: version.chunked || cut,
+                content,
+            })
+        }
     })
+}
+
+/// Stores `bytes`, which are above what one blob holds, as chunks and returns the address of
+/// their list.
+async fn put_chunked(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    bytes: &[u8],
+) -> Result<Address, ObjectStoreError> {
+    let list =
+        ChunkList::of(bytes).map_err(|error| ObjectStoreError::Backend(error.to_string()))?;
+    let mut rest = bytes;
+    for chunk in list.chunks() {
+        // The lengths add up to the length of `bytes`, which was cut to make them.
+        let (head, tail) = rest.split_at(rest.len().min(chunk.length as usize));
+        objects.put(repository, head.to_vec()).await?;
+        rest = tail;
+    }
+    objects.put(repository, list.encode()).await
 }
 
 /// Derives `changeset`'s trees, loading each tree the derivation asks for.

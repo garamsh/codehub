@@ -305,6 +305,7 @@ mod tests {
 
     fn file(content: &str) -> File {
         File {
+            chunked: false,
             kind: FileKind::Regular,
             content: Address::of(content.as_bytes()),
         }
@@ -318,6 +319,7 @@ mod tests {
                 (
                     name("run.sh"),
                     Entry::File(File {
+                        chunked: false,
                         kind: FileKind::Executable,
                         content: Address::of(b"#!/bin/sh\n"),
                     }),
@@ -371,19 +373,32 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_deletion_and_the_reserved_chunked_file_as_an_entry() {
+    fn rejects_a_deletion_and_an_unknown_kind_as_an_entry() {
         let bytes = hex(ENCODED);
         // The first entry's kind: after the header, the entry count and the name "README".
         let at = 2 + 4 + 4 + 6;
         assert_eq!(bytes[at], 0x01);
         assert!(Tree::decode(&bytes).is_ok());
-        for code in [0x00, 0x04] {
+        for code in [0x00, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(
                 Tree::decode(&bytes),
                 Err(DecodeError::UnexpectedEntryKind(code))
             );
+        }
+    }
+
+    #[test]
+    fn keeps_the_kind_of_a_chunked_entry() {
+        for (code, whole) in [(0x04, 0x01), (0x05, 0x02)] {
+            let mut bytes = hex(ENCODED);
+            let at = 2 + 4 + 4 + 6;
+            bytes[at] = code;
+            let tree = Tree::decode(&bytes).expect("a chunked kind is an entry");
+            assert_eq!(tree.encode(), Ok(bytes.clone()));
+            bytes[at] = whole;
+            assert_ne!(Tree::decode(&bytes), Ok(tree));
         }
     }
 

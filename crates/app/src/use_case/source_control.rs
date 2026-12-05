@@ -27,6 +27,7 @@ use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::{Grant, ObjectStore};
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
     FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff, SourceControl,
@@ -40,6 +41,7 @@ use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::landing_gates::LandingGates;
 use crate::use_case::list_files::files_under;
 use crate::use_case::read_file::read_file;
+use crate::use_case::stored_file::chunk_downloads;
 use crate::use_case::upload::request_upload;
 use crate::use_case::workspace::{changed, diffs, record_now, require_uploaded, workspace};
 
@@ -142,6 +144,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     max_upload_size: u64,
+    max_file_size: u64,
     attempts: LandingAttempts,
     after_landing: P,
     /// One gate per repository, held while a landing of it rebases and swaps: the landings of one
@@ -172,6 +175,7 @@ impl SourceControlService {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
             after_landing: NoAfterLanding,
             gates: LandingGates::new(),
@@ -187,6 +191,15 @@ impl<P> SourceControlService<P> {
         Self { attempts, ..self }
     }
 
+    /// This source control recording files of at most `max_file_size` bytes.
+    #[must_use]
+    pub fn with_max_file_size(self, max_file_size: u64) -> Self {
+        Self {
+            max_file_size,
+            ..self
+        }
+    }
+
     /// This source control running `after_landing` after each landing.
     #[must_use]
     pub fn with_after_landing<N>(self, after_landing: N) -> SourceControlService<N> {
@@ -199,6 +212,7 @@ impl<P> SourceControlService<P> {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size,
             attempts,
             gates,
             after_landing: _,
@@ -212,6 +226,7 @@ impl<P> SourceControlService<P> {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size,
             attempts,
             after_landing,
             gates,
@@ -333,7 +348,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         self.require_path(caller, repository, Access::Write, &path)
             .await?;
         let edits = BTreeMap::from([(path, Edit::Record(change))]);
-        require_uploaded(&*self.objects, repository, &edits).await?;
+        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
         let draft = draft_id(caller, draft);
         let base = self
             .log
@@ -442,7 +457,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             edits.keys(),
         )
         .await?;
-        require_uploaded(&*self.objects, repository, &edits).await?;
+        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
         record_now(&*self.drafts, repository, &draft_id(caller, draft), edits)
             .await
             .map_err(WorkspaceError::from)?;
@@ -530,10 +545,14 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             listed.push(ListedFile {
                 path,
                 kind: file.kind,
+                chunked: file.chunked,
                 content: file.content,
                 download: self
                     .objects
                     .download_grant(repository, file.content)
+                    .await
+                    .map_err(ListFilesError::from)?,
+                chunks: chunk_downloads(&*self.objects, repository, file)
                     .await
                     .map_err(ListFilesError::from)?,
             });

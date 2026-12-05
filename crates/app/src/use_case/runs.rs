@@ -28,6 +28,7 @@ use crate::use_case::access::{readable_repository, require, require_paths};
 use crate::use_case::cache_refs::create_workspace_cache_ref;
 use crate::use_case::jobs::walk_tree;
 use crate::use_case::list_files::files_under;
+use crate::use_case::stored_file::chunk_downloads;
 use crate::use_case::tree_checks::tree_files;
 
 /// The driven ports the runs are built over.
@@ -427,10 +428,14 @@ impl Runs for RunsService {
                     .objects
                     .download_grant(repository, file.content)
                     .await?;
+                let chunks = chunk_downloads(&*self.adapters.objects, repository, file)
+                    .await
+                    .map_err(RunsError::from)?;
                 files.push(OutputFile {
                     path,
                     file,
                     download,
+                    chunks,
                 });
             }
         }

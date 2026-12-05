@@ -461,6 +461,7 @@ fn passed() -> JobResult {
 
 fn regular(content: Address) -> File {
     File {
+        chunked: false,
         kind: FileKind::Regular,
         content,
     }

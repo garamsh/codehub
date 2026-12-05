@@ -23,7 +23,7 @@ use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse, parse_prefix};
 use crate::jobs::text;
 use crate::problem::Problem;
-use crate::source_control::GrantBody;
+use crate::source_control::{ChunkBody, GrantBody, chunk_bodies};
 
 /// The longest a read of a run is held for it to end, in seconds.
 const MAX_WAIT: u64 = 60;
@@ -88,6 +88,7 @@ pub struct StreamReadBody {
 pub struct ChangeBody {
     path: String,
     kind: &'static str,
+    chunked: bool,
     address: Option<String>,
 }
 
@@ -125,19 +126,21 @@ fn stream_read(stream: Option<RunStream>, download: Option<Grant>) -> Option<Str
 
 impl From<(Path, Change)> for ChangeBody {
     fn from((path, change): (Path, Change)) -> Self {
-        let (kind, address) = match change {
+        let (kind, chunked, address) = match change {
             Change::File(file) => (
                 match file.kind {
                     FileKind::Regular => "regular",
                     FileKind::Executable => "executable",
                 },
+                file.chunked,
                 Some(file.content.to_string()),
             ),
-            Change::Deletion => ("deleted", None),
+            Change::Deletion => ("deleted", false, None),
         };
         Self {
             path: path.to_string(),
             kind,
+            chunked,
             address,
         }
     }
@@ -247,7 +250,9 @@ pub struct OutputFileBody {
     path: String,
     address: String,
     executable: bool,
+    chunked: bool,
     download: GrantBody,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Serialize)]
@@ -261,7 +266,9 @@ impl From<OutputFile> for OutputFileBody {
             path: output.path.to_string(),
             address: output.file.content.to_string(),
             executable: matches!(output.file.kind, app::domain::file::FileKind::Executable),
+            chunked: output.file.chunked,
             download: output.download.into(),
+            chunks: chunk_bodies(output.chunks),
         }
     }
 }

@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -327,6 +328,9 @@ pub struct ObjectOptions {
     /// The largest object a client may upload, in bytes.
     #[arg(long, env = "CODEHUB_MAX_OBJECT_SIZE", default_value_t = 1024 * 1024 * 1024)]
     pub max_object_size: u64,
+    /// The largest file taken, chunked or not, in bytes.
+    #[arg(long, env = "CODEHUB_MAX_FILE_SIZE", default_value_t = DEFAULT_MAX_FILE_SIZE)]
+    pub max_file_size: u64,
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
@@ -516,6 +520,7 @@ impl fmt::Debug for ObjectOptions {
             s3_access_key,
             s3_secret_key: _,
             max_object_size,
+            max_file_size,
             grant_expiry_seconds,
         } = self;
         f.debug_struct("ObjectOptions")
@@ -525,6 +530,7 @@ impl fmt::Debug for ObjectOptions {
             .field("s3_access_key", s3_access_key)
             .field("s3_secret_key", &REDACTED)
             .field("max_object_size", max_object_size)
+            .field("max_file_size", max_file_size)
             .field("grant_expiry_seconds", grant_expiry_seconds)
             .finish()
     }
@@ -1065,6 +1071,7 @@ mod tests {
                 s3_access_key: "access-visible".to_owned(),
                 s3_secret_key: "s3-secret-value".to_owned(),
                 max_object_size: 1,
+                max_file_size: 1,
                 grant_expiry_seconds: 1,
             },
             identity: IdentityOptions {

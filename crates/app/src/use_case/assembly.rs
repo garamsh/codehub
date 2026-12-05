@@ -67,6 +67,8 @@ pub struct Assembly {
     pub administration: Administration,
     /// The largest upload source control grants, in bytes.
     pub max_upload_size: u64,
+    /// The largest file source control and jobs record, chunked or not, in bytes.
+    pub max_file_size: u64,
     /// How many times a landing or a revert that lost the compare-and-swap on `main` is tried.
     pub attempts: LandingAttempts,
     /// How long a claim or a heartbeat holds a job, in seconds.
@@ -142,6 +144,7 @@ impl Assembly {
             self.max_upload_size,
         )
         .with_landing_attempts(self.attempts)
+        .with_max_file_size(self.max_file_size)
         .with_after_landing(self.post_land_checks())
     }
 
@@ -187,6 +190,7 @@ impl Assembly {
             self.post_land_checks(),
             self.lease,
         )
+        .with_max_file_size(self.max_file_size)
     }
 
     /// The checks port.

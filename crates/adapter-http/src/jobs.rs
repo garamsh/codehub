@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{AuthenticatedRunner, Body, Params, Raw, parse};
 use crate::problem::Problem;
-use crate::source_control::{GrantBody, now};
+use crate::source_control::{ChunkBody, GrantBody, chunk_bodies, now};
 
 #[derive(Serialize)]
 pub struct CheckBody {
@@ -47,7 +47,9 @@ pub struct JobFileBody {
     address: String,
     size: u64,
     executable: bool,
+    chunked: bool,
     download: GrantBody,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Serialize)]
@@ -92,7 +94,9 @@ impl From<ClaimedFile> for JobFileBody {
             address: file.address.to_string(),
             size: file.size,
             executable: matches!(file.kind, app::domain::file::FileKind::Executable),
+            chunked: file.chunked,
             download: file.download.into(),
+            chunks: chunk_bodies(file.chunks),
         }
     }
 }
@@ -223,6 +227,8 @@ pub struct ProducedBody {
     path: String,
     address: String,
     executable: bool,
+    #[serde(default)]
+    chunked: bool,
 }
 
 impl ProducedBody {
@@ -235,6 +241,7 @@ impl ProducedBody {
                 } else {
                     FileKind::Regular
                 },
+                chunked: self.chunked,
                 content: parse("address", &self.address)?,
             },
         })
@@ -259,6 +266,8 @@ pub enum ChangeKindIn {
 pub struct ChangeIn {
     path: String,
     kind: ChangeKindIn,
+    #[serde(default)]
+    chunked: bool,
     address: Option<String>,
 }
 
@@ -315,6 +324,7 @@ impl ChangeIn {
             path,
             Change::File(File {
                 kind,
+                chunked: self.chunked,
                 content: parse("address", &address)?,
             }),
         ))

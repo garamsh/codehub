@@ -1,5 +1,6 @@
 //! The HTTP adapter of the job source port.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
@@ -10,8 +11,8 @@ use tracing::Instrument;
 
 use crate::config::ExecutorKind;
 use crate::job_source::{
-    Address, Change, Download, Heartbeat, Job, JobFile, JobId, JobSource, Produced, ProducedFile,
-    Report, RunCache, RunOutcome, RunWork, SourceError, Status, StopReason, Stream,
+    Address, Change, Download, Heartbeat, Job, JobChunk, JobFile, JobId, JobSource, Produced,
+    ProducedFile, Report, RunCache, RunOutcome, RunWork, SourceError, Status, StopReason, Stream,
 };
 use crate::object_cache::ObjectCounts;
 use crate::token::TokenSource;
@@ -85,6 +86,16 @@ struct WireFile {
     path: String,
     address: String,
     executable: bool,
+    #[serde(default)]
+    chunked: bool,
+    download: WireGrant,
+    #[serde(default)]
+    chunks: Vec<WireChunk>,
+}
+
+#[derive(Deserialize)]
+struct WireChunk {
+    address: String,
     download: WireGrant,
 }
 
@@ -174,6 +185,7 @@ impl WireStream {
 struct WireChange {
     path: String,
     kind: &'static str,
+    chunked: bool,
     address: Option<String>,
 }
 
@@ -187,11 +199,13 @@ impl WireChange {
                 } else {
                     "regular"
                 },
+                chunked: file.list.is_some(),
                 address: Some(file.address.to_string()),
             },
             Change::Deleted(path) => Self {
                 path: path.to_string(),
                 kind: "deleted",
+                chunked: false,
                 address: None,
             },
         }
@@ -213,6 +227,7 @@ struct WireProduced {
     path: String,
     address: String,
     executable: bool,
+    chunked: bool,
 }
 
 impl WireProduced {
@@ -223,6 +238,7 @@ impl WireProduced {
                 path: file.path.to_string(),
                 address: file.address.to_string(),
                 executable: file.executable,
+                chunked: file.list.is_some(),
             })
             .collect()
     }
@@ -255,10 +271,31 @@ fn address(text: &str) -> Result<Address, SourceError> {
         .map_err(|error| SourceError::Malformed(format!("{text:?}: {error}")))
 }
 
+fn wire_download(grant: WireGrant) -> Download {
+    Download {
+        url: grant.url,
+        headers: grant
+            .headers
+            .into_iter()
+            .map(|header| (header.name, header.value))
+            .collect(),
+    }
+}
+
 fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
     files
         .into_iter()
         .map(|file| {
+            let chunks = file
+                .chunks
+                .into_iter()
+                .map(|chunk| {
+                    Ok(JobChunk {
+                        address: address(&chunk.address)?,
+                        download: wire_download(chunk.download),
+                    })
+                })
+                .collect::<Result<_, SourceError>>()?;
             Ok(JobFile {
                 path: file
                     .path
@@ -266,15 +303,9 @@ fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
                     .map_err(|error| SourceError::Malformed(format!("{:?}: {error}", file.path)))?,
                 address: address(&file.address)?,
                 executable: file.executable,
-                download: Download {
-                    url: file.download.url,
-                    headers: file
-                        .download
-                        .headers
-                        .into_iter()
-                        .map(|header| (header.name, header.value))
-                        .collect(),
-                },
+                download: wire_download(file.download),
+                chunked: file.chunked,
+                chunks,
             })
         })
         .collect()
@@ -335,28 +366,7 @@ impl WireRunJob {
 
 impl WireJob {
     fn into_job(self) -> Result<Job, SourceError> {
-        let files = self
-            .files
-            .into_iter()
-            .map(|file| {
-                Ok(JobFile {
-                    path: file.path.parse().map_err(|error| {
-                        SourceError::Malformed(format!("{:?}: {error}", file.path))
-                    })?,
-                    address: address(&file.address)?,
-                    executable: file.executable,
-                    download: Download {
-                        url: file.download.url,
-                        headers: file
-                            .download
-                            .headers
-                            .into_iter()
-                            .map(|header| (header.name, header.value))
-                            .collect(),
-                    },
-                })
-            })
-            .collect::<Result<_, SourceError>>()?;
+        let files = wire_files(self.files)?;
         let paths = |texts: Vec<String>| {
             texts
                 .into_iter()
@@ -472,9 +482,13 @@ impl HttpJobSource {
     }
 
     /// Uploads the objects among `objects` that the server's object store lacks, each once.
-    async fn upload(&self, job: JobId, objects: &[(Address, &[u8])]) -> Result<(), SourceError> {
+    async fn upload(
+        &self,
+        job: JobId,
+        objects: &[(Address, Cow<'_, [u8]>)],
+    ) -> Result<(), SourceError> {
         let mut seen = HashSet::new();
-        let objects: Vec<&(Address, &[u8])> = objects
+        let objects: Vec<&(Address, Cow<'_, [u8]>)> = objects
             .iter()
             .filter(|(address, _)| seen.insert(address.to_string()))
             .collect();
@@ -526,23 +540,30 @@ impl HttpJobSource {
     }
 }
 
-/// Every object a report names, with its bytes.
-fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<(Address, &'a [u8])> {
-    let mut objects: Vec<(Address, &[u8])> = produced
+/// Every object a report names, with its bytes: a chunked file's chunks and their list.
+fn objects_of<'a>(
+    produced: &'a Produced,
+    run: Option<&'a RunOutcome>,
+) -> Vec<(Address, Cow<'a, [u8]>)> {
+    let changed = run
+        .iter()
+        .flat_map(|run| &run.changes)
+        .filter_map(|change| match change {
+            Change::Written(file) => Some(file),
+            Change::Deleted(_) => None,
+        });
+    let mut objects: Vec<(Address, Cow<'a, [u8]>)> = produced
         .outputs
         .iter()
         .chain(&produced.caches)
-        .map(|file| (file.address, file.bytes.as_slice()))
+        .chain(changed)
+        .flat_map(ProducedFile::objects)
         .collect();
-    if let Some(run) = run {
-        for stream in run.stdout.iter().chain(&run.stderr) {
-            objects.push((stream.address, stream.bytes.as_slice()));
-        }
-        for change in &run.changes {
-            if let Change::Written(file) = change {
-                objects.push((file.address, file.bytes.as_slice()));
-            }
-        }
+    for stream in run
+        .iter()
+        .flat_map(|run| run.stdout.iter().chain(&run.stderr))
+    {
+        objects.push((stream.address, Cow::Borrowed(stream.bytes.as_slice())));
     }
     objects
 }

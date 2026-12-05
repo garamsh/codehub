@@ -51,12 +51,20 @@ pub fn file_kind() -> impl Strategy<Value = FileKind> {
 
 /// A file with any content address.
 pub fn wide_file() -> impl Strategy<Value = File> {
-    (file_kind(), address()).prop_map(|(kind, content)| File { kind, content })
+    (file_kind(), address()).prop_map(|(kind, content)| File {
+        kind,
+        chunked: false,
+        content,
+    })
 }
 
 /// A file out of six, so that equal files come up.
 pub fn narrow_file() -> impl Strategy<Value = File> {
-    (file_kind(), narrow_address()).prop_map(|(kind, content)| File { kind, content })
+    (file_kind(), narrow_address()).prop_map(|(kind, content)| File {
+        kind,
+        chunked: false,
+        content,
+    })
 }
 
 /// A deletion or a file.

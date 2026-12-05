@@ -6,9 +6,12 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::extract::{Request, State};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use base64::Engine;
 
 use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
@@ -30,8 +33,8 @@ use test_support::{MemoryDeployment, Taught};
 
 pub use test_support::{ChUser, Run, env, unique};
 
-/// The largest upload the server grants.
-const MAX_UPLOAD_SIZE: u64 = 1024 * 1024;
+/// The largest upload the server grants: room for the largest chunk (ADR 0082).
+const MAX_UPLOAD_SIZE: u64 = 8 * 1024 * 1024;
 
 /// How long the server holds a claim that finds no job.
 const HOLD: Duration = Duration::from_millis(300);
@@ -70,7 +73,11 @@ impl User {
 pub struct Server {
     url: String,
     stores: Arc<Stores>,
+    uploads: Uploads,
 }
+
+/// The addresses upload grants were asked for.
+type Uploads = Arc<Mutex<Vec<String>>>;
 
 /// Serves the API on a port of `127.0.0.1` for as long as the test runs.
 ///
@@ -150,10 +157,28 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             body_bytes: 1 << 20,
         },
     });
+    let uploads = Uploads::default();
+    let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Server { url, stores }
+    Server {
+        url,
+        stores,
+        uploads,
+    }
+}
+
+async fn record(State(uploads): State<Uploads>, request: Request, next: Next) -> Response {
+    if !request.uri().path().ends_with("/uploads") {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let upload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let address = upload["address"].as_str().unwrap().to_owned();
+    uploads.lock().unwrap().push(address);
+    next.run(Request::from_parts(parts, bytes.into())).await
 }
 
 fn pause(duration: Duration) -> Pause {
@@ -168,6 +193,16 @@ impl Server {
     #[must_use]
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The addresses upload grants were asked for since the last call.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a request of the server panicked while recording.
+    #[must_use]
+    pub fn take_uploads(&self) -> Vec<String> {
+        std::mem::take(&mut self.uploads.lock().unwrap())
     }
 
     /// A user named `name` whose credential the server accepts, logged in through a state file

@@ -22,11 +22,13 @@ use app::port::driven::draft_store::{DraftStore, DraftStoreError};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
+use app::port::driving::file_refusal::{FileRefusal, ListError};
 use app::port::driving::source_control::{
     Landing, ListFilesError, ListedFile, SourceControl, SourceControlError, Workspace,
     WorkspaceError,
 };
 use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use chunking::{ChunkList, MAX_CHUNK};
 
 async fn list<H: Deployment>(
     repo: &Repo<'_, H>,
@@ -52,7 +54,11 @@ async fn upload<H: Deployment>(repo: &Repo<'_, H>, bytes: &[u8], kind: FileKind)
         .put(repo.id, bytes.to_vec())
         .await
         .unwrap();
-    File { kind, content }
+    File {
+        kind,
+        chunked: false,
+        content,
+    }
 }
 
 /// A regular file of the text `content`, uploaded.
@@ -278,6 +284,7 @@ pub async fn a_snapshot_with_content_that_was_not_uploaded_changes_nothing<H: De
     open(&repo, &ada, "w").await;
     let missing = Address::of(b"never uploaded");
     let absent = File {
+        chunked: false,
         kind: FileKind::Regular,
         content: missing,
     };
@@ -815,6 +822,7 @@ pub async fn the_version_grows_on_snapshot_put_and_restore_and_not_on_describe<H
         .await
         .unwrap();
     let absent = File {
+        chunked: false,
         kind: FileKind::Regular,
         content: Address::of(b"never uploaded"),
     };
@@ -847,6 +855,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
         BTreeMap::from([(
             path("a"),
             Edit::Record(Change::File(File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             })),
@@ -871,6 +880,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     assert_eq!(
         held.changes.values().copied().collect::<Vec<_>>(),
         [Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content: first
         })]
@@ -886,6 +896,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     assert_eq!(
         held.changes.values().copied().collect::<Vec<_>>(),
         [Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content: second
         })]
@@ -917,6 +928,7 @@ pub async fn a_record_into_a_closed_instance_is_refused_though_the_version_match
     let edits = BTreeMap::from([(
         path("a"),
         Edit::Record(Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content,
         })),
@@ -1147,4 +1159,58 @@ pub async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_d
         drafts.get(repo.id, &id).await,
         Err(DraftStoreError::NotFound(id))
     );
+}
+
+/// A snapshot takes a chunked file whose list is valid and whose chunks are all stored, and
+/// refuses a whole blob above 8 MiB, an invalid list and a list naming a chunk that is not there.
+pub async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "large").await;
+    let refused = async |file: File| {
+        let edits = vec![("big", Edit::Record(Change::File(file)))];
+        match snapshot(&repo, &ada, "large", edits).await {
+            Err(SourceControlError::Workspace(error)) => error,
+            other => panic!("the snapshot was not refused: {other:?}"),
+        }
+    };
+    let chunked = |content: Address| File {
+        kind: FileKind::Regular,
+        chunked: true,
+        content,
+    };
+
+    let bytes = vec![0; MAX_CHUNK as usize + 1];
+    let whole = upload(&repo, &bytes, FileKind::Regular).await;
+    assert_eq!(
+        refused(whole).await,
+        WorkspaceError::FileRefused(whole.content, FileRefusal::WholeTooLarge)
+    );
+
+    let junk = upload(&repo, b"not a list", FileKind::Regular)
+        .await
+        .content;
+    assert_eq!(
+        refused(chunked(junk)).await,
+        WorkspaceError::FileRefused(junk, FileRefusal::InvalidList(ListError::Malformed))
+    );
+
+    let list = ChunkList::of(bytes.as_slice()).unwrap();
+    let content = upload(&repo, &list.encode(), FileKind::Regular)
+        .await
+        .content;
+    let missing = list.chunks().first().unwrap().digest;
+    assert_eq!(
+        refused(chunked(content)).await,
+        WorkspaceError::ObjectMissing(Address::from_digest(missing))
+    );
+
+    for (offset, chunk) in list.placed() {
+        let from = usize::try_from(offset).unwrap();
+        let to = from + chunk.length as usize;
+        upload(&repo, &bytes[from..to], FileKind::Regular).await;
+    }
+    let edits = vec![("big", Edit::Record(Change::File(chunked(content))))];
+    snapshot(&repo, &ada, "large", edits).await.unwrap();
 }

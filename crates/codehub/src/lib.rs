@@ -590,6 +590,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
 
         administration,
         max_upload_size: object_options.max_object_size,
+        max_file_size: object_options.max_file_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
     };

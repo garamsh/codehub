@@ -23,12 +23,14 @@ use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::jobs::{ClaimedCache, ClaimedRun, JobsError};
 use crate::use_case::access::require_paths;
 use crate::use_case::cache_refs::{CacheOutcome, move_workspace_cache_refs};
 use crate::use_case::jobs::{claimed_file, covered, relative, store_tree, walk_tree};
 use crate::use_case::list_files::files_under;
 use crate::use_case::runs::workspace_files;
+use crate::use_case::stored_file::defect;
 
 /// Hands out the jobs of runs and ends them.
 pub(crate) struct RunJobs {
@@ -39,9 +41,17 @@ pub(crate) struct RunJobs {
     drafts: Arc<dyn DraftStore>,
     authorisation: Arc<dyn AuthorisationDecision>,
     directory: Arc<dyn RepositoryDirectory>,
+    max_file_size: u64,
 }
 
 impl RunJobs {
+    pub(crate) fn with_max_file_size(self, max_file_size: u64) -> Self {
+        Self {
+            max_file_size,
+            ..self
+        }
+    }
+
     pub(crate) fn new(
         queue: Arc<dyn JobQueue>,
         cache_refs: Arc<dyn CacheRefs>,
@@ -59,6 +69,7 @@ impl RunJobs {
             drafts,
             authorisation,
             directory,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
         }
     }
 
@@ -227,28 +238,32 @@ impl RunJobs {
         Ok(())
     }
 
-    /// Whether every object `report` names is in the object store.
+    /// Whether every stream `report` names is in the object store, and every file it names may
+    /// enter a tree.
     async fn stored(
         &self,
         repository: RepositoryId,
         report: &RunReport,
     ) -> Result<bool, JobsError> {
-        let streams = report
-            .stdout
-            .iter()
-            .chain(&report.stderr)
-            .map(|stream| stream.address);
+        for stream in report.stdout.iter().chain(&report.stderr) {
+            if !self.objects.exists(repository, stream.address).await? {
+                return Ok(false);
+            }
+        }
         let produced = report
             .outputs
             .iter()
             .chain(&report.caches)
-            .map(|file| file.file.content);
+            .map(|file| file.file);
         let changed = report.changes.values().filter_map(|change| match change {
-            Change::File(file) => Some(file.content),
+            Change::File(file) => Some(*file),
             Change::Deletion => None,
         });
-        for address in streams.chain(produced).chain(changed) {
-            if !self.objects.exists(repository, address).await? {
+        for file in produced.chain(changed) {
+            if defect(&*self.objects, repository, file, self.max_file_size)
+                .await?
+                .is_some()
+            {
                 return Ok(false);
             }
         }

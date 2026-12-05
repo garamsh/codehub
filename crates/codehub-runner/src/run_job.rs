@@ -9,14 +9,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 use tokio::time::Instant;
 
 use crate::config::DEFAULT_OBJECT_CACHE_SIZE;
 use crate::executor::{End, Execution, Executor, Stop};
 use crate::host::HostExecutor;
 use crate::job_source::{
-    Address, Download, Job, JobFile, JobId, Produced, ProducedFile, RelativePath,
+    Address, Download, Job, JobChunk, JobFile, JobId, Produced, ProducedFile, RelativePath,
 };
 
 /// How long a result that is not accepted is posted again.
@@ -90,12 +89,8 @@ impl PostedProduced {
                 .iter()
                 .map(|file| {
                     let bytes = STANDARD.decode(&file.bytes).ok()?;
-                    Some(ProducedFile {
-                        path: file.path.parse::<RelativePath>().ok()?,
-                        address: Address::new(sha2::Sha256::digest(&bytes).into()),
-                        executable: file.executable,
-                        bytes,
-                    })
+                    let path = file.path.parse::<RelativePath>().ok()?;
+                    ProducedFile::new(path, file.executable, bytes).ok()
                 })
                 .collect::<Option<Vec<_>>>()
         };
@@ -135,6 +130,17 @@ struct DescribedFile {
     path: String,
     address: String,
     executable: bool,
+    url: String,
+    headers: Vec<(String, String)>,
+    #[serde(default)]
+    chunked: bool,
+    #[serde(default)]
+    chunks: Vec<DescribedChunk>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DescribedChunk {
+    address: String,
     url: String,
     headers: Vec<(String, String)>,
 }
@@ -193,6 +199,16 @@ impl Description {
                     executable: file.executable,
                     url: file.download.url.clone(),
                     headers: file.download.headers.clone(),
+                    chunked: file.chunked,
+                    chunks: file
+                        .chunks
+                        .iter()
+                        .map(|chunk| DescribedChunk {
+                            address: chunk.address.to_string(),
+                            url: chunk.download.url.clone(),
+                            headers: chunk.download.headers.clone(),
+                        })
+                        .collect(),
                 })
                 .collect(),
             result_url,
@@ -221,6 +237,23 @@ impl Description {
                         url: file.url.clone(),
                         headers: file.headers.clone(),
                     },
+                    chunked: file.chunked,
+                    chunks: file
+                        .chunks
+                        .iter()
+                        .map(|chunk| {
+                            Ok(JobChunk {
+                                address: chunk
+                                    .address
+                                    .parse()
+                                    .map_err(|e| bad("chunk address", &e))?,
+                                download: Download {
+                                    url: chunk.url.clone(),
+                                    headers: chunk.headers.clone(),
+                                },
+                            })
+                        })
+                        .collect::<Result<_, DescriptionError>>()?,
                 })
             })
             .collect::<Result<_, DescriptionError>>()?;
