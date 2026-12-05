@@ -9,6 +9,7 @@ mod jobs;
 mod members;
 mod observe;
 mod overload;
+mod principal;
 mod problem;
 mod registry;
 mod repositories;
@@ -137,6 +138,7 @@ macro_rules! routes {
 routes! {
     ROUTES, routed, Arc<ApiState>;
     "/v1/openapi.json" => get(openapi);
+    "/v1/principal" => get(principal::own);
     "/v1/orgs" => post(repositories::create_organisation);
     "/v1/orgs/{org}/repos" => post(repositories::create_repository);
     "/v1/orgs/{org}/members" =>
