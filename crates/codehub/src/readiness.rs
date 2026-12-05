@@ -128,6 +128,18 @@ mod tests {
             Ok(RepositoryId::new(1))
         }
 
+        async fn create_hidden_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn reveal_repository(&self, _: RepositoryId) -> Result<(), DirectoryError> {
+            Ok(())
+        }
+
         async fn find_repository(
             &self,
             _: &OrganisationName,
