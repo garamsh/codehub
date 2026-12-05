@@ -5,9 +5,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use super::workspace::{download, snapshot};
+use super::workspace::snapshot;
 use super::{Context, Session, address, print_json};
-use crate::api::Api;
+use crate::api::{Api, transfer};
 use crate::cli::{Fetch, Run as RunArguments};
 use crate::failure::{
     EXIT_RUN_CONFLICT, EXIT_RUN_LOST, EXIT_RUN_NOT_STARTED, EXIT_RUN_STOPPED,
@@ -146,7 +146,7 @@ async fn pass_on(
     let Some(stream) = stream else {
         return Ok(());
     };
-    let bytes = download(context, &stream.download)
+    let bytes = transfer(&context.http, &stream.download, Vec::new())
         .await
         .map_err(|failure| format!("cannot read the run's {name}: {failure}"))?;
     sink.write_all(&bytes)
@@ -353,12 +353,13 @@ async fn changed_bytes(
     changed: &[crate::wire::ChangedPath],
     path: &str,
 ) -> Result<Vec<u8>, Failure> {
-    if let Some(grant) = changed
-        .iter()
-        .find(|held| held.path == path)
-        .and_then(|held| held.download.as_ref())
+    if let Some(held) = changed.iter().find(|held| held.path == path)
+        && let Some(grant) = &held.download
     {
-        return download(context, grant).await;
+        return context
+            .cache
+            .download(&context.http, grant, held.content.as_deref())
+            .await;
     }
     let base = view
         .base
@@ -369,7 +370,10 @@ async fn changed_bytes(
         .iter()
         .find(|file| file.path == path)
         .ok_or_else(|| Failure::Other(format!("the workspace holds no {path}")))?;
-    download(context, &file.download).await
+    context
+        .cache
+        .download(&context.http, &file.download, Some(&file.content))
+        .await
 }
 
 /// Downloads the file, or the files under the directory, `arguments.path` of a run's output tree.
@@ -417,13 +421,11 @@ pub(super) async fn fetch(context: &Context, arguments: &Fetch) -> Result<(), Fa
         targets.push((file, target));
     }
     for (file, target) in targets {
-        let bytes = download(context, &file.download).await?;
-        if address(&bytes) != file.address {
-            return Err(Failure::Other(format!(
-                "{} is not what the run's output tree holds",
-                file.path
-            )));
-        }
+        let bytes = context
+            .cache
+            .download(&context.http, &file.download, Some(&file.address))
+            .await
+            .map_err(|failure| Failure::Other(format!("{}: {failure}", file.path)))?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Failure::Other(format!("{}: {error}", parent.display())))?;

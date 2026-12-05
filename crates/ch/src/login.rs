@@ -1,16 +1,13 @@
-//! The RFC 8628 device authorization grant against the issuer's discovery document, and the
-//! principal a token names.
+//! The RFC 8628 device authorization grant against the issuer's discovery document. The access
+//! token it returns is not read: the server says whom it identifies (ADR 0085).
 
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::Client;
 use serde::Deserialize;
 
 use crate::api::encode;
 use crate::failure::Failure;
-use crate::wire::Principal;
 
 /// The grant type of the token request (RFC 8628, section 3.4).
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -178,33 +175,6 @@ impl DeviceFlow {
     }
 }
 
-#[derive(Deserialize)]
-struct Claims {
-    iss: String,
-    sub: String,
-}
-
-/// The issuer and subject `token` names, read from its payload without verifying it. Only the
-/// server's verification means anything; this is for display and for defaults.
-///
-/// # Errors
-///
-/// Fails where `token` is not a JWT with `iss` and `sub` claims.
-pub fn principal(token: &str) -> Result<Principal, Failure> {
-    let claims: Claims = token
-        .split('.')
-        .nth(1)
-        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
-        .and_then(|payload| serde_json::from_slice(&payload).ok())
-        .ok_or_else(|| {
-            Failure::Other("the token is not a JWT with iss and sub claims".to_owned())
-        })?;
-    Ok(Principal {
-        issuer: claims.iss,
-        subject: claims.sub,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,22 +220,6 @@ mod tests {
                 step(INTERVAL, answer(None, Some(error))),
                 Step::Fail(format!("login failed: {error}"))
             );
-        }
-    }
-
-    #[test]
-    fn reads_the_issuer_and_subject_of_a_jwt() {
-        // {"alg":"none"}.{"iss":"https://id.test","sub":"ada"}.
-        let token = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkLnRlc3QiLCJzdWIiOiJhZGEifQ.sig";
-        let principal = principal(token).unwrap();
-        assert_eq!(principal.issuer, "https://id.test");
-        assert_eq!(principal.subject, "ada");
-    }
-
-    #[test]
-    fn rejects_a_token_that_is_not_a_jwt() {
-        for token in ["opaque", "a.!!!.c", "a.e30.c"] {
-            assert!(principal(token).is_err(), "{token}");
         }
     }
 }

@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
+use app::domain::ancestry::Skip;
 use app::domain::changeset::Changeset;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
@@ -9,10 +10,11 @@ use sqlx::PgPool;
 
 use crate::conversion;
 use crate::database::Database;
+use crate::derived_data;
 use crate::retry;
 use crate::statements::Statements;
 
-/// How many changesets of `main` a settled swap looks through for its own.
+/// How many changesets of `main` a settled swap looks through for its own, where it has to walk.
 const SETTLE_DEPTH: usize = 1000;
 /// How long a settled swap waits for the backend that ran its statement to stop, the retries of
 /// its looks included.
@@ -84,10 +86,9 @@ impl PostgresChangesetLog {
             None => false,
             Some(current) if current == new => true,
             Some(current) => self
-                .first_parent_chain(repository, Some(current), Some(new), SETTLE_DEPTH)
+                .on_chain(repository, new, current)
                 .await
-                .map_err(|_| backend(error))?
-                .is_some(),
+                .map_err(|_| backend(error))?,
         };
         if won {
             Ok(())
@@ -96,6 +97,46 @@ impl PostgresChangesetLog {
         } else {
             Err(ChangesetLogError::RefMoved { current })
         }
+    }
+
+    /// Whether `ancestor` is on the first-parent chain of `head`, found by the skip lists in
+    /// logarithmic reads. Where an entry is not recorded, as for a changeset appended before
+    /// they were, the chain is walked instead, through at most [`SETTLE_DEPTH`] changesets.
+    async fn on_chain(
+        &self,
+        repository: RepositoryId,
+        ancestor: Address,
+        head: Address,
+    ) -> Result<bool, ChangesetLogError> {
+        let column = repository_column(repository)?;
+        if let Some(target) = self.skip(column, ancestor).await? {
+            let mut at = head;
+            while let Some(skip) = self.skip(column, at).await? {
+                match skip.toward(target.depth) {
+                    Some(next) => at = next,
+                    None => return Ok(at == ancestor),
+                }
+            }
+        }
+        Ok(self
+            .first_parent_chain(repository, Some(head), Some(ancestor), SETTLE_DEPTH)
+            .await?
+            .is_some())
+    }
+
+    /// `changeset`'s skip list entry, read from the primary.
+    async fn skip(
+        &self,
+        repository: i64,
+        changeset: Address,
+    ) -> Result<Option<Skip>, ChangesetLogError> {
+        retry::idempotent(|| {
+            derived_data::skip_row(self.statements, &self.pool, repository, changeset)
+        })
+        .await
+        .map_err(backend)?
+        .map(|row| derived_data::skip_from_row(row).map_err(ChangesetLogError::Backend))
+        .transpose()
     }
 
     /// Ends the backend that runs a statement tagged `tag`, if one does, and waits until none runs

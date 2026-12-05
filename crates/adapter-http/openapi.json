@@ -75,6 +75,48 @@
         }
       }
     },
+    "/v1/principal": {
+      "get": {
+        "summary": "The principal the bearer token identifies.",
+        "responses": {
+          "200": {
+            "description": "The caller's issuer and subject, as the server verified them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Principal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs": {
       "post": {
         "summary": "Create an organisation, administered by the caller.",
@@ -3175,6 +3217,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/files": {
       "get": {
         "summary": "List every file of a changeset's tree under a prefix, each with a grant to download its content.",
+        "description": "Only the files the caller may read are listed; the rest are omitted, not refused, with nothing to tell they exist.",
         "parameters": [
           {
             "name": "org",
@@ -3236,16 +3279,6 @@
           },
           "401": {
             "description": "No valid bearer token was presented.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The caller may not read some of the listed paths; the body names them, and nothing is listed.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4560,6 +4593,7 @@
           "path",
           "status",
           "kind",
+          "content",
           "download"
         ],
         "properties": {
@@ -4572,6 +4606,13 @@
           "kind": {
             "$ref": "#/components/schemas/Kind",
             "description": "The file mode; a deleted path's is the base's."
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of an added or modified path's content; null for a deleted one."
           },
           "download": {
             "oneOf": [
