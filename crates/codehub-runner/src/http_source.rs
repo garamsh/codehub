@@ -105,6 +105,18 @@ struct WireHeader {
 enum WireHeartbeat {
     Continue,
     Stop { reason: WireReason },
+    Ended,
+}
+
+/// The body of the question which jobs are held, and of its answer.
+#[derive(Serialize)]
+struct WireHeldRequest {
+    jobs: Vec<u64>,
+}
+
+#[derive(Deserialize)]
+struct WireHeld {
+    held: Vec<u64>,
 }
 
 #[derive(Deserialize)]
@@ -587,6 +599,7 @@ impl JobSource for HttpJobSource {
             .map_err(|error| SourceError::Malformed(error.to_string()))?;
         Ok(match wire {
             WireHeartbeat::Continue => Heartbeat::Continue,
+            WireHeartbeat::Ended => Heartbeat::Ended,
             WireHeartbeat::Stop {
                 reason: WireReason::Cancelled,
             } => Heartbeat::Stop(StopReason::Cancelled),
@@ -594,6 +607,29 @@ impl JobSource for HttpJobSource {
                 reason: WireReason::TimedOut,
             } => Heartbeat::Stop(StopReason::TimedOut),
         })
+    }
+
+    async fn release(&self, job: JobId) -> Result<(), SourceError> {
+        self.post(
+            &format!("/v1/runner/jobs/{job}/release"),
+            self.call_timeout,
+            None::<&()>,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError> {
+        let body = WireHeldRequest {
+            jobs: jobs.iter().map(|job| job.value()).collect(),
+        };
+        let answer: WireHeld = self
+            .post("/v1/runner/jobs/held", self.call_timeout, Some(&body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| SourceError::Malformed(error.to_string()))?;
+        Ok(answer.held.into_iter().map(JobId::new).collect())
     }
 
     async fn report(&self, job: JobId, report: &Report) -> Result<(), SourceError> {

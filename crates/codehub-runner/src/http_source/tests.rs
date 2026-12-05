@@ -21,8 +21,9 @@ type Puts = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// A server that never answers the heartbeat of job 7, answers a claim with `claim` (no job
 /// where `None`), and answers the heartbeat of job 1 with a stop for time, of job 2 with a stop
-/// for cancellation, of job 3 with a continue and of any other job with a 404; that has no
-/// job to claim; and that keeps the bodies of the results it is sent. Returns its URL.
+/// for cancellation, of job 3 with a continue, of job 4 with ended and of any other job with a
+/// 404; that releases any job and holds job 2 of those it is asked about; and that keeps the
+/// bodies of the results it is sent. Returns its URL.
 async fn server(seen: Seen, claim: Option<Value>) -> String {
     let app = Router::new()
         .route(
@@ -47,9 +48,21 @@ async fn server(seen: Seen, claim: Option<Value>) -> String {
                         Json(json!({"action": "stop", "reason": "cancelled"})),
                     ),
                     3 => (StatusCode::OK, Json(json!({"action": "continue"}))),
+                    4 => (StatusCode::OK, Json(json!({"action": "ended"}))),
                     7 => std::future::pending().await,
                     _ => (StatusCode::NOT_FOUND, Json(Value::Null)),
                 }
+            }),
+        )
+        .route(
+            "/v1/runner/jobs/{id}/release",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/v1/runner/jobs/held",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body, json!({"jobs": [1, 2]}));
+                Json(json!({"held": [2]}))
             }),
         )
         .route(
@@ -106,6 +119,18 @@ async fn a_heartbeat_answer_is_read_by_its_reason() {
         source.heartbeat(JobId::new(3)).await,
         Ok(Heartbeat::Continue)
     ));
+    std::fs::remove_file(file).unwrap();
+}
+
+#[tokio::test]
+async fn an_ended_job_is_released_and_asked_about_over_the_job_api() {
+    let (source, file) = source(Seen::default()).await;
+    assert_eq!(source.heartbeat(JobId::new(4)).await, Ok(Heartbeat::Ended));
+    assert_eq!(source.release(JobId::new(4)).await, Ok(()));
+    assert_eq!(
+        source.held(&[JobId::new(1), JobId::new(2)]).await,
+        Ok(vec![JobId::new(2)])
+    );
     std::fs::remove_file(file).unwrap();
 }
 

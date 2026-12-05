@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
@@ -92,7 +93,13 @@ impl ObjectCache {
     ) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let name = name_of(address);
-        let partial = self.dir.join(format!("tmp-{}-{name}", std::process::id()));
+        // Unique per call, so that two threads keeping one object do not share a partial file.
+        static KEPT: AtomicU64 = AtomicU64::new(0);
+        let partial = self.dir.join(format!(
+            "tmp-{}-{}-{name}",
+            std::process::id(),
+            KEPT.fetch_add(1, Ordering::Relaxed)
+        ));
         let stored = fill(&partial)
             .and_then(|()| touch(&partial))
             .and_then(|()| fs::rename(&partial, self.dir.join(&name)));

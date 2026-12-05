@@ -1,11 +1,15 @@
-//! The executor driver port: runs one job in an environment the driver builds and removes.
+//! The executor driver port: starts one job in an environment the driver builds, and waits for,
+//! stops, removes and lists those environments (ADR 0077, ADR 0080).
 
 use std::fmt;
+use std::future::Future;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
-use crate::job_source::{Job, Produced, RunOutcome, StopReason};
+use crate::job_source::{Job, JobId, Produced, RunOutcome, StopReason};
 
 /// How the job's command ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -131,7 +135,7 @@ impl StopSignal {
     }
 }
 
-/// The receiving half of a stop request, which an executor watches while it runs a job.
+/// The receiving half of a stop request, which a driver watches while it runs a job.
 pub struct Stop(watch::Receiver<Option<StopReason>>);
 
 impl Stop {
@@ -156,14 +160,134 @@ impl Stop {
     }
 }
 
-/// Runs a job's command with the changeset's files present.
+/// What separates a job's command from the runner.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Isolation {
+    /// The command is a process beside the runner.
+    None,
+    /// The command runs in a container.
+    Container,
+    /// The command runs in a virtual machine.
+    Vm,
+}
+
+/// The environment of one job, as the driver that started it holds it. Dropping it abandons the
+/// wait; [`Executor::remove`] removes the environment.
+#[async_trait]
+pub trait Environment: Send {
+    /// Waits for the environment to end, and returns what the job's command left. Cancel safe: a
+    /// dropped wait loses nothing, and the next one returns it.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExecutorError`] where the environment ended without the command's result.
+    async fn wait(&mut self) -> Result<Execution, ExecutorError>;
+
+    /// Asks the command to end, for `reason`; [`wait`](Self::wait) then returns
+    /// [`End::Stopped`].
+    async fn stop(&mut self, reason: StopReason);
+}
+
+/// How long a driver's environment may take to start, unless the driver says otherwise.
+pub const START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Runs jobs' commands with the changeset's files present, each job in an environment of its own.
 #[async_trait]
 pub trait Executor: Send + Sync {
-    /// Builds the environment for `job`, runs its command, and removes the environment. Where
-    /// `stop` requests one, ends the command and returns [`End::Stopped`].
+    /// What separates the command from the runner. Under [`Isolation::None`] the runner is all
+    /// that speaks for a job, and [`list`](Self::list) finds nothing to sweep.
+    fn isolation(&self) -> Isolation;
+
+    /// How long [`start`](Self::start) may take before the runner gives the job back.
+    fn start_timeout(&self) -> Duration {
+        START_TIMEOUT
+    }
+
+    /// Builds the environment for `job` and starts its command. A dropped call leaves at most
+    /// what [`remove`](Self::remove) removes.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExecutorError`] where the environment could not be built.
+    async fn start(&self, job: &Job) -> Result<Box<dyn Environment>, ExecutorError>;
+
+    /// Removes what is left of `job`'s environment; nothing left is a success.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExecutorError`] where it could not be removed.
+    async fn remove(&self, job: JobId) -> Result<(), ExecutorError>;
+
+    /// The jobs whose environments exist under this runner's pool.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExecutorError`] where they could not be listed.
+    async fn list(&self) -> Result<Vec<JobId>, ExecutorError>;
+
+    /// Starts `job`'s environment, waits for it to end and removes it. Where `stop` requests one,
+    /// ends the command and returns [`End::Stopped`].
     ///
     /// # Errors
     ///
     /// An [`ExecutorError`] where the environment could not be built or the command not started.
-    async fn run(&self, job: &Job, stop: Stop) -> Result<Execution, ExecutorError>;
+    async fn run(&self, job: &Job, mut stop: Stop) -> Result<Execution, ExecutorError> {
+        let mut environment = self.start(job).await?;
+        let early = tokio::select! {
+            result = environment.wait() => Ok(result),
+            reason = stop.requested() => Err(reason),
+        };
+        let result = match early {
+            Ok(result) => result,
+            Err(reason) => {
+                environment.stop(reason).await;
+                environment.wait().await
+            }
+        };
+        if let Err(error) = self.remove(job.id).await {
+            eprintln!("job {}: removing its environment failed: {error}", job.id);
+        }
+        result
+    }
+}
+
+/// An environment that is a task of the runner's own process.
+pub(crate) struct Task {
+    signal: StopSignal,
+    handle: JoinHandle<Result<Execution, ExecutorError>>,
+}
+
+impl Task {
+    /// Spawns the task `run` makes, handing it the stop requests [`Environment::stop`] sends.
+    pub(crate) fn spawn<F>(run: impl FnOnce(Stop) -> F) -> Box<dyn Environment>
+    where
+        F: Future<Output = Result<Execution, ExecutorError>> + Send + 'static,
+    {
+        let (signal, stop) = Stop::channel();
+        Box::new(Self {
+            signal,
+            handle: tokio::spawn(run(stop)),
+        })
+    }
+}
+
+#[async_trait]
+impl Environment for Task {
+    async fn wait(&mut self) -> Result<Execution, ExecutorError> {
+        match (&mut self.handle).await {
+            Ok(result) => result,
+            Err(error) => Err(ExecutorError::Spawn(std::io::Error::other(error))),
+        }
+    }
+
+    async fn stop(&mut self, reason: StopReason) {
+        self.signal.send(reason);
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        // Aborting drops the command's handle, which kills it.
+        self.handle.abort();
+    }
 }

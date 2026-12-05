@@ -21,9 +21,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::signal::unix::{SignalKind, signal};
+
 pub use crate::config::Config;
 use crate::config::{CheckExecutor, Command, ExecutorKind, GaonConfig};
-use crate::core::Mode;
+use crate::core::{Mode, Options};
 use crate::executor::{Executor, ExecutorError};
 use crate::gaon::GaonExecutor;
 use crate::gaon::api::Api;
@@ -63,6 +65,8 @@ pub enum Error {
     Cache(std::io::Error),
     /// The trace export could not be set up.
     Telemetry(String),
+    /// The runner could not listen for SIGTERM.
+    Signal(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -80,6 +84,7 @@ impl fmt::Display for Error {
             Self::Gaon(error) => write!(f, "starting the gaon driver failed: {error}"),
             Self::Cache(error) => write!(f, "cleaning the object cache failed: {error}"),
             Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
+            Self::Signal(error) => write!(f, "listening for SIGTERM failed: {error}"),
         }
     }
 }
@@ -89,12 +94,12 @@ impl std::error::Error for Error {}
 /// Runs the runner as `config` says.
 ///
 /// This is the composition site: it builds the token source, the HTTP job source and the
-/// executor `--executor` names, and hands them to the loop.
+/// executor `--executor` names, and hands them to the loop, which drains on SIGTERM.
 ///
 /// # Errors
 ///
-/// An [`Error`] where a setting is missing or unusable, where the gaon driver cannot start, or
-/// where `--once` could not claim.
+/// An [`Error`] where a setting is missing or unusable, where the gaon driver cannot start, where
+/// SIGTERM cannot be listened for, or where `--once` could not claim.
 pub async fn run(config: Config) -> Result<ExitCode, Error> {
     match config.command {
         Some(Command::RunJob { job }) => return Ok(run_job::run(&job).await),
@@ -123,11 +128,16 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     let server = config.server.ok_or(Error::Missing("--server"))?;
     let source: Arc<dyn JobSource> =
         Arc::new(HttpJobSource::new(http.clone(), &server, tokens).with_executor(config.executor));
-    let mode = if config.once {
-        Mode::Once
-    } else {
-        Mode::Forever
+    let options = Options {
+        mode: if config.once {
+            Mode::Once
+        } else {
+            Mode::Forever
+        },
+        max_jobs: config.max_jobs,
+        drain_timeout: Duration::from_secs(config.drain_timeout),
     };
+    let name = config.name.unwrap_or_else(host_name);
     let executor: Arc<dyn Executor> = match config.executor {
         ExecutorKind::Host => {
             let work_dir = config.work_dir.unwrap_or_else(std::env::temp_dir);
@@ -138,12 +148,25 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         ExecutorKind::Gaon => Arc::new(gaon_executor(config.gaon).await?),
     };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
-    let ran = core::run(&*source, &*executor, mode).await;
+    let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signal)?;
+    eprintln!("runner {name} takes up to {} jobs", options.max_jobs);
+    let ran = core::run(source, executor, options, async move {
+        terminate.recv().await;
+    })
+    .await;
     if let Some(telemetry) = telemetry {
         telemetry.shutdown().await;
     }
     ran.map_err(Error::Claim)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The machine's host name, the default name of a runner instance.
+fn host_name() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Runs the executor check: builds the executor `--executor` names as the runner does, with no
