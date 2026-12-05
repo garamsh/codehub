@@ -1,6 +1,6 @@
 # ADR 0048: A draft is the caller's server-side workspace, opened as a disposable view and snapshotted by each `ch` command
 
-> Status: accepted
+> Status: accepted; the refusal of a whole listing when any listed path is denied superseded by ADR-0063
 > Date: 2026-11-14
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
