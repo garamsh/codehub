@@ -51,6 +51,10 @@ pub const DB_POOL_IN_USE: &str = "codehub_db_pool_connections_in_use";
 pub const DB_POOL_MAX: &str = "codehub_db_pool_connections_max";
 /// Seconds it took to take a connection from the database pool, or to give up on taking one.
 pub const DB_POOL_ACQUIRE: &str = "codehub_db_pool_acquire_seconds";
+/// Seconds each statement took, by statement.
+pub const DB_STATEMENT: &str = "codehub_db_statement_seconds";
+/// Seconds each acquire of a database connection took.
+pub const DB_CONNECTION_ACQUIRE: &str = "codehub_db_connection_acquire_seconds";
 /// Probes that failed to take a connection from the database pool.
 pub const DB_POOL_ACQUIRE_FAILURES: &str = "codehub_db_pool_acquire_failures_total";
 

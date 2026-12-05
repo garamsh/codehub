@@ -1,6 +1,6 @@
 # ADR 0053: Container images are held by CNCF Distribution on the object store, and codehub issues its registry tokens
 
-> Status: accepted; its grant of nothing to `delete` superseded by ADR-0064
+> Status: accepted; its grant of nothing to `delete` superseded by ADR-0073
 > Date: 2026-11-16
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

@@ -1,4 +1,4 @@
-# ADR 0062: A repository bundle is an OCI image layout, backed up as a chain of layers from a snapshot of its refs
+# ADR 0071: A repository bundle is an OCI image layout, backed up as a chain of layers from a snapshot of its refs
 
 > Status: accepted
 > Date: 2026-12-05
@@ -56,7 +56,7 @@ Not taken:
 10. **Who runs what.**
     - Backups run in the `worker` role (ADR 0052) on a schedule, daily by default, one at a time per repository under a lease in the metadata store, where a backup destination is configured.
     - `codehub bundle export`, `codehub bundle import` and `codehub bundle backup` are operator subcommands of the server binary, reaching PostgreSQL and the object store as the roles do; they are not routes of the API.
-    - An import creates a new repository under the name given, which must be free, with a new id. It is hidden until the import has written every object and changeset, derived the eager data and set the refs, and is then visible in one step; an import that fails leaves it to be purged as a deleted repository is (ADR 0063).
+    - An import creates a new repository under the name given, which must be free, with a new id. It is hidden until the import has written every object and changeset, derived the eager data and set the refs, and is then visible in one step; an import that fails leaves it to be purged as a deleted repository is (ADR 0072).
 11. **Retention.** A bundle older than the retention (30 days by default) is removed from `index.json`, and then every blob no remaining manifest names. The newest bundle of an existing repository is kept whatever its age; the layout of a purged repository ages out like any other.
 
 ## Consequences

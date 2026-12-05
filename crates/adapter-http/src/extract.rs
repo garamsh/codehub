@@ -32,6 +32,7 @@ impl FromRequestParts<Arc<ApiState>> for Authenticated {
             .limits
             .rate
             .admit(caller.principal())
+            .await
             .map_err(Problem::rate_limited)?;
         Ok(Self(caller))
     }

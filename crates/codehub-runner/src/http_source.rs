@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use tracing::Instrument;
 
 use crate::config::ExecutorKind;
 use crate::job_source::{
@@ -444,7 +445,15 @@ impl HttpJobSource {
             .post(format!("{}{path}", self.server))
             .bearer_auth(token)
             .timeout(timeout);
-        if let Some(traceparent) = crate::traceparent::for_path(path) {
+        // The call's span, so that the server's span for it is its child.
+        let span = tracing::info_span!(
+            "call",
+            otel.name = %crate::traceparent::route(path),
+            otel.kind = "client",
+        );
+        if let Some(traceparent) =
+            crate::traceparent::of_span(&span).or_else(|| crate::traceparent::for_path(path))
+        {
             request = request.header("traceparent", traceparent);
         }
         if let Some(body) = body {
@@ -452,6 +461,7 @@ impl HttpJobSource {
         }
         let response = request
             .send()
+            .instrument(span)
             .await
             .map_err(|error| SourceError::Transport(error.to_string()))?;
         match response.status() {
@@ -505,6 +515,7 @@ impl HttpJobSource {
             }
             let response = put
                 .send()
+                .instrument(tracing::info_span!("upload", otel.kind = "client"))
                 .await
                 .map_err(|error| SourceError::Transport(error.without_url().to_string()))?;
             if !response.status().is_success() {

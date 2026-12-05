@@ -3,12 +3,14 @@
 //! deadline of its shutdown.
 
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_http::{InFlight, Limits, RateLimiter};
+use adapter_http::{Admission, InFlight, Limits};
 use adapter_s3::Timeouts;
+use app::port::driven::rate_allowance::{BucketShape, RateAllowance};
 use app::use_case::relay::LEASE;
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 /// The longest the decision point may take to answer, in seconds. One delivery of one entry to
 /// garam is at most four requests, so four of these stay inside the relay's lease, which a pass
@@ -32,16 +34,34 @@ const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 
 /// The default of `--max-in-flight`.
 const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
 
+/// What the rate limit counts over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum RateScope {
+    /// Each process by itself: with several replicas the limit multiplies.
+    Process,
+    /// Every replica sharing the database together (ADR 0063).
+    Replicas,
+}
+
 /// The limits of a role that serves callers.
 #[derive(Args, Debug)]
 pub struct OverloadOptions {
-    /// The requests a second each caller of the user API may make, kept in this process only: with
-    /// several replicas the limit multiplies (ADR 0055). The runner routes are not limited.
+    /// The requests a second each caller of the user API may make, counted over what
+    /// `--rate-limit-scope` names. The runner routes are not limited.
     #[arg(long, env = "CODEHUB_RATE_LIMIT_PER_SECOND", default_value_t = DEFAULT_RATE)]
     pub rate_limit_per_second: NonZeroU32,
     /// The requests a caller may make at once before the rate applies.
     #[arg(long, env = "CODEHUB_RATE_LIMIT_BURST", default_value_t = DEFAULT_BURST)]
     pub rate_limit_burst: NonZeroU32,
+    /// What the rate limit counts over: `process`, or `replicas`, which takes the allowance from
+    /// the database a tenth of a second of the rate at a time.
+    #[arg(
+        long,
+        env = "CODEHUB_RATE_LIMIT_SCOPE",
+        value_enum,
+        default_value = "process"
+    )]
+    pub rate_limit_scope: RateScope,
     /// The largest request body the server reads, in bytes; a larger one is answered 413. Objects
     /// do not pass through the API, so this bounds JSON and the runner's results, not
     /// `CODEHUB_MAX_OBJECT_SIZE`.
@@ -68,10 +88,17 @@ pub struct OverloadOptions {
 }
 
 impl OverloadOptions {
-    /// The limits the router applies.
-    pub(crate) fn limits(&self) -> Limits {
+    /// The limits the router applies, taking from `allowance` where the scope is the replicas'.
+    pub(crate) fn limits(&self, allowance: Arc<dyn RateAllowance>) -> Limits {
+        let shape = BucketShape {
+            per_second: self.rate_limit_per_second,
+            burst: self.rate_limit_burst,
+        };
         Limits {
-            rate: RateLimiter::new(self.rate_limit_per_second, self.rate_limit_burst),
+            rate: match self.rate_limit_scope {
+                RateScope::Process => Admission::per_process(shape),
+                RateScope::Replicas => Admission::across_replicas(shape, allowance),
+            },
             in_flight: InFlight::new(self.max_in_flight),
             request_timeout: Duration::from_secs(self.request_timeout_seconds),
             body_bytes: self.max_body_size.get(),

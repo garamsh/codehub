@@ -8,9 +8,11 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use adapter_http::{InFlight, Limits, RateLimiter};
+use adapter_http::{Admission, InFlight, Limits};
+use adapter_memory::MemoryRateAllowance;
 use app::domain::credential::Credential;
-use app::domain::principal::Caller;
+use app::domain::principal::{Caller, Principal};
+use app::port::driven::rate_allowance::{BucketShape, RateAllowance, RateAllowanceError, Share};
 use app::port::driving::authentication::{Authentication, AuthenticationError};
 use app::use_case::administration::Administration;
 use axum::Router;
@@ -53,10 +55,10 @@ fn limits(
     max_in_flight: usize,
 ) -> Limits {
     Limits {
-        rate: RateLimiter::new(
-            NonZeroU32::new(rate.0).unwrap(),
-            NonZeroU32::new(rate.1).unwrap(),
-        ),
+        rate: Admission::per_process(BucketShape {
+            per_second: NonZeroU32::new(rate.0).unwrap(),
+            burst: NonZeroU32::new(rate.1).unwrap(),
+        }),
         in_flight: InFlight::new(NonZeroUsize::new(max_in_flight).unwrap()),
         request_timeout,
         body_bytes,
@@ -345,4 +347,70 @@ async fn answers_a_scrape_while_the_requests_in_flight_are_at_the_limit() {
 
     assert_eq!(scraped.status(), StatusCode::OK);
     held.abort();
+}
+
+/// A shared allowance that cannot be reached.
+#[cfg(test)]
+struct Unreachable;
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl RateAllowance for Unreachable {
+    async fn take(
+        &self,
+        _: &Principal,
+        _: BucketShape,
+        _: NonZeroU32,
+    ) -> Result<Share, RateAllowanceError> {
+        Err(RateAllowanceError("no answer".to_owned()))
+    }
+}
+
+/// Limits of one request a second with a burst of three, taken from `allowance`.
+#[cfg(test)]
+fn shared(allowance: Arc<dyn RateAllowance>) -> Limits {
+    let shape = BucketShape {
+        per_second: NonZeroU32::MIN,
+        burst: NonZeroU32::MIN.saturating_add(2),
+    };
+    Limits {
+        rate: Admission::across_replicas(shape, allowance),
+        ..limits((1, 1), 1 << 20, Duration::from_secs(60), 100)
+    }
+}
+
+#[tokio::test]
+async fn replicas_sharing_an_allowance_admit_one_burst_between_them() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let allowance = Arc::new(MemoryRateAllowance::default());
+    let (first, _) = stalling(&api, shared(allowance.clone()));
+    let (second, _) = stalling(&api, shared(allowance));
+
+    for router in [&first, &second, &first] {
+        assert_eq!(read(router, &ada).await.status, StatusCode::OK);
+    }
+
+    for router in [&first, &second] {
+        let refused = read(router, &ada).await;
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.retry_after, "1");
+    }
+}
+
+#[tokio::test]
+async fn limits_by_the_process_alone_where_the_shared_allowance_fails() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let (router, _) = stalling(&api, shared(Arc::new(Unreachable)));
+
+    for _ in 0..3 {
+        assert_eq!(read(&router, &ada).await.status, StatusCode::OK);
+    }
+    assert_eq!(
+        read(&router, &ada).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

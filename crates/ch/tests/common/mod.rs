@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine;
 
-use adapter_http::{ApiState, InFlight, Limits, Pause, RateLimiter, RunnerSettings};
+use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::address::Address;
@@ -22,6 +22,7 @@ use app::domain::revert::Revert;
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::identity_verification::IdentityVerification;
 use app::port::driven::job_queue::JobQueue;
+use app::port::driven::rate_allowance::BucketShape;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use serde_json::json;
 use test_support::contract::Deployment;
@@ -140,10 +141,10 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
         },
         readiness: Arc::new(()),
         limits: Limits {
-            rate: RateLimiter::new(
-                NonZeroU32::MIN.saturating_add(999),
-                NonZeroU32::MIN.saturating_add(999),
-            ),
+            rate: Admission::per_process(BucketShape {
+                per_second: NonZeroU32::MIN.saturating_add(999),
+                burst: NonZeroU32::MIN.saturating_add(999),
+            }),
             in_flight: InFlight::new(NonZeroUsize::MIN.saturating_add(9_999)),
             request_timeout: Duration::from_secs(60),
             body_bytes: 1 << 20,

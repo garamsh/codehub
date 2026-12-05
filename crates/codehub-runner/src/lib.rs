@@ -11,6 +11,7 @@ pub mod http_source;
 pub mod job_source;
 pub mod object_cache;
 pub mod run_job;
+mod telemetry;
 pub mod token;
 mod traceparent;
 
@@ -31,6 +32,7 @@ use crate::gaon::results::Results;
 use crate::host::HostExecutor;
 use crate::http_source::HttpJobSource;
 use crate::job_source::{JobSource, SourceError};
+use crate::telemetry::Telemetry;
 use crate::token::{ClientCredentials, Secret, TokenSource};
 
 /// Why the runner stopped.
@@ -60,6 +62,8 @@ pub enum Error {
     Gaon(ExecutorError),
     /// The host executor could not clean its object cache.
     Cache(std::io::Error),
+    /// The trace export could not be set up.
+    Telemetry(String),
 }
 
 impl fmt::Display for Error {
@@ -76,6 +80,7 @@ impl fmt::Display for Error {
             }
             Self::Gaon(error) => write!(f, "starting the gaon driver failed: {error}"),
             Self::Cache(error) => write!(f, "cleaning the object cache failed: {error}"),
+            Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
         }
     }
 }
@@ -133,9 +138,12 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         }
         ExecutorKind::Gaon => Arc::new(gaon_executor(config.gaon).await?),
     };
-    core::run(&*source, &*executor, mode)
-        .await
-        .map_err(Error::Claim)?;
+    let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
+    let ran = core::run(&*source, &*executor, mode).await;
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown().await;
+    }
+    ran.map_err(Error::Claim)?;
     Ok(ExitCode::SUCCESS)
 }
 
