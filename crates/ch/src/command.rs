@@ -163,8 +163,9 @@ async fn log_in(
     let flow = login::start(&context.http, &arguments.issuer, &arguments.client_id).await?;
     writeln!(err, "{}", flow.prompt())?;
     let token = flow.poll(&context.http).await?;
-    let principal = login::principal(&token)?;
-    let server = arguments.server.trim_end_matches('/').to_owned();
+    let server = trim_server(&arguments.server);
+    // Asked before the state is saved, so that a login that names no one stores nothing.
+    let principal = Api::new(&context.http, &server, &token).principal().await?;
     let repository = context
         .state
         .load()
@@ -395,11 +396,11 @@ async fn create_repository(
     }
 }
 
-/// The issuer `--issuer` names, or else the token's.
-fn issuer(given: Option<String>, token: &str) -> Result<String, Failure> {
+/// The issuer `--issuer` names, or else the caller's own.
+async fn issuer(api: &Api<'_>, given: Option<String>) -> Result<String, Failure> {
     match given {
         Some(issuer) => Ok(issuer),
-        None => Ok(login::principal(token)?.issuer),
+        None => Ok(api.principal().await?.issuer),
     }
 }
 
@@ -445,7 +446,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             image_push,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             let member = Member {
@@ -477,7 +478,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             write,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             if read.is_empty() && write.is_empty() {

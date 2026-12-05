@@ -11,7 +11,9 @@ imagePullSecrets: []
 # Settings of the server, every one a CODEHUB_ variable (docs/guide/deployment.md). Each role takes
 # the ones it uses and ignores the rest, so one list serves every role. The chart sets the
 # listening address, PostgreSQL and the object store from the sections below; anything else,
-# the identity and authorisation settings among them, is given here.
+# the identity and authorisation settings among them, is given here. Against garam,
+# CODEHUB_AUTHZEN_CLIENT_ID is left out: under the grn profile it defaults to
+# grn:{organisation}/iam/installation/codehub (ADR 0070).
 config: {}
 # Settings that are secrets, each read from a Secret: [{name: CODEHUB_..., secretName: ..., key: ...}].
 secretEnv: []

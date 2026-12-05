@@ -447,8 +447,8 @@ Set these on `codehub`, besides its database and object-store settings. The midd
 | `CODEHUB_AUTHZEN_TOKEN_ENDPOINT` | `https://localhost:28082/oauth/token` | garam's machine listener, at `/oauth/token` |
 | `CODEHUB_AUTHZEN_PROFILE` | `grn` | `grn` |
 | `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` | `private-key-jwt` | `private-key-jwt` |
-| `CODEHUB_AUTHZEN_CLIENT_ID` | `grn:{organisation}/iam/service/codehub` | the same template: `{organisation}` is replaced by each organisation's name |
-| `CODEHUB_AUTHZEN_KEY_FILE` | a throwaway `codehub.pem` | the PEM PKCS#8 private key whose public half is registered with garam for each organisation's service principal |
+| `CODEHUB_AUTHZEN_CLIENT_ID` | `grn:{organisation}/iam/service/codehub`, because the pinned garam predates garam#2085 | unset: the default is `grn:{organisation}/iam/installation/codehub` (ADR 0070) |
+| `CODEHUB_AUTHZEN_KEY_FILE` | a throwaway `codehub.pem` | the PEM PKCS#8 private key whose public half is registered with garam for codehub's principal |
 | `CODEHUB_AUTHZEN_KEY_ID` | the key's RFC 7638 thumbprint | the `kid` garam holds that key under |
 | `CODEHUB_AUTHZEN_ISSUER` | `https://localhost:28081/api` | garam's issuer identifier |
 | `CODEHUB_AUTHZEN_AUDIENCE` | `policy` | `policy` |
