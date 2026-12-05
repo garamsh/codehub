@@ -10,6 +10,8 @@ use axum::http::{Method, StatusCode, Uri};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
+use crate::job_source::Address;
+
 use super::*;
 
 /// What the stub answers and what it was sent.
