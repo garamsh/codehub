@@ -15,9 +15,7 @@ use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use metrics_util::MetricKindMask;
 use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::resource::Resource;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use tokio::task::JoinHandle;
 use tracing_subscriber::filter::LevelFilter;
@@ -25,8 +23,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-use crate::Error;
 use crate::settings::Role;
+use crate::{Error, database_timing};
 
 /// How often the database pool is sampled.
 const POOL_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
@@ -131,48 +129,6 @@ impl Scrape for Rendered {
     }
 }
 
-/// Whether the environment names an OTLP endpoint to export traces to.
-fn exporting() -> bool {
-    [
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-    ]
-    .iter()
-    .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
-}
-
-/// The protocol the environment names for the trace export; `http/protobuf` where it names none.
-fn protocol() -> Result<Protocol, Error> {
-    let named = [
-        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-        "OTEL_EXPORTER_OTLP_PROTOCOL",
-    ]
-    .iter()
-    .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
-    match named.as_deref() {
-        None | Some("http/protobuf") => Ok(Protocol::HttpBinary),
-        Some("http/json") => Ok(Protocol::HttpJson),
-        Some(other) => Err(Error::Telemetry(format!(
-            "the OTLP protocol {other:?} is not supported; use http/protobuf or http/json"
-        ))),
-    }
-}
-
-/// Builds the span exporter on a thread of its own: its blocking HTTP client may not be built on
-/// a runtime's thread.
-fn exporter() -> Result<SpanExporter, Error> {
-    let protocol = protocol()?;
-    std::thread::spawn(move || {
-        SpanExporter::builder()
-            .with_http()
-            .with_protocol(protocol)
-            .build()
-            .map_err(|error| Error::Telemetry(format!("building the trace exporter: {error}")))
-    })
-    .join()
-    .map_err(|_| Error::Telemetry("building the trace exporter panicked".to_owned()))?
-}
-
 fn describe() {
     metrics::describe_histogram!(
         "codehub_http_request_duration_seconds",
@@ -236,6 +192,16 @@ fn describe() {
         metrics::Unit::Seconds,
         "Time to take a connection from the database pool, or to give up on taking one, probed every few seconds"
     );
+    metrics::describe_histogram!(
+        observability::DB_STATEMENT,
+        metrics::Unit::Seconds,
+        "Time each database statement took, by statement"
+    );
+    metrics::describe_histogram!(
+        observability::DB_CONNECTION_ACQUIRE,
+        metrics::Unit::Seconds,
+        "Time each acquire of a database connection took"
+    );
     metrics::describe_counter!(
         observability::DB_POOL_ACQUIRE_FAILURES,
         "Probes that failed to take a connection from the database pool"
@@ -262,25 +228,14 @@ impl Telemetry {
         describe();
 
         opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-        let service = std::env::var("OTEL_SERVICE_NAME")
-            .ok()
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "codehub".to_owned());
-        let resource = Resource::builder()
-            .with_service_name(service)
-            .with_attribute(KeyValue::new("codehub.role", role))
-            .build();
-        let mut provider = SdkTracerProvider::builder().with_resource(resource);
-        if exporting() {
-            provider = provider.with_batch_exporter(exporter()?);
-        }
-        let tracer = provider.build();
+        let tracer = otlp_export::provider("codehub", vec![KeyValue::new("codehub.role", role)])
+            .map_err(|error| Error::Telemetry(error.to_string()))?;
 
         let filter = EnvFilter::try_new(&options.log_filter)
             .map_err(|error| Error::Telemetry(format!("--log-filter: {error}")))?;
         let lines = tracing_subscriber::fmt::layer().with_writer(std::io::stdout);
         // The filter is the log's: the spans the trace export takes are the ones at INFO and
-        // above whatever the log keeps.
+        // above, and the database's statement and acquire events, whatever the log keeps.
         let lines = match options.log_format {
             LogFormat::Json => lines
                 .json()
@@ -292,10 +247,12 @@ impl Telemetry {
         };
         let spans = tracing_opentelemetry::layer()
             .with_tracer(tracer.tracer("codehub"))
-            .with_filter(LevelFilter::INFO);
+            .with_filter(database_timing::targets().with_default(LevelFilter::INFO));
+        let database = database_timing::Timing.with_filter(database_timing::targets());
         tracing_subscriber::registry()
             .with(lines)
             .with(spans)
+            .with(database)
             .try_init()
             .map_err(|error| Error::Telemetry(format!("installing the subscriber: {error}")))?;
         Ok(Self { metrics, tracer })

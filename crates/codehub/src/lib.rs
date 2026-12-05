@@ -22,7 +22,8 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresRateAllowance, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::path::PathError;
@@ -36,10 +37,11 @@ use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::relay::{DirectoryRelay, RelayEnvironment};
-use oauth_client::{Authentication, InvalidClient, TokenClient};
+use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod database_timing;
 mod overload;
 mod postgres;
 mod readiness;
@@ -47,7 +49,7 @@ mod registry;
 mod settings;
 mod telemetry;
 
-pub use overload::{OverloadOptions, TimingOptions};
+pub use overload::{OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 pub use registry::{RegistryError, RegistryOptions};
@@ -83,6 +85,16 @@ pub enum Error {
     IncompatibleSettings(&'static str),
     /// The file named by `CODEHUB_AUTHZEN_KEY_FILE` could not be read.
     KeyFile(PathBuf, std::io::Error),
+    /// A file named by `CODEHUB_AUTHZEN_TOKEN_CA_FILE` or `CODEHUB_AUTHZEN_CA_FILE` could not be
+    /// read or holds no certificate.
+    CaFile {
+        /// The variable that names the file.
+        setting: &'static str,
+        /// The file.
+        path: PathBuf,
+        /// Why it was refused.
+        reason: String,
+    },
     /// The AuthZEN client could not be built from its settings.
     Client(InvalidClient),
     /// The check definitions reader could not be built.
@@ -127,6 +139,15 @@ impl fmt::Display for Error {
             Self::KeyFile(path, error) => write!(
                 f,
                 "reading the key file {} named by CODEHUB_AUTHZEN_KEY_FILE failed: {error}",
+                path.display()
+            ),
+            Self::CaFile {
+                setting,
+                path,
+                reason,
+            } => write!(
+                f,
+                "the CA file {} named by {setting} is refused: {reason}",
                 path.display()
             ),
             Self::Client(error) => write!(
@@ -233,9 +254,10 @@ fn token_client(
     token_endpoint: &str,
     audience: Option<String>,
     authentication: Authentication,
+    ca: Option<&PinnedCa>,
     timeout: Duration,
 ) -> Result<Arc<TokenClient>, Error> {
-    TokenClient::new(token_endpoint, audience, authentication, timeout)
+    TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
         .map(Arc::new)
         .map_err(Error::Client)
 }
@@ -244,9 +266,10 @@ fn token_client(
 fn garam_changes(
     url: &str,
     tokens: Arc<TokenClient>,
+    ca: Option<&PinnedCa>,
     timeout: Duration,
 ) -> Result<Arc<dyn DirectoryChanges>, Error> {
-    GaramDirectoryChanges::new(url, tokens, timeout)
+    GaramDirectoryChanges::new(url, tokens, ca, timeout)
         .map(|changes| Arc::new(Observed::new("directory", changes)) as Arc<dyn DirectoryChanges>)
         .map_err(Error::DirectoryChanges)
 }
@@ -258,18 +281,29 @@ fn authzen(
     evaluations: bool,
     timeout: Duration,
 ) -> Result<Selected, Error> {
-    let tokens = token_client(mode.token_endpoint, audience, mode.authentication, timeout)?;
+    let tokens = token_client(
+        mode.token_endpoint,
+        audience,
+        mode.authentication,
+        mode.token_ca.as_ref(),
+        timeout,
+    )?;
     let profile = match mode.profile {
         AuthzenProfile::Plain => Profile::Plain,
         AuthzenProfile::Grn => Profile::Grn,
     };
-    let decider =
-        AuthzenAuthorisationDecision::new(mode.url, Arc::clone(&tokens), profile, timeout)
-            .map_err(Error::Authorisation)?
-            .with_access_evaluations(evaluations);
+    let decider = AuthzenAuthorisationDecision::new(
+        mode.url,
+        Arc::clone(&tokens),
+        profile,
+        mode.policy_ca.as_ref(),
+        timeout,
+    )
+    .map_err(Error::Authorisation)?
+    .with_access_evaluations(evaluations);
     let changes: Arc<dyn DirectoryChanges> = match mode.garam_url {
         None => Arc::new(()),
-        Some(url) => garam_changes(url, tokens, timeout)?,
+        Some(url) => garam_changes(url, tokens, mode.policy_ca.as_ref(), timeout)?,
     };
     Ok((Arc::new(Observed::new("decision_point", decider)), changes))
 }
@@ -425,9 +459,15 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
                 delivery.token_endpoint,
                 options.authzen.authzen_audience.clone(),
                 delivery.authentication,
+                delivery.token_ca.as_ref(),
                 options.timing.authzen_timeout(),
             )?;
-            garam_changes(delivery.url, tokens, options.timing.authzen_timeout())?
+            garam_changes(
+                delivery.url,
+                tokens,
+                delivery.policy_ca.as_ref(),
+                options.timing.authzen_timeout(),
+            )?
         }
     };
     let relay = relay(&database, changes, UNUSED_DELIVERY_WAIT);
@@ -497,6 +537,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )
         }),
     );
+    let rate_allowance = Arc::new(PostgresRateAllowance::new(&database));
     let (authorisation, changes): Selected = match selection.authorisation {
         AuthorisationMode::Postgres => (
             Arc::new(Observed::new(
@@ -581,7 +622,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             schema: Arc::new(database),
             objects: Some(probed),
         }),
-        limits: overload.limits(),
+        limits: overload.limits(rate_allowance),
     };
     let (router, delivering) = match routes {
         Routes::Api => (adapter_http::api_router(state), None),

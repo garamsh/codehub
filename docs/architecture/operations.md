@@ -6,8 +6,9 @@ How the server is run in production: what bounds a process under load, what it r
 
 ### Bounds on a process
 
-- **Every limit is a setting of the serving roles** (`api`, `runner-api`, `all`), per process, with a default that a single process under the checks never meets (ADR 0055).
+- **Every limit is a setting of the serving roles** (`api`, `runner-api`, `all`), per process unless said otherwise, with a default that a single process under the checks never meets (ADR 0055).
 - **Rate:** a token bucket per authenticated principal on the user API, 100 requests a second with a burst of 200; over it is 429 with `Retry-After`. Runner routes are not rate limited.
+- **Rate across replicas** (ADR 0063): `--rate-limit-scope replicas` keeps one bucket per principal in PostgreSQL for every process sharing it, taken a tenth of a second of the rate at a time; where the database does not answer within 250 ms, a process limits by itself for 5 s. The default, `process`, multiplies the limit by the replicas.
 - **Size:** 1 MiB for a request body; the runner routes read up to 64 MiB, fixed. More is 413.
 - **Time:** 60 seconds for a request, answered 503. The runner's claim, a landing and the runner's result are exempt from this bound and each has its own.
 - **Concurrency:** 512 requests in flight per process, answered 503 with `Retry-After`. `/healthz`, `/readyz` and `/metrics` are outside every limit, so a busy process stays ready.
@@ -17,10 +18,10 @@ How the server is run in production: what bounds a process under load, what it r
 
 ### What the server reports
 
-- **Metrics** are served at `/metrics` on every role's own port, Prometheus text format, no token (ADR 0056): request duration by method, route template and status; the landing gate's wait and hold, attempts and lost swaps; each outbound call's duration and errors by dependency; the database pool's connections and a probed acquire time; and the backlog (`codehub_queue_depth`, `codehub_queue_oldest_age_seconds`, `codehub_outbox_pending`).
+- **Metrics** are served at `/metrics` on every role's own port, Prometheus text format, no token (ADR 0056): request duration by method, route template and status; the landing gate's wait and hold, attempts and lost swaps; each outbound call's duration and errors by dependency; the database pool's connections and a probed acquire time; each statement's duration by its text and each connection acquire's duration (ADR 0063); and the backlog (`codehub_queue_depth`, `codehub_queue_oldest_age_seconds`, `codehub_outbox_pending`).
 - **The backlog gauges come from the `worker` and `all` roles only**, and every worker reports the whole backlog, not a share. Whatever sums them over pods multiplies the depth by the worker count.
 - **Label sets of the queue gauges are bounded**: the 16 deepest per kind keep a series, the rest are folded into `other`, and the recorder forgets a series nothing has set for 5 minutes. The label string is a tenant's and is readable on the unauthenticated scrape.
-- **Traces** are exported over OTLP, HTTP only, where the environment names an endpoint; a request continues an incoming `traceparent`, and the runner sends one with each call. **Logs** are one JSON line a request on standard output, naming the trace; no header, query or body is logged.
+- **Traces** are exported over OTLP, HTTP only, where the environment names an endpoint; a request continues an incoming `traceparent` and holds its statements' and acquires' timings as span events. The runner sends a `traceparent` with each call and, where the environment names an endpoint, exports a span per job, its execution and each call (ADR 0063). **Logs** are one JSON line a request on standard output, naming the trace; no header, query or body is logged.
 
 ### The chart
 
@@ -28,9 +29,12 @@ How the server is run in production: what bounds a process under load, what it r
 - **No secret is a value:** each credential is an existing Secret named by name and key. PostgreSQL and S3 are values: the chart installs neither.
 - **The pool is sized per pod:** `postgres.poolSize` is 10 and the sum over every pod that can run at once must stay below `max_connections` (ADR 0037); `values.yaml` states the sum.
 - **Pods run non-root with a read-only root filesystem** and an `emptyDir` at `/tmp`.
-- **The ingress** routes `/v1/runner/` to `runner-api` and the rest to `api`; the controller must pass 64 MiB bodies, which `ci/full.yaml` sets for ingress-nginx.
+- **Routing** is an `Ingress`, a Gateway API `HTTPRoute` or both, each off by default and independent; both send `/v1/runner/` to `runner-api` and the rest of `/v1/` to `api`, and route nothing else, so the probes and `/metrics` are not public (ADR 0060), and the registry's own `HTTPRoute` sends `/v2/` to it (ADR 0058). The 64 MiB body limit is the cluster's to set on the controller or the gateway; `ci/full.yaml` sets it for ingress-nginx.
+- **`authzen.keySecret`** mounts the `private-key-jwt` key read-only into `api`, `runner-api` and `worker` and sets `CODEHUB_AUTHZEN_KEY_FILE`; a rotated key takes a rollout (ADR 0058). The Secret contract is in `docs/guide/deployment.md`.
+- **`authzen.caSecret` and `authzen.tokenCaSecret`** mount the CA each endpoint is pinned to (the policy service, and the token endpoint) read-only into the same roles and set `CODEHUB_AUTHZEN_CA_FILE` and `CODEHUB_AUTHZEN_TOKEN_CA_FILE`; a rotated CA takes a rollout, with the new CA added beside the old one first (ADR 0059).
 - **The registry** is a Deployment of Distribution with replicas sharing one `http.secret` and the bucket (`registry.md`).
 - **Examples, off by default:** a runner Deployment, and a KEDA `ScaledObject` scaling it on `max(sum by (pod) (codehub_queue_depth{kind="job"}))`, which takes the deepest worker's reading.
+- **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in ECR, a tag-immutable repository, where aurora pins it by digest (ADR 0061).
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
 ### Fault runs
@@ -43,16 +47,13 @@ How the server is run in production: what bounds a process under load, what it r
 
 ## Rationale
 
-- Limits are per process and refuse quickly with a status the caller can act on, instead of queueing (ADR 0055); a shared limit needs a shared store the project does not run.
+- Limits are per process and refuse quickly with a status the caller can act on, instead of queueing (ADR 0055); a shared limit uses the PostgreSQL the replicas already share, in batches, so most requests cost no statement (ADR 0063).
 - Metrics are scraped and traces pushed, because a scrape needs no collector and a span lives in the process that holds it; `app` records through facades so it holds no registry (ADR 0056).
 - A Deployment per role is what ADR 0052's split is for; the chart installs no database so the operator's choice of PostgreSQL mode stays theirs (ADR 0054, ADR 0057).
 - A fault run is real PostgreSQL promotion, a real pooler and real pod termination, since a mock of the cluster tests only the harness's idea of a failure (ADR 0057).
 
 ## Open questions
 
-- A limit across replicas, if operators need one: the load balancer's, or a shared store.
 - A graceful drain and a rolling upgrade under load are not exercised by any run; the API scenario force-kills a pod.
 - Faults the runs do not inject: a lost node, a partition between a role and PostgreSQL.
 - That CloudNativePG keeps `synchronous_standby_names` right across a promotion is observed in the runs, not read from its documentation.
-- Statement-level database timing, and a pool acquire time per request, do not exist (ADR 0056).
-- A runner with a trace of its own: the runner exports no spans.

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use app::domain::principal::Principal;
+use app::port::driven::rate_allowance::{BucketShape, RateAllowance, Share};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -34,7 +35,7 @@ const OWN_BOUND: &[&str] = &[
 /// The limits of one server process.
 pub struct Limits {
     /// Admits the requests of each principal of the user API.
-    pub rate: RateLimiter,
+    pub rate: Admission,
     /// Counts the requests in flight.
     pub in_flight: InFlight,
     /// How long a request may take, `OWN_BOUND` routes aside.
@@ -44,7 +45,7 @@ pub struct Limits {
 }
 
 /// A token bucket per principal, kept in this process only.
-pub struct RateLimiter {
+struct RateLimiter {
     per_second: f64,
     burst: f64,
     state: Mutex<Buckets>,
@@ -72,8 +73,7 @@ impl Bucket {
 impl RateLimiter {
     /// A limiter that refills each principal's bucket by `per_second` tokens a second up to
     /// `burst`, which a principal that has not called starts with.
-    #[must_use]
-    pub fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
+    fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
         Self {
             per_second: f64::from(per_second.get()),
             burst: f64::from(burst.get()),
@@ -85,7 +85,7 @@ impl RateLimiter {
     }
 
     /// Takes one token of `principal`'s bucket, or answers the whole seconds until there is one.
-    pub(crate) fn admit(&self, principal: &Principal) -> Result<(), u64> {
+    fn admit(&self, principal: &Principal) -> Result<(), u64> {
         self.admit_at(principal, Instant::now())
     }
 
@@ -125,8 +125,178 @@ impl RateLimiter {
     }
 }
 
-fn lock(buckets: &Mutex<Buckets>) -> MutexGuard<'_, Buckets> {
-    buckets
+/// How long an unspent share is kept. Tokens left after it are dropped, so a replica a principal
+/// stopped calling does not admit a burst of its own later.
+const SHARE_LIFE: Duration = Duration::from_secs(1);
+
+/// How long the process limits by itself after the shared allowance failed, so that requests do
+/// not each wait on a database that does not answer.
+const FALLBACK_PAUSE: Duration = Duration::from_secs(5);
+
+/// How a principal of the user API is admitted: by this process's own buckets, or by buckets the
+/// replicas share (ADR 0063).
+pub struct Admission {
+    local: RateLimiter,
+    shared: Option<Shared>,
+}
+
+struct Shared {
+    allowance: Arc<dyn RateAllowance>,
+    shape: BucketShape,
+    /// The tokens taken from the allowance at a time.
+    batch: NonZeroU32,
+    state: Mutex<Shares>,
+}
+
+struct Shares {
+    by_principal: HashMap<Principal, Held>,
+    swept: Instant,
+    failed: Option<Instant>,
+}
+
+/// What this process holds of a principal's shared bucket.
+#[derive(Clone, Copy)]
+enum Held {
+    /// Tokens not yet spent, until the instant.
+    Tokens(u32, Instant),
+    /// The bucket was empty, and holds a token at the instant.
+    Empty(Instant),
+}
+
+impl Held {
+    fn until(self) -> Instant {
+        match self {
+            Self::Tokens(_, until) | Self::Empty(until) => until,
+        }
+    }
+}
+
+/// What the process can answer from what it holds.
+enum Known {
+    Admitted,
+    Refused(u64),
+    /// Nothing held answers; ask the allowance.
+    Ask,
+    /// The allowance failed lately; use the process's own buckets.
+    Alone,
+}
+
+impl Admission {
+    /// Admits by `shape`, kept in this process only: with several replicas the limit multiplies.
+    #[must_use]
+    pub fn per_process(shape: BucketShape) -> Self {
+        Self {
+            local: RateLimiter::new(shape.per_second, shape.burst),
+            shared: None,
+        }
+    }
+
+    /// Admits by `shape` from `allowance`, which every replica takes from. A tenth of a second of
+    /// the rate is taken at a time, so most requests are admitted without asking. Where the
+    /// allowance fails, the process limits by itself for a few seconds rather than refusing.
+    #[must_use]
+    pub fn across_replicas(shape: BucketShape, allowance: Arc<dyn RateAllowance>) -> Self {
+        let batch = (shape.per_second.get() / 10).min(shape.burst.get());
+        Self {
+            local: RateLimiter::new(shape.per_second, shape.burst),
+            shared: Some(Shared {
+                allowance,
+                shape,
+                batch: NonZeroU32::new(batch).unwrap_or(NonZeroU32::MIN),
+                state: Mutex::new(Shares {
+                    by_principal: HashMap::new(),
+                    swept: Instant::now(),
+                    failed: None,
+                }),
+            }),
+        }
+    }
+
+    /// Takes one token for `principal`, or answers the whole seconds until there is one.
+    pub(crate) async fn admit(&self, principal: &Principal) -> Result<(), u64> {
+        let Some(shared) = &self.shared else {
+            return self.local.admit(principal);
+        };
+        match shared.known(principal, Instant::now()) {
+            Known::Admitted => Ok(()),
+            Known::Refused(seconds) => Err(seconds),
+            Known::Alone => self.local.admit(principal),
+            Known::Ask => {
+                let taken = shared
+                    .allowance
+                    .take(principal, shared.shape, shared.batch)
+                    .await;
+                match taken {
+                    Ok(share) => shared.keep(principal, share, Instant::now()),
+                    Err(error) => {
+                        tracing::warn!(%error, "limiting by this process alone");
+                        lock(&shared.state).failed = Some(Instant::now());
+                        self.local.admit(principal)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The whole seconds of `wait`, rounded up, and at least one.
+fn whole_seconds(wait: Duration) -> u64 {
+    (wait.as_secs() + u64::from(wait.subsec_nanos() > 0)).max(RETRY_AFTER_SECONDS)
+}
+
+impl Shared {
+    fn known(&self, principal: &Principal, now: Instant) -> Known {
+        let mut shares = lock(&self.state);
+        if now.saturating_duration_since(shares.swept) >= SHARE_LIFE {
+            shares.by_principal.retain(|_, held| held.until() > now);
+            shares.swept = now;
+        }
+        if shares
+            .failed
+            .is_some_and(|at| now.saturating_duration_since(at) < FALLBACK_PAUSE)
+        {
+            return Known::Alone;
+        }
+        match shares.by_principal.get_mut(principal) {
+            Some(Held::Tokens(left, until)) if *left > 0 && *until > now => {
+                *left -= 1;
+                Known::Admitted
+            }
+            Some(Held::Empty(until)) if *until > now => {
+                Known::Refused(whole_seconds(until.saturating_duration_since(now)))
+            }
+            Some(Held::Tokens(..) | Held::Empty(_)) | None => Known::Ask,
+        }
+    }
+
+    /// Spends one token of `share` on the request that asked for it and holds the rest.
+    fn keep(&self, principal: &Principal, share: Share, now: Instant) -> Result<(), u64> {
+        let mut shares = lock(&self.state);
+        match share {
+            Share::Granted(granted) => {
+                // Requests that asked at the same time each add what they were given.
+                let held = match shares.by_principal.get(principal) {
+                    Some(Held::Tokens(left, until)) if *until > now => *left,
+                    Some(Held::Tokens(..) | Held::Empty(_)) | None => 0,
+                };
+                shares.by_principal.insert(
+                    principal.clone(),
+                    Held::Tokens(held.saturating_add(granted.get() - 1), now + SHARE_LIFE),
+                );
+                Ok(())
+            }
+            Share::Exhausted(wait) => {
+                shares
+                    .by_principal
+                    .insert(principal.clone(), Held::Empty(now + wait));
+                Err(whole_seconds(wait))
+            }
+        }
+    }
+}
+
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -64,7 +64,7 @@ x-policy: &policy
   profiles: [garam]
 
 x-garam-postgres: &garam-postgres
-  image: postgres:17.11-alpine3.24@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+  image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
   profiles: [garam]
   healthcheck:
     test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U garam"]
@@ -91,7 +91,7 @@ x-api-environment: &api-environment
 
 services:
   postgres:
-    image: postgres:18.6-alpine3.24@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     environment:
       POSTGRES_USER: ${CODEHUB_TEST_POSTGRES_USER:?set from dev/test.env}
       POSTGRES_PASSWORD: ${CODEHUB_TEST_POSTGRES_PASSWORD:?set from dev/test.env}
@@ -209,7 +209,7 @@ services:
   # in front of the primary, for `make test-pg-modes` (ADR 0054). The primary commits only once the
   # standby has flushed, so a landing the server acknowledged is on the standby that is promoted.
   pg-primary:
-    image: postgres:18.6-alpine3.24@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     profiles: [pg-modes]
     environment:
       POSTGRES_USER: ${CODEHUB_TEST_POSTGRES_USER:?set from dev/test.env}
@@ -226,7 +226,7 @@ services:
       retries: 60
 
   pg-standby:
-    image: postgres:18.6-alpine3.24@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     profiles: [pg-modes]
     user: postgres
     entrypoint: ["/bin/sh", "/pg-modes/standby.sh"]
@@ -290,7 +290,7 @@ services:
   # advisory of the project, is patched in it). The configuration is dev/registry/config.yml with
   # the settings of this environment as REGISTRY_* variables, which override it.
   registry:
-    image: ghcr.io/distribution/distribution:3.1.2@sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9
+    image: ghcr.io/distribution/distribution:3.1.3@sha256:5bb10f54a7e9514330ae157e759c05e00f9a214a563fde1c304d51b48af7daf7
     environment:
       REGISTRY_STORAGE_S3_BUCKET: ${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}
       REGISTRY_STORAGE_S3_REGION: ${CODEHUB_TEST_S3_REGION:?set from dev/test.env}

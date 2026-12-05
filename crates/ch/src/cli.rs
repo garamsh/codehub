@@ -173,6 +173,10 @@ pub enum Command {
     Put(Put),
     /// Land a draft, or the workspace of the view the working directory is in.
     Land(Land),
+    /// List the paths of the repository's `main`, one per line.
+    Find(Find),
+    /// Replace exact text in one file of a draft.
+    Edit(Edit),
     /// Open a workspace as a view in an empty or absent directory.
     Open(Open),
     /// List the paths the view's workspace changes.
@@ -328,6 +332,36 @@ pub struct Put {
     #[arg(long)]
     pub delete: bool,
     /// The draft to stage in.
+    #[arg(long, default_value = "default")]
+    pub draft: String,
+}
+
+/// Arguments of `find`.
+#[derive(Debug, Args)]
+pub struct Find {
+    /// A pattern in the gitignore syntax a path, or a directory above it, matches; every path
+    /// where absent.
+    pub pattern: Option<String>,
+    /// List only the files under this path of the repository.
+    #[arg(long, default_value = "")]
+    pub prefix: String,
+}
+
+/// Arguments of `edit`.
+#[derive(Debug, Args)]
+pub struct Edit {
+    /// The path in the repository.
+    pub path: String,
+    /// The exact text to replace; it occurs once, unless --all is given.
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    pub old: String,
+    /// The text to put in its place.
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    pub new: String,
+    /// Replace every occurrence.
+    #[arg(long)]
+    pub all: bool,
+    /// The draft to stage the result in.
     #[arg(long, default_value = "default")]
     pub draft: String,
 }
