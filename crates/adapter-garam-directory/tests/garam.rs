@@ -135,7 +135,7 @@ fn bearer(request: &str) -> String {
 }
 
 /// The token of the organisation whose client asked: the assertion's client id is
-/// `grn:<organisation>/iam/service/codehub`, form-encoded.
+/// `grn:<organisation>/iam/installation/codehub`, form-encoded.
 #[cfg(test)]
 fn token_reply(request: &str) -> Reply {
     let form = request.split_once("\r\n\r\n").unwrap().1;
@@ -187,7 +187,7 @@ fn tokens(token_endpoint: &str) -> Arc<TokenClient> {
             token_endpoint,
             None,
             Authentication::PrivateKeyJwt {
-                client_id_template: "grn:{organisation}/iam/service/codehub".to_owned(),
+                client_id_template: "grn:{organisation}/iam/installation/codehub".to_owned(),
                 key_pem: key_pem(),
                 key_id: None,
                 issuer: "https://garam.test".to_owned(),
@@ -440,7 +440,7 @@ async fn trusts_only_the_authority_pinned_for_each_of_the_token_endpoint_and_gar
                 &format!("{}/token", token_server.url),
                 None,
                 Authentication::PrivateKeyJwt {
-                    client_id_template: "grn:{organisation}/iam/service/codehub".to_owned(),
+                    client_id_template: "grn:{organisation}/iam/installation/codehub".to_owned(),
                     key_pem: key_pem(),
                     key_id: None,
                     issuer: "https://garam.test".to_owned(),

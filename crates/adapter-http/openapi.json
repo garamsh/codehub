@@ -3217,6 +3217,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/files": {
       "get": {
         "summary": "List every file of a changeset's tree under a prefix, each with a grant to download its content.",
+        "description": "Only the files the caller may read are listed; the rest are omitted, not refused, with nothing to tell they exist.",
         "parameters": [
           {
             "name": "org",
@@ -3278,16 +3279,6 @@
           },
           "401": {
             "description": "No valid bearer token was presented.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The caller may not read some of the listed paths; the body names them, and nothing is listed.",
             "content": {
               "application/problem+json": {
                 "schema": {

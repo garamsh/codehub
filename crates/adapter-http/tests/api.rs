@@ -1487,7 +1487,7 @@ async fn answers_a_missing_workspace_with_404_and_a_bad_snapshot_with_its_reason
 }
 
 #[tokio::test]
-async fn lists_the_files_of_a_changeset_and_refuses_the_listing_lacking_read_on_one() {
+async fn lists_the_files_of_a_changeset_that_the_caller_may_read() {
     let api = Api::new();
     let ada = api.token("ada");
     let bob = api.token("bob");
@@ -1523,14 +1523,22 @@ async fn lists_the_files_of_a_changeset_and_refuses_the_listing_lacking_read_on_
     );
     assert_eq!(api.get(&unknown, &ada).await.status, StatusCode::NOT_FOUND);
 
-    // bob reads src only: the whole listing is refused, naming what he lacks.
+    // bob reads src only: docs/d is left out of the listing, which still answers.
     add_member(&api, &ada, "acme", "bob", "member").await;
     grant(&api, Method::PUT, &ada, "bob", "src").await;
-    let denied = api.get(&uri, &bob).await;
-    assert_eq!(denied.status, StatusCode::FORBIDDEN);
-    assert_eq!(denied.body["paths"], json!(["docs/d"]));
-    let readable = api.get(&format!("{uri}?prefix=src"), &bob).await;
+    let readable = api.get(&uri, &bob).await;
     assert_eq!(readable.status, StatusCode::OK);
+    let paths: Vec<&str> = readable.body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["src/a", "src/deep/c"]);
+    // Nothing readable under the prefix is an empty listing.
+    let unreadable = api.get(&format!("{uri}?prefix=docs"), &bob).await;
+    assert_eq!(unreadable.status, StatusCode::OK);
+    assert_eq!(unreadable.body, json!({"files": []}));
 }
 
 const RUNS: &str = "/v1/orgs/acme/repos/app";
