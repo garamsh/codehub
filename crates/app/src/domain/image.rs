@@ -97,35 +97,27 @@ impl FromStr for ImageName {
 
 /// Whether `text` is `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
 fn component(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let alnum =
-        |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    let mut at = 0;
-    loop {
-        let start = at;
-        while alnum(bytes.get(at)) {
-            at += 1;
-        }
-        if at == start {
-            return false;
-        }
-        match bytes.get(at) {
-            None => return true,
-            Some(b'.') => at += 1,
-            Some(b'_') => {
-                at += 1;
-                if bytes.get(at) == Some(&b'_') {
-                    at += 1;
-                }
-            }
-            Some(b'-') => {
-                while bytes.get(at) == Some(&b'-') {
-                    at += 1;
-                }
-            }
-            Some(_) => return false,
-        }
+    /// What the bytes read so far end in.
+    #[derive(Clone, Copy, PartialEq)]
+    enum End {
+        /// Nothing, `.` or `__`: only an alphanumeric may follow.
+        Open,
+        Alnum,
+        /// One `_`.
+        Underscore,
+        Hyphen,
     }
+    let mut end = End::Open;
+    for byte in text.bytes() {
+        end = match (byte, end) {
+            (b'a'..=b'z' | b'0'..=b'9', _) => End::Alnum,
+            (b'.', End::Alnum) | (b'_', End::Underscore) => End::Open,
+            (b'_', End::Alnum) => End::Underscore,
+            (b'-', End::Alnum | End::Hyphen) => End::Hyphen,
+            _ => return false,
+        };
+    }
+    end == End::Alnum
 }
 
 /// One scope of a token request, `<type>:<name>:<actions>`, as the client wrote it.
@@ -267,6 +259,44 @@ mod tests {
             "a_b/app/web".parse::<ImageName>(),
             Err(ImageNameError::NotARepository)
         );
+    }
+
+    #[test]
+    fn reads_a_component_as_alphanumeric_runs_joined_by_one_separator_each() {
+        for (text, expected) in [
+            ("a", true),
+            ("0z9", true),
+            ("a.b", true),
+            ("a_b", true),
+            ("a__b", true),
+            ("a-b", true),
+            ("a--b", true),
+            ("a.b_c__d---e", true),
+            ("", false),
+            (".", false),
+            (".a", false),
+            ("_a", false),
+            ("__a", false),
+            ("-a", false),
+            ("a.", false),
+            ("a_", false),
+            ("a__", false),
+            ("a-", false),
+            ("a..b", false),
+            ("a___b", false),
+            ("a.-b", false),
+            ("a-.b", false),
+            ("a_-b", false),
+            ("a-_b", false),
+            ("a_.b", false),
+            ("a._b", false),
+            ("A", false),
+            ("aB", false),
+            ("a/b", false),
+            ("é", false),
+        ] {
+            assert_eq!(component(text), expected, "{text:?}");
+        }
     }
 
     #[test]
