@@ -13,7 +13,7 @@ storage:
     forcepathstyle: true
     secure: false
   delete:
-    enabled: false
+    enabled: true
   # Blobs are served through the registry: a redirect to the store's own address, which the
   # check store knows by its compose name, would not resolve for a client on the host.
   redirect:

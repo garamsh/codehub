@@ -15,6 +15,8 @@ pub enum ImageAction {
     Pull,
     /// Push the repository's images.
     Push,
+    /// Delete the repository's images.
+    Delete,
 }
 
 impl ImageAction {
@@ -24,6 +26,7 @@ impl ImageAction {
         match self {
             Self::Pull => "pull",
             Self::Push => "push",
+            Self::Delete => "delete",
         }
     }
 
@@ -31,6 +34,7 @@ impl ImageAction {
         match text {
             "pull" => Some(Self::Pull),
             "push" => Some(Self::Push),
+            "delete" => Some(Self::Delete),
             _ => None,
         }
     }
@@ -182,10 +186,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_action_is_written_as_pull_or_push_and_read_back() {
+    fn an_action_is_written_as_a_registry_client_writes_it_and_read_back() {
         assert_eq!(ImageAction::Pull.as_str(), "pull");
         assert_eq!(ImageAction::Push.as_str(), "push");
-        for action in [ImageAction::Pull, ImageAction::Push] {
+        assert_eq!(ImageAction::Delete.as_str(), "delete");
+        for action in [ImageAction::Pull, ImageAction::Push, ImageAction::Delete] {
             assert_eq!(ImageAction::parse(action.as_str()), Some(action));
         }
     }
