@@ -8,13 +8,16 @@
 )]
 
 pub mod access;
+pub mod blame;
 pub mod cache_refs;
 pub mod checks;
 pub mod deletion;
 pub mod history;
 pub mod landing;
+mod merged;
 pub mod object_store;
 pub mod outbox;
+mod recorded_derived;
 pub mod registry_token;
 pub mod reverts;
 pub mod runner_deployment;

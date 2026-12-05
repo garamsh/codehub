@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod ancestry;
+pub mod blame;
 pub mod changeset;
 pub mod check;
 pub mod credential;

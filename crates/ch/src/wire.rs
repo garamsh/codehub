@@ -210,6 +210,30 @@ pub struct History {
     pub versions: Vec<Version>,
 }
 
+/// The changeset that introduced a line.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BlameLine {
+    /// The changeset.
+    pub changeset: String,
+    /// Its author.
+    pub author: String,
+    /// Its timestamp, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
+}
+
+/// A file's blame.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Blame {
+    /// The file is text.
+    Lines {
+        /// Its lines, in order.
+        lines: Vec<BlameLine>,
+    },
+    /// The file is not text, and has no blame.
+    Binary,
+}
+
 /// An RFC 9457 problem document.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Problem {

@@ -1,5 +1,5 @@
 //! A path's history: its file-version nodes, derived on the first query that needs them
-//! (ADR 0011).
+//! (ADR 0011), listed through merges in ADR 0081's order.
 
 use std::collections::BTreeMap;
 
@@ -10,10 +10,10 @@ use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driving::source_control::{HistoryError, Version};
+use crate::port::driving::source_control::{HistoryError, Version, Walk};
 
 /// The versions of `path` as of the changeset `at`, or as of `main` where `at` is `None`, newest
-/// first; none where `main` is unset.
+/// first, following the previous versions `walk` names; none where `main` is unset.
 ///
 /// Derives and stores the file-version nodes of `at` and of each ancestor that lacks them, and reads
 /// each version's message from its changeset.
@@ -28,6 +28,7 @@ pub async fn history(
     repository: RepositoryId,
     at: Option<Address>,
     path: &Path,
+    walk: Walk,
 ) -> Result<Vec<Version>, HistoryError> {
     let at = match at {
         Some(at) => at,
@@ -36,34 +37,65 @@ pub async fn history(
             None => return Ok(Vec::new()),
         },
     };
+    let head = version_at(log, derived, repository, at, path).await?;
+
+    let mut nodes = BTreeMap::new();
+    // The timestamp and message of each node's changeset.
+    let mut changesets = BTreeMap::new();
+    let mut pending: Vec<Address> = head.into_iter().collect();
+    while let Some(address) = pending.pop() {
+        if nodes.contains_key(&address) {
+            continue;
+        }
+        let node = derived.file_version_node(repository, address).await?;
+        let changeset = log.get(repository, node.changeset).await?;
+        changesets.insert(node.changeset, (changeset.timestamp, changeset.message));
+        match walk {
+            Walk::Every => pending.extend(node.previous.iter().copied()),
+            Walk::FirstPrevious => pending.extend(node.previous.first()),
+        }
+        nodes.insert(address, node);
+    }
+
+    let order = file_version::newest_first(&nodes, |changeset| {
+        changesets
+            .get(&changeset)
+            .map_or(0, |(timestamp, _)| *timestamp)
+    });
+    Ok(order
+        .into_iter()
+        .filter_map(|address| nodes.remove(&address))
+        .map(|node| Version {
+            changeset: node.changeset,
+            message: changesets
+                .get(&node.changeset)
+                .map_or_else(String::new, |(_, message)| message.clone()),
+            path: node.path,
+            file: node.file,
+            previous: node.previous,
+        })
+        .collect())
+}
+
+/// The file-version node of `path` as of the changeset `at`, if `at` holds the path, after
+/// deriving the nodes of `at` and of each ancestor that lacks them.
+///
+/// # Errors
+///
+/// As [`history`].
+pub(crate) async fn version_at(
+    log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    at: Address,
+    path: &Path,
+) -> Result<Option<Address>, HistoryError> {
     derive_file_versions(log, derived, repository, at).await?;
-    let value = derived
+    let mut value = derived
         .file_versions(repository, at)
         .await?
         .ok_or(DerivedDataError::NotFound(at))?;
-
-    let mut nodes = BTreeMap::new();
-    loop {
-        match file_version::history(path, &value, &nodes) {
-            Ok(versions) => {
-                let mut found = Vec::with_capacity(versions.len());
-                for node in versions {
-                    found.push(Version {
-                        changeset: node.changeset,
-                        path: node.path.clone(),
-                        file: node.file,
-                        previous: node.previous.clone(),
-                        message: log.get(repository, node.changeset).await?.message,
-                    });
-                }
-                return Ok(found);
-            }
-            Err(file_version::HistoryError::MissingNode(address)) => {
-                let node = derived.file_version_node(repository, address).await?;
-                nodes.insert(address, node);
-            }
-        }
-    }
+    Ok(value.remove(path))
 }
 
 /// Derives the file-version nodes of `at`, after those of each ancestor that lacks them.
