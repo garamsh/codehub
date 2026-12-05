@@ -41,7 +41,7 @@ impl Outcome {
                         format!("exited with code {code}"),
                         u8::try_from(code).unwrap_or(1),
                     ),
-                    End::Signalled => ("ended by a signal".to_owned(), 1),
+                    End::Signalled(_) => ("ended by a signal".to_owned(), 1),
                     End::Stopped(StopReason::TimedOut) => ("stopped: timed out".to_owned(), 1),
                     End::Stopped(StopReason::Cancelled) => ("stopped: cancelled".to_owned(), 1),
                 };

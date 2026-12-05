@@ -8,7 +8,6 @@ use async_trait::async_trait;
 
 use crate::host::HostExecutor;
 use crate::job_source::Produced;
-use crate::run_job::Description;
 
 use super::*;
 
@@ -95,7 +94,7 @@ fn an_end_that_is_not_a_code_from_0_to_255_gives_code_1_and_the_line_names_it() 
             run: None,
         }))
     };
-    let signalled = of(End::Signalled);
+    let signalled = of(End::Signalled(9));
     assert_eq!(
         (signalled.code, signalled.stdout.as_str()),
         (1, "ended by a signal\n")
@@ -139,7 +138,7 @@ async fn a_host_directory_that_cannot_be_made_is_an_executor_error() {
 }
 
 #[tokio::test]
-async fn the_job_has_no_files_the_given_command_and_a_changeset_run_job_accepts() {
+async fn the_job_has_no_files_and_the_given_command() {
     let executor = Recording::new(End::Exited(0));
     run(&executor, "make test", LONG).await;
     let jobs = executor.jobs();
@@ -148,10 +147,7 @@ async fn the_job_has_no_files_the_given_command_and_a_changeset_run_job_accepts(
     };
     assert_eq!(job.command, "make test");
     assert!(job.files.is_empty());
-    let description = Description::new(job, "http://runner/results/1".into(), "s".into());
-    let accepted = description.job().unwrap();
-    assert_eq!(accepted.changeset, job.changeset);
-    assert_eq!(accepted.check, "check-executor");
+    assert_eq!(job.check, "check-executor");
 }
 
 #[tokio::test]

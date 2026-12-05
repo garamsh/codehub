@@ -12,8 +12,8 @@ use crate::job_source::{Job, Produced, RunOutcome, StopReason};
 pub enum End {
     /// The command exited with this code.
     Exited(i32),
-    /// A signal ended the command.
-    Signalled,
+    /// The signal of this number ended the command.
+    Signalled(u8),
     /// The driver stopped the command because it was told to.
     Stopped(StopReason),
 }
@@ -70,13 +70,6 @@ pub enum ExecutorError {
         /// What went wrong.
         reason: String,
     },
-    /// The description of the job is larger than the orchestrator holds.
-    DescriptionTooLarge {
-        /// The description's size, with its key, in bytes.
-        size: usize,
-        /// The most the orchestrator holds, in bytes.
-        limit: usize,
-    },
     /// The orchestrator could not be reached or refused a request.
     Orchestrator(String),
     /// The job ended on the orchestrator without posting a result.
@@ -103,10 +96,6 @@ impl fmt::Display for ExecutorError {
                     "reading {path}, which the command left, failed: {reason}"
                 )
             }
-            Self::DescriptionTooLarge { size, limit } => write!(
-                f,
-                "the job's description is {size} bytes, over the {limit} the orchestrator holds"
-            ),
             Self::Orchestrator(reason) => write!(f, "the orchestrator failed: {reason}"),
             Self::NoResult { phase, reason } => {
                 write!(f, "the job ended {phase} without a result")?;

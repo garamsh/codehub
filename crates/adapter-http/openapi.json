@@ -3330,7 +3330,7 @@
     },
     "/v1/runner/jobs/claim": {
       "post": {
-        "summary": "Claim the oldest queued job a registration of the caller matches; a run's job is offered before a check's. A run's job goes only to a runner whose executor is `host` or absent; a runner that states `gaon` is never handed one.",
+        "summary": "Claim the oldest queued job a registration of the caller matches; a run's job is offered before a check's.",
         "responses": {
           "200": {
             "description": "A job, now held by the caller: a check's job, or a run's job where the runner's executor is `host` or absent.",
@@ -3398,10 +3398,9 @@
                   "executor": {
                     "type": "string",
                     "enum": [
-                      "host",
-                      "gaon"
+                      "host"
                     ],
-                    "description": "What the runner runs a command with. Absent means `host`. A runner whose executor is `gaon` is never handed a run's job."
+                    "description": "What the runner runs a command with. Absent means `host`."
                   }
                 }
               }

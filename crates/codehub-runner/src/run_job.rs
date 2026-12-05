@@ -1,262 +1,80 @@
-//! The single-job mode: runs the job a file describes as the host driver does, and posts how it
-//! ended to the runner that wrote the file. The gaon driver runs it inside a MicroVM.
+//! The job agent (ADR 0077): what an isolating driver's environment runs. It describes one job
+//! through the job API, runs its command as the host driver does, uploads what the object store
+//! lacks, reports the end, and never contacts the runner.
 
-use std::fmt;
-use std::path::Path;
+mod api;
+mod description;
+
 use std::process::ExitCode;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 use tokio::time::Instant;
 
-use crate::config::DEFAULT_OBJECT_CACHE_SIZE;
-use crate::executor::{End, Execution, Executor, Stop};
+use crate::config::{DEFAULT_OBJECT_CACHE_SIZE, RunJob};
+use crate::executor::{End, Execution, Executor, ExecutorError, Stop};
 use crate::host::HostExecutor;
-use crate::job_source::{
-    Address, Download, Job, JobFile, JobId, Produced, ProducedFile, RelativePath,
-};
+use crate::job_source::{Job, JobId};
+use crate::run_job::api::JobApi;
+use crate::token::TokenSource;
 
-/// How long a result that is not accepted is posted again.
-pub const POST_WINDOW: Duration = Duration::from_secs(30);
+/// The exit code where the command did not run, which no end of the command gives.
+const NOT_STARTED_CODE: u8 = 125;
 
-/// How long to wait before posting again.
-const POST_PAUSE: Duration = Duration::from_secs(1);
+/// The most bytes of output written as the termination message (ADR 0078).
+const TERMINATION_MESSAGE_LIMIT: usize = 4 * 1024;
 
-/// How long one post may take.
-const POST_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How a job's command ended, as `run-job` posts it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum PostedEnd {
-    /// The command exited with this code.
-    Exited(i32),
-    /// A signal ended the command, or it could not run.
-    Signalled,
+/// How long a failed call is made again, and how long the agent waits between two attempts.
+#[derive(Clone, Copy, Debug)]
+pub struct Retry {
+    /// How long after the first attempt another may start.
+    pub window: Duration,
+    /// The wait between two attempts.
+    pub pause: Duration,
 }
 
-/// What `run-job` posts to the result URL.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
-pub struct Posted {
-    /// How the command ended.
-    pub end: PostedEnd,
-    /// The end of its combined output, or what stopped it from running.
-    pub output: String,
-    /// The files it left under the check's outputs and caches, which the runner uploads.
-    #[serde(default)]
-    pub produced: PostedProduced,
-}
-
-/// The files a command left, as `run-job` posts them.
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
-pub struct PostedProduced {
-    outputs: Vec<PostedFile>,
-    caches: Vec<PostedFile>,
-}
-
-/// A file a command left, with its bytes in base64.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
-struct PostedFile {
-    path: String,
-    executable: bool,
-    bytes: String,
-}
-
-impl PostedProduced {
-    fn of(produced: &Produced) -> Self {
-        let posted = |files: &[ProducedFile]| {
-            files
-                .iter()
-                .map(|file| PostedFile {
-                    path: file.path.to_string(),
-                    executable: file.executable,
-                    bytes: STANDARD.encode(&file.bytes),
-                })
-                .collect()
-        };
+impl Default for Retry {
+    fn default() -> Self {
         Self {
-            outputs: posted(&produced.outputs),
-            caches: posted(&produced.caches),
-        }
-    }
-
-    /// The files posted, addressed by their bytes; `None` where a path or the base64 is bad.
-    fn produced(&self) -> Option<Produced> {
-        let read = |files: &[PostedFile]| {
-            files
-                .iter()
-                .map(|file| {
-                    let bytes = STANDARD.decode(&file.bytes).ok()?;
-                    Some(ProducedFile {
-                        path: file.path.parse::<RelativePath>().ok()?,
-                        address: Address::new(sha2::Sha256::digest(&bytes).into()),
-                        executable: file.executable,
-                        bytes,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-        };
-        Some(Produced {
-            outputs: read(&self.outputs)?,
-            caches: read(&self.caches)?,
-        })
-    }
-}
-
-impl From<Posted> for Execution {
-    fn from(posted: Posted) -> Self {
-        let produced = posted.produced.produced();
-        let (end, output) = match (posted.end, produced.is_some()) {
-            (PostedEnd::Exited(code), true) => (End::Exited(code), posted.output),
-            (PostedEnd::Exited(_), false) => (
-                End::Signalled,
-                format!(
-                    "{}\ncodehub: the files the job left could not be read\n",
-                    posted.output
-                ),
-            ),
-            (PostedEnd::Signalled, _) => (End::Signalled, posted.output),
-        };
-        Self {
-            end,
-            output,
-            produced: produced.unwrap_or_default(),
-            objects: None,
-            run: None,
+            window: Duration::from_secs(30),
+            pause: Duration::from_secs(1),
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct DescribedFile {
-    path: String,
-    address: String,
-    executable: bool,
-    url: String,
-    headers: Vec<(String, String)>,
-}
-
-/// The job a MicroVM runs, with where to post its end and the secret that authorises the post. It
-/// is the content of the file the gaon driver hands the MicroVM, so it holds a secret and has no
-/// `Debug`.
-#[derive(Serialize, Deserialize)]
-pub struct Description {
-    id: u64,
-    organisation: String,
-    repository: u64,
-    changeset: String,
-    check: String,
-    folder: String,
-    outputs: Vec<String>,
-    caches: Vec<String>,
-    command: String,
-    files: Vec<DescribedFile>,
-    result_url: String,
-    result_secret: String,
-}
-
-/// Why a description is not a job.
-#[derive(Debug)]
-pub struct DescriptionError(String);
-
-impl fmt::Display for DescriptionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for DescriptionError {}
-
-impl Description {
-    /// The description of `job` that posts to `result_url` with `result_secret`.
-    #[must_use]
-    pub fn new(job: &Job, result_url: String, result_secret: String) -> Self {
-        Self {
-            id: job.id.value(),
-            organisation: job.organisation.clone(),
-            repository: job.repository,
-            changeset: job.changeset.to_string(),
-            check: job.check.clone(),
-            folder: job.folder.clone(),
-            outputs: job.outputs.iter().map(ToString::to_string).collect(),
-            caches: job.caches.iter().map(ToString::to_string).collect(),
-            command: job.command.clone(),
-            files: job
-                .files
-                .iter()
-                .map(|file| DescribedFile {
-                    path: file.path.to_string(),
-                    address: file.address.to_string(),
-                    executable: file.executable,
-                    url: file.download.url.clone(),
-                    headers: file.download.headers.clone(),
-                })
-                .collect(),
-            result_url,
-            result_secret,
+impl Retry {
+    /// Makes `attempt` again while it fails with an error `transient` accepts and the window is
+    /// open.
+    async fn call<T, E, F>(
+        self,
+        transient: impl Fn(&E) -> bool,
+        mut attempt: impl FnMut() -> F,
+    ) -> Result<T, E>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let deadline = Instant::now() + self.window;
+        loop {
+            match attempt().await {
+                Err(error) if transient(&error) && Instant::now() + self.pause < deadline => {
+                    tokio::time::sleep(self.pause).await;
+                }
+                result => return result,
+            }
         }
     }
-
-    /// The job described.
-    ///
-    /// # Errors
-    ///
-    /// A [`DescriptionError`] where an address or a path is malformed.
-    pub fn job(&self) -> Result<Job, DescriptionError> {
-        let bad = |what: &str, error: &dyn fmt::Display| {
-            DescriptionError(format!("the description's {what} is malformed: {error}"))
-        };
-        let files = self
-            .files
-            .iter()
-            .map(|file| {
-                Ok(JobFile {
-                    path: file.path.parse().map_err(|e| bad("file path", &e))?,
-                    address: file.address.parse().map_err(|e| bad("file address", &e))?,
-                    executable: file.executable,
-                    download: Download {
-                        url: file.url.clone(),
-                        headers: file.headers.clone(),
-                    },
-                })
-            })
-            .collect::<Result<_, DescriptionError>>()?;
-        Ok(Job {
-            id: JobId::new(self.id),
-            organisation: self.organisation.clone(),
-            repository: self.repository,
-            changeset: self
-                .changeset
-                .parse::<Address>()
-                .map_err(|e| bad("changeset", &e))?,
-            check: self.check.clone(),
-            folder: self.folder.clone(),
-            outputs: self
-                .outputs
-                .iter()
-                .map(|path| path.parse().map_err(|e| bad("output path", &e)))
-                .collect::<Result<_, DescriptionError>>()?,
-            caches: self
-                .caches
-                .iter()
-                .map(|path| path.parse().map_err(|e| bad("cache path", &e)))
-                .collect::<Result<_, DescriptionError>>()?,
-            command: self.command.clone(),
-            heartbeat_interval: Duration::ZERO,
-            files,
-            run: None,
-        })
-    }
 }
 
-/// Runs the job `path` describes and posts its end. Returns the command's exit code where the
-/// post was accepted, and failure otherwise.
-pub async fn run(path: &Path) -> ExitCode {
-    match run_within(path, POST_WINDOW).await {
-        Ok(code) => code,
+/// Runs the job `settings` names. Returns the command's exit code, 128 and the signal's number
+/// where a signal ended it, 125 where it did not run, and failure where the job could not be
+/// described or its end not reported.
+pub async fn run(settings: &RunJob) -> ExitCode {
+    run_with(settings, Retry::default()).await
+}
+
+/// [`run`], with failed calls made again as `retry` says.
+pub async fn run_with(settings: &RunJob, retry: Retry) -> ExitCode {
+    match agent(settings, retry).await {
+        Ok(code) => ExitCode::from(code),
         Err(reason) => {
             eprintln!("run-job: {reason}");
             ExitCode::FAILURE
@@ -264,98 +82,94 @@ pub async fn run(path: &Path) -> ExitCode {
     }
 }
 
-async fn run_within(path: &Path, window: Duration) -> Result<ExitCode, String> {
-    let text = tokio::fs::read(path)
-        .await
-        .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
-    let description: Description = serde_json::from_slice(&text)
-        .map_err(|error| format!("{} is not a job description: {error}", path.display()))?;
-    let job = description.job().map_err(|error| error.to_string())?;
-    let http = reqwest::Client::new();
-    let executor = HostExecutor::new(
-        std::env::temp_dir(),
-        DEFAULT_OBJECT_CACHE_SIZE,
-        http.clone(),
-        None,
-    );
-    // The sender stays alive so that nothing stops the job.
-    let (_stop, signal) = Stop::channel();
-    let posted = match executor.run(&job, signal).await {
-        Ok(Execution {
-            end: End::Exited(code),
-            output,
-            produced,
-            ..
-        }) => Posted {
-            end: PostedEnd::Exited(code),
-            output,
-            produced: PostedProduced::of(&produced),
-        },
-        Ok(Execution {
-            end: End::Signalled | End::Stopped(_),
-            output,
-            ..
-        }) => Posted {
-            end: PostedEnd::Signalled,
-            output,
-            produced: PostedProduced::default(),
-        },
-        Err(error) => Posted {
-            end: PostedEnd::Signalled,
-            output: error.to_string(),
-            produced: PostedProduced::default(),
-        },
+/// The command's exit code, or why the agent has none to give.
+async fn agent(settings: &RunJob, retry: Retry) -> Result<u8, String> {
+    let Some(server) = &settings.server else {
+        return from_file(settings, retry).await;
     };
-    post(
-        &http,
-        &description.result_url,
-        &description.result_secret,
-        &posted,
-        window,
-    )
-    .await?;
-    Ok(match posted.end {
-        PostedEnd::Exited(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
-        PostedEnd::Signalled => ExitCode::FAILURE,
-    })
+    let job = settings.job.ok_or("CODEHUB_JOB is not set")?;
+    let token = TokenSource::File(settings.token_file.clone())
+        .token()
+        .await
+        .map_err(|error| format!("reading the job token failed: {error}"))?;
+    let http = reqwest::Client::new();
+    let api = JobApi::new(http.clone(), server, JobId::new(job), token, retry);
+    let job = api
+        .describe()
+        .await
+        .map_err(|error| format!("describing the job failed: {error}"))?;
+    let result = execute(&job, http, retry).await;
+    let code = exit_code(&result);
+    api.report(&job, result)
+        .await
+        .map_err(|error| format!("reporting the job failed: {error}"))?;
+    Ok(code)
 }
 
-/// Posts `posted` to `url` until it is accepted or `window` has passed.
-async fn post(
-    http: &reqwest::Client,
-    url: &str,
-    secret: &str,
-    posted: &Posted,
-    window: Duration,
-) -> Result<(), String> {
-    let deadline = Instant::now() + window;
-    loop {
-        let answer = http
-            .post(url)
-            .bearer_auth(secret)
-            .json(posted)
-            .timeout(POST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|error| error.without_url().to_string())
-            .and_then(|response| {
-                // 409: the listener already holds this job's result.
-                if response.status().is_success()
-                    || response.status() == reqwest::StatusCode::CONFLICT
-                {
-                    Ok(())
-                } else {
-                    Err(format!("the runner answered {}", response.status()))
-                }
-            });
-        match answer {
-            Ok(()) => return Ok(()),
-            Err(reason) if Instant::now() + POST_PAUSE >= deadline => {
-                return Err(format!("posting the result failed: {reason}"));
-            }
-            Err(_) => tokio::time::sleep(POST_PAUSE).await,
+/// Runs the job of the description file and writes the end of its output as the termination
+/// message; there is no server to report to.
+async fn from_file(settings: &RunJob, retry: Retry) -> Result<u8, String> {
+    let path = &settings.description;
+    let text = match tokio::fs::read(path).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("CODEHUB_SERVER is not set".to_owned());
         }
+        Err(error) => return Err(format!("reading {} failed: {error}", path.display())),
+    };
+    let job = description::parse(&text)
+        .map_err(|error| format!("{} is not a job description: {error}", path.display()))?;
+    let result = execute(&job, reqwest::Client::new(), retry).await;
+    let output = match &result {
+        Ok(execution) => execution.output.clone(),
+        Err(error) => error.to_string(),
+    };
+    let log = &settings.termination_log;
+    tokio::fs::write(log, tail(&output, TERMINATION_MESSAGE_LIMIT))
+        .await
+        .map_err(|error| format!("writing {} failed: {error}", log.display()))?;
+    Ok(exit_code(&result))
+}
+
+/// Runs `job` as the host driver does. A fetch that failed is made again: the command has not
+/// run, and the object cache keeps what was already fetched. The runner enforces the timeout, so
+/// nothing here stops the job.
+async fn execute(
+    job: &Job,
+    http: reqwest::Client,
+    retry: Retry,
+) -> Result<Execution, ExecutorError> {
+    let executor = HostExecutor::new(std::env::temp_dir(), DEFAULT_OBJECT_CACHE_SIZE, http, None);
+    retry
+        .call(
+            |error| matches!(error, ExecutorError::Download { .. }),
+            || attempt(&executor, job),
+        )
+        .await
+}
+
+async fn attempt(executor: &HostExecutor, job: &Job) -> Result<Execution, ExecutorError> {
+    // The sender stays alive so that nothing stops the job.
+    let (_signal, stop) = Stop::channel();
+    executor.run(job, stop).await
+}
+
+fn exit_code(result: &Result<Execution, ExecutorError>) -> u8 {
+    match result.as_ref().map(|execution| execution.end) {
+        // An exit status is a byte on this platform.
+        Ok(End::Exited(code)) => u8::try_from(code).unwrap_or(1),
+        Ok(End::Signalled(signal)) => 128_u8.saturating_add(signal),
+        Ok(End::Stopped(_)) | Err(_) => NOT_STARTED_CODE,
     }
+}
+
+/// The last `limit` bytes of `text` at most, from a character's start.
+fn tail(text: &str, limit: usize) -> &str {
+    let mut start = text.len().saturating_sub(limit);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text.get(start..).unwrap_or_default()
 }
 
 #[cfg(test)]

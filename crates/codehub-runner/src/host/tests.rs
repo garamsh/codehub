@@ -220,7 +220,7 @@ async fn the_exit_code_is_returned() {
 async fn a_command_killed_by_a_signal_has_no_exit_code() {
     let work = scratch();
     let execution = run(&executor(&work), &job("kill -9 $$")).await.unwrap();
-    assert_eq!(execution.end, End::Signalled);
+    assert_eq!(execution.end, End::Signalled(9));
     std::fs::remove_dir_all(&work).unwrap();
 }
 
