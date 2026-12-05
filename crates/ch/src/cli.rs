@@ -473,7 +473,7 @@ pub enum MemberCommand {
     Add {
         /// The member's subject.
         subject: String,
-        /// The member's issuer; defaults to the issuer of the stored token.
+        /// The member's issuer; defaults to your own.
         #[arg(long)]
         issuer: Option<String>,
         /// The role in the organisation.
@@ -502,7 +502,7 @@ pub enum MemberCommand {
     Remove {
         /// The member's subject.
         subject: String,
-        /// The member's issuer; defaults to the issuer of the stored token.
+        /// The member's issuer; defaults to your own.
         #[arg(long)]
         issuer: Option<String>,
         /// A read grant to remove.

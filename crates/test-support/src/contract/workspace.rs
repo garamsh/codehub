@@ -3,19 +3,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::contract::access::Admin;
-use crate::contract::{Deployment, Repo, draft};
+use crate::contract::access::{Admin, CountsCalls};
+use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::diff::{ContentDiff, KindChange};
 use app::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Instance};
 use app::domain::file::{File, FileKind};
 use app::domain::path::{Path, Prefix};
-use app::domain::principal::Caller;
+use app::domain::principal::{Caller, Principal};
 use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::Action;
+use app::port::driven::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::derived_data::DerivedDataError;
 use app::port::driven::draft_store::{DraftStore, DraftStoreError};
@@ -453,8 +455,8 @@ pub async fn the_diff_shows_a_changed_line_and_marks_a_binary_path<H: Deployment
     assert_eq!(one[0].path, path("a"));
 }
 
-/// The file listing returns every file and refuses a caller lacking read on one.
-pub async fn the_file_listing_returns_every_file_and_refuses_a_caller_lacking_read_on_one<
+/// The file listing returns every file the caller may read and omits the rest.
+pub async fn the_file_listing_returns_every_file_the_caller_may_read_and_omits_the_rest<
     H: Deployment,
 >() {
     let harness = H::start().await;
@@ -522,25 +524,127 @@ pub async fn the_file_listing_returns_every_file_and_refuses_a_caller_lacking_re
         )))
     );
 
-    // Lacking read on one file refuses the whole listing, naming every path it lacks.
+    // A file bob may not read is left out of the listing rather than refusing it.
     let admin = Admin {
         harness: &harness,
         caller: &ada,
     };
     admin.add(&bob, Role::Member).await;
     admin.grant(&bob, "src", Access::Read).await;
+    let root = list(&repo, &bob, landed, Prefix::whole()).await.unwrap();
+    assert_eq!(paths(&root), ["src/a", "src/deep/c"]);
+
+    // Nothing readable under a prefix answers as a prefix holding no file does.
+    let unreadable = list(&repo, &bob, landed, Prefix::from(path("docs"))).await;
+    assert_eq!(unreadable, Ok(Vec::new()));
     assert_eq!(
-        list(&repo, &bob, landed, Prefix::whole()).await,
-        Err(SourceControlError::Access(AccessError::PathsDenied {
-            access: Access::Read,
-            paths: BTreeSet::from([path("docs/d"), path("e")]),
-        }))
+        list(&repo, &bob, landed, Prefix::from(path("sr"))).await,
+        unreadable
     );
-    // Control: a prefix holding only readable files lists.
-    let readable = list(&repo, &bob, landed, Prefix::from(path("src")))
+}
+
+/// A decision port whose single decisions come from `inner` and whose decisions on many resources
+/// fail, as an unreachable decision point does.
+struct FailsMany {
+    inner: Arc<dyn AuthorisationDecision>,
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for FailsMany {
+    async fn decide(
+        &self,
+        subject: &Principal,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        self.inner.decide(subject, action, resource).await
+    }
+
+    async fn decide_all(
+        &self,
+        _subject: &Principal,
+        _action: Action,
+        _resources: &[Resource],
+    ) -> Result<Vec<Decision>, AuthorisationError> {
+        Err(AuthorisationError::Backend("unreachable".to_owned()))
+    }
+}
+
+/// Source control over `harness` that asks `authorisation` for its decisions.
+fn deciding_by<H: Deployment>(
+    harness: &H,
+    authorisation: Arc<dyn AuthorisationDecision>,
+) -> SourceControlService {
+    SourceControlService::new(
+        SourceControlAdapters {
+            objects: harness.objects().clone(),
+            log: harness.log().clone(),
+            derived: harness.derived().clone(),
+            drafts: harness.drafts().clone(),
+            cache_refs: harness.cache_refs().clone(),
+            directory: harness.directory().clone(),
+            authorisation,
+        },
+        MAX_UPLOAD_SIZE,
+    )
+}
+
+/// A decision that cannot be made fails the listing, and nothing is listed.
+pub async fn a_listing_fails_where_its_decision_cannot_be_made<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_files(&repo, &ada, "base", &[("a", "a\n")]).await;
+    let source_control = deciding_by(
+        &harness,
+        Arc::new(FailsMany {
+            inner: harness.authorisation().clone(),
+        }),
+    );
+
+    assert_eq!(
+        source_control
+            .list_files(&ada, repo.id, landed, &Prefix::whole())
+            .await,
+        Err(SourceControlError::Access(AccessError::Authorisation(
+            AuthorisationError::Backend("unreachable".to_owned())
+        )))
+    );
+    // Control: the same listing with a working decision port answers the file.
+    let listed = list(&repo, &ada, landed, Prefix::whole()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+}
+
+/// A listing asks the decision port once for all its paths.
+pub async fn a_listing_of_many_paths_asks_the_decision_port_once<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_files(
+        &repo,
+        &ada,
+        "base",
+        &[("a", "a\n"), ("b/c", "c\n"), ("b/d", "d\n")],
+    )
+    .await;
+    let counted = Arc::new(CountsCalls {
+        inner: harness.authorisation().clone(),
+        many: AtomicU32::new(0),
+        single_paths: AtomicU32::new(0),
+    });
+    let source_control = deciding_by(
+        &harness,
+        Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
+    );
+
+    let listed = source_control
+        .list_files(&ada, repo.id, landed, &Prefix::whole())
         .await
         .unwrap();
-    assert_eq!(paths(&readable), ["src/a", "src/deep/c"]);
+
+    assert_eq!(listed.len(), 3);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.single_paths.load(Ordering::SeqCst), 0);
 }
 
 /// A landing without a message lands with the workspace's description.

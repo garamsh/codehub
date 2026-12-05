@@ -121,6 +121,16 @@ impl<'a> Api<'a> {
         Self::send(request, Operation::Other).await.map(|_| ())
     }
 
+    /// The principal the server verifies the token to be (ADR 0085).
+    ///
+    /// # Errors
+    ///
+    /// Fails where the server cannot be reached or does not accept the token.
+    pub async fn principal(&self) -> Result<Principal, Failure> {
+        self.call(Method::GET, "principal", None::<&()>, Operation::Other)
+            .await
+    }
+
     /// Creates an organisation.
     ///
     /// # Errors

@@ -293,7 +293,6 @@ async fn keeps_the_state_private_and_to_three_items() {
     assert_eq!(mode(&file), 0o600);
     let state: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let token = state["token"].as_str().unwrap();
-    assert_eq!(ch::login::principal(token).unwrap().subject, "ada");
     assert_eq!(
         state,
         json!({"server": server.url(), "token": token, "repository": "acme/app"})
