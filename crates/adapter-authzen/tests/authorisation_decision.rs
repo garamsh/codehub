@@ -1385,8 +1385,11 @@ impl Idp {
         if header.alg != self.algorithm {
             return invalid("alg");
         }
-        if header.kid.as_deref() != self.options.kid {
-            return invalid("kid");
+        // Every assertion names its key: the configured name, or else the key's thumbprint.
+        match (header.kid.as_deref(), self.options.kid) {
+            (None, _) => return invalid("kid"),
+            (Some(sent), Some(kid)) if sent != kid => return invalid("kid"),
+            _ => {}
         }
         let mut validation = Validation::new(self.algorithm);
         validation.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
@@ -1518,8 +1521,7 @@ fn assertion_tokens(
             audience.map(str::to_owned),
             Authentication::PrivateKeyJwt {
                 client_id_template: TEMPLATE.to_owned(),
-                key_pem: key.pem.clone(),
-                key_id: kid.map(str::to_owned),
+                signer: Arc::new(jwt_signer::FileSigner::new(&key.pem, kid).unwrap()),
                 issuer: ISSUER.to_owned(),
             },
             None,
@@ -1583,7 +1585,11 @@ async fn authenticates_by_an_assertion_with_the_claims_and_header_of_adr_0042() 
             let principal = "grn:acme/iam/installation/codehub";
             assert_eq!(header["typ"], "client-authentication+jwt");
             assert_eq!(header["alg"], format!("{:?}", key.algorithm));
-            assert_eq!(header.get("kid").and_then(Value::as_str), kid);
+            let sent = header.get("kid").and_then(Value::as_str);
+            assert!(
+                sent.is_some_and(|sent| kid.is_none_or(|kid| sent == kid)),
+                "{sent:?}"
+            );
             assert_eq!(claims["iss"], principal);
             assert_eq!(claims["sub"], principal);
             assert_eq!(claims["aud"], ISSUER);
@@ -2040,6 +2046,47 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
         "{members:?}"
     );
     assert_eq!(fixture.stub.requests.lock().unwrap().len(), asked);
+}
+
+#[tokio::test]
+async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
+    const BOT: &str = "grn:acme/iam/bot/declaration-1";
+    let fixture = fixture(&ec_key(), Options::default()).await;
+    let bot = Principal::new("https://issuer.example", BOT).unwrap();
+    let cases = [
+        (Action::CreateOrganisation, org("acme")),
+        (Action::CreateRepository, org("acme")),
+        (Action::AdministerRunners, org("acme")),
+        (Action::Read, repository("acme", "app")),
+        (Action::Write, repository("acme", "app")),
+        (Action::Run, repository("acme", "app")),
+        (Action::ImagePull, repository("acme", "app")),
+        (Action::ImagePush, repository("acme", "app")),
+        (Action::DeleteRepository, repository("acme", "app")),
+        (Action::DeleteOrganisation, org("acme")),
+    ];
+
+    for (action, resource) in &cases {
+        fixture
+            .adapter
+            .decide(&bot, *action, resource)
+            .await
+            .unwrap();
+    }
+
+    let sent = fixture.stub.requests_to("/access/v1/evaluation");
+    assert_eq!(sent.len(), cases.len());
+    for request in &sent {
+        let body = body_of(request);
+        assert_eq!(body["subject"], json!({"type": "grn", "id": BOT}));
+        let keys: HashSet<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, HashSet::from(["subject", "action", "resource"]));
+    }
 }
 
 /// A path whose second component is not valid UTF-8.

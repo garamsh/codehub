@@ -54,6 +54,9 @@ pub trait JobQueue: Send + Sync {
     /// Records `jobs` as waiting, for [`JobQueue::resolve`] to queue, and returns their identifiers
     /// in the order given. Identifiers grow with the order recorded. A waiting job is not claimed.
     ///
+    /// A job is unique by its repository, changeset and check, the check by folder and name:
+    /// where one is held already it is left as it is, and its identifier is returned.
+    ///
     /// # Errors
     ///
     /// [`JobQueueError::Backend`] where the queue fails; no job is then queued.
@@ -83,6 +86,8 @@ pub trait JobQueue: Send + Sync {
 
     /// Records `job` as failed without running it, with `output` as what it says, and returns it
     /// as recorded.
+    ///
+    /// Where the check already has a job in the changeset, that job is returned unchanged.
     ///
     /// # Errors
     ///

@@ -111,3 +111,15 @@ spec:
     matchLabels:
       {{- include "codehub.selector" . | nindent 6 }}
 {{- end -}}
+
+{{/* "true" where a key is signed with in OpenBao Transit, after refusing a signer the chart does not know. */}}
+{{- define "codehub.transit" -}}
+{{- $signer := .Values.authzen.signer -}}
+{{- if not (has $signer (list "file" "transit")) -}}
+{{- fail (printf "authzen.signer is file or transit, not %v" $signer) -}}
+{{- end -}}
+{{- if and (eq $signer "transit") .Values.authzen.keySecret.name -}}
+{{- fail "authzen.keySecret goes with authzen.signer=file, not transit" -}}
+{{- end -}}
+{{- eq $signer "transit" -}}
+{{- end }}

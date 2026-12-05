@@ -51,7 +51,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - advance `main` by compare-and-swap, so a landing that lost a race to another landing is not applied;
   - on a lost swap, read `main` again, rebase the same delta and swap again, up to a bound set by the server (32 by default), with authorisation and the draft read done once; when the bound is spent the landing is answered as moved (ADR 0036);
   - remove the draft by compare-and-swap at the version the landing read, which closes its instance; a draft recorded into since stays open with that record for the next landing, and the landing is answered as landed;
-  - queue the post-land checks; the swap writes an owed-checks entry in its transaction, the landing deletes it once the checks are queued, and the `worker` role queues those of any entry older than a grace (60 s by default), queuing being idempotent by changeset and check name (ADR 0076; not implemented);
+  - queue the post-land checks; the swap writes an owed-checks entry in its transaction, the landing deletes it once the checks are queued, and the `worker` role queues those of any entry older than a grace (60 s by default), queuing being idempotent by changeset and check name (ADR 0076);
   - revert the landing when a blocking check fails.
 - **Post-land checks are configured in the repository** (ADR 0035, ADR 0049). Any folder's `.codehub/checks.toml` in the landed tree lists checks, each with a name, a command, labels, `blocking` (default true) and a timeout (default 600 s), and optionally:
   - `inputs`: path patterns, relative to the folder, or to the root when they start with `//`. Without them, the check's input is its folder.

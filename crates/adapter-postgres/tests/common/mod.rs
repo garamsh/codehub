@@ -9,7 +9,7 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresMembership, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresMembership, PostgresOwedChecks, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::check::CheckDefinition;
@@ -30,6 +30,8 @@ pub struct Harness {
     pub objects: Arc<MemoryObjectStore>,
     /// The changeset log.
     pub log: Arc<PostgresChangesetLog>,
+    /// The owed checks.
+    pub owed: Arc<PostgresOwedChecks>,
     /// Derived data.
     pub derived: Arc<PostgresDerivedData>,
     /// Staged drafts.
@@ -79,6 +81,7 @@ impl Harness {
         Self {
             objects: Arc::new(MemoryObjectStore::default()),
             log: Arc::new(PostgresChangesetLog::new(&database)),
+            owed: Arc::new(PostgresOwedChecks::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
             drafts: Arc::new(PostgresDraftStore::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -104,6 +107,7 @@ impl Harness {
 
 impl Deployment for Harness {
     type Log = PostgresChangesetLog;
+    type Owed = PostgresOwedChecks;
     type Derived = PostgresDerivedData;
     type Drafts = PostgresDraftStore;
     type Directory = PostgresRepositoryDirectory;
@@ -127,6 +131,10 @@ impl Deployment for Harness {
 
     fn log(&self) -> &Arc<PostgresChangesetLog> {
         &self.log
+    }
+
+    fn owed(&self) -> &Arc<PostgresOwedChecks> {
+        &self.owed
     }
 
     fn derived(&self) -> &Arc<PostgresDerivedData> {

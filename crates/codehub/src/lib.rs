@@ -23,8 +23,8 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresRateAllowance, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::deletion::Retention;
@@ -43,7 +43,10 @@ use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::export_bundle::ExportError;
 use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
+use app::use_case::owed_checks_relay::OwedChecksRelay;
+use app::use_case::post_land_checks::PostLandChecksAdapters;
 use app::use_case::relay::DirectoryRelay;
+use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -67,11 +70,12 @@ pub use settings::{
     BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
     BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
     ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, Role, RunnerApiOptions, RunnerOptions, WorkerOptions,
+    ObjectOptions, OwedChecksOptions, Role, RunnerApiOptions, RunnerOptions, SignerKind,
+    TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, IdentityMode, Serving, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER,
-    select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
+    UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -106,6 +110,8 @@ pub enum Error {
     },
     /// The AuthZEN client could not be built from its settings.
     Client(InvalidClient),
+    /// The signer of the AuthZEN client's assertions could not be built; carries a description.
+    Signer(String),
     /// The check definitions reader could not be built.
     Definitions(PathError),
     /// The garam directory adapter could not be built; carries a description.
@@ -170,6 +176,11 @@ impl fmt::Display for Error {
                 f,
                 "the AuthZEN client settings (CODEHUB_AUTHZEN_CLIENT_ID, \
                  CODEHUB_AUTHZEN_KEY_FILE) are invalid: {error}"
+            ),
+            Self::Signer(description) => write!(
+                f,
+                "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
+                 CODEHUB_TRANSIT_*) are invalid: {description}"
             ),
             Self::Definitions(error) => {
                 write!(f, "configuring the check definitions failed: {error}")
@@ -284,16 +295,63 @@ type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
+///
+/// Returns the signer of its assertions beside it, none where it authenticates by a secret, so
+/// that the role publishing the signer's keys shares it.
 fn token_client(
     token_endpoint: &str,
     audience: Option<String>,
-    authentication: Authentication,
+    authentication: ClientAuthentication,
     ca: Option<&PinnedCa>,
     timeout: Duration,
-) -> Result<Arc<TokenClient>, Error> {
-    TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
+) -> Result<(Arc<TokenClient>, Option<Arc<dyn Signer>>), Error> {
+    let (authentication, signer) = match authentication {
+        ClientAuthentication::Secret {
+            client_id,
+            client_secret,
+        } => (
+            Authentication::ClientSecret {
+                client_id,
+                client_secret,
+            },
+            None,
+        ),
+        ClientAuthentication::Assertion {
+            client_id_template,
+            issuer,
+            signer,
+        } => {
+            let signer = signer_of(signer, timeout)?;
+            (
+                Authentication::PrivateKeyJwt {
+                    client_id_template,
+                    signer: Arc::clone(&signer),
+                    issuer,
+                },
+                Some(signer),
+            )
+        }
+    };
+    let tokens = TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
         .map(Arc::new)
-        .map_err(Error::Client)
+        .map_err(Error::Client)?;
+    Ok((tokens, signer))
+}
+
+/// Builds the signer `mode` selects (ADR 0068).
+fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
+    match mode {
+        SignerMode::File { pem, kid } => FileSigner::new(&pem, kid.as_deref())
+            .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
+            .map_err(|error| Error::Signer(error.to_string())),
+        SignerMode::Transit { settings, ca, key } => {
+            let http = oauth_client::http_client(ca.as_ref(), timeout).map_err(Error::Signer)?;
+            Ok(Arc::new(TransitSigner::new(
+                Transit::new(http, settings),
+                key,
+            )))
+        }
+    }
 }
 
 /// Builds the garam directory changes over `tokens`.
@@ -308,14 +366,15 @@ fn garam_changes(
         .map_err(Error::DirectoryChanges)
 }
 
-/// Builds the AuthZEN decision point's adapter and where the directory changes go.
+/// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
+/// the signer of the token client's assertions where it has one.
 fn authzen(
     mode: AuthzenMode<'_>,
     audience: Option<String>,
     evaluations: bool,
     timeout: Duration,
-) -> Result<Selected, Error> {
-    let tokens = token_client(
+) -> Result<(Selected, Option<Arc<dyn Signer>>), Error> {
+    let (tokens, signer) = token_client(
         mode.token_endpoint,
         audience,
         mode.authentication,
@@ -339,7 +398,10 @@ fn authzen(
         None => Arc::new(()),
         Some(url) => garam_changes(url, tokens, mode.policy_ca.as_ref(), timeout)?,
     };
-    Ok((Arc::new(Observed::new("decision_point", decider)), changes))
+    Ok((
+        (Arc::new(Observed::new("decision_point", decider)), changes),
+        signer,
+    ))
 }
 
 /// Which routes a serving process answers.
@@ -364,6 +426,8 @@ struct Http<'a> {
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
     landing: &'a LandingOptions,
+    /// The owed-checks relay's options, for the role that runs the background work.
+    owed_checks: Option<&'a OwedChecksOptions>,
     /// After how long idle a workspace expires, for a role that serves the user API.
     idle_expiry: Option<Duration>,
     /// How long what is deleted is kept.
@@ -408,6 +472,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: None,
                 idle_expiry: options.expiry.idle(),
                 retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
@@ -429,6 +494,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: None,
                 idle_expiry: None,
                 retention: Retention::default(),
                 overload: &options.overload,
@@ -450,6 +516,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: Some(&options.migration),
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
                 retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
@@ -495,6 +562,40 @@ fn relay(
     ))
 }
 
+/// The object store `options` names, with `timeouts` on its calls.
+fn object_store(
+    options: &ObjectOptions,
+    timeouts: &ObjectTimeoutOptions,
+) -> Result<S3ObjectStore, Error> {
+    S3ObjectStore::new(
+        &options.s3_endpoint,
+        &options.s3_region,
+        &options.s3_bucket,
+        &options.s3_access_key,
+        &options.s3_secret_key,
+        options.max_object_size,
+        timeouts.object_timeouts(),
+    )
+    .map(|store| store.with_expiry(Duration::from_secs(options.grant_expiry_seconds)))
+    .map_err(Error::ObjectStore)
+}
+
+/// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
+fn owed_checks_relay(
+    adapters: PostLandChecksAdapters,
+    attempts: LandingAttempts,
+    owed: &OwedChecksOptions,
+) -> OwedChecksRelay<ServerEnvironment> {
+    OwedChecksRelay::new(
+        adapters,
+        attempts,
+        Arc::new(ServerEnvironment {
+            task: "owed-checks relay",
+        }),
+        Duration::from_secs(owed.owed_checks_grace_seconds),
+    )
+}
+
 /// A task a process runs beside its server until the server stops.
 type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -519,7 +620,13 @@ fn expiring(database: &Database, idle: Duration) -> Background {
     Box::pin(async move { expiry.run().await })
 }
 
-/// Delivers the directory outbox, expires idle workspaces, and answers the probes on the listening
+/// The owed-checks relay, as a background task.
+fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
+    Box::pin(async move { relay.run().await })
+}
+
+/// Delivers the directory outbox, queues owed checks, expires idle workspaces, and answers the
+/// probes on the listening
 /// address.
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
@@ -527,7 +634,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let changes: Arc<dyn DirectoryChanges> = match delivery {
         None => Arc::new(()),
         Some(delivery) => {
-            let tokens = token_client(
+            let (tokens, _) = token_client(
                 delivery.token_endpoint,
                 options.authzen.authzen_audience.clone(),
                 delivery.authentication,
@@ -542,7 +649,26 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             )?
         }
     };
-    let relay = relay(&database, changes, UNUSED_DELIVERY_WAIT);
+    let directory = relay(&database, changes, UNUSED_DELIVERY_WAIT);
+    // As in a serving role, the probe asks the store itself and the work asks the observed one.
+    let probed = Arc::new(object_store(&options.objects, &options.object_timeouts)?);
+    let objects = Arc::new(Observed::new(
+        "object_store",
+        object_store(&options.objects, &options.object_timeouts)?,
+    ));
+    let owed_checks = owed_checks_relay(
+        PostLandChecksAdapters {
+            objects,
+            derived: Arc::new(PostgresDerivedData::new(&database)),
+            log: Arc::new(PostgresChangesetLog::new(&database)),
+            directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
+            queue: Arc::new(PostgresJobQueue::new(&database)),
+            definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
+            owed: Arc::new(PostgresOwedChecks::new(&database)),
+        },
+        LandingAttempts::new(options.landing.landing_attempts),
+        &options.owed_checks,
+    );
     let _watching = Telemetry::watch(
         database.clone(),
         Some((
@@ -550,12 +676,12 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             Duration::from_secs(u64::from(options.backlog.backlog_interval.get())),
         )),
     );
-    let mut background = vec![delivering(relay)];
+    let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
     background.extend(options.expiry.idle().map(|idle| expiring(&database, idle)));
     let readiness = Probe {
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         schema: Arc::new(database),
-        objects: None,
+        objects: Some(probed),
     };
     let router = adapter_http::health_router(Arc::new(readiness))
         .merge(adapter_http::metrics_router(telemetry.scrape()));
@@ -579,6 +705,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         objects: object_options,
         landing,
         idle_expiry,
+        owed_checks,
         retention,
         overload,
         timing,
@@ -614,35 +741,27 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
     );
     let rate_allowance = Arc::new(PostgresRateAllowance::new(&database));
-    let (authorisation, changes): Selected = match selection.authorisation {
-        AuthorisationMode::Postgres => (
-            Arc::new(Observed::new(
-                "decision_point",
-                PostgresAuthorisationDecision::new(&database),
-            )),
-            Arc::new(()),
-        ),
-        AuthorisationMode::Authzen(mode) => authzen(
-            mode,
-            serving.client.authzen_audience.clone(),
-            serving.authorisation.authzen_evaluations,
-            timing.authzen_timeout(),
-        )?,
-    };
+    let ((authorisation, changes), signer): (Selected, Option<Arc<dyn Signer>>) =
+        match selection.authorisation {
+            AuthorisationMode::Postgres => (
+                (
+                    Arc::new(Observed::new(
+                        "decision_point",
+                        PostgresAuthorisationDecision::new(&database),
+                    )),
+                    Arc::new(()),
+                ),
+                None,
+            ),
+            AuthorisationMode::Authzen(mode) => authzen(
+                mode,
+                serving.client.authzen_audience.clone(),
+                serving.authorisation.authzen_evaluations,
+                timing.authzen_timeout(),
+            )?,
+        };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || {
-        S3ObjectStore::new(
-            &object_options.s3_endpoint,
-            &object_options.s3_region,
-            &object_options.s3_bucket,
-            &object_options.s3_access_key,
-            &object_options.s3_secret_key,
-            object_options.max_object_size,
-            overload.objects.object_timeouts(),
-        )
-        .map(|store| store.with_expiry(Duration::from_secs(object_options.grant_expiry_seconds)))
-        .map_err(Error::ObjectStore)
-    };
+    let store = || object_store(object_options, &overload.objects);
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
@@ -653,6 +772,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
+        owed: Arc::new(PostgresOwedChecks::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
         drafts: Arc::new(PostgresDraftStore::new(&database)),
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -674,6 +794,13 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
     };
+    let owed_relay = owed_checks.map(|owed| {
+        owed_checks_relay(
+            assembly.post_land_checks_adapters(),
+            assembly.attempts,
+            owed,
+        )
+    });
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -708,9 +835,18 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         Routes::RunnerApi => (adapter_http::runner_router(state), Vec::new()),
         Routes::All => {
             let mut background = vec![delivering(relay)];
+            background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             (adapter_http::router(state), background)
         }
+    };
+    // The roles that serve the user API publish the keys garam verifies the AuthZEN client's
+    // assertions with (ADR 0068).
+    let router = match signer {
+        Some(signer) if routes != Routes::RunnerApi => {
+            router.merge(adapter_http::jwks_router(signer))
+        }
+        _ => router,
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(listen, router, background, timing.shutdown_deadline()).await

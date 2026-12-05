@@ -11,6 +11,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "jsonwebtoken",
+ "jwt-signer",
  "oauth-client",
  "reqwest",
  "serde",
@@ -36,6 +37,7 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "base64 0.23.1",
+ "jwt-signer",
  "oauth-client",
  "reqwest",
  "serde",
@@ -51,8 +53,10 @@ dependencies = [
  "adapter-memory",
  "app",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "jwt-signer",
  "metrics",
  "opentelemetry",
  "opentelemetry-http",
@@ -592,6 +596,7 @@ dependencies = [
  "chunking",
  "clap",
  "codehub-runner",
+ "jwt-signer",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-util",
@@ -1761,6 +1766,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "jwt-signer"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "jsonwebtoken",
+ "pem",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2040,8 +2062,7 @@ name = "oauth-client"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
- "base64 0.23.1",
- "jsonwebtoken",
+ "jwt-signer",
  "reqwest",
  "serde",
  "serde_json",

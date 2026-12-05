@@ -11,6 +11,7 @@ values and the subcommand the container runs.
 {{- if $values.enabled }}
 {{- $name := printf "%s-%s" (include "codehub.fullname" $) (kebabcase $role.component) }}
 {{- $selector := dict "root" $ "component" $role.component }}
+{{- $transit := eq (include "codehub.transit" $) "true" }}
 {{- /* Requests in flight get CODEHUB_SHUTDOWN_DEADLINE_SECONDS (25 by default) after SIGTERM; the pod must outlive it. */ -}}
 {{- $deadline := (get $.Values.config "CODEHUB_SHUTDOWN_DEADLINE_SECONDS") | default 25 | int }}
 {{- if ge $deadline ($values.terminationGracePeriodSeconds | int) }}
@@ -48,6 +49,9 @@ spec:
         app.kubernetes.io/component: {{ $role.component }}
     spec:
       terminationGracePeriodSeconds: {{ $values.terminationGracePeriodSeconds }}
+      serviceAccountName: {{ required "serviceAccount.name is required" $.Values.serviceAccount.name }}
+      # The token logs in to OpenBao Transit; a pod that signs with a key file needs none (ADR 0068).
+      automountServiceAccountToken: {{ $transit }}
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -104,6 +108,11 @@ spec:
               mountPath: /etc/codehub/authzen
               readOnly: true
             {{- end }}
+            {{- if and $transit $.Values.transit.caSecret.name }}
+            - name: transit-ca
+              mountPath: /etc/codehub/transit-ca
+              readOnly: true
+            {{- end }}
             {{- if $.Values.authzen.caSecret.name }}
             - name: authzen-ca
               mountPath: /etc/codehub/authzen-ca
@@ -150,6 +159,14 @@ spec:
               - key: {{ required "authzen.keySecret names no key" .key }}
                 path: key.pem
         {{- end }}
+        {{- end }}
+        {{- if and $transit $.Values.transit.caSecret.name }}
+        - name: transit-ca
+          secret:
+            secretName: {{ $.Values.transit.caSecret.name }}
+            items:
+              - key: {{ required "transit.caSecret names no key" $.Values.transit.caSecret.key }}
+                path: ca.crt
         {{- end }}
         {{- with $.Values.authzen.caSecret }}
         {{- if .name }}
