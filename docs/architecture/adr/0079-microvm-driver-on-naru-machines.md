@@ -1,4 +1,4 @@
-# ADR 0064: The microVM executor driver runs each job as a naru Machine through the Machine API, and codehub drives no VMM
+# ADR 0079: The microVM executor driver runs each job as a naru Machine through the Machine API, and codehub drives no VMM
 
 > Status: accepted
 > Date: 2026-12-05
@@ -23,8 +23,8 @@ Alternatives not taken:
 
 - **A VMM codehub drives** (Firecracker, Cloud Hypervisor or QEMU, with a jailer). codehub would place microVMs, account for host capacity, build root filesystems, wire networking and clean up after lost hosts: what naru and mvmd already do, a second time. The runner would need `/dev/kvm` and privileged host access, which a Kubernetes Pod should not hold.
 - **mvmd's runtime API directly.** It runs microVMs on one host; naru's layering sends every use through the Machine API so that placement and moves stay naru's (`machines.md` §Layers).
-- **A Machine with a long-lived entrypoint, and the job run by exec**, as naru's lead suggested for CI. A job longer than 600 seconds would be split into execs or run detached and polled by short execs, its output would come back whole and bounded at 16 MiB, and the runner would carry every byte: a second result path beside the job API, used by this driver alone. With the agent as the entrypoint (ADR 0062), the job runs as long as its timeout and reports to the server, and no async exec is asked of naru.
-- **Kata Containers through the Kubernetes driver as the only VM isolation.** It is kept as the Kubernetes driver's `vm` option (ADR 0063), but on aurora it needs nested virtualisation inside naru's guests, and it would make Kubernetes a dependency of VM isolation.
+- **A Machine with a long-lived entrypoint, and the job run by exec**, as naru's lead suggested for CI. A job longer than 600 seconds would be split into execs or run detached and polled by short execs, its output would come back whole and bounded at 16 MiB, and the runner would carry every byte: a second result path beside the job API, used by this driver alone. With the agent as the entrypoint (ADR 0077), the job runs as long as its timeout and reports to the server, and no async exec is asked of naru.
+- **Kata Containers through the Kubernetes driver as the only VM isolation.** It is kept as the Kubernetes driver's `vm` option (ADR 0078), but on aurora it needs nested virtualisation inside naru's guests, and it would make Kubernetes a dependency of VM isolation.
 
 ## Decision
 
@@ -36,16 +36,16 @@ Alternatives not taken:
 **One job**
 1. The driver creates a Machine named `cj-<job id>` with:
    - the job image and `command` `codehub-runner run-job`;
-   - `env` holding `CODEHUB_SERVER` and `CODEHUB_JOB`, and `files` holding the job token at `/run/codehub/job-token`, mode 0400 (ADR 0062);
+   - `env` holding `CODEHUB_SERVER` and `CODEHUB_JOB`, and `files` holding the job token at `/run/codehub/job-token`, mode 0400 (ADR 0077);
    - a `networkPolicy` admitting egress to the server, the object store and the configured destinations only;
    - no volume and no service, so nothing reaches it.
 
-   The name carries the job's id, which the sweep of ADR 0065 reads.
+   The name carries the job's id, which the sweep of ADR 0080 reads.
 2. It follows the Machine through `GET .../events`. The environment has ended when the phase is `stopped` or `failed` after it was `running`, and also when it is still `pending` at the start timeout.
 3. On stop, and after any end, it deletes the Machine.
 
 **Run-once under restarts.** naru starts again a Machine whose entrypoint exits. The design holds without a run-once option:
-- the agent's report is taken once, and the job's token is refused from then on (ADR 0062);
+- the agent's report is taken once, and the job's token is refused from then on (ADR 0077);
 - a Machine started again finds its token refused at describe and exits without running the command;
 - the runner deletes the Machine when its heartbeat answers `ended`, normally well within the minute before a restart.
 

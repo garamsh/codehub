@@ -1,4 +1,4 @@
-# ADR 0063: The Kubernetes executor driver runs each job as a bare Pod in a namespace of its own, under the restricted Pod Security standard and a deny-by-default network policy
+# ADR 0078: The Kubernetes executor driver runs each job as a bare Pod in a namespace of its own, under the restricted Pod Security standard and a deny-by-default network policy
 
 > Status: accepted
 > Date: 2026-12-05
@@ -7,14 +7,14 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 ## Context
 
-codehub runs on aurora's Talos Kubernetes cluster (api, db, registry and runner at codehub.garam.sh), and its runner there uses the host driver. Goal #365 asks for a Kubernetes driver that lets that runner take over this organisation's CI: many repositories' check jobs, isolated from each other, with caches and autoscaling (#328). ADR 0062 fixes what any isolating driver gives a job: the agent, a job token file, egress to the server and the object store only, no other credential, and removal afterwards.
+codehub runs on aurora's Talos Kubernetes cluster (api, db, registry and runner at codehub.garam.sh), and its runner there uses the host driver. Goal #365 asks for a Kubernetes driver that lets that runner take over this organisation's CI: many repositories' check jobs, isolated from each other, with caches and autoscaling (#328). ADR 0077 fixes what any isolating driver gives a job: the agent, a job token file, egress to the server and the object store only, no other credential, and removal afterwards.
 
 Alternatives not taken:
 
 - **A `Job` object per check job.** Its controller retries a failed Pod (`backoffLimit`), which would run a check twice, and a `Job` adds an object to watch and to delete. The runner is already the controller.
 - **An owner reference from each job's Pod to the runner's Pod.** Kubernetes would collect the jobs when the runner's Pod goes, which also kills every in-flight job on a rolling update. The sweep below removes what a lost runner left without that.
 - **Job Pods in the runner's namespace.** A network policy and a Pod Security level apply per namespace, and the runner's own Pod needs neither restriction.
-- **Reading the exit code and logs from the Pod as the result.** It works on Kubernetes alone; ADR 0062 takes the result from the agent on every driver. The Pod's status is still read for the reason an environment ended without a report.
+- **Reading the exit code and logs from the Pod as the result.** It works on Kubernetes alone; ADR 0077 takes the result from the agent on every driver. The Pod's status is still read for the reason an environment ended without a report.
 
 ## Decision
 
@@ -43,15 +43,15 @@ Alternatives not taken:
 
 **`check-executor`** (ADR 0047) on this driver places the description in the Secret beside the token, and the agent, with no server, writes the last 4 KiB of its output to the container's termination message. The driver prints the container's exit code and that message, so the runner needs no `pods/log`.
 
-**Leftovers.** The sweep of ADR 0065 lists Pods and Secrets by `codehub.garam.sh/pool` and deletes those whose job the server says no runner holds.
+**Leftovers.** The sweep of ADR 0080 lists Pods and Secrets by `codehub.garam.sh/pool` and deletes those whose job the server says no runner holds.
 
 **Caches.** A job's build caches arrive as cache trees through the job API (ADR 0049), as on every driver. A cache on the node beside them is executor caches' (#330).
 
-**Autoscaling.** A runner on this driver drives up to `--max-jobs` Pods (ADR 0065). Pods that do not fit stay `Pending`, and the cluster's own node autoscaler, where it has one, adds nodes for them; a Pod still pending at the start timeout releases its job.
+**Autoscaling.** A runner on this driver drives up to `--max-jobs` Pods (ADR 0080). Pods that do not fit stay `Pending`, and the cluster's own node autoscaler, where it has one, adds nodes for them; a Pod still pending at the start timeout releases its job.
 
 ## Consequences
 
-- Jobs from many repositories share nodes but not a filesystem, a network path, a service account or a credential beyond their own job token. Under `container` they share the node's kernel, so a kernel escape crosses jobs; a pool that must not accept that requires `vm` (ADR 0065), met by a RuntimeClass here or by the Machine driver (ADR 0064).
+- Jobs from many repositories share nodes but not a filesystem, a network path, a service account or a credential beyond their own job token. Under `container` they share the node's kernel, so a kernel escape crosses jobs; a pool that must not accept that requires `vm` (ADR 0080), met by a RuntimeClass here or by the Machine driver (ADR 0079).
 - The cluster enforces the restrictions as well as the driver: a Pod the driver built wrongly is refused by the namespace's Pod Security level.
 - An operator who lists no egress destinations gets jobs that reach only the server and the object store; checks that fetch packages need the list.
 - On aurora, Kubernetes nodes are naru guests, so a `vm` RuntimeClass there needs nested virtualisation in those guests. Whether aurora offers it is aurora's.

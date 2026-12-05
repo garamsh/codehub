@@ -1,6 +1,6 @@
 # ADR 0046: A gaon executor driver runs each job in a run-once MicroVM, and the job reports its result back to the runner
 
-> Status: superseded by ADR-0062
+> Status: superseded by ADR-0077
 > Date: 2026-11-13
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

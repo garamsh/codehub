@@ -1,4 +1,4 @@
-# ADR 0065: Runners serve a pool that admits repositories, job kinds and a least isolation, and a persistent runner drives several disposable environments at once
+# ADR 0080: Runners serve a pool that admits repositories, job kinds and a least isolation, and a persistent runner drives several disposable environments at once
 
 > Status: accepted
 > Date: 2026-12-05
@@ -10,7 +10,7 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 ADR 0034 registers a principal as a runner of an organisation or of one repository, with labels, and left pools, lifecycle and several jobs per runner open until a placement need appeared that labels within one organisation cannot express (`runner.md` §Open questions; #337). Goal #365 brings three such needs, from taking over this organisation's CI on aurora's Kubernetes:
 - **Which repositories share runners.** CI for many repositories wants one set of runners serving a chosen set of them. A registration admits one repository or all, and nothing between.
 - **Which runners a job may land on.** A runner on the host driver isolates nothing (ADR 0034), so a job of one repository on it can leave state for another's. Labels say what a runner offers; nothing says what an administrator refuses. Runs of a workspace (ADR 0051) are code no review has seen, and an administrator may want them kept off the runners that run `main`'s checks.
-- **Throughput.** A runner runs one job at a time, so a Kubernetes or Machine driver (ADR 0063, ADR 0064), which moves no bytes itself (ADR 0062), would need one runner process per concurrent job. Scaling then means scaling processes, each holding credentials.
+- **Throughput.** A runner runs one job at a time, so a Kubernetes or Machine driver (ADR 0078, ADR 0079), which moves no bytes itself (ADR 0077), would need one runner process per concurrent job. Scaling then means scaling processes, each holding credentials.
 
 GitHub's model, which ADR 0009 follows in shape, answers the first two with runner groups (a set of runners with a list of repositories allowed to use it) and its scale sets with one controller driving many ephemeral environments.
 
@@ -18,7 +18,7 @@ Alternatives not taken:
 
 - **A pool as a label convention.** It admits by what a job asks for, so any repository can name it; it cannot refuse.
 - **Pools shared across organisations.** codehub has no authority above an organisation admin (`access.md`), so nobody could decide what a shared pool admits. Sharing waits for such an authority.
-- **Ephemeral runners, one registration per job.** The runner, with its credentials, would live inside the environment of the code it runs, or be registered and removed for each job. ADR 0062 makes the environment disposable instead, and the runner a persistent controller outside it.
+- **Ephemeral runners, one registration per job.** The runner, with its credentials, would live inside the environment of the code it runs, or be registered and removed for each job. ADR 0077 makes the environment disposable instead, and the runner a persistent controller outside it.
 - **A job naming its pool.** A check's configuration would then encode an organisation's deployment, which moves; labels already say what a job needs.
 
 ## Decision
@@ -34,7 +34,7 @@ Alternatives not taken:
 - **Migration.** Each existing organisation-wide registration moves to a pool `default` admitting all repositories and both kinds, and each repository registration to a pool `repository-<id>` admitting that repository. Both take `none`, which keeps what runs today running.
 
 **Lifecycle**
-- A runner is a persistent process. Each job gets a fresh environment from its driver, removed after it (ADR 0062); on the host driver, a fresh directory (ADR 0034).
+- A runner is a persistent process. Each job gets a fresh environment from its driver, removed after it (ADR 0077); on the host driver, a fresh directory (ADR 0034).
 - Each runner process has an **instance name**, `--name`, by default the host name (the Pod's name under Kubernetes). It is unique among the instances of one pool and labels what the instance creates. Several instances may share one principal.
 - The server records each instance's last claim or heartbeat and its held jobs; listing a pool's registrations shows them.
 - **Release.** A runner may give back a held job it has not finished: the job returns to the queue at once, unchanged, and its job token is refused. A runner releases a job whose environment did not start within the start timeout, and each job it holds when a drain ends.

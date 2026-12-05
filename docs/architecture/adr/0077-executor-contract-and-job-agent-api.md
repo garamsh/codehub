@@ -1,4 +1,4 @@
-# ADR 0062: An isolating executor driver runs the job agent in a disposable environment, and the agent speaks a versioned job API to the server with a per-job token
+# ADR 0077: An isolating executor driver runs the job agent in a disposable environment, and the agent speaks a versioned job API to the server with a per-job token
 
 > Status: accepted
 > Date: 2026-12-05
@@ -38,7 +38,7 @@ Alternatives not taken:
   - removal after the job, whatever its end.
 
   An addition to the contract (a variable, a file) keeps `executor/v1`; anything else is `executor/v2`. The agent refuses to run when a contract variable it needs is missing.
-- **The executor driver port** stays a Rust trait inside `codehub-runner`, and drivers are built into it, selected by `--executor`. Its operations: start an environment for a job, wait for it to end, stop it, remove it, and list the environments a pool's runners made. Each driver states its isolation (`none`, `container`, `vm`), which the runner states at claim (ADR 0065).
+- **The executor driver port** stays a Rust trait inside `codehub-runner`, and drivers are built into it, selected by `--executor`. Its operations: start an environment for a job, wait for it to end, stop it, remove it, and list the environments a pool's runners made. Each driver states its isolation (`none`, `container`, `vm`), which the runner states at claim (ADR 0080).
 
 **The job token**
 - The server makes a job token of 32 random bytes at each claim, returns it in the claim's answer, and keeps only its SHA-256 on the job record.
@@ -57,19 +57,19 @@ Alternatives not taken:
 - a heartbeat answers `ended` once the job's own report was taken, and the runner then removes the environment and reports nothing;
 - when the server answers stop (cancelled or timed out), the runner stops and removes the environment, and the token is already refused;
 - when the environment ends with no report taken, the runner reports an executor error naming the backend's reason (such as an image that would not pull, or a lack of memory). It never invents an exit code;
-- an environment that has not started within the driver's start timeout is removed and the job released (ADR 0065).
+- an environment that has not started within the driver's start timeout is removed and the job released (ADR 0080).
 
 **The host driver** keeps running the job in the runner's own process (ADR 0034, ADR 0051), with the runner's object cache. It is the one driver with isolation `none`, and it takes no job token.
 
 **What this supersedes**
 - ADR 0046 in full: the gaon driver, its result listener and result secret, and its description in a `Secret`. The gaon driver and its settings are removed (#328).
-- ADR 0051's "a run's job is handed only to a runner whose executor is `host`": the job API carries a run's report, so a run's job goes to any runner whose pool admits runs (ADR 0065).
+- ADR 0051's "a run's job is handed only to a runner whose executor is `host`": the job API carries a run's report, so a run's job goes to any runner whose pool admits runs (ADR 0080).
 - ADR 0047's gaon cleanup clause. `check-executor` stays: it starts one environment through the configured driver with no server, the agent taking the description from a file the driver places in place of the job API, and prints the end and log tail the backend gives.
 
 ## Consequences
 
 - The code under test holds one capability: its own job's token. It reaches the server and the object store, never the runner, so the runner's credentials are out of its reach.
-- A runner moves no job's bytes, so one runner process can drive many environments (ADR 0065).
+- A runner moves no job's bytes, so one runner process can drive many environments (ADR 0080).
 - The description has no backend bound, and its URLs are fresh when the job starts.
 - The server gains a route family and a token column; the runner protocol gains the `ended` heartbeat answer, the token in the claim's answer and the release operation.
 - The environment must reach the server's public URL. A cluster that cannot is not a place for an isolating driver.

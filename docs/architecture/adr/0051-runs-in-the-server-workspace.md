@@ -1,6 +1,6 @@
 # ADR 0051: A run executes a command against the caller's workspace on a runner, writes changed files back by compare-and-swap, and the runner caches objects by address
 
-> Status: accepted; a run handed only to a `host` runner superseded by ADR-0062
+> Status: accepted; a run handed only to a `host` runner superseded by ADR-0077
 > Date: 2026-11-16
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
