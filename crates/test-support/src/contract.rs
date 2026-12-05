@@ -13,6 +13,7 @@ pub mod cache_refs;
 pub mod checks;
 pub mod deletion;
 pub mod history;
+pub mod job_api;
 pub mod landing;
 mod merged;
 pub mod object_store;

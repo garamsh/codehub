@@ -2,22 +2,23 @@
 
 use std::fmt;
 
-use crate::domain::address::Address;
 use crate::domain::encoding::{DecodeError, EncodeError};
-use crate::domain::file::FileKind;
-use crate::domain::job::{Heartbeat, Job, JobId, JobResult, Produced};
+use crate::domain::job::{Heartbeat, JobId, JobResult, Produced};
 use crate::domain::path::{Path, PathError};
 use crate::domain::principal::Caller;
-use crate::domain::run::{Run, RunId, RunReport};
+use crate::domain::run::{RunId, RunReport};
 use crate::domain::tree::DeriveError;
 use crate::port::driven::cache_refs::CacheRefsError;
 use crate::port::driven::changeset_log::ChangesetLogError;
 use crate::port::driven::derived_data::DerivedDataError;
 use crate::port::driven::draft_store::DraftStoreError;
 use crate::port::driven::job_queue::JobQueueError;
-use crate::port::driven::object_store::{Grant, ObjectStoreError};
+use crate::port::driven::object_store::ObjectStoreError;
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
+pub use crate::port::driving::job_files::{
+    Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
+};
 use crate::port::driving::revert::RevertError;
 
 /// What a registered runner asks of the application. Each operation is refused with
@@ -85,6 +86,27 @@ pub trait Jobs: Send + Sync {
         now: i64,
     ) -> Result<(), JobsError>;
 
+    /// Gives `job`, a check's job or a run the caller holds, back to the queue unchanged, to be
+    /// claimed again at once. Its job token is refused from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::Queue`] with [`JobQueueError::NotFound`] where the caller does not hold `job`.
+    async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError>;
+
+    /// Those of `jobs`, check jobs or runs of the organisations the caller is a runner of, which
+    /// some runner holds. A runner removes the environments it finds of the others (ADR 0080).
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::NotRegistered`] where the caller is not registered as a runner.
+    async fn held(
+        &self,
+        caller: &Caller,
+        jobs: Vec<JobId>,
+        now: i64,
+    ) -> Result<Vec<JobId>, JobsError>;
+
     /// Ends the run `run`, which the caller holds, as `report` says, whose files the caller has
     /// uploaded. Records the output tree of the files under the run's outputs and cache paths and
     /// writes the run's changes back to its workspace as ADR 0051 says; after a command that
@@ -107,76 +129,17 @@ pub trait Jobs: Send + Sync {
     ) -> Result<(), JobsError>;
 }
 
-/// A file a runner wants to upload: the address of its bytes and their size.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Upload {
-    /// The address of the file's bytes.
-    pub address: Address,
-    /// The file's size in bytes.
-    pub size: u64,
-}
-
-/// A grant to upload the bytes of one file.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UploadGrant {
-    /// The address of the file's bytes.
-    pub address: Address,
-    /// A grant to upload them.
-    pub grant: Grant,
-}
-
-/// A job a runner took, and the way to the files of the changeset it runs against.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Claimed {
-    /// The job, running.
-    pub job: Job,
-    /// The files the job is granted: those its `inputs` match at the changeset, the output trees
-    /// of the checks it needs and the trees of its cache refs. A file is listed once, at its path
-    /// from the repository root; where more than one grant gives a path, the inputs win, then the
-    /// outputs, then the caches.
-    pub files: Vec<ClaimedFile>,
-}
-
-/// A run a runner took, and the files it is sent.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ClaimedRun {
-    /// The run, running.
-    pub run: Run,
-    /// The workspace files sent with the run, each at its path from the repository root.
-    pub files: Vec<ClaimedFile>,
-    /// The run's cache paths, each with the files of its workspace cache ref's tree.
-    pub caches: Vec<ClaimedCache>,
-}
-
-/// A cache path of a run and the files of the tree its cache ref held when the run started.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ClaimedCache {
-    /// The cache path, from the repository root.
-    pub path: Path,
-    /// The files of the tree, each at its path under the cache path.
-    pub files: Vec<ClaimedFile>,
-}
-
-/// One file a runner may download.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ClaimedFile {
-    /// Where the file is in the tree.
-    pub path: Path,
-    /// The file's mode.
-    pub kind: FileKind,
-    /// The address of the file's bytes, which a runner checks what it downloads against.
-    pub address: Address,
-    /// The file's size in bytes.
-    pub size: u64,
-    /// A grant to download the file's bytes.
-    pub download: Grant,
-}
-
 /// Why a runner's call was refused or failed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum JobsError {
     /// The caller is not registered as a runner.
     NotRegistered,
+    /// The job token is not the one of a claim that still holds the job.
+    TokenRefused,
+    /// A job's report names an object the store does not hold; the job is not ended.
+    Unstored,
+    /// No random bytes were to be had for a job token.
+    Entropy,
     /// The job queue refused or failed.
     Queue(JobQueueError),
     /// The cache refs failed.
@@ -208,6 +171,9 @@ impl fmt::Display for JobsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRegistered => f.write_str("the caller is not a registered runner"),
+            Self::TokenRefused => f.write_str("the job token is refused"),
+            Self::Unstored => f.write_str("the report names an object the store does not hold"),
+            Self::Entropy => f.write_str("no random bytes were to be had for a job token"),
             Self::Queue(error) => write!(f, "{error}"),
             Self::CacheRefs(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
@@ -235,7 +201,12 @@ impl fmt::Display for JobsError {
 impl std::error::Error for JobsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotRegistered | Self::WrongKind(_) | Self::UnboundChanges(_) => None,
+            Self::NotRegistered
+            | Self::TokenRefused
+            | Self::Unstored
+            | Self::Entropy
+            | Self::WrongKind(_)
+            | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
             Self::CacheRefs(error) => Some(error),
             Self::Registry(error) => Some(error),

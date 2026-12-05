@@ -10,12 +10,14 @@ use std::sync::Arc;
 use app::domain::changeset::Changeset;
 use app::domain::check::{CheckDefinition, CheckKey, Command, Timeout};
 use app::domain::job::{Heartbeat, Job, JobState, NewJob, Resolution, StopReason};
+use app::domain::job_token::{JOB_TOKEN_BYTES, JobToken, JobTokenHash};
 use app::domain::name::Label;
 use app::domain::runner::{NewRegistration, Registration};
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::runner_registry::RunnerRegistry;
 use common::Harness;
+use sqlx::{Connection, PgConnection};
 use test_support::contract::Deployment;
 use tokio::task::JoinSet;
 
@@ -107,7 +109,12 @@ async fn concurrent_claimers_are_handed_each_job_exactly_once() {
         let registrations = Arc::clone(&registrations);
         claimers.spawn(async move {
             let mut claimed = Vec::new();
-            while let Some(job) = harness.queue.claim(&registrations, 0, 30).await.unwrap() {
+            while let Some(job) = harness
+                .queue
+                .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+                .await
+                .unwrap()
+            {
                 claimed.push(job.id);
             }
             claimed
@@ -133,12 +140,16 @@ async fn a_claim_leaves_a_job_whose_lease_lapsed_to_the_expiry() {
     let (registration, _) = queued(&harness, 1, 600).await;
     let registrations = [registration];
 
-    let first = harness.queue.claim(&registrations, 0, 30).await.unwrap();
+    let first = harness
+        .queue
+        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+        .await
+        .unwrap();
     let first = first.unwrap();
     assert!(
         harness
             .queue
-            .claim(&registrations, 30, 30)
+            .claim(&registrations, 30, 30, JobTokenHash::new([0; 32]))
             .await
             .unwrap()
             .is_none()
@@ -146,7 +157,7 @@ async fn a_claim_leaves_a_job_whose_lease_lapsed_to_the_expiry() {
     assert!(harness.queue.expire(30).await.unwrap().is_empty());
     let again = harness
         .queue
-        .claim(&registrations, 30, 30)
+        .claim(&registrations, 30, 30, JobTokenHash::new([0; 32]))
         .await
         .unwrap()
         .unwrap();
@@ -168,7 +179,7 @@ async fn a_heartbeat_past_the_deadline_tells_the_runner_to_stop_without_a_separa
     let registrations = [registration.clone()];
     let job = harness
         .queue
-        .claim(&registrations, 0, 30)
+        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
         .await
         .unwrap()
         .unwrap();
@@ -198,7 +209,7 @@ async fn a_heartbeat_after_the_expiry_returned_the_job_to_the_queue_finds_it_que
     let registrations = [registration.clone()];
     let job = harness
         .queue
-        .claim(&registrations, 0, 30)
+        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
         .await
         .unwrap()
         .unwrap();
@@ -211,4 +222,38 @@ async fn a_heartbeat_after_the_expiry_returned_the_job_to_the_queue_finds_it_que
             .await,
         Err(JobQueueError::NotFound(job.id))
     );
+}
+
+#[tokio::test]
+async fn a_claimed_job_keeps_only_the_hash_of_its_token_until_it_stops_running() {
+    let harness = Harness::new().await;
+    let (registration, _) = queued(&harness, 1, 600).await;
+    let token = JobToken::from_random([7; JOB_TOKEN_BYTES]);
+    let registrations = [registration.clone()];
+    let job = harness
+        .queue
+        .claim(&registrations, 0, 30, token.hash())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
+    let id = i64::try_from(job.id.value()).unwrap();
+    let query = "select token_hash from jobs where id = $1";
+    let stored: Option<Vec<u8>> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(token.hash().bytes().to_vec()));
+    harness
+        .queue
+        .release(job.id, &[registration.id])
+        .await
+        .unwrap();
+    let stored: Option<Vec<u8>> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
 }

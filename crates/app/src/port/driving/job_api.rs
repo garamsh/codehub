@@ -1,0 +1,112 @@
+//! The job API, as a job's own agent sees it: its job described, uploads granted and its end
+//! reported, each to the token its claim issued and to nothing else (ADR 0077).
+
+use std::collections::BTreeMap;
+
+use crate::domain::changeset::Change;
+use crate::domain::job::{End, Job, JobId, Produced};
+use crate::domain::job_token::JobToken;
+use crate::domain::path::Path;
+use crate::domain::run::{ObjectCounts, Run, RunStream};
+use crate::port::driving::job_files::{ClaimedCache, ClaimedFile, Upload, UploadGrant};
+use crate::port::driving::jobs::JobsError;
+
+/// What a job's agent asks of the application. Each operation is refused with
+/// [`JobsError::TokenRefused`] unless `token` is the one the claim now holding `job` issued, and
+/// that claim's lease and deadline have not passed at `now`, in seconds since
+/// 1970-01-01T00:00:00Z.
+#[async_trait::async_trait]
+pub trait JobApi: Send + Sync {
+    /// The job, with its files and caches, each with a download grant made at this call.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says.
+    async fn describe(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Description, JobsError>;
+
+    /// Grants uploads of those of `files` the object store lacks.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says.
+    async fn grant_uploads(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        files: Vec<Upload>,
+        now: i64,
+    ) -> Result<Vec<UploadGrant>, JobsError>;
+
+    /// Ends the job as `report` says; the token is refused from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says; [`JobsError::Unstored`] where the report
+    /// names an object the store lacks, [`JobsError::WrongKind`] where it is of the other kind of
+    /// job, and [`JobsError::UnboundChanges`] as for a runner's report of a run. The job is then
+    /// not ended.
+    async fn report_job(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        report: AgentReport,
+        now: i64,
+    ) -> Result<(), JobsError>;
+}
+
+/// A held job as its agent is told of it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Description {
+    /// A check's job.
+    Check {
+        /// The job.
+        job: Box<Job>,
+        /// The files it is granted.
+        files: Vec<ClaimedFile>,
+    },
+    /// A run's job.
+    Run {
+        /// The run.
+        run: Box<Run>,
+        /// The files it is sent.
+        files: Vec<ClaimedFile>,
+        /// Its cache paths with their files.
+        caches: Vec<ClaimedCache>,
+    },
+}
+
+/// What a job's agent reports of its end, with every file it names already uploaded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum AgentReport {
+    /// Of a check's job. It passed where the command exited with 0.
+    Check {
+        /// How the command ended.
+        end: End,
+        /// The command's output; only its tail is kept.
+        output: Vec<u8>,
+        /// The files it left.
+        produced: Produced,
+    },
+    /// Of a run's job.
+    Run {
+        /// How the command ended.
+        end: End,
+        /// The command's standard output; `None` where it never started.
+        stdout: Option<RunStream>,
+        /// The command's standard error; `None` where it never started.
+        stderr: Option<RunStream>,
+        /// The object counts.
+        objects: ObjectCounts,
+        /// The files left under the run's outputs and cache paths.
+        produced: Produced,
+        /// What the command changed.
+        changes: BTreeMap<Path, Change>,
+        /// The sent or `add` paths that hold anything but a regular file.
+        refused: Vec<String>,
+    },
+}
