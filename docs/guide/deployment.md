@@ -263,6 +263,7 @@ What the two services beside codehub must offer. No codehub artefact (server, ch
 An identity provider:
 
 - **Issues access tokens bound to the deployment's one audience**, the configured `CODEHUB_OIDC_AUDIENCE` or `CODEHUB_INTROSPECTION_AUDIENCE` in `aud` (ADR 0028, ADR 0065).
+- **May name an actor.** The caller is the token's `sub`; `act` is ignored and `cnf` is not required, so a garam bot's workspace token needs no setting of its own (ADR 0087).
 - **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
   - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
   - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).

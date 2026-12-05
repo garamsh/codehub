@@ -336,6 +336,43 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
 }
 
 #[tokio::test]
+async fn verifies_a_bot_token_to_its_subject_and_not_its_actor() {
+    const BOT: &str = "grn:acme/iam/bot/declaration-1";
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    // The shape of a garam bot's workspace token: one audience, `act`, no `cnf`, one hour.
+    let issued = now();
+    let claims = json!({
+        "iss": stub.issuer,
+        "sub": BOT,
+        "aud": AUDIENCE,
+        "act": {"sub": "grn:acme/iam/project/site"},
+        "iat": issued,
+        "exp": issued + 3600,
+    });
+
+    let principal = verifier
+        .verify(&credential(&key.sign(&claims)))
+        .await
+        .unwrap();
+
+    assert_eq!(principal, Principal::new(&stub.issuer, BOT).unwrap());
+    for (name, claim, value) in [
+        ("wrong audience", "aud", json!("elsewhere")),
+        ("expired", "exp", json!(issued - 3600)),
+    ] {
+        let mut refused = claims.clone();
+        refused[claim] = value;
+        assert_eq!(
+            verifier.verify(&credential(&key.sign(&refused))).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn rejects_a_stub_token_missing_a_required_claim() {
     let key = TestKey::generate("k1");
     let stub = Stub::start(key_set(&[&key]), None).await;

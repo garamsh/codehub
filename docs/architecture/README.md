@@ -113,3 +113,4 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0083-object-retention-and-collection.md` — ADR 0083, objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
 - `adr/0084-ch-object-cache.md` — ADR 0084, `ch` keeps a bounded object cache by address and lays out a view by copying from it
 - `adr/0085-ch-asks-the-server-who-it-is.md` — ADR 0085, `ch` learns the caller's identity from the server and reads no token
+- `adr/0087-a-token-is-decided-for-its-subject-and-act-is-ignored.md` — ADR 0087, a token is decided for its issuer and `sub`; `act` is neither required nor sent, and a token without `cnf` is accepted
