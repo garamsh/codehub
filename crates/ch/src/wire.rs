@@ -487,6 +487,9 @@ pub struct ChangedPath {
     pub status: Status,
     /// The file mode; a deleted path's is the base's.
     pub kind: Kind,
+    /// The address of an added or modified path's bytes; absent for a deleted one.
+    #[serde(default)]
+    pub content: Option<String>,
     /// Where an added or modified path's bytes can be downloaded; absent for a deleted one.
     pub download: Option<TransferGrant>,
 }

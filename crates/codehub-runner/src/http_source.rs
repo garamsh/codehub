@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::config::ExecutorKind;
+use crate::executor::ObjectCounts;
 use crate::job_source::{
     Address, Change, Download, Heartbeat, Job, JobFile, JobId, JobSource, Produced, ProducedFile,
     Report, RunCache, RunOutcome, RunWork, SourceError, Status, StopReason, Stream,
 };
-use crate::object_cache::ObjectCounts;
 use crate::token::TokenSource;
 
 /// How long a claim may take. The server holds it, so this exceeds any hold.
