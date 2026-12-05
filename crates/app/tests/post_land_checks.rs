@@ -206,6 +206,7 @@ fn adapters(harness: &Harness, queue: Arc<dyn JobQueue>) -> PostLandChecksAdapte
         directory: harness.directory().clone(),
         queue,
         definitions: harness.definitions().clone(),
+        owed: harness.owed().clone(),
     }
 }
 

@@ -15,7 +15,7 @@ use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use oauth_client::{Authentication, PinnedCa};
 
-use crate::overload::{OverloadOptions, TimingOptions};
+use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
 use crate::{Error, RegistryOptions};
@@ -1080,6 +1080,9 @@ mod tests {
                     "postgres://migrator:migrate-secret-value@direct.example/db".to_owned(),
                 ),
             },
+            owed_checks: OwedChecksOptions {
+                owed_checks_grace_seconds: 1,
+            },
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
             },
@@ -1142,8 +1145,10 @@ mod tests {
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
                 identity_timeout_seconds: 1,
-                s3_connect_timeout_seconds: 1,
-                s3_timeout_seconds: 1,
+                object_store: ObjectTimeoutOptions {
+                    s3_connect_timeout_seconds: 1,
+                    s3_timeout_seconds: 1,
+                },
             },
             timing: TimingOptions {
                 authzen_timeout_seconds: 1,
@@ -1235,7 +1240,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 62, "{all:?}");
+        assert_eq!(all.len(), 63, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1245,15 +1250,6 @@ mod tests {
                 .collect();
             assert_eq!(taken, expected, "{role}");
         };
-        let object_settings = [
-            "s3-endpoint",
-            "s3-region",
-            "s3-bucket",
-            "s3-access-key",
-            "s3-secret-key",
-            "max-object-size",
-            "grant-expiry-seconds",
-        ];
         let identity_settings = [
             "identity",
             "oidc-issuer",
@@ -1279,7 +1275,6 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let landing = ["landing-attempts"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1290,13 +1285,15 @@ mod tests {
             "request-timeout-seconds",
             "max-in-flight",
             "identity-timeout-seconds",
-            "s3-connect-timeout-seconds",
-            "s3-timeout-seconds",
         ];
+        let owed_checks = ["owed-checks-grace-seconds"];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
-        without("api", &concat(&[&runner_settings, &backlog, &migration]));
+        without(
+            "api",
+            &concat(&[&runner_settings, &backlog, &migration, &owed_checks]),
+        );
         without(
             "runner-api",
             &concat(&[
@@ -1305,18 +1302,17 @@ mod tests {
                 &registry_settings,
                 &backlog,
                 &migration,
+                &owed_checks,
             ]),
         );
         without(
             "worker",
             &concat(&[
-                &object_settings,
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
                 &creation_wait,
                 &registry_settings,
-                &landing,
                 &overload_settings,
                 &replica,
                 &migration,
@@ -1357,10 +1353,11 @@ mod tests {
                 "--oidc-issuer=http://issuer.example",
                 "--oidc-audience=audience",
             ];
-            if role != "worker" && role != "migrate" {
+            if role != "migrate" {
                 words.extend(
                     required
                         .into_iter()
+                        .filter(|word| role != "worker" || word.starts_with("--s3-"))
                         .filter(|word| word.split('=').next() != option.split('=').next()),
                 );
             }
@@ -1372,10 +1369,10 @@ mod tests {
         );
         assert!(controls("worker", "--listen=127.0.0.1:1"));
         assert_eq!(
-            refused("worker", "--s3-bucket=bucket"),
+            refused("worker", "--oidc-audience=audience"),
             Some(clap::error::ErrorKind::UnknownArgument)
         );
-        assert!(controls("api", "--s3-bucket=bucket"));
+        assert!(controls("api", "--oidc-audience=audience"));
         assert_eq!(
             refused("api", "--runner-lease=9"),
             Some(clap::error::ErrorKind::UnknownArgument)
@@ -1393,7 +1390,15 @@ mod tests {
         let parse = |words: &[&str]| {
             let line = command_line(
                 &[
-                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    &[
+                        "worker",
+                        "--postgres-url=postgres://db.example/codehub",
+                        "--s3-endpoint=http://objects.example:9000",
+                        "--s3-region=eu-test-1",
+                        "--s3-bucket=bucket",
+                        "--s3-access-key=access",
+                        "--s3-secret-key=secret",
+                    ][..],
                     words,
                 ]
                 .concat(),
@@ -1411,7 +1416,7 @@ mod tests {
                 .err()
                 .map(|error| error.to_string())
         };
-        // Delivering nowhere needs no setting at all.
+        // Delivering nowhere needs no setting of its own.
         assert_eq!(refusal(&[]), None);
         assert_eq!(
             refusal(&["--directory-changes=garam"]).as_deref(),

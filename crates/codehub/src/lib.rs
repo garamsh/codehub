@@ -22,8 +22,8 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresRateAllowance, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::path::PathError;
@@ -36,6 +36,8 @@ use app::port::driven::object_store::ObjectStoreError;
 use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::landing_attempts::LandingAttempts;
+use app::use_case::owed_checks_relay::OwedChecksRelay;
+use app::use_case::post_land_checks::PostLandChecksAdapters;
 use app::use_case::relay::{DirectoryRelay, RelayEnvironment};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
@@ -49,7 +51,7 @@ mod registry;
 mod settings;
 mod telemetry;
 
-pub use overload::{OverloadOptions, RateScope, TimingOptions};
+pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 pub use registry::{RegistryError, RegistryOptions};
@@ -57,8 +59,8 @@ pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
     AuthzenClientOptions, AuthzenProfile, Cli, DatabaseOptions, DeliveryOptions,
     DirectoryChangesMode, DirectoryOptions, Identity, IdentityOptions, LandingOptions,
-    ListenOptions, MigrateOptions, ObjectOptions, Role, RunnerApiOptions, RunnerOptions,
-    WorkerOptions,
+    ListenOptions, MigrateOptions, ObjectOptions, OwedChecksOptions, Role, RunnerApiOptions,
+    RunnerOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, IdentityMode, Serving, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER,
@@ -186,16 +188,27 @@ fn pause(duration: Duration) -> Pause {
     Box::pin(tokio::time::sleep(duration))
 }
 
-/// What the relay takes from the process: the system clock, the runtime's timer and stderr.
-struct ServerEnvironment;
+/// Seconds since 1970-01-01T00:00:00Z on the system clock.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// What a relay takes from the process: the system clock, the runtime's timer, and stderr, where
+/// its lines begin with the relay's name.
+struct ServerEnvironment(&'static str);
+
+/// The directory outbox's relay in this process.
+const DIRECTORY_RELAY: ServerEnvironment = ServerEnvironment("directory relay");
+/// The owed-checks relay in this process.
+const OWED_CHECKS_RELAY: ServerEnvironment = ServerEnvironment("owed-checks relay");
 
 impl RelayEnvironment for ServerEnvironment {
     fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-            })
+        unix_now()
     }
 
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
@@ -204,7 +217,7 @@ impl RelayEnvironment for ServerEnvironment {
 
     fn log(&self, line: &str) {
         // Nowhere left to report a failed stderr write.
-        let _ = writeln!(std::io::stderr(), "directory relay: {line}");
+        let _ = writeln!(std::io::stderr(), "{}: {line}", self.0);
     }
 }
 
@@ -330,6 +343,8 @@ struct Http<'a> {
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
     landing: &'a LandingOptions,
+    /// The owed-checks relay's options, for the role that runs the background work.
+    owed_checks: Option<&'a OwedChecksOptions>,
     overload: &'a OverloadOptions,
     timing: &'a TimingOptions,
     /// How long answering a creation waits for its change, in seconds.
@@ -369,6 +384,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: None,
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -388,6 +404,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: None,
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: UNUSED_DELIVERY_WAIT,
@@ -407,6 +424,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: Some(&options.migration),
                 objects: &options.objects,
                 landing: &options.landing,
+                owed_checks: Some(&options.owed_checks),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -443,12 +461,65 @@ fn relay(
     Arc::new(DirectoryRelay::new(
         Arc::new(PostgresDirectoryOutbox::new(database)),
         changes,
-        Arc::new(ServerEnvironment),
+        Arc::new(DIRECTORY_RELAY),
         Duration::from_secs(delivery_wait),
     ))
 }
 
-/// Delivers the directory outbox, and answers the probes on the listening address.
+/// The object store `options` names, with `timeouts` on its calls.
+fn object_store(
+    options: &ObjectOptions,
+    timeouts: &ObjectTimeoutOptions,
+) -> Result<S3ObjectStore, Error> {
+    S3ObjectStore::new(
+        &options.s3_endpoint,
+        &options.s3_region,
+        &options.s3_bucket,
+        &options.s3_access_key,
+        &options.s3_secret_key,
+        options.max_object_size,
+        timeouts.timeouts(),
+    )
+    .map(|store| store.with_expiry(Duration::from_secs(options.grant_expiry_seconds)))
+    .map_err(Error::ObjectStore)
+}
+
+/// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
+fn owed_checks_relay(
+    adapters: PostLandChecksAdapters,
+    attempts: LandingAttempts,
+    owed: &OwedChecksOptions,
+) -> OwedChecksRelay<ServerEnvironment> {
+    OwedChecksRelay::new(
+        adapters,
+        attempts,
+        Arc::new(OWED_CHECKS_RELAY),
+        Duration::from_secs(owed.owed_checks_grace_seconds),
+    )
+}
+
+/// The relays of the background work, which a process runs beside its routes until it stops.
+struct Background {
+    directory: Arc<DirectoryRelay<ServerEnvironment>>,
+    owed_checks: OwedChecksRelay<ServerEnvironment>,
+}
+
+impl Background {
+    /// Starts each relay on its own task.
+    fn spawn(self) -> [tokio::task::JoinHandle<()>; 2] {
+        let Self {
+            directory,
+            owed_checks,
+        } = self;
+        [
+            tokio::spawn(async move { directory.run().await }),
+            tokio::spawn(async move { owed_checks.run().await }),
+        ]
+    }
+}
+
+/// Delivers the directory outbox, queues owed checks, and answers the probes on the listening
+/// address.
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
     let database = connect(&options.database).await?;
@@ -470,7 +541,26 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             )?
         }
     };
-    let relay = relay(&database, changes, UNUSED_DELIVERY_WAIT);
+    let directory = relay(&database, changes, UNUSED_DELIVERY_WAIT);
+    // As in a serving role, the probe asks the store itself and the work asks the observed one.
+    let probed = Arc::new(object_store(&options.objects, &options.object_timeouts)?);
+    let objects = Arc::new(Observed::new(
+        "object_store",
+        object_store(&options.objects, &options.object_timeouts)?,
+    ));
+    let owed_checks = owed_checks_relay(
+        PostLandChecksAdapters {
+            objects,
+            derived: Arc::new(PostgresDerivedData::new(&database)),
+            log: Arc::new(PostgresChangesetLog::new(&database)),
+            directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
+            queue: Arc::new(PostgresJobQueue::new(&database)),
+            definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
+            owed: Arc::new(PostgresOwedChecks::new(&database)),
+        },
+        LandingAttempts::new(options.landing.landing_attempts),
+        &options.owed_checks,
+    );
     let _watching = Telemetry::watch(
         database.clone(),
         Some((
@@ -481,14 +571,17 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let readiness = Probe {
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         schema: Arc::new(database),
-        objects: None,
+        objects: Some(probed),
     };
     let router = adapter_http::health_router(Arc::new(readiness))
         .merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(
         options.listen.listen,
         router,
-        Some(relay),
+        Some(Background {
+            directory,
+            owed_checks,
+        }),
         options.timing.shutdown_deadline(),
     )
     .await
@@ -504,6 +597,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         migration,
         objects: object_options,
         landing,
+        owed_checks,
         overload,
         timing,
         delivery_wait,
@@ -554,19 +648,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         )?,
     };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || {
-        S3ObjectStore::new(
-            &object_options.s3_endpoint,
-            &object_options.s3_region,
-            &object_options.s3_bucket,
-            &object_options.s3_access_key,
-            &object_options.s3_secret_key,
-            object_options.max_object_size,
-            overload.object_timeouts(),
-        )
-        .map(|store| store.with_expiry(Duration::from_secs(object_options.grant_expiry_seconds)))
-        .map_err(Error::ObjectStore)
-    };
+    let store = || object_store(object_options, &overload.object_store);
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
@@ -575,6 +657,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
+        owed: Arc::new(PostgresOwedChecks::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
         drafts: Arc::new(PostgresDraftStore::new(&database)),
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -593,6 +676,13 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
     };
+    let owed_relay = owed_checks.map(|owed| {
+        owed_checks_relay(
+            assembly.post_land_checks_adapters(),
+            assembly.attempts,
+            owed,
+        )
+    });
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -603,11 +693,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         registry_token: registry.map(|registry| {
-            Arc::new(
-                assembly.registry_token(registry.issuance, registry.service, || {
-                    ServerEnvironment.now()
-                }),
-            ) as Arc<dyn RegistryToken>
+            Arc::new(assembly.registry_token(registry.issuance, registry.service, || unix_now()))
+                as Arc<dyn RegistryToken>
         }),
         settings: RunnerSettings {
             hold: Duration::from_secs(runner.runner_claim_hold),
@@ -624,22 +711,27 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
         limits: overload.limits(rate_allowance),
     };
-    let (router, delivering) = match routes {
-        Routes::Api => (adapter_http::api_router(state), None),
-        Routes::RunnerApi => (adapter_http::runner_router(state), None),
-        Routes::All => (adapter_http::router(state), Some(relay)),
+    let router = match routes {
+        Routes::Api => adapter_http::api_router(state),
+        Routes::RunnerApi => adapter_http::runner_router(state),
+        Routes::All => adapter_http::router(state),
     };
+    // Only `all` is given the owed-checks options, and so only it does the background work.
+    let background = owed_relay.map(|owed_checks| Background {
+        directory: relay,
+        owed_checks,
+    });
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
-    listen_and_serve(listen, router, delivering, timing.shutdown_deadline()).await
+    listen_and_serve(listen, router, background, timing.shutdown_deadline()).await
 }
 
-/// Binds `listen` and serves `router`, with `relay` delivering alongside where given, until
+/// Binds `listen` and serves `router`, with `background` working alongside where given, until
 /// SIGTERM or SIGINT; then lets the requests in flight finish for up to `deadline` and returns,
 /// dropping any still open.
 async fn listen_and_serve(
     listen: SocketAddr,
     router: axum::Router,
-    relay: Option<Arc<DirectoryRelay<ServerEnvironment>>>,
+    background: Option<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
     let listener = TcpListener::bind(listen)
@@ -650,7 +742,7 @@ async fn listen_and_serve(
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
     let _ = writeln!(std::io::stderr(), "codehub listening on {address}");
-    let delivering = relay.map(|relay| tokio::spawn(async move { relay.run().await }));
+    let working = background.map(Background::spawn);
     let served = serve_until(
         listener,
         router,
@@ -664,8 +756,8 @@ async fn listen_and_serve(
     )
     .await
     .map_err(Error::Serve);
-    if let Some(delivering) = delivering {
-        delivering.abort();
+    for task in working.into_iter().flatten() {
+        task.abort();
     }
     served
 }

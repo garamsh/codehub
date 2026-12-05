@@ -1721,6 +1721,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
             definitions: harness.definitions().clone(),
+            owed: harness.owed().clone(),
         },
         LandingAttempts::default(),
     ));
