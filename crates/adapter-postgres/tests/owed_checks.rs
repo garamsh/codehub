@@ -8,8 +8,13 @@ use std::collections::BTreeMap;
 
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
+use app::domain::check::CheckDefinition;
+use app::domain::job::NewJob;
+use app::domain::path::Prefix;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::check_definitions::CheckDefinitions;
+use app::port::driven::job_queue::JobQueue;
 use app::port::driven::owed_checks::{OwedCheck, OwedChecks};
 use common::Harness;
 use sqlx::{Connection, PgConnection};
@@ -102,4 +107,47 @@ async fn a_swap_whose_entry_cannot_be_written_does_not_move_main() {
         None
     );
     assert!(claimed(&harness).await.is_none());
+}
+
+#[tokio::test]
+async fn the_migration_keeps_one_job_of_a_check_queued_twice_the_one_holding_the_revert() {
+    let harness = Harness::new().await;
+    let (repository, first, _) = two_changesets(&harness).await;
+    let queued = harness
+        .queue
+        .record_failed(
+            NewJob {
+                organisation: "acme".parse().unwrap(),
+                repository,
+                changeset: first,
+                check: CheckDefinition::unreadable(&Prefix::whole(), harness.definitions.file()),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
+    // As the schema was before the migration, with the check queued a second time and the second
+    // job holding the revert reservation.
+    sqlx::raw_sql(
+        "drop table owed_checks; drop index jobs_check; \
+         insert into jobs (organisation, repository, changeset, check_name, command, \
+             check_labels, blocking, timeout_seconds, folder, state, output) \
+         select organisation, repository, changeset, check_name, command, check_labels, \
+             blocking, timeout_seconds, folder, state, output from jobs; \
+         insert into revert_reservations (repository, changeset, job) \
+         select repository, changeset, max(id) from jobs group by repository, changeset",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0026_owed_checks.sql"))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    let kept = harness.queue.of_changeset(repository, first).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_ne!(kept[0].id, queued.id);
 }
