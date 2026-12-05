@@ -10,12 +10,43 @@ use crate::domain::address::Address;
 use crate::domain::check::CheckKey;
 use crate::domain::draft::Instance;
 use crate::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Resolution};
+use crate::domain::job_token::JobTokenHash;
 use crate::domain::name::{DraftName, OrganisationName};
 use crate::domain::principal::Principal;
 use crate::domain::repository::RepositoryId;
 use crate::domain::revert::Revert;
 use crate::domain::run::{NewRun, Run, RunId, RunResult};
 use crate::domain::runner::{Registration, RegistrationId};
+
+/// Which of the two kinds of job a number names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JobKind {
+    /// A check's job.
+    Check,
+    /// A run's job.
+    Run,
+}
+
+/// The claim a job token may speak for.
+#[derive(Clone, Copy, Debug)]
+pub struct TokenClaim {
+    /// The kind of the job.
+    pub kind: JobKind,
+    /// The registration that holds it.
+    pub runner: RegistrationId,
+    /// The hash of the token the claim issued.
+    pub token: JobTokenHash,
+}
+
+/// Who ends a job.
+#[derive(Clone, Copy, Debug)]
+pub enum Reporter {
+    /// The runner that holds it.
+    Runner,
+    /// The job's own agent, with the token of this hash: only the claim that issued the token is
+    /// ended, and heartbeats then answer [`Heartbeat::Ended`].
+    Job(JobTokenHash),
+}
 
 /// Holds the jobs.
 #[async_trait::async_trait]
@@ -65,7 +96,8 @@ pub trait JobQueue: Send + Sync {
 
     /// Gives the oldest queued job that one of `registrations` matches to that registration for
     /// `lease` seconds from `now`, and returns it as running. Its deadline is its check's timeout
-    /// from `now`. `None` where no queued job matches.
+    /// from `now`. `None` where no queued job matches. `token` is recorded with the claim in place
+    /// of any earlier one.
     ///
     /// # Errors
     ///
@@ -75,6 +107,7 @@ pub trait JobQueue: Send + Sync {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError>;
 
     /// Extends the lease on `job` to `lease` seconds from `now`, where it runs under one of
@@ -86,7 +119,7 @@ pub trait JobQueue: Send + Sync {
     /// # Errors
     ///
     /// [`JobQueueError::NotFound`] where `job` is not running, cancelled or timed out under one of
-    /// `runners`.
+    /// `runners`. A job its own agent reported answers [`Heartbeat::Ended`].
     async fn heartbeat(
         &self,
         job: JobId,
@@ -107,13 +140,15 @@ pub trait JobQueue: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`JobQueueError::NotFound`] where `job` is not running under one of `runners`.
+    /// [`JobQueueError::NotFound`] where `job` is not running under one of `runners`, or, for a
+    /// [`Reporter::Job`], not under the claim that issued its token.
     async fn complete(
         &self,
         job: JobId,
         runners: &[RegistrationId],
         result: JobResult,
         output_tree: Address,
+        reporter: Reporter,
     ) -> Result<Job, JobQueueError>;
 
     /// Cancels the waiting, queued or running `job` of `organisation` and returns it as it now stands.
@@ -198,6 +233,7 @@ pub trait JobQueue: Send + Sync {
     /// Takes the queued run with the lowest identifier that one of `registrations` may take, as
     /// [`Registration::takes_run`] says, and holds it for the first such registration for `lease`
     /// seconds from `now`. Its deadline is its timeout from `now`. `None` where none is queued.
+    /// `token` is recorded with the claim in place of any earlier one.
     ///
     /// # Errors
     ///
@@ -207,6 +243,7 @@ pub trait JobQueue: Send + Sync {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError>;
 
     /// Extends the lease on `run` to `lease` seconds from `now`, where it runs under one of
@@ -240,13 +277,15 @@ pub trait JobQueue: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`JobQueueError::NotFound`] where `run` is not running under one of `runners`.
+    /// [`JobQueueError::NotFound`] where `run` is not running under one of `runners`, or, for a
+    /// [`Reporter::Job`], not under the claim that issued its token.
     async fn begin_report(
         &self,
         run: RunId,
         runners: &[RegistrationId],
         now: i64,
         lease: i64,
+        reporter: Reporter,
     ) -> Result<Run, JobQueueError>;
 
     /// Ends `run` as `result` says, where one of `runners` holds it, and returns it as it now
@@ -273,6 +312,35 @@ pub trait JobQueue: Send + Sync {
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn expire_runs(&self, now: i64) -> Result<(), JobQueueError>;
+
+    /// The claim of the job or run `job` that a job token may speak for at `now`: it is running,
+    /// and neither its lease nor its deadline has passed, whether or not [`JobQueue::expire`] has
+    /// acted on them. `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError>;
+
+    /// Gives the running job or run `job` back to the queue, unchanged and with no runner, where
+    /// one of `runners` holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::NotFound`] where `job` is not running under one of `runners`.
+    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError>;
+
+    /// Those of `jobs` that are jobs or runs of one of `organisations` which a runner holds: running,
+    /// or a run being written back.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn held_among(
+        &self,
+        jobs: &[JobId],
+        organisations: &[OrganisationName],
+    ) -> Result<Vec<JobId>, JobQueueError>;
 
     /// Acts on time having passed to `now`. A running job past its deadline times out, and a
     /// running job whose lease lapsed before its deadline returns to the queue with no runner.

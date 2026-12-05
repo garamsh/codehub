@@ -5,6 +5,7 @@
 mod checks;
 mod extract;
 mod health;
+mod job_api;
 mod jobs;
 mod members;
 mod observe;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use app::port::driving::authentication::Authentication;
 use app::port::driving::checks::Checks;
+use app::port::driving::job_api::JobApi;
 use app::port::driving::jobs::Jobs;
 use app::port::driving::members::Members;
 use app::port::driving::registry_token::RegistryToken;
@@ -100,6 +102,8 @@ pub struct ApiState {
     pub runners: Arc<dyn Runners>,
     /// Serves the runner's job conversation.
     pub jobs: Arc<dyn Jobs>,
+    /// Serves a job's own agent, to its job token.
+    pub job_api: Arc<dyn JobApi>,
     /// Serves the checks and refs of a repository.
     pub checks: Arc<dyn Checks>,
     /// Starts, reads and cancels the runs of a workspace.
@@ -192,6 +196,11 @@ routes! {
     "/v1/runner/jobs/{id}/heartbeat" => post(jobs::heartbeat);
     "/v1/runner/jobs/{id}/result" => post(jobs::report);
     "/v1/runner/jobs/{id}/uploads" => post(jobs::uploads);
+    "/v1/runner/jobs/{id}/release" => post(jobs::release);
+    "/v1/runner/jobs/held" => post(jobs::held);
+    "/v1/runner/job/{id}" => get(job_api::describe);
+    "/v1/runner/job/{id}/uploads" => post(job_api::uploads);
+    "/v1/runner/job/{id}/result" => post(job_api::report);
 }
 
 routes! {

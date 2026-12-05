@@ -26,7 +26,7 @@ use app::domain::run::{
 use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::check_definitions::CheckFileError;
 use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
 use app::port::driven::membership::{Access, Role};
 use app::port::driving::access::AccessError;
 use app::port::driving::jobs::{Jobs, JobsError, Upload};
@@ -1047,7 +1047,7 @@ pub async fn a_run_being_reported_cannot_be_cancelled<H: RunnerDeployment>() {
 
     let reporting = harness
         .queue()
-        .begin_report(reported.id, &holder, 1, LEASE)
+        .begin_report(reported.id, &holder, 1, LEASE, Reporter::Runner)
         .await
         .unwrap();
 
@@ -1089,7 +1089,7 @@ pub async fn a_run_left_reporting_fails_in_its_executor_once_its_deadline_passes
     let holder = [claimed.run.runner.unwrap()];
     harness
         .queue()
-        .begin_report(run.id, &holder, 1, LEASE)
+        .begin_report(run.id, &holder, 1, LEASE, Reporter::Runner)
         .await
         .unwrap();
 
