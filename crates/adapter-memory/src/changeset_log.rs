@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
@@ -8,12 +9,22 @@ use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 
 use crate::lock;
+use crate::owed_checks::{Entries, Entry, MemoryOwedChecks};
 
 /// A changeset log in memory.
 #[derive(Default)]
 pub struct MemoryChangesetLog {
     changesets: Mutex<BTreeMap<(RepositoryId, Address), Changeset>>,
     refs: Mutex<BTreeMap<(RepositoryId, Ref), Address>>,
+    owed: Entries,
+}
+
+impl MemoryChangesetLog {
+    /// The owed checks this log's swaps of `main` write.
+    #[must_use]
+    pub fn owed_checks(&self) -> MemoryOwedChecks {
+        MemoryOwedChecks::new(Arc::clone(&self.owed))
+    }
 }
 
 #[async_trait::async_trait]
@@ -93,7 +104,22 @@ impl ChangesetLog for MemoryChangesetLog {
         if current != expected {
             return Err(ChangesetLogError::RefMoved { current });
         }
+        let moved_main = key.1 == Ref::Main;
         refs.insert(key, new);
+        if moved_main {
+            let written_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+                });
+            lock(&self.owed).insert(
+                (repository, new),
+                Entry {
+                    written_at,
+                    lease_expires_at: None,
+                },
+            );
+        }
         Ok(())
     }
 

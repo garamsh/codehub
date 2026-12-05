@@ -1,7 +1,8 @@
 {{- /*
 The Gateway API counterpart of ingress.yaml: the runner routes to runner-api, the rest of /v1/ to
-api, and /v2/ to the registry. Nothing outside /v1/ and /v2/ is routed, so /metrics, /healthz and
-/readyz, which the api serves unauthenticated beside /v1/, stay inside the cluster. The registry has
+api, /.well-known/jwks.json exactly to api (ADR 0068), and /v2/ to the registry. Nothing else
+outside /v1/ and /v2/ is routed, so /metrics, /healthz and /readyz, which the api serves
+unauthenticated beside /v1/, stay inside the cluster. The registry has
 its own host, so its route has its own switch.
 */ -}}
 {{- if .Values.httpRoute.enabled }}
@@ -22,6 +23,11 @@ spec:
       backendRefs:
         - name: {{ include "codehub.fullname" . }}-runner-api
           port: {{ .Values.runnerApi.service.port }}
+    - matches:
+        - path: {type: Exact, value: /.well-known/jwks.json}
+      backendRefs:
+        - name: {{ include "codehub.fullname" . }}-api
+          port: {{ .Values.api.service.port }}
     - matches:
         - path: {type: PathPrefix, value: /v1/}
       backendRefs:

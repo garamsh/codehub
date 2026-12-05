@@ -23,6 +23,7 @@ clap = { workspace = true, features = ["derive", "env", "error-context", "help",
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 metrics-util.workspace = true
+jwt-signer = { path = "../jwt-signer" }
 oauth-client = { path = "../oauth-client" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
