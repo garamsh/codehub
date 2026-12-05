@@ -140,3 +140,13 @@ async fn cache_refs_move_after_a_non_zero_exit_and_stay_after_a_timeout_or_an_ex
 async fn the_lowest_registration_takes_a_job() {
     runs::the_lowest_registration_takes_a_job::<Harness>().await;
 }
+
+#[tokio::test]
+async fn expiry_spares_a_workspace_with_a_run_in_progress() {
+    runs::expiry_spares_a_workspace_with_a_run_in_progress::<Harness>().await;
+}
+
+#[tokio::test]
+async fn discarding_a_workspace_cancels_its_run() {
+    runs::discarding_a_workspace_cancels_its_run::<Harness>().await;
+}

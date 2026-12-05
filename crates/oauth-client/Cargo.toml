@@ -6,14 +6,13 @@ rust-version.workspace = true
 
 [dependencies]
 aws-lc-rs = { workspace = true }
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs", "use_pem"] }
+jwt-signer = { path = "../jwt-signer" }
 reqwest = { workspace = true, features = ["form", "json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-base64 = { workspace = true }
 test-support = { path = "../test-support" }
 tokio = { workspace = true, features = ["macros", "rt"] }
 

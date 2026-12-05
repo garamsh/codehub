@@ -37,6 +37,31 @@ async fn last_green_never_moves_backward() {
 }
 
 #[tokio::test]
+async fn a_failure_in_a_folder_does_not_hold_back_another_folder() {
+    checks::a_failure_in_a_folder_does_not_hold_back_another_folder::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_failed_needed_check_holds_back_the_folder_that_needs_it() {
+    checks::a_failed_needed_check_holds_back_the_folder_that_needs_it::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_folder_last_green_never_moves_backward() {
+    checks::a_folder_last_green_never_moves_backward::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_folder_last_green_is_created_and_removed() {
+    checks::a_folder_last_green_is_created_and_removed::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_folder_last_green_takes_read_on_the_folder() {
+    checks::a_folder_last_green_takes_read_on_the_folder::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_heartbeat_extends_the_lease() {
     checks::a_heartbeat_extends_the_lease::<Harness>().await;
 }

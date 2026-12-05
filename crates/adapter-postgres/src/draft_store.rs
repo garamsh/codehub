@@ -5,8 +5,9 @@ use app::domain::changeset::Change;
 use app::domain::draft::{Draft, DraftId, Edit, Instance};
 use app::domain::file::{File, FileKind};
 use app::domain::path::Path;
+use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError};
+use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use sqlx::PgPool;
 
 use crate::conversion;
@@ -67,13 +68,14 @@ fn change(kind: &str, content: Option<Vec<u8>>) -> Result<Change, String> {
     }))
 }
 
-/// A draft's identity, version, base and description, and one of its changes' path, kind and
-/// content; the change is null for a draft with none.
+/// A draft's identity, version, base, description and time of last record, and one of its
+/// changes' path, kind and content; the change is null for a draft with none.
 type Row = (
     i64,
     i64,
     Option<Vec<u8>>,
     String,
+    i64,
     Option<Vec<u8>>,
     Option<String>,
     Option<Vec<u8>>,
@@ -207,19 +209,23 @@ impl DraftStore for PostgresDraftStore {
     ) -> Result<Draft, DraftStoreError> {
         // One statement, so the base and the changes are from one snapshot; a draft with no
         // changes yields its row alone, with null change columns.
-        let rows = self.statements.query_as::<Row>(
-            "select d.id, d.version, d.base, d.description, c.path, c.kind, c.content from drafts d \
+        let rows = self
+            .statements
+            .query_as::<Row>(
+                "select d.id, d.version, d.base, d.description, \
+             floor(extract(epoch from d.recorded_at))::bigint, c.path, c.kind, c.content \
+             from drafts d \
              left join draft_changes c on c.draft = d.id \
              where d.repository = $1 and d.issuer = $2 and d.subject = $3 and d.name = $4",
-        )
-        .bind(repository_column(repository)?)
-        .bind(draft.principal.issuer())
-        .bind(draft.principal.subject())
-        .bind(draft.name.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(backend)?;
-        let Some((id, version, base, description, ..)) = rows.first() else {
+            )
+            .bind(repository_column(repository)?)
+            .bind(draft.principal.issuer())
+            .bind(draft.principal.subject())
+            .bind(draft.name.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        let Some((id, version, base, description, recorded_at, ..)) = rows.first() else {
             return Err(DraftStoreError::NotFound(draft.clone()));
         };
         let base = base
@@ -228,6 +234,7 @@ impl DraftStore for PostgresDraftStore {
             .transpose()
             .map_err(DraftStoreError::Backend)?;
         let description = description.clone();
+        let recorded_at = *recorded_at;
         let instance = Instance::new(u64::try_from(*id).map_err(backend)?);
         let version = u64::try_from(*version).map_err(backend)?;
         let mut changes = BTreeMap::new();
@@ -244,6 +251,7 @@ impl DraftStore for PostgresDraftStore {
             version,
             base,
             description,
+            recorded_at,
             changes,
         })
     }
@@ -283,5 +291,31 @@ impl DraftStore for PostgresDraftStore {
             .await
             .map_err(backend)?;
         transaction.commit().await.map_err(backend)
+    }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        self.statements
+            .query_as::<(i64, String, String, String, i64, i64)>(
+                "select repository, issuer, subject, name, id, version from drafts \
+             where recorded_at < to_timestamp($1) order by id",
+            )
+            .bind(before)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .into_iter()
+            .map(|(repository, issuer, subject, name, id, version)| {
+                Ok(IdleDraft {
+                    repository: conversion::repository(repository)
+                        .map_err(DraftStoreError::Backend)?,
+                    draft: DraftId {
+                        principal: Principal::new(&issuer, &subject).map_err(backend)?,
+                        name: name.parse().map_err(backend)?,
+                    },
+                    instance: Instance::new(u64::try_from(id).map_err(backend)?),
+                    version: u64::try_from(version).map_err(backend)?,
+                })
+            })
+            .collect()
     }
 }

@@ -536,6 +536,10 @@ pub struct Workspace {
     pub base: Option<String>,
     /// The description.
     pub description: String,
+    /// When a change was last recorded into it, or when it opened, in Unix seconds.
+    pub recorded_at: i64,
+    /// When it expires unless recorded into, in Unix seconds; absent where it does not expire.
+    pub expires_at: Option<i64>,
     /// The changed paths, in path order.
     pub changes: Vec<ChangedPath>,
 }
