@@ -663,6 +663,22 @@ fn committed_document() -> Value {
 }
 
 #[tokio::test]
+async fn answers_the_principal_its_token_identifies() {
+    let api = Api::new();
+    let token = api.token("ada");
+    let reply = api.get("/v1/principal", &token).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.body,
+        json!({"issuer": "https://id.test", "subject": "ada"})
+    );
+
+    // The control: a token the server does not know names no one.
+    let refused = api.get("/v1/principal", "unknown").await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn serves_the_committed_openapi_document() {
     let api = Api::new();
     let served = api.send(Method::GET, "/v1/openapi.json", None, None).await;

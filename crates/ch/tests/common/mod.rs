@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
-
 use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
@@ -181,21 +179,15 @@ impl Server {
         self.user_with_token(&self.token(name))
     }
 
-    /// The credential the server accepts for the principal `name`: a JWT in shape, so that `ch`
-    /// can read the issuer from it.
+    /// The credential the server accepts for the principal `name`: an opaque token, which only the
+    /// server can tell whom it identifies.
     ///
     /// # Panics
     ///
     /// Panics when `name` is not a valid subject.
     #[must_use]
     pub fn token(&self, name: &str) -> String {
-        // A JWT in shape, so that `ch` can read the issuer from it; only the server's verification
-        // means anything, and here that is the registration below.
-        let claims = serde_json::json!({"iss": Self::ISSUER, "sub": name}).to_string();
-        let token = format!(
-            "e30.{}.sig",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
-        );
+        let token = format!("opaque-{name}");
         self.stores.identity.register(
             &token.parse().unwrap(),
             Principal::new(Self::ISSUER, name).unwrap(),

@@ -1,8 +1,79 @@
-//! `ch login` against the Dex of the check services, up to the prompt for the device code. The
-//! user's approval needs a browser, so the grant is not completed here.
+//! `ch login`: against the Dex of the check services up to the prompt for the device code, since
+//! the user's approval needs a browser, and against a stand-in issuer that approves at once and
+//! hands out an opaque access token.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+
+pub mod common;
+
+#[cfg(test)]
+use common::{Server, User, serve};
+
+/// Serves an issuer whose device grant is approved at once and answers `token`, and returns its
+/// URL.
+#[cfg(test)]
+async fn issuer(token: String) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let discovery = json!({
+        "device_authorization_endpoint": format!("{url}/device"),
+        "token_endpoint": format!("{url}/token"),
+    });
+    let authorization = json!({
+        "device_code": "device",
+        "user_code": "CODE",
+        "verification_uri": format!("{url}/verify"),
+        "expires_in": 60,
+        "interval": 0,
+    });
+    let router = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || async move { Json(discovery) }),
+        )
+        .route("/device", post(move || async move { Json(authorization) }))
+        .route(
+            "/token",
+            post(move || async move { Json(json!({"access_token": token})) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn logs_in_with_an_opaque_access_token() {
+    let server = serve().await;
+    let issuer = issuer(server.token("ada")).await;
+    let ada = User::logged_out();
+
+    let out = ada
+        .ok(&["--json", "login", server.url(), "--issuer", &issuer])
+        .await;
+
+    let printed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(printed, json!({"issuer": Server::ISSUER, "subject": "ada"}));
+    let state = std::fs::read_to_string(ada.state_file()).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["token"], "opaque-ada");
+}
+
+#[tokio::test]
+async fn stores_nothing_where_the_server_cannot_say_who_logged_in() {
+    let server = serve().await;
+    // The control of the test above: the same grant, with a token the server does not know.
+    let issuer = issuer("opaque-stranger".to_owned()).await;
+    let user = User::logged_out();
+
+    let run = user.ch(&["login", server.url(), "--issuer", &issuer]).await;
+
+    assert_eq!(run.code, Some(3), "{}", run.stderr);
+    assert!(!user.state_file().exists());
+}
 
 #[cfg(test)]
 fn config_home() -> std::path::PathBuf {

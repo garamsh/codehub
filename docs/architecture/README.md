@@ -103,3 +103,4 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0078-kubernetes-executor-driver.md` — ADR 0078, the Kubernetes driver runs each job as a bare Pod in a job namespace per pool, under the restricted Pod Security level, a deny-by-default network policy and a resource quota, with no service-account token
 - `adr/0079-microvm-driver-on-naru-machines.md` — ADR 0079, the microVM driver runs each job as a naru Machine through `machines/v1alpha1` as a caller, and codehub drives no VMM
 - `adr/0080-runner-pools-lifecycle-and-several-jobs-per-runner.md` — ADR 0080, runners serve an organisation's pool that admits repositories, job kinds and a least isolation; a persistent runner instance drives up to `--max-jobs` environments, releases, drains and sweeps; supersedes ADR 0034's labels as the only routing
+- `adr/0085-ch-asks-the-server-who-it-is.md` — ADR 0085, `ch` learns the caller's identity from the server and reads no token
