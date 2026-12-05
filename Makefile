@@ -107,11 +107,13 @@ images:
 			--build-arg IMAGE_VERSION=$(IMAGE_VERSION) --build-arg IMAGE_REVISION=$(IMAGE_REVISION) \
 			-t $$image .; \
 		docker run --rm $$image --help; \
-		uid=$$(docker image inspect --format '{{.Config.User}}' $$image); \
+		configured=$$(docker image inspect --format '{{.Config.User}}' $$image); \
+		user=$${configured%%:*}; \
 		size=$$(docker image inspect --format '{{.Size}}' $$image); \
-		echo "images: $$image runs as uid $$uid, $$size bytes"; \
-		test -n "$$uid"; \
-		test "$$uid" != 0; \
+		echo "images: $$image runs as user $$configured, $$size bytes"; \
+		test -n "$$user"; \
+		test "$$user" != 0; \
+		test "$$user" != root; \
 	done
 
 # The check services start while lint, format and build run: pulling their images and waiting for
