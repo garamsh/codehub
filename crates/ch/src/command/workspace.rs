@@ -5,39 +5,36 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
+use reqwest::Client;
 use serde::Serialize;
 
 use super::{Context, Session, print_json};
-use crate::api::{Api, transfer};
+use crate::api::Api;
+use crate::cache::Cache;
 use crate::cli::Open;
 use crate::content::{Remote, Store, identify_file, receive_file};
 use crate::failure::Failure;
 use crate::view::{Entry, Phase, Rules, View, file_path};
-use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange, TransferGrant};
+use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange};
 
-/// The bytes `grant` lets `ch` download.
-pub(super) async fn download(context: &Context, grant: &TransferGrant) -> Result<Vec<u8>, Failure> {
-    transfer(&context.http, grant, Vec::new()).await
-}
-
-/// Writes the content of `remote` at `path` of `view`, and says what the view then holds there.
-pub(super) async fn place(
-    context: &Context,
+/// Writes the content of `remote` at `path` of `view`, keeps its chunk list and says what the view
+/// then holds there. A write that fails leaves the view's file as it was.
+pub(super) async fn lay_out(
+    http: &Client,
+    cache: &Cache,
     view: &View,
     path: &str,
     kind: Kind,
     remote: Remote<'_>,
-    expected: Option<&str>,
 ) -> Result<Entry, Failure> {
     let target = file_path(&view.root, path)?;
-    let executable = kind == Kind::Executable;
     let identity = receive_file(
-        context,
+        http,
+        cache,
         remote,
         &view.staging(),
         &target,
-        executable,
-        expected,
+        kind == Kind::Executable,
     )
     .await?;
     view.keep_list(&identity)?;
@@ -83,6 +80,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         root,
         repository: repository.clone(),
         draft: arguments.draft.clone(),
+        instance: workspace.instance,
         base: workspace.base.clone(),
         prefix,
         phase: Phase::Open,
@@ -105,16 +103,17 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         if !changed.contains_key(file.path.as_str()) {
             let remote = Remote {
                 download: &file.download,
+                content: Some(&entry.content),
                 chunked: file.chunked,
                 chunks: &file.chunks,
             };
-            place(
-                context,
+            lay_out(
+                &context.http,
+                &context.cache,
                 &view,
                 &file.path,
                 entry.kind,
                 remote,
-                Some(&entry.content),
             )
             .await?;
             view.recorded.insert(file.path.clone(), entry.clone());
@@ -127,13 +126,31 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         };
         let remote = Remote {
             download: grant,
+            content: change.content.as_deref(),
             chunked: change.chunked,
             chunks: &change.chunks,
         };
-        let entry = place(context, &view, &change.path, change.kind, remote, None).await?;
+        let entry = lay_out(
+            &context.http,
+            &context.cache,
+            &view,
+            &change.path,
+            change.kind,
+            remote,
+        )
+        .await?;
         view.recorded.insert(change.path.clone(), entry);
     }
     view.save()
+}
+
+/// The version of the view's workspace, where it is still the instance the view was opened on.
+async fn ensure_current(api: &Api<'_>, view: &View) -> Result<u64, Failure> {
+    let held = api
+        .find_workspace(&view.repository, &view.draft)
+        .await?
+        .map(|workspace| (workspace.instance, workspace.version));
+    view.version_of(held)
 }
 
 /// Records what the view holds that its last snapshot did not.
@@ -142,6 +159,7 @@ pub(super) async fn snapshot(
     api: &Api<'_>,
     view: &mut View,
 ) -> Result<(), Failure> {
+    ensure_current(api, view).await?;
     let rules = Rules::read(&view.root)?;
     let current = view.scan(&rules)?;
     let plan = view.plan(current);
@@ -320,18 +338,19 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
         (Some(entry), Some(file)) => {
             let remote = Remote {
                 download: &file.download,
+                content: Some(&entry.content),
                 chunked: file.chunked,
                 chunks: &file.chunks,
             };
             view.recorded.insert(path.to_owned(), entry.clone());
             view.save()?;
-            place(
-                context,
+            lay_out(
+                &context.http,
+                &context.cache,
                 &view,
                 path,
                 entry.kind,
                 remote,
-                Some(&entry.content),
             )
             .await?;
             Ok(())
@@ -370,5 +389,71 @@ pub(super) async fn land(
     } else {
         writeln!(out, "{}", landed.changeset)?;
         Ok(())
+    }
+}
+
+/// Closes the workspace of `view` without landing it, and the view with it. What the view holds
+/// is not sent first.
+pub(super) async fn discard(context: &Context, view: View) -> Result<(), Failure> {
+    let mut view = view.ensure_open()?;
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let version = ensure_current(&api, &view).await?;
+    api.discard(&view.repository, &view.draft, version).await?;
+    view.phase = Phase::Closed;
+    view.save()
+}
+
+#[cfg(test)]
+mod tests {
+    use object_cache::Address;
+
+    use super::*;
+    use crate::command::address;
+    use crate::wire::{TransferGrant, TransferMethod};
+
+    #[tokio::test]
+    async fn lays_a_cached_file_out_without_a_download_and_edits_leave_the_object() {
+        let work = std::env::temp_dir().join(format!("ch-lay-out-test-{}", std::process::id()));
+        let cache =
+            Cache::from_environment(None, Some(work.join("cache").into_os_string()), None).unwrap();
+        // Nothing answers here, so a download fails.
+        let grant = TransferGrant {
+            method: TransferMethod::Get,
+            url: "http://127.0.0.1:1/object".to_owned(),
+            headers: Vec::new(),
+            expires_at: 0,
+        };
+        let http = Client::new();
+        let content = address(b"held");
+        let root = work.join("view");
+        let view = View {
+            root: root.clone(),
+            repository: "o/r".parse().unwrap(),
+            draft: "default".to_owned(),
+            instance: 0,
+            base: None,
+            prefix: String::new(),
+            phase: Phase::Open,
+            base_files: BTreeMap::new(),
+            recorded: BTreeMap::new(),
+        };
+        let remote = Remote {
+            download: &grant,
+            content: Some(&content),
+            chunked: false,
+            chunks: &[],
+        };
+        let out = || lay_out(&http, &cache, &view, "a.txt", Kind::Regular, remote);
+        // The control: without the object the file can only be downloaded.
+        assert!(out().await.is_err());
+
+        cache.keep(Address::of(b"held"), b"held");
+        out().await.unwrap();
+        std::fs::write(root.join("a.txt"), "edited").unwrap();
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        out().await.unwrap();
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"held");
+        std::fs::remove_dir_all(&work).unwrap();
     }
 }

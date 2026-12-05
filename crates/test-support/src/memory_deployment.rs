@@ -114,7 +114,8 @@ pub struct MemoryDeployment<K: Definitions> {
 impl<K: Definitions> Default for MemoryDeployment<K> {
     fn default() -> Self {
         let membership = MemoryMembership::default();
-        let directory = MemoryRepositoryDirectory::default();
+        let queue = MemoryJobQueue::default();
+        let directory = MemoryRepositoryDirectory::cancelling(&queue);
         Self {
             objects: Arc::default(),
             log: Arc::default(),
@@ -127,7 +128,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
             registry: Arc::default(),
-            queue: Arc::default(),
+            queue: Arc::new(queue),
             cache_refs: Arc::default(),
             definitions: Arc::new(K::start()),
             membership: Arc::new(membership),

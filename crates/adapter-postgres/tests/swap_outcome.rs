@@ -173,6 +173,7 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
+            queue: harness.queue().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
         },

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use chunking::ChunkList;
+use object_cache::ObjectCache;
 use rustix::process::{Pid, Signal};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -18,12 +19,11 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::unix::pipe;
 use tokio::process::Command;
 
-use crate::executor::{End, Execution, Executor, ExecutorError, Stop};
+use crate::executor::{End, Execution, Executor, ExecutorError, ObjectCounts, Stop};
 use crate::job_source::{
     Address, Change, Download, Job, JobFile, Produced, ProducedFile, RelativePath, RunOutcome,
     RunWork, Stream,
 };
-use crate::object_cache::{ObjectCache, ObjectCounts};
 
 /// How much of a command's output a report carries.
 pub const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -101,7 +101,7 @@ impl Tail {
 /// Runs jobs as processes of this machine.
 pub struct HostExecutor {
     work_dir: PathBuf,
-    cache: ObjectCache,
+    cache: Arc<ObjectCache>,
     http: reqwest::Client,
     hidden: Option<String>,
     grace: Duration,
@@ -119,7 +119,7 @@ impl HostExecutor {
         hidden: Option<String>,
     ) -> Self {
         Self {
-            cache: ObjectCache::new(work_dir.join("objects"), cache_limit),
+            cache: Arc::new(ObjectCache::new(work_dir.join("objects"), cache_limit)),
             work_dir,
             http,
             hidden,
@@ -134,7 +134,18 @@ impl HostExecutor {
     ///
     /// An I/O error while listing or removing.
     pub async fn clean(&self) -> std::io::Result<()> {
-        self.cache.clean().await
+        self.cached(ObjectCache::clean).await
+    }
+
+    /// Runs `work` on the object cache, off the runtime's workers since its operations block.
+    async fn cached<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ObjectCache) -> std::io::Result<T> + Send + 'static,
+    ) -> std::io::Result<T> {
+        let cache = Arc::clone(&self.cache);
+        tokio::task::spawn_blocking(move || work(&cache))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     /// The same executor, giving a stopped command `grace` to end before it is killed.
@@ -199,7 +210,11 @@ impl HostExecutor {
             });
         for file in produced.chain(changed) {
             for (address, bytes) in file.objects() {
-                match self.cache.keep_bytes(address, &bytes).await {
+                let bytes = bytes.into_owned();
+                match self
+                    .cached(move |cache| cache.keep_bytes(address, &bytes))
+                    .await
+                {
                     Ok(true) => {}
                     Ok(false) => eprintln!(
                         "job {}: {} does not match its address, not kept in the object cache",
@@ -326,9 +341,9 @@ impl HostExecutor {
             path: path.to_string(),
             reason,
         };
+        let from_cache = target.to_path_buf();
         if self
-            .cache
-            .take(address, target)
+            .cached(move |cache| cache.take(address, &from_cache))
             .await
             .map_err(|error| download(format!("the object cache failed: {error}")))?
         {
@@ -372,8 +387,8 @@ impl HostExecutor {
                 path: path.to_string(),
             });
         }
-        self.cache
-            .keep(address, target)
+        let downloaded = target.to_path_buf();
+        self.cached(move |cache| cache.keep(address, &downloaded))
             .await
             .map_err(|error| download(format!("the object cache failed: {error}")))?;
         counts.downloaded += 1;
@@ -772,7 +787,7 @@ impl HostExecutor {
     ) -> (Result<Execution, ExecutorError>, ObjectCounts) {
         let mut counts = ObjectCounts::default();
         let result = self.run_in_directory(job, &mut stop, &mut counts).await;
-        if let Err(error) = self.cache.evict().await {
+        if let Err(error) = self.cached(ObjectCache::evict).await {
             eprintln!(
                 "job {}: evicting from the object cache failed: {error}",
                 job.id

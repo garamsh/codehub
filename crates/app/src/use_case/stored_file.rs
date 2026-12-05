@@ -75,6 +75,24 @@ pub(crate) async fn size(
     }
 }
 
+/// The objects of `file` beside the one at its content address: its chunks, in list order; none
+/// for a file stored whole.
+pub(crate) async fn chunk_addresses(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    file: File,
+) -> Result<Vec<Address>, ObjectStoreError> {
+    if !file.chunked {
+        return Ok(Vec::new());
+    }
+    let list = chunk_list(objects, repository, file.content).await?;
+    Ok(list
+        .chunks()
+        .iter()
+        .map(|chunk| Address::from_digest(chunk.digest))
+        .collect())
+}
+
 /// A grant for each chunk of `file`, in list order; none for a file stored whole.
 pub(crate) async fn chunk_downloads(
     objects: &dyn ObjectStore,
@@ -82,17 +100,11 @@ pub(crate) async fn chunk_downloads(
     file: File,
 ) -> Result<Vec<ChunkDownload>, ObjectStoreError> {
     let mut downloads = Vec::new();
-    if file.chunked {
-        for chunk in chunk_list(objects, repository, file.content)
-            .await?
-            .chunks()
-        {
-            let address = Address::from_digest(chunk.digest);
-            downloads.push(ChunkDownload {
-                address,
-                download: objects.download_grant(repository, address).await?,
-            });
-        }
+    for address in chunk_addresses(objects, repository, file).await? {
+        downloads.push(ChunkDownload {
+            address,
+            download: objects.download_grant(repository, address).await?,
+        });
     }
     Ok(downloads)
 }

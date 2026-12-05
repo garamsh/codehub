@@ -1,5 +1,5 @@
 //! The directory changes: what the application reports of the organisations and repositories it
-//! creates, so an outside layer can learn of them (ADR 0030, ADR 0044).
+//! creates and deletes, so an outside layer can learn of them (ADR 0030, ADR 0044, ADR 0072).
 //!
 //! A repository change is delivered at least once, from the directory outbox by the relay. An
 //! organisation change is reported once by the use case, with no retry.
@@ -10,9 +10,9 @@ use crate::domain::repository::RepositoryId;
 /// What happened to a repository.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChangeKind {
-    /// The repository was created.
+    /// The repository was created, or undeleted.
     Created,
-    /// The repository was deleted; nothing writes it until codehub has a deletion operation.
+    /// The repository was deleted.
     Deleted,
 }
 
@@ -35,9 +35,9 @@ pub struct RepositoryChange {
 /// A change to the organisations the directory holds.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum OrganisationChange {
-    /// An organisation was created.
+    /// An organisation was created, or undeleted.
     Created(OrganisationName),
-    /// An organisation was deleted; nothing reports it until codehub has a deletion operation.
+    /// An organisation was deleted.
     Deleted(OrganisationName),
 }
 

@@ -17,6 +17,13 @@ pub struct Created {
     pub name: String,
 }
 
+/// What a deletion answers.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Deleted {
+    /// When the purge is due, RFC 3339 in UTC.
+    pub purge_at: String,
+}
+
 /// A repository the server created.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreatedRepository {
@@ -222,6 +229,30 @@ pub struct Version {
 pub struct History {
     /// The versions.
     pub versions: Vec<Version>,
+}
+
+/// The changeset that introduced a line.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BlameLine {
+    /// The changeset.
+    pub changeset: String,
+    /// Its author.
+    pub author: String,
+    /// Its timestamp, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
+}
+
+/// A file's blame.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Blame {
+    /// The file is text.
+    Lines {
+        /// Its lines, in order.
+        lines: Vec<BlameLine>,
+    },
+    /// The file is not text, and has no blame.
+    Binary,
 }
 
 /// An RFC 9457 problem document.
@@ -511,6 +542,9 @@ pub struct ChangedPath {
     /// Whether the content is stored as chunks, `download` then granting their list.
     #[serde(default)]
     pub chunked: bool,
+    /// The address of an added or modified path's bytes; absent for a deleted one.
+    #[serde(default)]
+    pub content: Option<String>,
     /// Where an added or modified path's bytes can be downloaded; absent for a deleted one.
     pub download: Option<TransferGrant>,
     /// A download grant for each chunk, in list order; none for a file stored whole.
@@ -529,6 +563,10 @@ pub struct Workspace {
     pub base: Option<String>,
     /// The description.
     pub description: String,
+    /// When a change was last recorded into it, or when it opened, in Unix seconds.
+    pub recorded_at: i64,
+    /// When it expires unless recorded into, in Unix seconds; absent where it does not expire.
+    pub expires_at: Option<i64>,
     /// The changed paths, in path order.
     pub changes: Vec<ChangedPath>,
 }

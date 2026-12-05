@@ -39,11 +39,18 @@ async fn the_diff_shows_a_changed_line_and_marks_a_binary_path() {
 }
 
 #[tokio::test]
-async fn the_file_listing_returns_every_file_and_refuses_a_caller_lacking_read_on_one() {
-    workspace::the_file_listing_returns_every_file_and_refuses_a_caller_lacking_read_on_one::<
-        Harness,
-    >()
-    .await;
+async fn the_file_listing_returns_every_file_the_caller_may_read_and_omits_the_rest() {
+    workspace::the_file_listing_returns_every_file_the_caller_may_read_and_omits_the_rest::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_listing_fails_where_its_decision_cannot_be_made() {
+    workspace::a_listing_fails_where_its_decision_cannot_be_made::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_listing_of_many_paths_asks_the_decision_port_once() {
+    workspace::a_listing_of_many_paths_asks_the_decision_port_once::<Harness>().await;
 }
 
 #[tokio::test]
@@ -98,4 +105,24 @@ async fn a_record_between_the_landing_read_and_the_removal_is_kept() {
 async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft() {
     workspace::a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft::<Harness>()
         .await;
+}
+
+#[tokio::test]
+async fn discarding_at_the_version_held_closes_the_instance() {
+    workspace::discarding_at_the_version_held_closes_the_instance::<Harness>().await;
+}
+
+#[tokio::test]
+async fn discarding_at_a_stale_version_is_answered_as_moved() {
+    workspace::discarding_at_a_stale_version_is_answered_as_moved::<Harness>().await;
+}
+
+#[tokio::test]
+async fn expiry_closes_a_workspace_once_it_has_been_idle() {
+    workspace::expiry_closes_a_workspace_once_it_has_been_idle::<Harness>().await;
+}
+
+#[tokio::test]
+async fn expiry_spares_a_workspace_recorded_into_during_the_sweep() {
+    workspace::expiry_spares_a_workspace_recorded_into_during_the_sweep::<Harness>().await;
 }

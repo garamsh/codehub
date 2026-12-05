@@ -21,6 +21,7 @@ use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::source_control::{LandError, Landing, PathConflict};
+use crate::use_case::ancestry;
 use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::read_file::file_at;
 
@@ -117,6 +118,9 @@ async fn attempt(
         .await?;
     log.append(repository, changeset)
         .instrument(tracing::info_span!("landing.append"))
+        .await?;
+    ancestry::record::<LandError>(log, derived, repository, id, main)
+        .instrument(tracing::info_span!("landing.record_skip"))
         .await?;
     log.compare_and_swap(repository, Ref::Main, main, id)
         .instrument(tracing::info_span!("landing.swap"))
@@ -284,7 +288,7 @@ async fn put_chunked(
 }
 
 /// Derives `changeset`'s trees, loading each tree the derivation asks for.
-async fn derive_trees(
+pub(crate) async fn derive_trees(
     derived: &dyn DerivedData,
     repository: RepositoryId,
     changeset: &Changeset,

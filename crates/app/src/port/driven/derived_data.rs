@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::domain::address::Address;
+use crate::domain::ancestry::Skip;
+use crate::domain::blame::Blame;
 use crate::domain::file_version::FileVersionNode;
 use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
@@ -84,6 +86,54 @@ pub trait DerivedData: Send + Sync {
         repository: RepositoryId,
         address: Address,
     ) -> Result<FileVersionNode, DerivedDataError>;
+
+    /// Records `skip` as `changeset`'s skip list entry. The entry is a function of the
+    /// changeset, so recording it again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn put_skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+        skip: Skip,
+    ) -> Result<(), DerivedDataError>;
+
+    /// `changeset`'s skip list entry; `None` where it has not been derived.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<Option<Skip>, DerivedDataError>;
+
+    /// Records `blame` as the blame of the file-version node `node`. A node's blame is a function
+    /// of the node, so one already recorded stays.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn put_blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+        blame: Blame,
+    ) -> Result<(), DerivedDataError>;
+
+    /// The blame of the file-version node `node`; `None` where none is recorded.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`DerivedDataError`].
+    async fn blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+    ) -> Result<Option<Blame>, DerivedDataError>;
 }
 
 /// Why derived data did not answer.

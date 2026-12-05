@@ -1,16 +1,15 @@
 //! Checks queued on landing, run by runners, and what they do to `last-green`.
 
 use crate::contract::draft;
+use crate::contract::recorded_derived::RecordedDerived;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, Spec, check, land, land_checks, land_checks_in, land_checks_with,
     organisation, runner,
 };
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use app::domain::address::Address;
 use app::domain::file::{File, FileKind};
-use app::domain::file_version::FileVersionNode;
 use app::domain::job::{
     CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile, StopReason,
     empty_output_tree,
@@ -18,12 +17,12 @@ use app::domain::job::{
 use app::domain::path::{Component, Path, Prefix};
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
-use app::domain::tree::{Entry, Tree};
+use app::domain::tree::Entry;
 use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::check_definitions::CheckDefinitions;
 use app::port::driven::check_definitions::CheckFileError;
-use app::port::driven::derived_data::{DerivedData, DerivedDataError};
+use app::port::driven::derived_data::DerivedData;
 use app::port::driven::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::ObjectStore;
@@ -270,6 +269,191 @@ pub async fn last_green_never_moves_backward<H: RunnerDeployment>() {
             .unwrap(),
         Some(newer)
     );
+}
+
+async fn folder_green<H: RunnerDeployment>(
+    harness: &H,
+    caller: &Caller,
+    repo: &crate::contract::Repo<'_, H>,
+    folder: &str,
+) -> Option<Address> {
+    let name = Ref::FolderLastGreen(folder.parse().unwrap());
+    harness
+        .checks()
+        .reference(caller, repo.id, name)
+        .await
+        .unwrap()
+}
+
+/// Claims every queued job as `bot`, oldest first.
+async fn claim_all<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<Job> {
+    let mut claimed = Vec::new();
+    while let Some(next) = harness.jobs().claim(bot, 0).await.unwrap() {
+        claimed.push(next.job);
+    }
+    claimed
+}
+
+/// Reports `result` as `bot` for the job of `claimed` that is the check `name` of `changeset`.
+async fn report_check<H: RunnerDeployment>(
+    harness: &H,
+    bot: &Caller,
+    claimed: &[Job],
+    changeset: Address,
+    name: &str,
+    result: JobResult,
+) {
+    let job = claimed
+        .iter()
+        .find(|job| job.changeset == changeset && job.check.name.as_str() == name)
+        .unwrap();
+    harness
+        .jobs()
+        .report(bot, job.id, result, Produced::default(), 1)
+        .await
+        .unwrap();
+}
+
+/// A failed check holds back the `last-green` of its folder and the repository's, and not that of
+/// another folder.
+pub async fn a_failure_in_a_folder_does_not_hold_back_another_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let first = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[("a", &[check("one")]), ("b", &[check("two")])],
+        &[("a/x", "1\n")],
+    )
+    .await;
+    // A later change to what `first` added makes the revert of `first` conflict, so no revert
+    // puts the checked content back.
+    land(&repo, &ada, "later", &[("a/x", "2\n")]).await.unwrap();
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, first, "one", failed()).await;
+    report_check(&harness, &bot, &claimed, first, "two", passed()).await;
+
+    assert_eq!(folder_green(&harness, &ada, &repo, "b").await, Some(first));
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+    assert_eq!(last_green(&harness, &ada, &repo).await, None);
+}
+
+/// A failed check that a folder's checks need, in another folder, holds that folder back.
+pub async fn a_failed_needed_check_holds_back_the_folder_that_needs_it<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let first = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[
+            ("a", &[check("one")]),
+            ("b", &[check("two").needing(&["//a:one"])]),
+            ("c", &[check("three")]),
+        ],
+        &[("a/x", "1\n")],
+    )
+    .await;
+    land(&repo, &ada, "later", &[("a/x", "2\n")]).await.unwrap();
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, first, "one", failed()).await;
+    report_check(&harness, &bot, &claimed, first, "three", passed()).await;
+
+    assert_eq!(folder_green(&harness, &ada, &repo, "b").await, None);
+    assert_eq!(folder_green(&harness, &ada, &repo, "c").await, Some(first));
+}
+
+/// A folder's `last-green` never moves backward.
+pub async fn a_folder_last_green_never_moves_backward<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("a", &[check("one")])];
+    let older = land_checks_with(&repo, &ada, "older", folders, &[("a/x", "1\n")]).await;
+    let newer = land_checks_with(&repo, &ada, "newer", folders, &[("a/x", "2\n")]).await;
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, newer, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(newer));
+    report_check(&harness, &bot, &claimed, older, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(newer));
+}
+
+/// A folder's `last-green` is created at the first changeset that passes, is removed when
+/// `last-green` reaches a tree declaring no checks in the folder, and is not brought back by an
+/// older changeset whose checks end later.
+pub async fn a_folder_last_green_is_created_and_removed<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("a", &[check("one")])];
+    let first = land_checks_with(&repo, &ada, "first", folders, &[("a/x", "1\n")]).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+    run_all(&harness, &bot, &[], 0).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(first));
+
+    let slow = land_checks_with(&repo, &ada, "slow", folders, &[("a/x", "2\n")]).await;
+    let claimed = claim_all(&harness, &bot).await;
+    let removed = land_checks_with(&repo, &ada, "removed", &[("a", &[])], &[]).await;
+    assert_eq!(last_green(&harness, &ada, &repo).await, Some(removed));
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+
+    report_check(&harness, &bot, &claimed, slow, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+}
+
+/// A folder's `last-green` is read only with `read` on the folder.
+pub async fn a_folder_last_green_takes_read_on_the_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[("a", &[check("lint").non_blocking()]), ("b", &[])],
+        &[],
+    )
+    .await;
+    let rae = harness.caller("rae").await;
+    let members = MembersService::new(
+        MembersAdapters {
+            directory: harness.directory().clone(),
+            authorisation: harness.authorisation().clone(),
+            membership: harness.membership().clone(),
+        },
+        Administration::BuiltIn,
+    );
+    let acme = organisation("acme");
+    members
+        .add_member(&ada, &acme, rae.principal(), Role::Member)
+        .await
+        .unwrap();
+    members
+        .add_grant(
+            &ada,
+            &acme,
+            rae.principal(),
+            &"app".parse().unwrap(),
+            Prefix::from("a".parse::<Path>().unwrap()),
+            Access::Read,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(folder_green(&harness, &rae, &repo, "a").await, Some(landed));
+    let other = Ref::FolderLastGreen("b".parse().unwrap());
+    let seen = harness.checks().reference(&rae, repo.id, other).await;
+    assert!(matches!(seen, Err(ChecksError::Access(_))), "{seen:?}");
 }
 
 /// A heartbeat keeps a job leased past the lease of the claim.
@@ -1584,75 +1768,6 @@ pub async fn a_cache_ref_moves_only_from_the_changeset_it_records<H: RunnerDeplo
     assert_eq!(elsewhere, None);
 }
 
-/// Derived data that records the addresses of the trees it is asked for and otherwise answers as
-/// `inner` does.
-struct CountingTrees {
-    inner: Arc<dyn DerivedData>,
-    read: Mutex<Vec<Address>>,
-}
-
-#[async_trait::async_trait]
-impl DerivedData for CountingTrees {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        self.inner
-            .put_trees(repository, changeset, root, trees)
-            .await
-    }
-
-    async fn root(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Address, DerivedDataError> {
-        self.inner.root(repository, changeset).await
-    }
-
-    async fn tree(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-    ) -> Result<Tree, DerivedDataError> {
-        if let Ok(mut read) = self.read.lock() {
-            read.push(address);
-        }
-        self.inner.tree(repository, address).await
-    }
-
-    async fn put_file_versions(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        value: BTreeMap<Path, Address>,
-        nodes: BTreeMap<Address, FileVersionNode>,
-    ) -> Result<(), DerivedDataError> {
-        self.inner
-            .put_file_versions(repository, changeset, value, nodes)
-            .await
-    }
-
-    async fn file_versions(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Option<BTreeMap<Path, Address>>, DerivedDataError> {
-        self.inner.file_versions(repository, changeset).await
-    }
-
-    async fn file_version_node(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-    ) -> Result<FileVersionNode, DerivedDataError> {
-        self.inner.file_version_node(repository, address).await
-    }
-}
-
 /// The address of the tree of the directory `name` in the tree at `address`.
 async fn subtree<H: RunnerDeployment>(
     harness: &H,
@@ -1693,10 +1808,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
     ];
     let reachable = subtree(&harness, repo.id, web, "src").await;
 
-    let counting = Arc::new(CountingTrees {
-        inner: harness.derived().clone(),
-        read: Mutex::new(Vec::new()),
-    });
+    let counting = Arc::new(RecordedDerived::new(harness.derived().clone()));
     let checks = Arc::new(PostLandChecks::new(
         PostLandChecksAdapters {
             objects: harness.objects().clone(),
@@ -1726,7 +1838,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
     let claimed = jobs.claim(&bot, 0).await.unwrap().unwrap();
 
     assert_eq!(granted(&claimed), ["web/src/a"]);
-    let read = counting.read.lock().unwrap();
+    let read = counting.trees_read.lock().unwrap();
     // The control: the tree its input selects was read, so the claim did walk.
     assert!(read.contains(&reachable));
     for tree in unreachable {

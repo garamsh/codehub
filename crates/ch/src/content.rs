@@ -9,8 +9,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
+use object_cache::Address;
+use reqwest::Client;
 
 use crate::api::{Api, transfer};
+use crate::cache::Cache;
 use crate::command::{Context, address, digest_address};
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
@@ -68,6 +71,7 @@ pub(crate) struct Store<'a> {
 
 impl Store<'_> {
     async fn put(&self, bytes: Vec<u8>) -> Result<(), Failure> {
+        self.context.cache.keep(Address::of(&bytes), &bytes);
         let upload = Upload {
             address: address(&bytes),
             size: bytes.len() as u64,
@@ -161,39 +165,53 @@ impl Store<'_> {
 pub(crate) struct Remote<'a> {
     /// The grant for the object at the content address.
     pub(crate) download: &'a TransferGrant,
+    /// The content address, where the server named it.
+    pub(crate) content: Option<&'a str>,
     /// Whether that object is a chunk list.
     pub(crate) chunked: bool,
     /// The grants for its chunks, in list order.
     pub(crate) chunks: &'a [FileChunk],
 }
 
+/// The object at `address`: from the cache where it holds it, and else downloaded into it.
+async fn object(
+    http: &Client,
+    cache: &Cache,
+    grant: &TransferGrant,
+    address: Option<&str>,
+) -> Result<Vec<u8>, Failure> {
+    match address.and_then(|address| cache.read(address)) {
+        Some(bytes) => Ok(bytes),
+        None => cache.download(http, grant, address).await,
+    }
+}
+
 /// Writes the content of `remote` to `sink` and says what names it. Each chunk is checked against
 /// the list before it is written.
 pub(crate) async fn receive(
-    context: &Context,
+    http: &Client,
+    cache: &Cache,
     remote: Remote<'_>,
     sink: &mut impl Write,
 ) -> Result<Identity, Failure> {
-    let object = transfer(&context.http, remote.download, Vec::new()).await?;
-    let content = address(&object);
+    let named = object(http, cache, remote.download, remote.content).await?;
+    let content = address(&named);
     if !remote.chunked {
-        sink.write_all(&object)?;
+        sink.write_all(&named)?;
         return Ok(Identity {
             content,
             list: None,
         });
     }
-    let list = ChunkList::decode(&object)
+    let list = ChunkList::decode(&named)
         .map_err(|error| Failure::Other(format!("the chunk list {content}: {error}")))?;
     let mismatch = || Failure::Other(format!("the chunks of {content} are not what it lists"));
     if list.chunks().len() != remote.chunks.len() {
         return Err(mismatch());
     }
     for (chunk, granted) in list.chunks().iter().zip(remote.chunks) {
-        let bytes = transfer(&context.http, &granted.download, Vec::new()).await?;
-        if address(&bytes) != digest_address(chunk.digest) {
-            return Err(mismatch());
-        }
+        let expected = digest_address(chunk.digest);
+        let bytes = object(http, cache, &granted.download, Some(&expected)).await?;
         sink.write_all(&bytes)?;
     }
     Ok(Identity {
@@ -207,14 +225,15 @@ pub(crate) async fn receive(
 ///
 /// # Errors
 ///
-/// Fails where the download or the write fails, or the content is not at `expected`.
+/// Fails where the download or the write fails, or the content is not at the address `remote`
+/// names.
 pub(crate) async fn receive_file(
-    context: &Context,
+    http: &Client,
+    cache: &Cache,
     remote: Remote<'_>,
     staging: &Path,
     target: &Path,
     executable: bool,
-    expected: Option<&str>,
 ) -> Result<Identity, Failure> {
     for path in [staging, target] {
         if let Some(parent) = path.parent() {
@@ -222,16 +241,31 @@ pub(crate) async fn receive_file(
         }
     }
     let received = async {
-        let mut file = File::create(staging).map_err(|error| failure(staging, &error))?;
-        let identity = receive(context, remote, &mut file).await?;
-        if expected.is_some_and(|expected| expected != identity.content) {
+        // A whole file the cache holds is copied, by reflink where the file system offers one.
+        let cached = remote
+            .content
+            .filter(|content| !remote.chunked && cache.copy_to(content, staging));
+        let identity = match cached {
+            Some(content) => Identity {
+                content: content.to_owned(),
+                list: None,
+            },
+            None => {
+                let mut file = File::create(staging).map_err(|error| failure(staging, &error))?;
+                receive(http, cache, remote, &mut file).await?
+            }
+        };
+        if remote
+            .content
+            .is_some_and(|expected| expected != identity.content)
+        {
             return Err(Failure::Other(format!(
                 "{} is not what the server named",
                 target.display()
             )));
         }
         let mode = if executable { 0o755 } else { 0o644 };
-        file.set_permissions(fs::Permissions::from_mode(mode))
+        fs::set_permissions(staging, fs::Permissions::from_mode(mode))
             .and_then(|()| fs::rename(staging, target))
             .map_err(|error| failure(target, &error))?;
         Ok(identity)

@@ -7,7 +7,7 @@ use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, land_checks, organisation, runner,
 };
-use crate::contract::{Repo, draft};
+use crate::contract::{IDLE, Repo, draft, sweep};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::check::{Command, Timeout};
@@ -26,12 +26,13 @@ use app::domain::run::{
 use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::check_definitions::CheckFileError;
 use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
 use app::port::driven::membership::{Access, Role};
 use app::port::driving::access::AccessError;
 use app::port::driving::jobs::{Jobs, JobsError, Upload};
 use app::port::driving::runners::Runners;
 use app::port::driving::runs::{Runs, RunsError, StartRun, StreamDownloads};
+use app::port::driving::source_control::SourceControl;
 
 const RUN_FILE: &str = ".codehub/run.toml";
 
@@ -69,6 +70,47 @@ async fn start<H: RunnerDeployment>(
         .runs()
         .start(caller, repo.id, &draft("work"), request)
         .await
+}
+
+/// A workspace with a run that has not ended does not expire.
+pub async fn expiry_spares_a_workspace_with_a_run_in_progress<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let (repo, _bot) = runnable(&harness, &ada, &[("src/a", "a")], &[("src/a", "x")]).await;
+    repo.stage(&ada, &draft("other"), &[("src/a", "y")]).await;
+    start(&repo, &ada, request(None, &[])).await.unwrap();
+    let kept = workspace(&harness, &repo, &ada).await;
+    let idle = i64::try_from(IDLE.as_secs()).unwrap();
+
+    sweep(&harness, harness.drafts().clone(), i64::MAX - idle).await;
+
+    assert_eq!(workspace(&harness, &repo, &ada).await, kept);
+    // Control: the sweep closed the workspace without a run.
+    let other = DraftId {
+        principal: ada.principal().clone(),
+        name: draft("other"),
+    };
+    assert!(harness.drafts().get(repo.id, &other).await.is_err());
+}
+
+/// Discarding a workspace cancels its run first.
+pub async fn discarding_a_workspace_cancels_its_run<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let (repo, _bot) = runnable(&harness, &ada, &[("src/a", "a")], &[("src/a", "x")]).await;
+    let run = start(&repo, &ada, request(None, &[])).await.unwrap();
+    let held = workspace(&harness, &repo, &ada).await;
+
+    harness
+        .source_control()
+        .discard(&ada, repo.id, &draft("work"), held.version)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        read(&harness, &repo, &ada, run.id).await.state,
+        RunState::Cancelled
+    );
 }
 
 /// A caller without `run` on the repository is refused and no run is queued; with it, the run
@@ -1048,7 +1090,7 @@ pub async fn a_run_being_reported_cannot_be_cancelled<H: RunnerDeployment>() {
 
     let reporting = harness
         .queue()
-        .begin_report(reported.id, &holder, 1, LEASE)
+        .begin_report(reported.id, &holder, 1, LEASE, Reporter::Runner)
         .await
         .unwrap();
 
@@ -1090,7 +1132,7 @@ pub async fn a_run_left_reporting_fails_in_its_executor_once_its_deadline_passes
     let holder = [claimed.run.runner.unwrap()];
     harness
         .queue()
-        .begin_report(run.id, &holder, 1, LEASE)
+        .begin_report(run.id, &holder, 1, LEASE, Reporter::Runner)
         .await
         .unwrap();
 

@@ -33,7 +33,7 @@ struct Held {
 impl Held {
     async fn receive(context: &Context, kind: Kind, remote: Remote<'_>) -> Result<Self, Failure> {
         let mut bytes = Vec::new();
-        let identity = receive(context, remote, &mut bytes).await?;
+        let identity = receive(&context.http, &context.cache, remote, &mut bytes).await?;
         let chunks = identity
             .list
             .iter()
@@ -63,6 +63,7 @@ async fn held(
         let grant = change.download.as_ref().ok_or_else(missing)?;
         let remote = Remote {
             download: grant,
+            content: change.content.as_deref(),
             chunked: change.chunked,
             chunks: &change.chunks,
         };
@@ -76,6 +77,7 @@ async fn held(
         .ok_or_else(missing)?;
     let remote = Remote {
         download: &file.download,
+        content: Some(&file.content),
         chunked: file.chunked,
         chunks: &file.chunks,
     };

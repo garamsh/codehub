@@ -23,7 +23,7 @@ use app::port::driving::authentication::{Authentication, AuthenticationError};
 use app::port::driving::members::{Members, MembersError};
 use app::port::driving::repositories::{Repositories, RepositoriesError};
 use app::port::driving::source_control::{LandError, Landing};
-use app::port::driving::source_control::{SourceControl, SourceControlError};
+use app::port::driving::source_control::{SourceControl, SourceControlError, Walk};
 use app::use_case::administration::Administration;
 use app::use_case::members::{MembersAdapters, MembersService};
 use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
@@ -358,7 +358,7 @@ pub async fn a_read_only_member_cannot_land<H: Deployment>() {
     assert_eq!(
         harness
             .source_control()
-            .history(&bob, repo.id, None, &path)
+            .history(&bob, repo.id, None, &path, Walk::Every)
             .await,
         Ok(Vec::new())
     );
@@ -384,7 +384,7 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     assert!(source_control.read_file(&ada, repo.id, &path).await.is_ok());
     assert_eq!(
         source_control
-            .history(&ada, repo.id, None, &path)
+            .history(&ada, repo.id, None, &path, Walk::Every)
             .await
             .map(|history| history.len()),
         Ok(1)
@@ -395,7 +395,9 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
         Some(not_found(repo.id))
     );
     assert_eq!(
-        source_control.history(&eve, repo.id, None, &path).await,
+        source_control
+            .history(&eve, repo.id, None, &path, Walk::Every)
+            .await,
         Err(not_found(repo.id))
     );
     // Nothing else tells it from a repository that does not exist.
@@ -404,7 +406,9 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
         Some(not_found(missing))
     );
     assert_eq!(
-        source_control.history(&ada, missing, None, &path).await,
+        source_control
+            .history(&ada, missing, None, &path, Walk::Every)
+            .await,
         Err(not_found(missing))
     );
     assert_eq!(
@@ -454,7 +458,9 @@ pub async fn a_removed_member_loses_access<H: Deployment>() {
         )))
     );
     assert_eq!(
-        source_control.history(&bob, repo.id, None, &path).await,
+        source_control
+            .history(&bob, repo.id, None, &path, Walk::Every)
+            .await,
         Err(SourceControlError::Access(AccessError::RepositoryNotFound(
             repo.id
         )))
@@ -462,13 +468,15 @@ pub async fn a_removed_member_loses_access<H: Deployment>() {
     // Control: the admin is unaffected, and re-adding the member does not restore its grants.
     assert!(
         source_control
-            .history(&ada, repo.id, None, &path)
+            .history(&ada, repo.id, None, &path, Walk::Every)
             .await
             .is_ok()
     );
     admin.add(&bob, Role::Member).await;
     assert_eq!(
-        source_control.history(&bob, repo.id, None, &path).await,
+        source_control
+            .history(&bob, repo.id, None, &path, Walk::Every)
+            .await,
         Err(SourceControlError::Access(AccessError::RepositoryNotFound(
             repo.id
         )))
@@ -507,6 +515,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
+            queue: harness.queue().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::new(Down),
         },
@@ -531,10 +540,10 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
 
 /// A decision over `inner` that counts the calls deciding many resources and the paths decided
 /// one at a time.
-struct CountsCalls {
-    inner: Arc<dyn AuthorisationDecision>,
-    many: AtomicU32,
-    single_paths: AtomicU32,
+pub(super) struct CountsCalls {
+    pub(super) inner: Arc<dyn AuthorisationDecision>,
+    pub(super) many: AtomicU32,
+    pub(super) single_paths: AtomicU32,
 }
 
 #[async_trait::async_trait]
@@ -586,6 +595,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
+            queue: harness.queue().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
         },

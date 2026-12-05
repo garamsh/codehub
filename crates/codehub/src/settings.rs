@@ -9,14 +9,18 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
 
+use app::domain::deletion::Retention;
+use app::domain::name::{OrganisationName, RepositoryName};
 use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use oauth_client::{Authentication, PinnedCa};
 
-use crate::overload::{OverloadOptions, TimingOptions};
+use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
 use crate::{Error, RegistryOptions};
@@ -30,8 +34,20 @@ const DEFAULT_HEARTBEAT_INTERVAL: NonZeroU32 = NonZeroU32::MIN.saturating_add(4)
 /// The default of `--runner-lease`, in seconds.
 const DEFAULT_LEASE: NonZeroU32 = NonZeroU32::MIN.saturating_add(29);
 
+/// The default of `--workspace-idle-days`.
+const DEFAULT_WORKSPACE_IDLE_DAYS: u32 = 30;
+
+/// The most `--workspace-idle-days` takes: a century, far inside what the store can date.
+const MAX_WORKSPACE_IDLE_DAYS: i64 = 36_500;
+
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
 /// The default of `--directory-delivery-wait`, in seconds.
 const DEFAULT_DELIVERY_WAIT: u64 = 2;
+
+/// The default of `--authzen-client-id` in the `grn` profile: codehub's installation in an
+/// organisation, the principal garam knows it by (ADR 0070).
+const GARAM_CLIENT_ID_TEMPLATE: &str = "grn:{organisation}/iam/installation/codehub";
 
 /// The runner settings of a role that serves no runner: its values are never read.
 pub(crate) const UNUSED_RUNNER: RunnerOptions = RunnerOptions {
@@ -150,6 +166,8 @@ pub enum Role {
     Migrate(MigrateOptions),
     /// Migrate, then run every role in this process.
     All(AllOptions),
+    /// Export a repository as a bundle, or import one, and exit.
+    Bundle(BundleOptions),
 }
 
 /// The options of `api`.
@@ -174,6 +192,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -181,6 +201,8 @@ pub struct ApiOptions {
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
+    #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
@@ -230,6 +252,10 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
+    #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -272,6 +298,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -280,7 +308,137 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
+}
+
+/// The options of `bundle`.
+#[derive(Args, Debug)]
+pub struct BundleOptions {
+    /// What to do with a bundle.
+    #[command(subcommand)]
+    pub(crate) command: BundleCommand,
+}
+
+impl BundleOptions {
+    /// The logging options of the command.
+    pub(crate) fn telemetry(&self) -> &TelemetryOptions {
+        match &self.command {
+            BundleCommand::Export(options) => &options.deployment.telemetry,
+            BundleCommand::Import(options) => &options.deployment.telemetry,
+        }
+    }
+}
+
+/// The operator's bundle commands (ADR 0071).
+#[derive(Subcommand, Debug)]
+pub enum BundleCommand {
+    /// Write a repository as a full bundle into an OCI image layout.
+    Export(BundleExportOptions),
+    /// Create a new repository from a bundle in an OCI image layout, in an existing organisation.
+    Import(BundleImportOptions),
+}
+
+/// The options of `bundle export`.
+#[derive(Args, Debug)]
+pub struct BundleExportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The organisation of the repository to export.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The repository to export.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The layout to write: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub to: BundleDestination,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The options of `bundle import`.
+#[derive(Args, Debug)]
+pub struct BundleImportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The layout to read: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub from: BundleDestination,
+    /// The organisation the new repository goes in.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The name of the new repository.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The name of the bundle in the layout; the newest where none is given.
+    #[arg(long)]
+    pub bundle: Option<String>,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The deployment a bundle command works on.
+#[derive(Args, Debug)]
+pub struct BundleDeploymentOptions {
+    #[command(flatten)]
+    pub(crate) telemetry: TelemetryOptions,
+    #[command(flatten)]
+    pub(crate) database: DatabaseOptions,
+    #[command(flatten)]
+    pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) timeouts: ObjectTimeoutOptions,
+}
+
+/// How an `s3://` layout is reached where that differs from the object store.
+#[derive(Args)]
+pub struct BundleDestinationOptions {
+    /// The URL of the layout's S3-compatible store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ENDPOINT")]
+    pub bundle_s3_endpoint: Option<String>,
+    /// The region of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_REGION")]
+    pub bundle_s3_region: Option<String>,
+    /// The access key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ACCESS_KEY")]
+    pub bundle_s3_access_key: Option<String>,
+    /// The secret key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_SECRET_KEY", hide_env_values = true)]
+    pub bundle_s3_secret_key: Option<String>,
+}
+
+/// Where a bundle layout is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BundleDestination {
+    /// A directory of the local filesystem.
+    Directory(PathBuf),
+    /// A prefix of a bucket.
+    Prefix {
+        /// The bucket.
+        bucket: String,
+        /// The prefix, empty for the bucket's root.
+        prefix: String,
+    },
+}
+
+impl FromStr for BundleDestination {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let Some(rest) = text.strip_prefix("s3://") else {
+            return Ok(Self::Directory(PathBuf::from(text)));
+        };
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() {
+            return Err("an s3 destination names a bucket: s3://bucket/prefix");
+        }
+        Ok(Self::Prefix {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        })
+    }
 }
 
 /// Where a serving role listens.
@@ -401,9 +559,11 @@ pub struct AuthzenClientOptions {
     /// credentials; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_TOKEN_ENDPOINT")]
     pub authzen_token_endpoint: Option<String>,
-    /// The client id used at that token endpoint; required with `--authorisation authzen`. With
+    /// The client id used at that token endpoint; required with `--authorisation authzen`, except
+    /// under `--authzen-profile grn`, where it defaults to
+    /// `grn:{organisation}/iam/installation/codehub`. With
     /// `--authzen-client-authentication private-key-jwt` it is a template holding
-    /// `{organisation}`, such as `grn:{organisation}/iam/service/codehub`.
+    /// `{organisation}`.
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_ID")]
     pub authzen_client_id: Option<String>,
     /// The client secret used at that token endpoint; required with
@@ -445,6 +605,28 @@ pub struct AuthzenClientOptions {
     pub authzen_audience: Option<String>,
 }
 
+/// When an idle workspace expires (ADR 0075).
+#[derive(Args, Debug)]
+pub struct ExpiryOptions {
+    /// The days a workspace may go with nothing recorded into it before it is closed without
+    /// landing; 0 never closes one. A workspace with a run that has not ended stays.
+    #[arg(
+        long,
+        env = "CODEHUB_WORKSPACE_IDLE_DAYS",
+        default_value_t = DEFAULT_WORKSPACE_IDLE_DAYS,
+        value_parser = clap::value_parser!(u32).range(0..=MAX_WORKSPACE_IDLE_DAYS)
+    )]
+    pub workspace_idle_days: u32,
+}
+
+impl ExpiryOptions {
+    /// The idle time after which a workspace expires; `None` where none does.
+    pub(crate) fn idle(&self) -> Option<Duration> {
+        (self.workspace_idle_days > 0)
+            .then(|| Duration::from_secs(u64::from(self.workspace_idle_days) * SECONDS_PER_DAY))
+    }
+}
+
 /// How a landing is retried.
 #[derive(Args, Debug)]
 pub struct LandingOptions {
@@ -452,6 +634,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// How long deleted organisations and repositories are kept.
+#[derive(Args, Debug)]
+pub struct RetentionOptions {
+    /// How long, in seconds, a deleted organisation or repository can be undeleted before its
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
+    #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
+    pub deletion_retention_seconds: u64,
 }
 
 /// How runners claim jobs.
@@ -532,6 +723,26 @@ impl fmt::Debug for ObjectOptions {
             .field("max_object_size", max_object_size)
             .field("max_file_size", max_file_size)
             .field("grant_expiry_seconds", grant_expiry_seconds)
+            .finish()
+    }
+}
+
+impl fmt::Debug for BundleDestinationOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            bundle_s3_endpoint,
+            bundle_s3_region,
+            bundle_s3_access_key,
+            bundle_s3_secret_key,
+        } = self;
+        f.debug_struct("BundleDestinationOptions")
+            .field("bundle_s3_endpoint", bundle_s3_endpoint)
+            .field("bundle_s3_region", bundle_s3_region)
+            .field("bundle_s3_access_key", bundle_s3_access_key)
+            .field(
+                "bundle_s3_secret_key",
+                &bundle_s3_secret_key.as_ref().map(|_| REDACTED),
+            )
             .finish()
     }
 }
@@ -831,15 +1042,13 @@ fn select_identity(options: &IdentityOptions) -> Result<IdentityMode<'_>, Error>
     })
 }
 
+const CLIENT_ID_SETTING: &str = "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)";
+
 /// The token endpoint and how the token client authenticates to it, the key file read.
 fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication), Error> {
     let token_endpoint = require(
         &client.authzen_token_endpoint,
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
-    )?;
-    let client_id = require(
-        &client.authzen_client_id,
-        "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)",
     )?;
     let authentication = match client.authzen_client_authentication {
         AuthzenClientAuthentication::ClientSecret => {
@@ -850,7 +1059,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                 ));
             }
             Authentication::ClientSecret {
-                client_id: client_id.to_owned(),
+                client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
                 client_secret: require(
                     &client.authzen_client_secret,
                     "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
@@ -859,6 +1068,13 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             }
         }
         AuthzenClientAuthentication::PrivateKeyJwt => {
+            let client_id_template = match client.authzen_profile {
+                AuthzenProfile::Grn => client
+                    .authzen_client_id
+                    .as_deref()
+                    .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
+                AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
+            };
             let key_file = client
                 .authzen_key_file
                 .as_ref()
@@ -872,7 +1088,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             let key_pem =
                 std::fs::read(key_file).map_err(|error| Error::KeyFile(key_file.clone(), error))?;
             Authentication::PrivateKeyJwt {
-                client_id_template: client_id.to_owned(),
+                client_id_template: client_id_template.to_owned(),
                 key_pem,
                 key_id: client.authzen_key_id.clone(),
                 issuer: issuer.to_owned(),
@@ -1059,6 +1275,12 @@ mod tests {
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
             },
+            expiry: ExpiryOptions {
+                workspace_idle_days: 30,
+            },
+            retention: RetentionOptions {
+                deletion_retention_seconds: 1,
+            },
             runner: RunnerOptions {
                 runner_claim_hold: 1,
                 runner_heartbeat_interval: NonZeroU32::MIN,
@@ -1119,8 +1341,10 @@ mod tests {
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
                 identity_timeout_seconds: 1,
-                s3_connect_timeout_seconds: 1,
-                s3_timeout_seconds: 1,
+                objects: ObjectTimeoutOptions {
+                    s3_connect_timeout_seconds: 1,
+                    s3_timeout_seconds: 1,
+                },
             },
             timing: TimingOptions {
                 authzen_timeout_seconds: 1,
@@ -1134,7 +1358,11 @@ mod tests {
         let args = ["codehub"].into_iter().chain(args.iter().copied());
         match Cli::try_from_args(args.map(OsString::from)).unwrap().role {
             Role::All(options) => options,
-            other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Worker(_) | Role::Migrate(_)) => {
+            other @ (Role::Api(_)
+            | Role::RunnerApi(_)
+            | Role::Worker(_)
+            | Role::Migrate(_)
+            | Role::Bundle(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -1257,6 +1485,8 @@ mod tests {
             "registry-key-id",
         ];
         let landing = ["landing-attempts"];
+        let expiry = ["workspace-idle-days"];
+        let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1280,6 +1510,8 @@ mod tests {
                 &directory_settings,
                 &creation_wait,
                 &registry_settings,
+                &expiry,
+                &retention,
                 &backlog,
                 &migration,
             ]),
@@ -1366,6 +1598,30 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_expire_after_thirty_days_unless_set_and_never_at_zero() {
+        let idle = |words: &[&str]| {
+            let line = command_line(
+                &[
+                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    words,
+                ]
+                .concat(),
+            );
+            match Cli::try_from_args(line).map(|cli| cli.role) {
+                Ok(Role::Worker(options)) => Some(options.expiry.idle()),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            idle(&[]),
+            Some(Some(Duration::from_secs(30 * 24 * 60 * 60)))
+        );
+        assert_eq!(idle(&["--workspace-idle-days=0"]), Some(None));
+        assert_eq!(idle(&["--workspace-idle-days=36501"]), None);
+    }
+
+    #[test]
     fn the_worker_checks_what_delivering_to_garam_needs() {
         let parse = |words: &[&str]| {
             let line = command_line(
@@ -1377,7 +1633,11 @@ mod tests {
             );
             match Cli::try_from_args(line).unwrap().role {
                 Role::Worker(options) => options,
-                other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Migrate(_) | Role::All(_)) => {
+                other @ (Role::Api(_)
+                | Role::RunnerApi(_)
+                | Role::Migrate(_)
+                | Role::All(_)
+                | Role::Bundle(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -1686,6 +1946,38 @@ mod tests {
     }
 
     #[test]
+    fn names_codehubs_installation_in_the_grn_profile_unless_a_client_id_is_set() {
+        let cases = [
+            (None, "grn:{organisation}/iam/installation/codehub"),
+            (
+                Some("grn:{organisation}/iam/service/codehub"),
+                "grn:{organisation}/iam/service/codehub",
+            ),
+        ];
+        for (set, expected) in cases {
+            let mut config = config("postgres://db.example/codehub");
+            grn(&mut config);
+            config.authzen.authzen_client_id = set.map(str::to_owned);
+
+            let Ok(Selection {
+                authorisation: AuthorisationMode::Authzen(mode),
+                ..
+            }) = config.serving().select()
+            else {
+                panic!("the settings with the client id {set:?} were refused");
+            };
+            assert!(
+                matches!(
+                    mode.authentication,
+                    Authentication::PrivateKeyJwt { ref client_id_template, .. }
+                        if client_id_template == expected
+                ),
+                "{set:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reads_the_key_file_and_names_one_it_cannot_read() {
         let mut config = config("postgres://db.example/codehub");
         grn(&mut config);
@@ -1790,5 +2082,21 @@ mod tests {
             administration(|config| config.authorisation.authorisation = Authorisation::Authzen),
             Some(Administration::External)
         );
+    }
+
+    #[test]
+    fn reads_an_s3_destination_as_a_bucket_and_prefix_and_anything_else_as_a_directory() {
+        assert_eq!(
+            "s3://backups/codehub/acme".parse(),
+            Ok(BundleDestination::Prefix {
+                bucket: "backups".to_owned(),
+                prefix: "codehub/acme".to_owned(),
+            })
+        );
+        assert_eq!(
+            "./layout".parse(),
+            Ok(BundleDestination::Directory(PathBuf::from("./layout")))
+        );
+        assert!("s3:///prefix".parse::<BundleDestination>().is_err());
     }
 }

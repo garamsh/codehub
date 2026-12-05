@@ -4,9 +4,9 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use super::workspace::{download, place, snapshot};
+use super::workspace::{lay_out, snapshot};
 use super::{Context, Session, print_json};
-use crate::api::Api;
+use crate::api::{Api, transfer};
 use crate::cli::{Fetch, Run as RunArguments};
 use crate::content::{Remote, receive_file};
 use crate::failure::{
@@ -146,7 +146,7 @@ async fn pass_on(
     let Some(stream) = stream else {
         return Ok(());
     };
-    let bytes = download(context, &stream.download)
+    let bytes = transfer(&context.http, &stream.download, Vec::new())
         .await
         .map_err(|failure| format!("cannot read the run's {name}: {failure}"))?;
     sink.write_all(&bytes)
@@ -359,10 +359,11 @@ async fn write_held(
     {
         let remote = Remote {
             download,
+            content: Some(expected),
             chunked: held.chunked,
             chunks: &held.chunks,
         };
-        return place(context, view, path, kind, remote, Some(expected)).await;
+        return lay_out(&context.http, &context.cache, view, path, kind, remote).await;
     }
     let base = view.base.as_deref().ok_or_else(missing)?;
     let files = api.files(&view.repository, base, path).await?.files;
@@ -372,10 +373,11 @@ async fn write_held(
         .ok_or_else(missing)?;
     let remote = Remote {
         download: &file.download,
+        content: Some(expected),
         chunked: file.chunked,
         chunks: &file.chunks,
     };
-    place(context, view, path, kind, remote, Some(expected)).await
+    lay_out(&context.http, &context.cache, view, path, kind, remote).await
 }
 
 /// Downloads the file, or the files under the directory, `arguments.path` of a run's output tree.
@@ -425,20 +427,22 @@ pub(super) async fn fetch(context: &Context, arguments: &Fetch) -> Result<(), Fa
     for (file, target) in targets {
         let remote = Remote {
             download: &file.download,
+            content: Some(&file.address),
             chunked: file.chunked,
             chunks: &file.chunks,
         };
         let mut staging = target.clone().into_os_string();
         staging.push(".ch-partial");
         receive_file(
-            context,
+            &context.http,
+            &context.cache,
             remote,
             Path::new(&staging),
             &target,
             file.executable,
-            Some(&file.address),
         )
-        .await?;
+        .await
+        .map_err(|failure| Failure::Other(format!("{}: {failure}", file.path)))?;
     }
     Ok(())
 }

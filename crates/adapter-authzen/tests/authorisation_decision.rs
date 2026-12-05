@@ -522,6 +522,8 @@ async fn names_every_action_on_the_wire() {
         Action::Run,
         Action::ImagePull,
         Action::ImagePush,
+        Action::DeleteOrganisation,
+        Action::DeleteRepository,
     ] {
         adapter
             .decide(&subject, action, &org("acme"))
@@ -549,7 +551,9 @@ async fn names_every_action_on_the_wire() {
             "write",
             "run",
             "image_pull",
-            "image_push"
+            "image_push",
+            "delete_organisation",
+            "delete_repository"
         ]
     );
 }
@@ -1217,7 +1221,7 @@ fn rsa_key() -> SigningKey {
 const ISSUER: &str = "https://garam.test";
 
 #[cfg(test)]
-const TEMPLATE: &str = "grn:{organisation}/iam/service/codehub";
+const TEMPLATE: &str = "grn:{organisation}/iam/installation/codehub";
 
 /// What the stand-in is set up to do.
 #[cfg(test)]
@@ -1576,7 +1580,7 @@ async fn authenticates_by_an_assertion_with_the_claims_and_header_of_adr_0042() 
             let [(header, claims)] = assertions.as_slice() else {
                 panic!("expected one assertion: {assertions:?}");
             };
-            let principal = "grn:acme/iam/service/codehub";
+            let principal = "grn:acme/iam/installation/codehub";
             assert_eq!(header["typ"], "client-authentication+jwt");
             assert_eq!(header["alg"], format!("{:?}", key.algorithm));
             assert_eq!(header.get("kid").and_then(Value::as_str), kid);
@@ -1587,7 +1591,7 @@ async fn authenticates_by_an_assertion_with_the_claims_and_header_of_adr_0042() 
             assert!(claims["exp"].as_u64() > claims["iat"].as_u64());
             let token_request = stub.requests_to("/token").pop().unwrap();
             assert!(
-                token_request.contains("client_id=grn%3Aacme%2Fiam%2Fservice%2Fcodehub"),
+                token_request.contains("client_id=grn%3Aacme%2Fiam%2Finstallation%2Fcodehub"),
                 "{token_request}"
             );
             assert_eq!(
@@ -1974,6 +1978,8 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
         (Action::Run, docs),
         (Action::ImagePull, repository("acme", "app")),
         (Action::ImagePush, repository("acme", "app")),
+        (Action::DeleteRepository, repository("acme", "app")),
+        (Action::DeleteOrganisation, org("acme")),
     ];
 
     for (action, resource) in &cases {
@@ -2018,6 +2024,8 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
             request("codehub:repo.run", &repository, None),
             request("codehub:repo.image_pull", &repository, None),
             request("codehub:repo.image_push", &repository, None),
+            request("codehub:repo.delete", &repository, None),
+            request("codehub:org.delete", &organisation, None),
         ]
     );
     assert_eq!(fixture.idp.rejections(), Vec::<String>::new());

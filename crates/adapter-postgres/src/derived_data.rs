@@ -3,13 +3,17 @@ use std::collections::BTreeMap;
 use crate::conversion;
 use crate::database::Database;
 use crate::retry;
+use crate::statements::Statements;
 use app::domain::address::Address;
+use app::domain::ancestry::{Jump, Skip};
+use app::domain::blame::{Blame, Run};
 use app::domain::encoding::EncodeError;
 use app::domain::file_version::FileVersionNode;
 use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
 use app::domain::tree::Tree;
 use app::port::driven::derived_data::{DerivedData, DerivedDataError};
+use sqlx::PgPool;
 
 /// Derived data in PostgreSQL. Each value is a function of its changeset, so recording one again
 /// leaves the same rows.
@@ -50,6 +54,47 @@ fn columns<T>(
         encodings.push(encode(object).map_err(backend)?);
     }
     Ok((addresses, encodings))
+}
+
+/// A `changeset_skips` row: depth, parent, jump and the jump's depth.
+type SkipRow = (i64, Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>);
+
+/// The row of `changeset`'s skip list entry in `pool`.
+pub(crate) async fn skip_row(
+    statements: Statements,
+    pool: &PgPool,
+    repository: i64,
+    changeset: Address,
+) -> Result<Option<SkipRow>, sqlx::Error> {
+    statements
+        .query_as::<SkipRow>(
+            "select depth, parent, jump, jump_depth from changeset_skips \
+             where repository = $1 and changeset = $2",
+        )
+        .bind(repository)
+        .bind(changeset.digest().as_slice())
+        .fetch_optional(pool)
+        .await
+}
+
+/// The entry a `changeset_skips` row holds.
+pub(crate) fn skip_from_row((depth, parent, jump, jump_depth): SkipRow) -> Result<Skip, String> {
+    let depth_value = |depth: i64| {
+        u64::try_from(depth).map_err(|_| format!("a stored depth {depth} is negative"))
+    };
+    let jump = match (jump, jump_depth) {
+        (Some(changeset), Some(depth)) => Some(Jump {
+            changeset: conversion::address(changeset)?,
+            depth: depth_value(depth)?,
+        }),
+        (None, None) => None,
+        _ => return Err("a stored jump lacks its changeset or its depth".to_owned()),
+    };
+    Ok(Skip {
+        depth: depth_value(depth)?,
+        parent: parent.map(conversion::address).transpose()?,
+        jump,
+    })
 }
 
 #[async_trait::async_trait]
@@ -256,5 +301,127 @@ impl DerivedData for PostgresDerivedData {
             .map_err(backend)?
             .ok_or(DerivedDataError::NotFound(address))?;
         FileVersionNode::decode(&encoding).map_err(backend)
+    }
+
+    async fn put_skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+        skip: Skip,
+    ) -> Result<(), DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let column = |depth: u64| i64::try_from(depth).map_err(backend);
+        let depth = column(skip.depth)?;
+        let parent = skip.parent.map(|parent| parent.digest().to_vec());
+        let jump = skip.jump.map(|jump| jump.changeset.digest().to_vec());
+        let jump_depth = skip.jump.map(|jump| column(jump.depth)).transpose()?;
+        let (parent, jump) = (&parent, &jump);
+        retry::idempotent(|| async move {
+            self.database
+                .statements
+                .query(
+                    "insert into changeset_skips \
+                     (repository, changeset, depth, parent, jump, jump_depth) \
+                     values ($1, $2, $3, $4, $5, $6) \
+                     on conflict (repository, changeset) do nothing",
+                )
+                .bind(repository)
+                .bind(changeset.digest().as_slice())
+                .bind(depth)
+                .bind(parent.clone())
+                .bind(jump.clone())
+                .bind(jump_depth)
+                .execute(&self.database.pool)
+                .await
+        })
+        .await
+        .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn skip(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<Option<Skip>, DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let statements = self.database.statements;
+        self.database
+            .immutable(
+                |pool| async move { skip_row(statements, &pool, repository, changeset).await },
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| skip_from_row(row).map_err(DerivedDataError::Backend))
+            .transpose()
+    }
+
+    async fn put_blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+        blame: Blame,
+    ) -> Result<(), DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let (origins, lines): (Vec<_>, Vec<_>) = blame
+            .runs()
+            .iter()
+            .map(|run| (run.origin.digest().to_vec(), i64::from(run.lines)))
+            .unzip();
+        let (origins, lines) = (&origins, &lines);
+        retry::idempotent(|| async move {
+            self.database
+                .statements
+                .query(
+                    "insert into blames (repository, node, origins, lines) values ($1, $2, $3, $4) \
+                     on conflict (repository, node) do nothing",
+                )
+                .bind(repository)
+                .bind(node.digest().as_slice())
+                .bind(origins.clone())
+                .bind(lines.clone())
+                .execute(&self.database.pool)
+                .await
+                .map(drop)
+        })
+        .await
+        .map_err(backend)
+    }
+
+    async fn blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+    ) -> Result<Option<Blame>, DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let row = self
+            .database
+            .immutable(|pool| async move {
+                self.database
+                    .statements
+                    .query_as::<(Vec<Vec<u8>>, Vec<i64>)>(
+                        "select origins, lines from blames where repository = $1 and node = $2",
+                    )
+                    .bind(repository)
+                    .bind(node.digest().as_slice())
+                    .fetch_optional(&pool)
+                    .await
+            })
+            .await
+            .map_err(backend)?;
+        let Some((origins, lines)) = row else {
+            return Ok(None);
+        };
+        origins
+            .into_iter()
+            .zip(lines)
+            .map(|(origin, lines)| {
+                Ok(Run {
+                    origin: conversion::address(origin).map_err(DerivedDataError::Backend)?,
+                    lines: u32::try_from(lines).map_err(backend)?,
+                })
+            })
+            .collect::<Result<Blame, _>>()
+            .map(Some)
     }
 }

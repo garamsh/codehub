@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adapter_memory::MemoryJobQueue;
@@ -11,7 +12,9 @@ use app::domain::changeset::Changeset;
 use app::domain::check::CheckKey;
 use app::domain::draft::Instance;
 use app::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Outcome, Produced, Resolution};
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::path::Path;
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -19,7 +22,7 @@ use app::domain::run::{NewRun, Run, RunId, RunResult};
 use app::domain::runner::{Registration, RegistrationId};
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
 use app::port::driving::jobs::{Jobs, JobsError};
 use app::port::driving::revert::RevertError;
 use app::port::driving::source_control::LandError;
@@ -90,6 +93,22 @@ impl ChangesetLog for FailsMainSwap {
             .compare_and_swap(repository, name, expected, new)
             .await
     }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.0.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.0.folder_refs(repository).await
+    }
 }
 
 /// A queue that refuses to record a failed revert and does everything else as [`MemoryJobQueue`]
@@ -100,6 +119,18 @@ struct RecordRefusingQueue(Arc<MemoryJobQueue>);
 impl JobQueue for RecordRefusingQueue {
     async fn queue(&self, jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError> {
         self.0.queue(jobs).await
+    }
+
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        self.0
+            .open_runs(repository, principal, draft, instance)
+            .await
     }
 
     async fn resolve(&self, job: JobId, resolution: Resolution) -> Result<bool, JobQueueError> {
@@ -123,8 +154,9 @@ impl JobQueue for RecordRefusingQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
-        self.0.claim(registrations, now, lease).await
+        self.0.claim(registrations, now, lease, token).await
     }
 
     async fn heartbeat(
@@ -147,8 +179,11 @@ impl JobQueue for RecordRefusingQueue {
         runners: &[RegistrationId],
         result: JobResult,
         output_tree: Address,
+        reporter: Reporter,
     ) -> Result<Job, JobQueueError> {
-        self.0.complete(job, runners, result, output_tree).await
+        self.0
+            .complete(job, runners, result, output_tree, reporter)
+            .await
     }
 
     async fn cancel(
@@ -207,8 +242,9 @@ impl JobQueue for RecordRefusingQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
-        self.0.claim_run(registrations, now, lease).await
+        self.0.claim_run(registrations, now, lease, token).await
     }
 
     async fn heartbeat_run(
@@ -231,8 +267,27 @@ impl JobQueue for RecordRefusingQueue {
         runners: &[RegistrationId],
         now: i64,
         lease: i64,
+        reporter: Reporter,
     ) -> Result<Run, JobQueueError> {
-        self.0.begin_report(run, runners, now, lease).await
+        self.0
+            .begin_report(run, runners, now, lease, reporter)
+            .await
+    }
+
+    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
+        self.0.token_claim(job, now).await
+    }
+
+    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
+        self.0.release(job, runners).await
+    }
+
+    async fn held_among(
+        &self,
+        jobs: &[JobId],
+        organisations: &[OrganisationName],
+    ) -> Result<Vec<JobId>, JobQueueError> {
+        self.0.held_among(jobs, organisations).await
     }
 
     async fn complete_run(

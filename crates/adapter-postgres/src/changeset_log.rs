@@ -1,18 +1,22 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
+use app::domain::ancestry::Skip;
 use app::domain::changeset::Changeset;
+use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use sqlx::PgPool;
 
 use crate::conversion;
 use crate::database::Database;
+use crate::derived_data;
 use crate::retry;
 use crate::statements::Statements;
 
-/// How many changesets of `main` a settled swap looks through for its own.
+/// How many changesets of `main` a settled swap looks through for its own, where it has to walk.
 const SETTLE_DEPTH: usize = 1000;
 /// How long a settled swap waits for the backend that ran its statement to stop, the retries of
 /// its looks included.
@@ -63,22 +67,21 @@ impl PostgresChangesetLog {
     async fn settle(
         &self,
         repository: RepositoryId,
-        name: Ref,
+        name: &Ref,
         expected: Option<Address>,
         new: Address,
         tag: &str,
         error: &sqlx::Error,
     ) -> Result<(), ChangesetLogError> {
         self.stop_statement(tag).await.map_err(|_| backend(error))?;
-        let current = self.read_ref(repository, name).await?;
+        let current = self.read_ref(repository, name.clone()).await?;
         let won = match current {
             None => false,
             Some(current) if current == new => true,
             Some(current) => self
-                .first_parent_chain(repository, Some(current), Some(new), SETTLE_DEPTH)
+                .on_chain(repository, new, current)
                 .await
-                .map_err(|_| backend(error))?
-                .is_some(),
+                .map_err(|_| backend(error))?,
         };
         if won {
             Ok(())
@@ -87,6 +90,46 @@ impl PostgresChangesetLog {
         } else {
             Err(ChangesetLogError::RefMoved { current })
         }
+    }
+
+    /// Whether `ancestor` is on the first-parent chain of `head`, found by the skip lists in
+    /// logarithmic reads. Where an entry is not recorded, as for a changeset appended before
+    /// they were, the chain is walked instead, through at most [`SETTLE_DEPTH`] changesets.
+    async fn on_chain(
+        &self,
+        repository: RepositoryId,
+        ancestor: Address,
+        head: Address,
+    ) -> Result<bool, ChangesetLogError> {
+        let column = repository_column(repository)?;
+        if let Some(target) = self.skip(column, ancestor).await? {
+            let mut at = head;
+            while let Some(skip) = self.skip(column, at).await? {
+                match skip.toward(target.depth) {
+                    Some(next) => at = next,
+                    None => return Ok(at == ancestor),
+                }
+            }
+        }
+        Ok(self
+            .first_parent_chain(repository, Some(head), Some(ancestor), SETTLE_DEPTH)
+            .await?
+            .is_some())
+    }
+
+    /// `changeset`'s skip list entry, read from the primary.
+    async fn skip(
+        &self,
+        repository: i64,
+        changeset: Address,
+    ) -> Result<Option<Skip>, ChangesetLogError> {
+        retry::idempotent(|| {
+            derived_data::skip_row(self.statements, &self.pool, repository, changeset)
+        })
+        .await
+        .map_err(backend)?
+        .map(|row| derived_data::skip_from_row(row).map_err(ChangesetLogError::Backend))
+        .transpose()
     }
 
     /// Ends the backend that runs a statement tagged `tag`, if one does, and waits until none runs
@@ -148,17 +191,25 @@ impl PostgresChangesetLog {
     async fn current(
         &self,
         repository: i64,
-        name: Ref,
+        key: &Key,
     ) -> Result<Option<Address>, ChangesetLogError> {
+        let statement = match key {
+            Key::Named(_) => "select target from refs where repository = $1 and name = $2",
+            Key::Folder(_) => {
+                "select target from folder_refs where repository = $1 and folder = $2"
+            }
+        };
         retry::idempotent(|| async move {
-            self.statements
-                .query_scalar::<Vec<u8>>(
-                    "select target from refs where repository = $1 and name = $2",
-                )
-                .bind(repository)
-                .bind(ref_name(name))
-                .fetch_optional(&self.pool)
-                .await
+            let query = self
+                .statements
+                .query_scalar::<Vec<u8>>(statement)
+                .bind(repository);
+            match key {
+                Key::Named(name) => query.bind(*name),
+                Key::Folder(folder) => query.bind(folder.as_slice()),
+            }
+            .fetch_optional(&self.pool)
+            .await
         })
         .await
         .map_err(backend)?
@@ -192,10 +243,28 @@ fn repository_column(repository: RepositoryId) -> Result<i64, ChangesetLogError>
     conversion::repository_column(repository).map_err(ChangesetLogError::Backend)
 }
 
-const fn ref_name(name: Ref) -> &'static str {
-    match name {
-        Ref::Main => "main",
-        Ref::LastGreen => "last-green",
+/// Where a ref is stored: a repository's own refs by name in `refs`, and a folder's `last-green`
+/// by the folder's bytes in `folder_refs`, which need not be UTF-8.
+enum Key {
+    Named(&'static str),
+    Folder(Vec<u8>),
+}
+
+impl Key {
+    fn of(name: &Ref) -> Self {
+        match name {
+            Ref::Main => Self::Named("main"),
+            Ref::LastGreen => Self::Named("last-green"),
+            Ref::FolderLastGreen(folder) => Self::Folder(conversion::path_column(folder)),
+        }
+    }
+
+    /// The table that holds the ref, and the column that tells it from the others there.
+    const fn place(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Named(_) => ("refs", "name"),
+            Self::Folder(_) => ("folder_refs", "folder"),
+        }
     }
 }
 
@@ -325,7 +394,8 @@ impl ChangesetLog for PostgresChangesetLog {
         repository: RepositoryId,
         name: Ref,
     ) -> Result<Option<Address>, ChangesetLogError> {
-        self.current(repository_column(repository)?, name).await
+        self.current(repository_column(repository)?, &Key::of(&name))
+            .await
     }
 
     async fn compare_and_swap(
@@ -337,26 +407,32 @@ impl ChangesetLog for PostgresChangesetLog {
     ) -> Result<(), ChangesetLogError> {
         let column = repository_column(repository)?;
         let tag = swap_tag();
+        let key = Key::of(&name);
+        let (table, by) = key.place();
         let statement = match expected {
             None => format!(
-                "{tag} insert into refs (repository, name, target) values ($1, $2, $3) \
-                 on conflict (repository, name) do nothing"
+                "{tag} insert into {table} (repository, {by}, target) values ($1, $2, $3) \
+                 on conflict (repository, {by}) do nothing"
             ),
             Some(_) => format!(
-                "{tag} update refs set target = $3 \
-                 where repository = $1 and name = $2 and target = $4"
+                "{tag} update {table} set target = $3 \
+                 where repository = $1 and {by} = $2 and target = $4"
             ),
         };
-        // The tag is digits and dashes made here, and nothing a caller supplies. The text is new
+        // The tag is digits and dashes made here, the table and column are constants, and nothing
+        // in the text is what a caller supplies. The text is new
         // for every attempt, so with a statement cache it is named once and the cache evicts it in
         // turn; sent unnamed behind a transaction pooler it would fail, its two rounds going to
         // two backends (ADR 0054).
         let query = self
             .statements
             .query(sqlx::AssertSqlSafe(statement))
-            .bind(column)
-            .bind(ref_name(name))
-            .bind(new.digest().as_slice());
+            .bind(column);
+        let query = match &key {
+            Key::Named(name) => query.bind(*name),
+            Key::Folder(folder) => query.bind(folder.as_slice()),
+        }
+        .bind(new.digest().as_slice());
         let query = match expected {
             None => query,
             Some(expected) => query.bind(expected.digest().as_slice()),
@@ -365,7 +441,7 @@ impl ChangesetLog for PostgresChangesetLog {
             Ok(done) => done.rows_affected(),
             Err(error) if outcome_unknown(&error) => {
                 return self
-                    .settle(repository, name, expected, new, &tag, &error)
+                    .settle(repository, &name, expected, new, &tag, &error)
                     .await;
             }
             Err(error) => return Err(backend(error)),
@@ -374,8 +450,67 @@ impl ChangesetLog for PostgresChangesetLog {
             return Ok(());
         }
         Err(ChangesetLogError::RefMoved {
-            current: self.current(column, name).await?,
+            current: self.current(column, &key).await?,
         })
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        let column = repository_column(repository)?;
+        let key = Key::of(&name);
+        let statement = match key {
+            Key::Named(_) => "delete from refs where repository = $1 and name = $2 and target = $3",
+            Key::Folder(_) => {
+                "delete from folder_refs where repository = $1 and folder = $2 and target = $3"
+            }
+        };
+        let query = self.statements.query(statement).bind(column);
+        // Not retried: the delete removes only a ref still at `expected`, so one whose outcome is
+        // unknown is safe to report as failed and to ask again.
+        let removed = match &key {
+            Key::Named(name) => query.bind(*name),
+            Key::Folder(folder) => query.bind(folder.as_slice()),
+        }
+        .bind(expected.digest().as_slice())
+        .execute(&self.pool)
+        .await
+        .map_err(backend)?
+        .rows_affected();
+        if removed == 1 {
+            return Ok(());
+        }
+        Err(ChangesetLogError::RefMoved {
+            current: self.current(column, &key).await?,
+        })
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        let column = repository_column(repository)?;
+        retry::idempotent(|| async move {
+            self.statements
+                .query_as::<(Vec<u8>, Vec<u8>)>(
+                    "select folder, target from folder_refs where repository = $1",
+                )
+                .bind(column)
+                .fetch_all(&self.pool)
+                .await
+        })
+        .await
+        .map_err(backend)?
+        .into_iter()
+        .map(|(folder, target)| {
+            let folder = conversion::path(&folder).map_err(ChangesetLogError::Backend)?;
+            let target = conversion::address(target).map_err(ChangesetLogError::Backend)?;
+            Ok((folder, target))
+        })
+        .collect()
     }
 }
 

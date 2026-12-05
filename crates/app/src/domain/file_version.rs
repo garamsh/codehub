@@ -1,7 +1,8 @@
 //! File-version nodes: one per changed file, each pointing at the previous version of its path,
-//! and the per-path history they form (ADR 0011).
+//! and the per-path history they form (ADR 0011, ADR 0081).
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
 
 use super::address::Address;
@@ -150,44 +151,56 @@ impl Derivation for FileVersions {
     }
 }
 
-/// Why a history cannot be read.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum HistoryError {
-    /// A node the history reaches was not supplied; supply it and read again.
-    MissingNode(Address),
-}
-
-impl fmt::Display for HistoryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingNode(address) => write!(f, "file-version node {address} was not supplied"),
+/// `nodes` in the order a history lists them (ADR 0081): a version comes before every version it
+/// reaches through previous lists, and where that leaves a choice, the newer changeset timestamp
+/// comes first, then the smaller changeset address. A previous entry that is not among `nodes` is
+/// not an edge.
+///
+/// `timestamp` answers the timestamp of a node's changeset.
+#[must_use]
+pub fn newest_first(
+    nodes: &BTreeMap<Address, FileVersionNode>,
+    timestamp: impl Fn(Address) -> i64,
+) -> Vec<Address> {
+    // How many of `nodes` list each one as a previous version and are not yet listed.
+    let mut waiting: BTreeMap<Address, usize> = nodes.keys().map(|node| (*node, 0)).collect();
+    for node in nodes.values() {
+        for previous in distinct(&node.previous) {
+            if let Some(count) = waiting.get_mut(&previous) {
+                *count += 1;
+            }
         }
     }
+    // The greatest entry is listed next.
+    let rank = |address: Address, node: &FileVersionNode| {
+        (timestamp(node.changeset), Reverse(node.changeset), address)
+    };
+    let mut ready: BinaryHeap<_> = nodes
+        .iter()
+        .filter(|(address, _)| waiting.get(address) == Some(&0))
+        .map(|(address, node)| rank(*address, node))
+        .collect();
+    let mut order = Vec::with_capacity(nodes.len());
+    while let Some((_, _, address)) = ready.pop() {
+        order.push(address);
+        let Some(node) = nodes.get(&address) else {
+            continue;
+        };
+        for previous in distinct(&node.previous) {
+            if let (Some(count), Some(node)) = (waiting.get_mut(&previous), nodes.get(&previous)) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(rank(previous, node));
+                }
+            }
+        }
+    }
+    order
 }
 
-impl std::error::Error for HistoryError {}
-
-/// The versions of `path`, newest first: its node in `value`, then each node's first previous.
-/// A path with no node in `value` has no history.
-///
-/// # Errors
-///
-/// [`HistoryError::MissingNode`] where a node on the chain is missing from `nodes`.
-pub fn history<'a>(
-    path: &Path,
-    value: &BTreeMap<Path, Address>,
-    nodes: &'a BTreeMap<Address, FileVersionNode>,
-) -> Result<Vec<&'a FileVersionNode>, HistoryError> {
-    let mut versions = Vec::new();
-    let mut next = value.get(path);
-    while let Some(address) = next {
-        let node = nodes
-            .get(address)
-            .ok_or(HistoryError::MissingNode(*address))?;
-        versions.push(node);
-        next = node.previous.first();
-    }
-    Ok(versions)
+/// A previous list's entries, each once: a merge's parents can share a version.
+fn distinct(previous: &[Address]) -> BTreeSet<Address> {
+    previous.iter().copied().collect()
 }
 
 #[cfg(test)]
@@ -275,16 +288,28 @@ mod tests {
     #[derive(Default)]
     struct Log {
         values: BTreeMap<Address, Value>,
+        timestamps: BTreeMap<Address, i64>,
         nodes: BTreeMap<Address, FileVersionNode>,
     }
 
     impl Log {
         /// Appends a changeset with `parents` and `changes`, derives its nodes, and returns its id.
         fn append(&mut self, parents: &[Address], changes: &[(&str, Change)]) -> Address {
+            let at = i64::try_from(self.values.len()).unwrap();
+            self.append_at(at, parents, changes)
+        }
+
+        /// [`Log::append`] with the changeset's timestamp.
+        fn append_at(
+            &mut self,
+            timestamp: i64,
+            parents: &[Address],
+            changes: &[(&str, Change)],
+        ) -> Address {
             let changeset = Changeset {
                 parents: parents.to_vec(),
                 author: "ada".to_owned(),
-                timestamp: i64::try_from(self.values.len()).unwrap(),
+                timestamp,
                 message: String::new(),
                 changes: changes
                     .iter()
@@ -295,16 +320,23 @@ mod tests {
             let step = derive(&FileVersions, &changeset, &values).unwrap();
             let id = changeset.id().unwrap();
             self.values.insert(id, step.value);
+            self.timestamps.insert(id, timestamp);
             self.nodes.extend(step.objects);
             id
         }
 
-        /// The changesets that introduced each version of `path` at `at`, newest first.
+        /// The changesets that introduced each version of `path` at `at`, in history order.
         fn history(&self, at: Address, path: &str) -> Vec<Address> {
-            history(&path.parse().unwrap(), &self.values[&at], &self.nodes)
-                .unwrap()
+            let mut reached = BTreeMap::new();
+            let mut pending: Vec<Address> = self.node(at, path).into_iter().collect();
+            while let Some(address) = pending.pop() {
+                let node = self.nodes[&address].clone();
+                pending.extend(node.previous.iter().copied());
+                reached.insert(address, node);
+            }
+            newest_first(&reached, |changeset| self.timestamps[&changeset])
                 .into_iter()
-                .map(|node| node.changeset)
+                .map(|address| reached[&address].changeset)
                 .collect()
         }
 
@@ -372,7 +404,7 @@ mod tests {
         );
         // Only the first parent is the delta's base: a path only the second parent has is absent.
         assert_eq!(log.node(merge, "r"), None);
-        assert_eq!(log.history(merge, "a"), [merge, left, one]);
+        assert_eq!(log.history(merge, "a"), [merge, right, left, one]);
     }
 
     #[test]
@@ -394,17 +426,36 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_a_node_it_was_not_given() {
+    fn lists_the_newer_of_two_unordered_versions_first_whatever_the_parent_order() {
         let mut log = Log::default();
-        let one = log.append(&[], &[("a", write("1"))]);
-        let two = log.append(&[one], &[("a", write("2"))]);
-        let first = log.node(one, "a").unwrap();
-        assert_eq!(log.history(two, "a"), [two, one]);
+        let one = log.append_at(1, &[], &[("a", write("1"))]);
+        let newer = log.append_at(3, &[one], &[("a", write("newer"))]);
+        let older = log.append_at(2, &[one], &[("a", write("older"))]);
+        let merge = log.append_at(4, &[older, newer], &[("a", write("merged"))]);
 
-        log.nodes.remove(&first);
-        assert_eq!(
-            history(&"a".parse().unwrap(), &log.values[&two], &log.nodes).err(),
-            Some(HistoryError::MissingNode(first))
-        );
+        assert_eq!(log.history(merge, "a"), [merge, newer, older, one]);
+    }
+
+    #[test]
+    fn breaks_a_timestamp_tie_by_the_smaller_changeset_address() {
+        let mut log = Log::default();
+        let one = log.append_at(1, &[], &[("a", write("1"))]);
+        let left = log.append_at(2, &[one], &[("a", write("left"))]);
+        let right = log.append_at(2, &[one], &[("a", write("right"))]);
+        let merge = log.append_at(3, &[left, right], &[("a", write("merged"))]);
+
+        let (smaller, greater) = (left.min(right), left.max(right));
+        assert_eq!(log.history(merge, "a"), [merge, smaller, greater, one]);
+    }
+
+    #[test]
+    fn lists_a_version_before_what_it_reaches_even_where_timestamps_disagree() {
+        let mut log = Log::default();
+        let one = log.append_at(9, &[], &[("a", write("1"))]);
+        let two = log.append_at(5, &[one], &[("a", write("2"))]);
+        let side = log.append_at(7, &[one], &[("a", write("side"))]);
+        let merge = log.append_at(1, &[two, side], &[("a", write("merged"))]);
+
+        assert_eq!(log.history(merge, "a"), [merge, side, two, one]);
     }
 }

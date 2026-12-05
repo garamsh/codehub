@@ -91,6 +91,7 @@ impl Readiness for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app::domain::deletion::Deletion;
     use app::domain::name::{OrganisationName, RepositoryName};
     use app::port::driven::object_store::{Grant, ObjectStoreError};
     use app::port::driven::repository_directory::DirectoryError;
@@ -127,6 +128,18 @@ mod tests {
             Ok(RepositoryId::new(1))
         }
 
+        async fn create_hidden_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn reveal_repository(&self, _: RepositoryId) -> Result<(), DirectoryError> {
+            Ok(())
+        }
+
         async fn find_repository(
             &self,
             _: &OrganisationName,
@@ -143,6 +156,46 @@ mod tests {
                 Err(DirectoryError::Backend("down".to_owned()))
             })
             .await
+        }
+
+        async fn find_deleted_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn delete_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+            _: &Deletion,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn undelete_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn delete_organisation(
+            &self,
+            _: &OrganisationName,
+            _: &Deletion,
+        ) -> Result<Vec<RepositoryId>, DirectoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn undelete_organisation(
+            &self,
+            _: &OrganisationName,
+        ) -> Result<Vec<RepositoryId>, DirectoryError> {
+            Ok(Vec::new())
         }
     }
 

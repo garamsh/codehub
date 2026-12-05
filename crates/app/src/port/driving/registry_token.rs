@@ -34,8 +34,8 @@ pub struct RegistryTokenGrant {
 #[async_trait::async_trait]
 pub trait RegistryToken: Send + Sync {
     /// A token for `caller` carrying what each scope of `request` is allowed to it. A scope that
-    /// is malformed, names an unknown repository or asks for an action other than `pull` and
-    /// `push` is allowed nothing, as a denied one is.
+    /// is malformed, names an unknown repository or asks for an action other than `pull`, `push`
+    /// and `delete` is allowed nothing, as a denied one is. `delete` is allowed where `push` is.
     ///
     /// # Errors
     ///

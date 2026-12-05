@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use app::domain::changeset::Change;
 use app::domain::draft::Instance;
 use app::domain::job::{Heartbeat, JobId, StopReason};
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::DraftName;
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
@@ -459,6 +460,34 @@ pub(crate) async fn latest(
         .transpose()
 }
 
+/// The identifiers of the runs of the workspace that have not ended.
+pub(crate) async fn open(
+    pool: &PgPool,
+    statements: Statements,
+    repository: RepositoryId,
+    principal: &Principal,
+    draft: &DraftName,
+    instance: Instance,
+) -> Result<Vec<RunId>, JobQueueError> {
+    statements
+        .query_as::<(i64,)>(
+            "select id from runs where repository = $1 and issuer = $2 and subject = $3 \
+         and draft = $4 and instance = $5 and state <> all($6) order by id",
+        )
+        .bind(conversion::repository_column(repository).map_err(backend)?)
+        .bind(principal.issuer())
+        .bind(principal.subject())
+        .bind(draft.as_str())
+        .bind(number(instance.get(), "instance")?)
+        .bind(ended_columns())
+        .fetch_all(pool)
+        .await
+        .map_err(backend)?
+        .into_iter()
+        .map(|(id,)| unsigned(id, "identifier").map(RunId::new).map_err(backend))
+        .collect()
+}
+
 fn runners(held: &[RegistrationId]) -> Result<Vec<i64>, JobQueueError> {
     held.iter()
         .map(|runner| number(runner.value(), "registration"))
@@ -477,6 +506,7 @@ pub(crate) async fn claim(
     registrations: &[Registration],
     now: i64,
     lease: i64,
+    token: JobTokenHash,
 ) -> Result<Option<Run>, JobQueueError> {
     let ids = registrations
         .iter()
@@ -493,7 +523,9 @@ pub(crate) async fn claim(
                      and r.organisation = u.organisation \
                      and (r.repository is null or r.repository = u.repository) \
                      and u.labels <@ r.labels \
-                 where u.state = 'queued')",
+                 where u.state = 'queued' \
+                 and not exists (select 1 from repositories d \
+                     where d.id = u.repository and d.deleted_at is not null))",
             )
             .bind(&ids)
             .fetch_one(pool)
@@ -515,12 +547,14 @@ pub(crate) async fn claim(
                  and (r.repository is null or r.repository = u.repository) \
                  and u.labels <@ r.labels \
              where u.state = 'queued' \
+                 and not exists (select 1 from repositories d \
+                     where d.id = u.repository and d.deleted_at is not null) \
              order by u.id, r.id \
              limit 1 \
              for update of u skip locked) \
          update runs set state = 'running', runner = next.registration, \
              lease_expires_at = $2 + $3, deadline = $2 + runs.timeout_seconds, \
-             updated_at = now() \
+             updated_at = now(), token_hash = $4, reported_by_job = false \
          from next where runs.id = next.run \
          returning ",
             columns!()
@@ -528,6 +562,7 @@ pub(crate) async fn claim(
         .bind(ids)
         .bind(now)
         .bind(lease)
+        .bind(token.bytes().as_slice())
         .fetch_optional(pool)
         .await
         .map_err(backend)?
@@ -566,6 +601,7 @@ pub(crate) async fn heartbeat(
         statements
             .query_scalar::<String>(
                 "select case when state = 'running' and deadline <= $3 then 'timed_out' \
+             when state in ('reporting', 'finished') and reported_by_job then 'ended' \
              else state end from runs where id = $1 and runner = any($2)",
             )
             .bind(number_of)
@@ -578,6 +614,7 @@ pub(crate) async fn heartbeat(
     transaction.commit().await.map_err(backend)?;
     match (extended, stopped.as_deref()) {
         (1, _) => Ok(Heartbeat::Continue),
+        (_, Some("ended")) => Ok(Heartbeat::Ended),
         (_, Some("reporting")) => Ok(Heartbeat::Continue),
         (_, Some("cancelled")) => Ok(Heartbeat::Stop(StopReason::Cancelled)),
         (_, Some("timed_out")) => Ok(Heartbeat::Stop(StopReason::TimedOut)),
@@ -616,18 +653,21 @@ pub(crate) async fn begin_report(
     held: &[RegistrationId],
     now: i64,
     lease: i64,
+    token: Option<Vec<u8>>,
 ) -> Result<Run, JobQueueError> {
     let row = statements
         .query_as::<RunRow>(concat!(
             "update runs set state = 'reporting', lease_expires_at = null, deadline = $3 + $4, \
-         updated_at = now() \
-         where id = $1 and state = 'running' and runner = any($2) returning ",
+         updated_at = now(), reported_by_job = $5::bytea is not null \
+         where id = $1 and state = 'running' and runner = any($2) \
+         and ($5::bytea is null or token_hash = $5) returning ",
             columns!()
         ))
         .bind(number(id.value(), "run")?)
         .bind(runners(held)?)
         .bind(now)
         .bind(lease)
+        .bind(token)
         .fetch_optional(pool)
         .await
         .map_err(backend)?

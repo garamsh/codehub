@@ -43,7 +43,7 @@ pub struct Entry {
 pub enum Phase {
     /// The workspace is open.
     Open,
-    /// The workspace landed.
+    /// The view's workspace was landed or discarded from it.
     Closed,
 }
 
@@ -57,6 +57,8 @@ pub struct View {
     pub repository: RepositoryRef,
     /// The workspace's draft name.
     pub draft: String,
+    /// The instance of the workspace the view was opened on.
+    pub instance: u64,
     /// The changeset the workspace is based on; absent where `main` was unset.
     pub base: Option<String>,
     /// The directory of the repository the view covers; empty for all of it.
@@ -117,7 +119,7 @@ fn outside_a_view() -> Failure {
 
 fn closed_view() -> Failure {
     Failure::Usage(
-        "this view is closed, its workspace landed; run `ch open <directory>` to open a new one"
+        "this view is closed, its workspace landed or was discarded; run `ch open <directory>` to open a new one"
             .to_owned(),
     )
 }
@@ -148,6 +150,44 @@ fn kind_of(metadata: &fs::Metadata) -> Kind {
     } else {
         Kind::Executable
     }
+}
+
+/// Writes `bytes` at `path` of the view at `root`, with the mode `kind` says.
+///
+/// # Errors
+///
+/// Fails where the path is not one a view holds or the file cannot be written.
+pub fn write_file(root: &Path, path: &str, kind: Kind, bytes: &[u8]) -> Result<(), Failure> {
+    let target = target_path(root, path)?;
+    fs::write(&target, bytes).map_err(|error| failure(&target, &error))?;
+    set_mode(&target, kind)
+}
+
+/// [`file_path`], with the directories above the file created.
+///
+/// # Errors
+///
+/// Fails where the path is not one a view holds or a directory cannot be created.
+pub fn target_path(root: &Path, path: &str) -> Result<PathBuf, Failure> {
+    let target = file_path(root, path)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| failure(parent, &error))?;
+    }
+    Ok(target)
+}
+
+/// Gives the file at `target` the mode `kind` says.
+///
+/// # Errors
+///
+/// Fails where the mode cannot be set.
+pub fn set_mode(target: &Path, kind: Kind) -> Result<(), Failure> {
+    let mode = match kind {
+        Kind::Regular => 0o644,
+        Kind::Executable => 0o755,
+    };
+    fs::set_permissions(target, fs::Permissions::from_mode(mode))
+        .map_err(|error| failure(target, &error))
 }
 
 fn failure(path: &Path, error: &io::Error) -> Failure {
@@ -186,11 +226,28 @@ impl View {
         Self::find(start)?.ok_or_else(outside_a_view)?.ensure_open()
     }
 
+    /// The version of `held`, the instance and version the server holds, where the instance is the
+    /// view's. Otherwise the view is refused: its
+    /// workspace has closed without the view, by expiry or by a landing or discard elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// Fails as a usage error where the server holds no workspace or another instance.
+    pub fn version_of(&self, held: Option<(u64, u64)>) -> Result<u64, Failure> {
+        match held {
+            Some((instance, version)) if instance == self.instance => Ok(version),
+            Some(_) | None => Err(Failure::Usage(
+                "this view's workspace has expired or was closed elsewhere; run `ch open <directory>` to open a new one"
+                    .to_owned(),
+            )),
+        }
+    }
+
     /// The view itself where its workspace is open.
     ///
     /// # Errors
     ///
-    /// Fails as a usage error where the workspace landed.
+    /// Fails as a usage error where the view is closed.
     pub fn ensure_open(self) -> Result<Self, Failure> {
         match self.phase {
             Phase::Open => Ok(self),
@@ -443,6 +500,7 @@ mod tests {
             root: PathBuf::new(),
             repository: "o/r".parse().unwrap(),
             draft: "default".to_owned(),
+            instance: 0,
             base: None,
             prefix: String::new(),
             phase: Phase::Open,

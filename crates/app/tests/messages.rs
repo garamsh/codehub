@@ -11,7 +11,7 @@ use app::domain::derivation::DerivationError;
 use app::domain::draft::{DraftId, Instance};
 use app::domain::encoding::{DecodeError, EncodeError};
 use app::domain::file::FileKind;
-use app::domain::file_version::{FileVersionError, HistoryError};
+use app::domain::file_version::FileVersionError;
 use app::domain::job::JobId;
 use app::domain::merge::{Change, FileConflict, FileVersion, rebase};
 use app::domain::name::{DraftName, NameError};
@@ -163,15 +163,10 @@ fn an_encoding_error_says_what_is_wrong_with_the_bytes() {
 }
 
 #[test]
-fn a_file_version_error_names_the_path_or_the_node() {
+fn a_file_version_error_names_the_path() {
     assert_eq!(
         FileVersionError::NotFound(path("a/b")).to_string(),
         "a/b has no file version to delete"
-    );
-    let address = Address::of(b"node");
-    assert_eq!(
-        HistoryError::MissingNode(address).to_string(),
-        format!("file-version node {address} was not supplied")
     );
 }
 

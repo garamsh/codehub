@@ -2,7 +2,9 @@
 //! every harness that serves the application build the shipped graph through.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::domain::deletion::Retention;
 use crate::port::driven::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::changeset_log::ChangesetLog;
@@ -65,6 +67,8 @@ pub struct Assembly {
     pub identity: Arc<dyn IdentityVerification>,
     /// Whether members are kept here or in an external directory.
     pub administration: Administration,
+    /// How long what is deleted is kept before its purge is due.
+    pub retention: Retention,
     /// The largest upload source control grants, in bytes.
     pub max_upload_size: u64,
     /// The largest file source control and jobs record, chunked or not, in bytes.
@@ -73,6 +77,9 @@ pub struct Assembly {
     pub attempts: LandingAttempts,
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
+    /// How long a workspace is held without a record before it expires; `None` where expiry is
+    /// off. Source control tells it; [`crate::use_case::expiry`] does the closing.
+    pub idle_expiry: Option<Duration>,
 }
 
 /// The source control the application ships: the landing of checks queued after each landing.
@@ -95,6 +102,7 @@ impl Assembly {
                 delivery: Arc::clone(&self.delivery),
             },
             self.administration,
+            self.retention,
         )
     }
 
@@ -138,6 +146,7 @@ impl Assembly {
                 derived: Arc::clone(&self.derived),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
+                queue: Arc::clone(&self.queue),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
             },
@@ -145,6 +154,7 @@ impl Assembly {
         )
         .with_landing_attempts(self.attempts)
         .with_max_file_size(self.max_file_size)
+        .with_idle_expiry(self.idle_expiry)
         .with_after_landing(self.post_land_checks())
     }
 
