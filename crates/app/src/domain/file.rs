@@ -1,7 +1,10 @@
 //! A file as a changeset or a tree names it: its mode and its content's address.
 
 use super::address::Address;
-use super::encoding::{DecodeError, EXECUTABLE_FILE, EncodeError, FILE, Reader, Writer};
+use super::encoding::{
+    CHUNKED_EXECUTABLE_FILE, CHUNKED_FILE, DecodeError, EXECUTABLE_FILE, EncodeError, FILE, Reader,
+    Writer,
+};
 
 /// The file mode. The executable bit is the only one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,35 +15,72 @@ pub enum FileKind {
     Executable,
 }
 
-/// A file: its mode and the address of its blob.
+/// A file: its mode, how its content is stored and the content's address.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct File {
     /// The file mode.
     pub kind: FileKind,
-    /// The address of the file's content.
+    /// Whether the content is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// The address of the file's content: of its blob, or of its chunk list where `chunked`.
     pub content: Address,
 }
 
 impl File {
     /// Reads the content's address of a file whose entry-kind byte, already read, is `code`.
     pub(crate) fn decode(code: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let kind = match code {
-            FILE => FileKind::Regular,
-            EXECUTABLE_FILE => FileKind::Executable,
+        let (kind, chunked) = match code {
+            FILE => (FileKind::Regular, false),
+            EXECUTABLE_FILE => (FileKind::Executable, false),
+            CHUNKED_FILE => (FileKind::Regular, true),
+            CHUNKED_EXECUTABLE_FILE => (FileKind::Executable, true),
             other => return Err(DecodeError::UnexpectedEntryKind(other)),
         };
         Ok(Self {
             kind,
+            chunked,
             content: reader.address()?,
         })
     }
 
     /// Writes the entry-kind byte, then the content's address.
     pub(crate) fn encode(&self, writer: &mut Writer) -> Result<(), EncodeError> {
-        writer.u8(match self.kind {
-            FileKind::Regular => FILE,
-            FileKind::Executable => EXECUTABLE_FILE,
+        writer.u8(match (self.kind, self.chunked) {
+            (FileKind::Regular, false) => FILE,
+            (FileKind::Executable, false) => EXECUTABLE_FILE,
+            (FileKind::Regular, true) => CHUNKED_FILE,
+            (FileKind::Executable, true) => CHUNKED_EXECUTABLE_FILE,
         });
         writer.address(&self.content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::encoding::TREE_KIND;
+
+    #[test]
+    fn encodes_each_form_under_its_entry_kind() {
+        let content = Address::of(b"a");
+        for (kind, chunked, code) in [
+            (FileKind::Regular, false, 1),
+            (FileKind::Executable, false, 2),
+            (FileKind::Regular, true, 4),
+            (FileKind::Executable, true, 5),
+        ] {
+            let file = File {
+                kind,
+                chunked,
+                content,
+            };
+            let mut writer = Writer::new(TREE_KIND);
+            file.encode(&mut writer).expect("encodable");
+            let bytes = writer.finish();
+            let mut reader = Reader::open(&bytes, TREE_KIND).expect("a header");
+
+            assert_eq!(reader.u8(), Ok(code));
+            assert_eq!(File::decode(code, &mut reader), Ok(file));
+        }
     }
 }

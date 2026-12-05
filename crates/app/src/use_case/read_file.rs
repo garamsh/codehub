@@ -9,6 +9,7 @@ use crate::port::driven::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driving::source_control::{FileContent, ReadFileError};
+use crate::use_case::stored_file::chunk_downloads;
 
 /// The file at `path` in `repository`'s `main`.
 ///
@@ -34,7 +35,9 @@ pub async fn read_file(
         .ok_or_else(not_found)?;
     Ok(FileContent {
         kind: file.kind,
+        chunked: file.chunked,
         download: objects.download_grant(repository, file.content).await?,
+        chunks: chunk_downloads(objects, repository, file).await?,
     })
 }
 

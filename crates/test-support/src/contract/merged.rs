@@ -20,6 +20,7 @@ pub(crate) async fn append<H: Deployment>(
     let mut changes = BTreeMap::new();
     for (path, content) in files {
         let file = File {
+            chunked: false,
             kind: FileKind::Regular,
             content: repo.upload(content).await,
         };

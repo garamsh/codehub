@@ -7,6 +7,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post as post_route;
 
+use sha2::Digest as _;
+
 use crate::job_source::JobId;
 
 use super::*;
@@ -74,6 +76,8 @@ fn a_description_gives_back_the_job_it_was_made_from() {
             url: "http://objects/x".into(),
             headers: vec![("x-grant".into(), "ok".into())],
         },
+        chunked: false,
+        chunks: Vec::new(),
     });
     let text = serde_json::to_vec(&Description::new(&original, "u".into(), "s".into())).unwrap();
     let back: Description = serde_json::from_slice(&text).unwrap();
@@ -157,6 +161,7 @@ fn the_files_a_job_posts_come_back_addressed_by_their_bytes() {
             address: Address::new(sha2::Sha256::digest(b"alpha").into()),
             executable: true,
             bytes: b"alpha".to_vec(),
+            list: None,
         }],
         caches: Vec::new(),
     };

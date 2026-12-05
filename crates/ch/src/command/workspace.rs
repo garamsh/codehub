@@ -5,46 +5,43 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use object_cache::Address;
 use reqwest::Client;
 use serde::Serialize;
 
-use super::{Context, Session, address, print_json};
-use crate::api::{Api, transfer};
+use super::{Context, Session, print_json};
+use crate::api::Api;
 use crate::cache::Cache;
 use crate::cli::Open;
+use crate::content::{Remote, Store, identify_file, receive_file};
 use crate::failure::Failure;
-use crate::view::{Entry, Phase, Rules, View, file_path, set_mode, target_path, write_file};
-use crate::wire::{
-    ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange, TransferGrant, Upload,
-};
+use crate::view::{Entry, Phase, Rules, View, file_path};
+use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange};
 
-/// Writes a file of the view at `root`: from the object cache where it holds the content the
-/// server named, and downloaded otherwise. Returns what the file then holds.
-async fn lay_out(
+/// Writes the content of `remote` at `path` of `view`, keeps its chunk list and says what the view
+/// then holds there. A write that fails leaves the view's file as it was.
+pub(super) async fn lay_out(
     http: &Client,
     cache: &Cache,
-    root: &Path,
+    view: &View,
     path: &str,
     kind: Kind,
-    content: Option<&str>,
-    grant: &TransferGrant,
+    remote: Remote<'_>,
 ) -> Result<Entry, Failure> {
-    let target = target_path(root, path)?;
-    if let Some(content) = content
-        && cache.copy_to(content, &target)
-    {
-        set_mode(&target, kind)?;
-        return Ok(Entry {
-            kind,
-            content: content.to_owned(),
-        });
-    }
-    let bytes = cache.download(http, grant, content).await?;
-    write_file(root, path, kind, &bytes)?;
+    let target = file_path(&view.root, path)?;
+    let identity = receive_file(
+        http,
+        cache,
+        remote,
+        &view.staging(),
+        &target,
+        kind == Kind::Executable,
+    )
+    .await?;
+    view.keep_list(&identity)?;
     Ok(Entry {
         kind,
-        content: address(&bytes),
+        chunked: identity.chunked(),
+        content: identity.content,
     })
 }
 
@@ -100,17 +97,23 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
     for file in listed {
         let entry = Entry {
             kind: file.kind,
+            chunked: file.chunked,
             content: file.content,
         };
         if !changed.contains_key(file.path.as_str()) {
+            let remote = Remote {
+                download: &file.download,
+                content: Some(&entry.content),
+                chunked: file.chunked,
+                chunks: &file.chunks,
+            };
             lay_out(
                 &context.http,
                 &context.cache,
-                &view.root,
+                &view,
                 &file.path,
                 entry.kind,
-                Some(&entry.content),
-                &file.download,
+                remote,
             )
             .await?;
             view.recorded.insert(file.path.clone(), entry.clone());
@@ -121,15 +124,19 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         let Some(grant) = &change.download else {
             continue;
         };
-        let content = change.content.as_deref();
+        let remote = Remote {
+            download: grant,
+            content: change.content.as_deref(),
+            chunked: change.chunked,
+            chunks: &change.chunks,
+        };
         let entry = lay_out(
             &context.http,
             &context.cache,
-            &view.root,
+            &view,
             &change.path,
             change.kind,
-            content,
-            grant,
+            remote,
         )
         .await?;
         view.recorded.insert(change.path.clone(), entry);
@@ -159,25 +166,26 @@ pub(super) async fn snapshot(
     if plan.changes.is_empty() {
         return Ok(());
     }
+    let store = Store {
+        context,
+        api,
+        repository: &view.repository,
+    };
     for change in &plan.changes {
         let SnapshotChange::File { path, content, .. } = change else {
             continue;
         };
         let target = file_path(&view.root, path)?;
-        let bytes = std::fs::read(&target)
-            .map_err(|error| Failure::Other(format!("{}: {error}", target.display())))?;
-        if &address(&bytes) != content {
+        let identity = identify_file(&target)?;
+        if &identity.content != content {
             return Err(Failure::Other(format!(
                 "{path} changed while it was being snapshotted; run the command again"
             )));
         }
-        let upload = Upload {
-            address: content.clone(),
-            size: bytes.len() as u64,
-        };
-        context.cache.keep(Address::of(&bytes), &bytes);
-        let grant = api.request_upload(&view.repository, &upload).await?;
-        transfer(&context.http, &grant, bytes).await?;
+        store
+            .upload_file(&target, &identity, view.held_chunks(path))
+            .await?;
+        view.keep_list(&identity)?;
     }
     let snapshot = Snapshot {
         changes: plan.changes,
@@ -312,30 +320,40 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
     let target = file_path(&view.root, path)?;
     let api = session.api(context);
     let held = view.base_files.get(path).cloned();
-    let bytes = match (&held, &view.base) {
+    let listed = match (&held, &view.base) {
         (Some(_), Some(base)) => {
             let files = api.files(&view.repository, base, path).await?.files;
             let file = files
-                .iter()
+                .into_iter()
                 .find(|file| file.path == path)
                 .ok_or_else(|| Failure::Other(format!("the base no longer lists {path}")))?;
-            Some(
-                context
-                    .cache
-                    .download(&context.http, &file.download, Some(&file.content))
-                    .await?,
-            )
+            Some(file)
         }
         (Some(_), None) | (None, _) => None,
     };
     api.restore(&view.repository, &view.draft, path).await?;
     // The state is saved before the view's file changes, so a failed write leaves the edit for
-    // the next snapshot to send.
-    match (held, bytes) {
-        (Some(entry), Some(bytes)) => {
+    // the next snapshot to send again.
+    match (held, listed) {
+        (Some(entry), Some(file)) => {
+            let remote = Remote {
+                download: &file.download,
+                content: Some(&entry.content),
+                chunked: file.chunked,
+                chunks: &file.chunks,
+            };
             view.recorded.insert(path.to_owned(), entry.clone());
             view.save()?;
-            write_file(&view.root, path, entry.kind, &bytes)
+            lay_out(
+                &context.http,
+                &context.cache,
+                &view,
+                path,
+                entry.kind,
+                remote,
+            )
+            .await?;
+            Ok(())
         }
         (Some(_), None) | (None, _) => {
             view.recorded.remove(path);
@@ -388,8 +406,11 @@ pub(super) async fn discard(context: &Context, view: View) -> Result<(), Failure
 
 #[cfg(test)]
 mod tests {
+    use object_cache::Address;
+
     use super::*;
-    use crate::wire::TransferMethod;
+    use crate::command::address;
+    use crate::wire::{TransferGrant, TransferMethod};
 
     #[tokio::test]
     async fn lays_a_cached_file_out_without_a_download_and_edits_leave_the_object() {
@@ -406,17 +427,24 @@ mod tests {
         let http = Client::new();
         let content = address(b"held");
         let root = work.join("view");
-        let out = || {
-            lay_out(
-                &http,
-                &cache,
-                &root,
-                "a.txt",
-                Kind::Regular,
-                Some(&content),
-                &grant,
-            )
+        let view = View {
+            root: root.clone(),
+            repository: "o/r".parse().unwrap(),
+            draft: "default".to_owned(),
+            instance: 0,
+            base: None,
+            prefix: String::new(),
+            phase: Phase::Open,
+            base_files: BTreeMap::new(),
+            recorded: BTreeMap::new(),
         };
+        let remote = Remote {
+            download: &grant,
+            content: Some(&content),
+            chunked: false,
+            chunks: &[],
+        };
+        let out = || lay_out(&http, &cache, &view, "a.txt", Kind::Regular, remote);
         // The control: without the object the file can only be downloaded.
         assert!(out().await.is_err());
 

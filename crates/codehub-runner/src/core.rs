@@ -346,6 +346,7 @@ mod tests {
                 address: Address::new([5; 32]),
                 executable: false,
                 bytes: b"a".to_vec(),
+                list: None,
             }],
             caches: Vec::new(),
         }

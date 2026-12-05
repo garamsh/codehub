@@ -83,7 +83,7 @@ The runner stops its job when a heartbeat answers stop.
 - An object enters it when the runner downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
 - It is bounded by `--object-cache-size`, 10 GiB by default; after each job the least recently used objects are removed until it is within the bound.
 - For each job the runner counts the objects it downloaded and those it took from the cache, logs both and reports them with the result.
-- A file above 8 MiB that a job leaves is uploaded as chunks with a chunk list, and a chunked file it is sent is assembled from its chunks (ADR 0082). Not implemented.
+- A file above 8 MiB that a job leaves is uploaded as chunks with a chunk list, and a chunked file it is sent is assembled from its chunks (ADR 0082).
 
 ### Ports
 

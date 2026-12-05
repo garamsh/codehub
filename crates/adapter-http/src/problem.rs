@@ -451,6 +451,9 @@ impl From<WorkspaceError> for Problem {
             WorkspaceError::ObjectMissing(address) => Self::bad_request(format!(
                 "the content {address} is not uploaded to this repository"
             )),
+            WorkspaceError::FileRefused(address, refusal) => {
+                Self::bad_request(format!("the content {address} is refused: {refusal}"))
+            }
             WorkspaceError::Objects(error) => error.into(),
             WorkspaceError::Log(error) => error.into(),
             WorkspaceError::Derived(error) => error.into(),

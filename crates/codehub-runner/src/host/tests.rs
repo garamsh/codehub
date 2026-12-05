@@ -83,6 +83,8 @@ fn file(path: &str, address_bytes: &[u8], url: &str, executable: bool) -> JobFil
             url: url.into(),
             headers: vec![("x-grant".into(), "ok".into())],
         },
+        chunked: false,
+        chunks: Vec::new(),
     }
 }
 

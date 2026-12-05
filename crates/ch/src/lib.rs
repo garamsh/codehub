@@ -4,6 +4,7 @@ pub mod api;
 pub mod cache;
 pub mod cli;
 pub mod command;
+mod content;
 pub mod failure;
 pub mod login;
 pub mod state;

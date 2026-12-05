@@ -172,6 +172,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--s3-access-key` | `CODEHUB_S3_ACCESS_KEY` | no | api, runner-api, worker, all | The access key. |
 | `--s3-secret-key` | `CODEHUB_S3_SECRET_KEY` | yes | api, runner-api, worker, all | The secret key. |
 | `--max-object-size` | `CODEHUB_MAX_OBJECT_SIZE` | no | api, runner-api, worker, all | The largest upload, in bytes. |
+| `--max-file-size` | `CODEHUB_MAX_FILE_SIZE` | no | api, runner-api, worker, all | The largest file, chunked or not, in bytes; 64 GiB by default. |
 | `--grant-expiry-seconds` | `CODEHUB_GRANT_EXPIRY_SECONDS` | no | api, runner-api, worker, all | How long an upload or download grant lasts. |
 | `--identity` | `CODEHUB_IDENTITY` | no | api, runner-api, all | `oidc` (default) or `introspection`. |
 | `--oidc-issuer` | `CODEHUB_OIDC_ISSUER` | no | api, runner-api, all | The accepted issuer; required with `oidc`. |

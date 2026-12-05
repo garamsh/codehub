@@ -284,6 +284,7 @@ fn produced_file(path: &str, bytes: &[u8]) -> ProducedFile {
         address: Address::new(sha2::Sha256::digest(bytes).into()),
         executable: false,
         bytes: bytes.to_vec(),
+        list: None,
     }
 }
 
@@ -806,6 +807,7 @@ fn a_run_report_fits_its_schema_in_every_shape() {
             path: "a".into(),
             address: format!("sha256:{}", "2".repeat(64)),
             executable: true,
+            chunked: false,
         }]
     };
     let change = |change: &Change| WireChange::of(change);
@@ -814,6 +816,7 @@ fn a_run_report_fits_its_schema_in_every_shape() {
         address: Address::new([3; 32]),
         executable: true,
         bytes: Vec::new(),
+        list: None,
     };
     for (status, code) in [
         (Status::Passed, Some(0)),
@@ -878,6 +881,7 @@ fn a_check_result_fits_its_schema_with_and_without_counts() {
                         path: "a".into(),
                         address: format!("sha256:{}", "2".repeat(64)),
                         executable: false,
+                        chunked: false,
                     }],
                     caches: Vec::new(),
                     objects: objects.map(|counts| WireObjects::of(Some(counts))),

@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 base64.workspace = true
+chunking = { path = "../chunking" }
 clap = { workspace = true, features = ["std", "derive", "env", "help", "usage", "error-context", "suggestions"] }
 ignore.workspace = true
 object-cache = { path = "../object-cache" }

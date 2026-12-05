@@ -145,6 +145,7 @@ async fn try_stage<H: Deployment>(
             &draft(name),
             path.parse().unwrap(),
             Change::File(File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             }),

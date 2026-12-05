@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use chunking::ChunkList;
 use object_cache::ObjectCache;
 use rustix::process::{Pid, Signal};
 use sha2::{Digest, Sha256};
@@ -20,8 +21,8 @@ use tokio::process::Command;
 
 use crate::executor::{End, Execution, Executor, ExecutorError, ObjectCounts, Stop};
 use crate::job_source::{
-    Address, Change, Job, JobFile, Produced, ProducedFile, RelativePath, RunOutcome, RunWork,
-    Stream,
+    Address, Change, Download, Job, JobFile, Produced, ProducedFile, RelativePath, RunOutcome,
+    RunWork, Stream,
 };
 
 /// How much of a command's output a report carries.
@@ -208,20 +209,22 @@ impl HostExecutor {
                 Change::Deleted(_) => None,
             });
         for file in produced.chain(changed) {
-            let (address, bytes) = (file.address, file.bytes.clone());
-            match self
-                .cached(move |cache| cache.keep_bytes(address, &bytes))
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => eprintln!(
-                    "job {}: {} does not match its address, not kept in the object cache",
-                    job.id, file.path
-                ),
-                Err(error) => eprintln!(
-                    "job {}: keeping {} in the object cache failed: {error}",
-                    job.id, file.path
-                ),
+            for (address, bytes) in file.objects() {
+                let bytes = bytes.into_owned();
+                match self
+                    .cached(move |cache| cache.keep_bytes(address, &bytes))
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!(
+                        "job {}: {} does not match its address, not kept in the object cache",
+                        job.id, file.path
+                    ),
+                    Err(error) => eprintln!(
+                        "job {}: keeping {} in the object cache failed: {error}",
+                        job.id, file.path
+                    ),
+                }
             }
         }
     }
@@ -233,7 +236,7 @@ impl HostExecutor {
         counts: &mut ObjectCounts,
     ) -> Result<(), ExecutorError> {
         for file in &job.files {
-            self.fetch(file, dir, counts).await?;
+            self.fetch(job, file, dir, counts).await?;
         }
         for cache in job.run.iter().flat_map(|run| &run.caches) {
             let base = dir.join(cache.path.as_path());
@@ -244,7 +247,7 @@ impl HostExecutor {
                     reason: error.to_string(),
                 })?;
             for file in &cache.files {
-                self.fetch(file, &base, counts).await?;
+                self.fetch(job, file, &base, counts).await?;
                 let path = base.join(file.path.as_path());
                 set_modified(&path, UNIX_EPOCH + Duration::from_secs(CACHE_FILE_SECONDS))
                     .await
@@ -257,39 +260,98 @@ impl HostExecutor {
         Ok(())
     }
 
-    /// Writes the file into `dir` from the object cache, or else from the server
-    /// and then into the cache.
+    /// Writes the file into `dir`, putting a chunked one together from its chunks.
     async fn fetch(
         &self,
+        job: &Job,
         file: &JobFile,
         dir: &Path,
         counts: &mut ObjectCounts,
     ) -> Result<(), ExecutorError> {
         let target = dir.join(file.path.as_path());
-        let download = |reason: String| ExecutorError::Download {
-            path: file.path.to_string(),
-            reason,
-        };
+        let path = &file.path;
+        let failed = |error: std::io::Error| download_failed(path, &error);
         if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|error| download(error.to_string()))?;
+            tokio::fs::create_dir_all(parent).await.map_err(failed)?;
+        }
+        self.fetch_object(path, file.address, &file.download, &target, counts)
+            .await?;
+        if file.chunked {
+            // Outside the job's directory, so that no file of the job can be in its place.
+            let part = self.work_dir.join(format!("chunk-{}", job.id));
+            let assembled = self.assemble(file, &target, &part, counts).await;
+            match tokio::fs::remove_file(&part).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    eprintln!("job {}: removing a fetched chunk failed: {error}", job.id);
+                }
+                Ok(()) | Err(_) => {}
+            }
+            assembled?;
         }
         let mode = if file.executable { 0o755 } else { 0o644 };
-        let permissions = std::fs::Permissions::from_mode(mode);
-        let (address, from_cache) = (file.address, target.clone());
+        tokio::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
+            .await
+            .map_err(failed)
+    }
+
+    /// Replaces the chunk list at `target` with the file it lists, by way of `part`.
+    async fn assemble(
+        &self,
+        file: &JobFile,
+        target: &Path,
+        part: &Path,
+        counts: &mut ObjectCounts,
+    ) -> Result<(), ExecutorError> {
+        let path = &file.path;
+        let failed = |error: std::io::Error| download_failed(path, &error);
+        let mismatch = || ExecutorError::Mismatch {
+            path: path.to_string(),
+        };
+        let bytes = tokio::fs::read(target).await.map_err(failed)?;
+        let list = ChunkList::decode(&bytes).map_err(|error| download_failed(path, &error))?;
+        if list.chunks().len() != file.chunks.len() {
+            return Err(mismatch());
+        }
+        let mut out = tokio::fs::File::create(target).await.map_err(failed)?;
+        for (chunk, granted) in list.chunks().iter().zip(&file.chunks) {
+            if Address::new(chunk.digest) != granted.address {
+                return Err(mismatch());
+            }
+            self.fetch_object(path, granted.address, &granted.download, part, counts)
+                .await?;
+            let mut source = tokio::fs::File::open(part).await.map_err(failed)?;
+            tokio::io::copy(&mut source, &mut out)
+                .await
+                .map_err(failed)?;
+        }
+        out.flush().await.map_err(failed)
+    }
+
+    /// Writes the object at `address` to `target` from the object cache, or else from the
+    /// server and then into the cache. `path` names the file it is fetched for.
+    async fn fetch_object(
+        &self,
+        path: &RelativePath,
+        address: Address,
+        source: &Download,
+        target: &Path,
+        counts: &mut ObjectCounts,
+    ) -> Result<(), ExecutorError> {
+        let download = |reason: String| ExecutorError::Download {
+            path: path.to_string(),
+            reason,
+        };
+        let from_cache = target.to_path_buf();
         if self
             .cached(move |cache| cache.take(address, &from_cache))
             .await
             .map_err(|error| download(format!("the object cache failed: {error}")))?
         {
             counts.cached += 1;
-            return tokio::fs::set_permissions(&target, permissions)
-                .await
-                .map_err(|error| download(error.to_string()));
+            return Ok(());
         }
-        let mut request = self.http.get(&file.download.url);
-        for (name, value) in &file.download.headers {
+        let mut request = self.http.get(&source.url);
+        for (name, value) in &source.headers {
             request = request.header(name, value);
         }
         let mut response = request
@@ -302,7 +364,7 @@ impl HostExecutor {
                 response.status()
             )));
         }
-        let mut out = tokio::fs::File::create(&target)
+        let mut out = tokio::fs::File::create(target)
             .await
             .map_err(|error| download(error.to_string()))?;
         let mut hash = Sha256::new();
@@ -320,19 +382,17 @@ impl HostExecutor {
             .await
             .map_err(|error| download(error.to_string()))?;
         drop(out);
-        if Address::new(hash.finalize().into()) != file.address {
+        if Address::new(hash.finalize().into()) != address {
             return Err(ExecutorError::Mismatch {
-                path: file.path.to_string(),
+                path: path.to_string(),
             });
         }
-        let downloaded = target.clone();
+        let downloaded = target.to_path_buf();
         self.cached(move |cache| cache.keep(address, &downloaded))
             .await
             .map_err(|error| download(format!("the object cache failed: {error}")))?;
         counts.downloaded += 1;
-        tokio::fs::set_permissions(&target, permissions)
-            .await
-            .map_err(|error| download(error.to_string()))
+        Ok(())
     }
 
     async fn command(
@@ -476,6 +536,13 @@ async fn set_modified(path: &Path, time: SystemTime) -> std::io::Result<()> {
         .set_modified(time)
 }
 
+fn download_failed(path: &RelativePath, reason: &dyn std::fmt::Display) -> ExecutorError {
+    ExecutorError::Download {
+        path: path.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
 /// The regular files under each of `declared`, in the job's directory `dir`. A path the command
 /// left no directory at has none; a link or another kind of file is not collected.
 async fn collect(
@@ -503,15 +570,12 @@ async fn collect(
                 }
             } else if kind.is_file() {
                 let bytes = tokio::fs::read(&at).await.map_err(fail)?;
-                found.push(ProducedFile {
-                    path: name.parse().map_err(|error| ExecutorError::Collect {
-                        path: name.clone(),
-                        reason: format!("{error}"),
-                    })?,
-                    address: Address::new(Sha256::digest(&bytes).into()),
-                    executable: kind.permissions().mode() & 0o111 != 0,
-                    bytes,
-                });
+                let path = name.parse().map_err(|error| ExecutorError::Collect {
+                    path: name.clone(),
+                    reason: format!("{error}"),
+                })?;
+                let executable = kind.permissions().mode() & 0o111 != 0;
+                found.push(ProducedFile::new(path, executable, bytes).map_err(fail)?);
             }
         }
     }
@@ -610,14 +674,15 @@ async fn changes(
             Place::Reached(Some(metadata)) if metadata.is_file() => {
                 let executable = metadata.permissions().mode() & 0o111 != 0;
                 let bytes = read_file(dir, &file.path).await?;
-                let address = Address::new(Sha256::digest(&bytes).into());
-                if address != file.address || executable != file.executable {
-                    changes.push(Change::Written(ProducedFile {
-                        path: file.path.clone(),
-                        address,
-                        executable,
-                        bytes,
-                    }));
+                // A large blob stored whole before chunking is unchanged while its bytes are.
+                let same_blob = !file.chunked && Address::of(&bytes) == file.address;
+                if same_blob && executable == file.executable {
+                    continue;
+                }
+                let written = ProducedFile::new(file.path.clone(), executable, bytes)
+                    .map_err(|error| collect_failed(&file.path, &error))?;
+                if written.address != file.address || executable != file.executable {
+                    changes.push(Change::Written(written));
                 }
             }
             Place::Reached(Some(_)) => refused.push(file.path.to_string()),
@@ -658,12 +723,9 @@ async fn changes(
                     reason: format!("{error}"),
                 })?;
                 let bytes = tokio::fs::read(&at).await.map_err(fail)?;
-                changes.push(Change::Written(ProducedFile {
-                    address: Address::new(Sha256::digest(&bytes).into()),
-                    executable: metadata.permissions().mode() & 0o111 != 0,
-                    path,
-                    bytes,
-                }));
+                let executable = metadata.permissions().mode() & 0o111 != 0;
+                let file = ProducedFile::new(path, executable, bytes).map_err(fail)?;
+                changes.push(Change::Written(file));
             } else {
                 refused.push(name);
             }
@@ -674,13 +736,17 @@ async fn changes(
     Ok((changes, refused))
 }
 
+fn collect_failed(path: &RelativePath, reason: &dyn std::fmt::Display) -> ExecutorError {
+    ExecutorError::Collect {
+        path: path.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
 async fn read_file(dir: &Path, path: &RelativePath) -> Result<Vec<u8>, ExecutorError> {
     tokio::fs::read(dir.join(path.as_path()))
         .await
-        .map_err(|error| ExecutorError::Collect {
-            path: path.to_string(),
-            reason: error.to_string(),
-        })
+        .map_err(|error| collect_failed(path, &error))
 }
 
 async fn read_into(mut receiver: pipe::Receiver, tail: Arc<Mutex<Tail>>) {

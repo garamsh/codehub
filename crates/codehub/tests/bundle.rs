@@ -19,6 +19,7 @@ use app::port::driven::object_store::ObjectStore;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 use app::use_case::export_bundle::Export;
 use app::use_case::import_bundle::{Import, ImportError};
+use chunking::ChunkList;
 
 /// The ports of one deployment.
 #[cfg(test)]
@@ -67,6 +68,7 @@ impl Deployment {
                 changes: [(
                     "file".parse().unwrap(),
                     Change::File(File {
+                        chunked: false,
                         kind: FileKind::Regular,
                         content: object,
                     }),
@@ -160,6 +162,68 @@ async fn an_imported_repository_has_the_refs_and_content_of_the_exported_one() {
             .await,
         Ok(imported)
     );
+}
+
+#[tokio::test]
+async fn an_imported_chunked_file_has_its_chunks() {
+    let (deployment, source) = Deployment::with_history().await;
+    let bytes = vec![0_u8; 9 * 1024 * 1024];
+    let list = ChunkList::of(bytes.as_slice()).unwrap();
+    for (offset, chunk) in list.placed() {
+        let start = usize::try_from(offset).unwrap();
+        let end = start + chunk.length as usize;
+        deployment
+            .objects
+            .put(source, bytes.get(start..end).unwrap().to_vec())
+            .await
+            .unwrap();
+    }
+    let content = deployment.objects.put(source, list.encode()).await.unwrap();
+    let head = deployment
+        .log
+        .read_ref(source, Ref::Main)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = deployment
+        .log
+        .append(
+            source,
+            Changeset {
+                parents: vec![head],
+                author: "ada".to_owned(),
+                timestamp: 2,
+                message: "large".to_owned(),
+                changes: [(
+                    "large".parse().unwrap(),
+                    Change::File(File {
+                        chunked: true,
+                        kind: FileKind::Regular,
+                        content,
+                    }),
+                )]
+                .into(),
+            },
+        )
+        .await
+        .unwrap();
+    deployment
+        .log
+        .compare_and_swap(source, Ref::Main, Some(head), next)
+        .await
+        .unwrap();
+    let store = MemoryBundleStore::default();
+    deployment.export(&store, u64::MAX).await;
+
+    let imported = deployment.import(&store, "copy").await.unwrap();
+
+    for chunk in list.chunks() {
+        let address = Address::from_digest(chunk.digest);
+        assert_eq!(
+            deployment.objects.get(imported, address).await,
+            deployment.objects.get(source, address).await
+        );
+    }
 }
 
 #[tokio::test]

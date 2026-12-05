@@ -5025,6 +5025,11 @@
           },
           "content": {
             "$ref": "#/components/schemas/Address"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's.",
+            "default": false
           }
         }
       },
@@ -5095,7 +5100,9 @@
         "type": "object",
         "required": [
           "kind",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "kind": {
@@ -5103,6 +5110,17 @@
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -5114,7 +5132,8 @@
           "kind",
           "content",
           "previous",
-          "message"
+          "message",
+          "chunked"
         ],
         "properties": {
           "changeset": {
@@ -5138,6 +5157,10 @@
           "message": {
             "type": "string",
             "description": "The landing message of the changeset that introduced this version."
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
           }
         }
       },
@@ -5299,7 +5322,9 @@
           "address",
           "size",
           "executable",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "path": {
@@ -5317,6 +5342,17 @@
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -5757,7 +5793,9 @@
           "status",
           "kind",
           "content",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "path": {
@@ -5787,6 +5825,17 @@
               }
             ],
             "description": "A grant to download the content of an added or modified path; null for a deleted one."
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -5879,6 +5928,11 @@
               },
               "content": {
                 "$ref": "#/components/schemas/Address"
+              },
+              "chunked": {
+                "type": "boolean",
+                "description": "Whether the file is stored as chunks; its address is then its chunk list's.",
+                "default": false
               }
             }
           },
@@ -6026,7 +6080,9 @@
           "path",
           "kind",
           "content",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "path": {
@@ -6040,6 +6096,17 @@
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -6074,6 +6141,11 @@
           },
           "executable": {
             "type": "boolean"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's.",
+            "default": false
           }
         }
       },
@@ -6481,6 +6553,10 @@
               }
             ],
             "description": "Null where the file was deleted."
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
           }
         }
       },
@@ -6530,7 +6606,9 @@
           "path",
           "address",
           "executable",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "path": {
@@ -6544,6 +6622,17 @@
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -6691,6 +6780,21 @@
           "issued_at": {
             "type": "string",
             "description": "When the token was issued, RFC 3339 in UTC."
+          }
+        }
+      },
+      "FileChunk": {
+        "type": "object",
+        "required": [
+          "address",
+          "download"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "download": {
+            "$ref": "#/components/schemas/TransferGrant"
           }
         }
       },

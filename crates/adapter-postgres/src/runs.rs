@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use app::domain::changeset::Change;
 use app::domain::draft::Instance;
-use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, StopReason};
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::DraftName;
@@ -44,21 +43,6 @@ fn number(value: u64, subject: &str) -> Result<i64, JobQueueError> {
 
 fn unsigned(value: i64, subject: &str) -> Result<u64, String> {
     u64::try_from(value).map_err(|_| format!("a stored run {subject} {value} is negative"))
-}
-
-const fn kind_column(kind: FileKind) -> &'static str {
-    match kind {
-        FileKind::Regular => "regular",
-        FileKind::Executable => "executable",
-    }
-}
-
-fn kind(text: &str) -> Result<FileKind, String> {
-    match text {
-        "regular" => Ok(FileKind::Regular),
-        "executable" => Ok(FileKind::Executable),
-        other => Err(format!("a stored run file has the unknown kind {other:?}")),
-    }
 }
 
 /// The column text of a state, matched on every state so that none can be left out of the
@@ -214,10 +198,7 @@ fn result(row: &mut RunRow, outcome_text: &str) -> Result<RunResult, String> {
             let change = if kind_text == "deleted" {
                 Change::Deletion
             } else {
-                Change::File(File {
-                    kind: kind(&kind_text)?,
-                    content: conversion::address(content)?,
-                })
+                Change::File(conversion::file(&kind_text, conversion::address(content)?)?)
             };
             Ok((path, change))
         })
@@ -283,19 +264,12 @@ impl RunRow {
             None => None,
         };
         let runner = self.runner.map(conversion::registration).transpose()?;
-        let kinds = self.file_kinds.iter().map(|text| kind(text));
         let files = paths(&self.file_paths)?
             .into_iter()
-            .zip(kinds)
+            .zip(&self.file_kinds)
             .zip(self.file_contents)
             .map(|((path, kind), content)| {
-                Ok((
-                    path,
-                    File {
-                        kind: kind?,
-                        content: conversion::address(content)?,
-                    },
-                ))
+                Ok((path, conversion::file(kind, conversion::address(content)?)?))
             })
             .collect::<Result<_, String>>()?;
         let caches = paths(&self.cache_paths)?
@@ -398,7 +372,7 @@ pub(crate) async fn queue(
     .bind(
         files
             .iter()
-            .map(|(_, file)| kind_column(file.kind).to_owned())
+            .map(|(_, file)| conversion::file_kind_column(**file).to_owned())
             .collect::<Vec<_>>(),
     )
     .bind(
@@ -716,7 +690,7 @@ pub(crate) async fn complete(
         .map(|change| match change {
             Change::Deletion => ("deleted".to_owned(), Vec::new()),
             Change::File(file) => (
-                kind_column(file.kind).to_owned(),
+                conversion::file_kind_column(*file).to_owned(),
                 file.content.digest().to_vec(),
             ),
         })

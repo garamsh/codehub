@@ -33,6 +33,7 @@ mod run_jobs;
 pub mod runners;
 pub mod runs;
 pub mod source_control;
+mod stored_file;
 pub mod tree_checks;
 pub mod upload;
 pub mod workspace;

@@ -124,6 +124,7 @@ mod tests {
     fn fixed() -> Changeset {
         let file = |kind, content: &[u8]| {
             Change::File(File {
+                chunked: false,
                 kind,
                 content: Address::of(content),
             })
@@ -212,6 +213,7 @@ mod tests {
         changeset.changes = BTreeMap::from([(
             "a".parse().unwrap(),
             Change::File(File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content: Address::of(b""),
             }),
@@ -221,7 +223,13 @@ mod tests {
         let at = 2 + 4 + 37 + 7 + 8 + 8 + 4 + 4 + 5;
         assert_eq!(bytes[at], 0x01);
         assert!(Changeset::decode(&bytes).is_ok());
-        for code in [0x03, 0x04] {
+        for code in [0x04, 0x05] {
+            let mut bytes = bytes.clone();
+            bytes[at] = code;
+            let changeset = Changeset::decode(&bytes).expect("a chunked kind is a change");
+            assert_eq!(changeset.encode(), Ok(bytes));
+        }
+        for code in [0x03, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(

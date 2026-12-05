@@ -26,6 +26,8 @@ use crate::port::driven::draft_store::DraftStoreError;
 use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driving::access::AccessError;
+use crate::port::driving::chunk_download::ChunkDownload;
+use crate::port::driving::file_refusal::FileRefusal;
 
 /// What the outside asks of the application's source control, for a caller. A caller with no read
 /// on a repository is told it does not exist ([`AccessError::RepositoryNotFound`]), as for one
@@ -447,8 +449,12 @@ pub struct Version {
 pub struct FileContent {
     /// The file's mode.
     pub kind: FileKind,
-    /// A grant to download the file's bytes.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// A grant to download the file's bytes; its chunk list's where it is chunked.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order; empty for a file stored whole.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a path conflicts.
@@ -720,10 +726,15 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// Whether the file `kind` describes is stored as chunks.
+    pub chunked: bool,
     /// The address of the workspace's content; none for a deleted path.
     pub content: Option<Address>,
-    /// A grant to download the workspace's content; none for a deleted path.
+    /// A grant to download the workspace's content, the chunk list of a chunked file; none for
+    /// a deleted path.
     pub download: Option<Grant>,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// The difference of one changed path from the base to the workspace.
@@ -747,10 +758,14 @@ pub struct ListedFile {
     pub path: Path,
     /// The file's mode.
     pub kind: FileKind,
-    /// The content's address.
+    /// Whether the file is stored as chunks.
+    pub chunked: bool,
+    /// The content's address; a chunked file's chunk list's.
     pub content: Address,
-    /// A grant to download the content.
+    /// A grant to download the object at `content`.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a workspace could not be read or changed.
@@ -758,6 +773,8 @@ pub struct ListedFile {
 pub enum WorkspaceError {
     /// The object store holds no object with this address; it was never uploaded.
     ObjectMissing(Address),
+    /// The content with this address may not be recorded as the change says.
+    FileRefused(Address, FileRefusal),
     /// The object store failed.
     Objects(ObjectStoreError),
     /// The changeset log failed.
@@ -772,6 +789,7 @@ impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObjectMissing(address) => write!(f, "object {address} was not uploaded"),
+            Self::FileRefused(address, refusal) => write!(f, "object {address}: {refusal}"),
             Self::Objects(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),

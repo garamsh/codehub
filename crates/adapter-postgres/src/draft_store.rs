@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::draft::{Draft, DraftId, Edit, Instance};
-use app::domain::file::{File, FileKind};
 use app::domain::path::Path;
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
@@ -43,29 +42,22 @@ fn repository_column(repository: RepositoryId) -> Result<i64, DraftStoreError> {
 fn change_columns(change: Change) -> (&'static str, Option<Vec<u8>>) {
     match change {
         Change::Deletion => ("deletion", None),
-        Change::File(File {
-            kind: FileKind::Regular,
-            content,
-        }) => ("regular", Some(content.digest().to_vec())),
-        Change::File(File {
-            kind: FileKind::Executable,
-            content,
-        }) => ("executable", Some(content.digest().to_vec())),
+        Change::File(file) => (
+            conversion::file_kind_column(file),
+            Some(file.content.digest().to_vec()),
+        ),
     }
 }
 
 fn change(kind: &str, content: Option<Vec<u8>>) -> Result<Change, String> {
-    let kind = match kind {
-        "deletion" => return Ok(Change::Deletion),
-        "regular" => FileKind::Regular,
-        "executable" => FileKind::Executable,
-        other => return Err(format!("a stored change has the unknown kind {other:?}")),
-    };
+    if kind == "deletion" {
+        return Ok(Change::Deletion);
+    }
     let content = content.ok_or_else(|| "a stored file change has no content".to_owned())?;
-    Ok(Change::File(File {
+    Ok(Change::File(conversion::file(
         kind,
-        content: conversion::address(content)?,
-    }))
+        conversion::address(content)?,
+    )?))
 }
 
 /// A draft's identity, version, base, description and time of last record, and one of its

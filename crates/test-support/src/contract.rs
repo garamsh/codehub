@@ -56,6 +56,7 @@ use app::port::driven::owed_checks::OwedChecks;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::authentication::Authentication;
+use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::port::driving::repositories::Repositories;
 use app::port::driving::source_control::Landing;
 use app::port::driving::source_control::{SourceControl, SourceControlError};
@@ -173,6 +174,7 @@ pub trait Deployment: Sized + Send + Sync {
             administration: Administration::BuiltIn,
             retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
             lease: LEASE,
             idle_expiry: None,
@@ -424,6 +426,7 @@ impl<H: Deployment> Repo<'_, H> {
         for (path, content) in files {
             let content = self.upload(content).await;
             let file = File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             };

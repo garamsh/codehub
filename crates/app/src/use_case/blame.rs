@@ -72,6 +72,10 @@ async fn blame_of(
         return Ok(Some(stored));
     }
     let node = derived.file_version_node(repository, head).await?;
+    // A chunked file is binary, and its content address names a list, not the file's bytes.
+    if node.file.chunked {
+        return Ok(None);
+    }
     let content = objects.get(repository, node.file.content).await?;
     // A binary file stores nothing, so it is answered before its history is walked.
     if !is_text(&content) {
