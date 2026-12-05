@@ -23,6 +23,7 @@ use crate::port::driven::cache_refs::CacheRefsError;
 use crate::port::driven::changeset_log::ChangesetLogError;
 use crate::port::driven::derived_data::DerivedDataError;
 use crate::port::driven::draft_store::DraftStoreError;
+use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driving::access::AccessError;
 
@@ -189,6 +190,23 @@ pub trait SourceControl: Send + Sync {
         landing: Landing,
     ) -> Result<Address, SourceControlError>;
 
+    /// Closes the caller's workspace `draft` without landing it, where its version is `version`,
+    /// cancelling first each of its runs that has not ended (ADR 0075).
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not write the repository,
+    /// [`SourceControlError::Workspace`] with [`DraftStoreError::NotFound`] where the caller has no
+    /// such workspace and with [`DraftStoreError::Moved`] where its version is not `version`, and
+    /// [`SourceControlError::Discard`] where its runs or cache refs could not be dealt with.
+    async fn discard(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        version: u64,
+    ) -> Result<(), SourceControlError>;
+
     /// The file at `path` in `main`: its kind and a grant to download its content.
     ///
     /// # Errors
@@ -252,6 +270,41 @@ pub enum SourceControlError {
     Workspace(WorkspaceError),
     /// The files could not be listed.
     ListFiles(ListFilesError),
+    /// The workspace was not discarded whole.
+    Discard(DiscardError),
+}
+
+/// Which part of a discard failed, beyond the draft itself.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DiscardError {
+    /// The workspace's runs could not be read or cancelled; the workspace stays open.
+    Runs(JobQueueError),
+    /// The workspace closed and its cache refs were not removed.
+    CacheRefs(CacheRefsError),
+}
+
+impl fmt::Display for DiscardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Runs(error) => write!(f, "{error}"),
+            Self::CacheRefs(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DiscardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runs(error) => Some(error),
+            Self::CacheRefs(error) => Some(error),
+        }
+    }
+}
+
+impl From<DiscardError> for SourceControlError {
+    fn from(error: DiscardError) -> Self {
+        Self::Discard(error)
+    }
 }
 
 impl fmt::Display for SourceControlError {
@@ -265,6 +318,7 @@ impl fmt::Display for SourceControlError {
             Self::Blame(error) => write!(f, "blame failed: {error}"),
             Self::Workspace(error) => write!(f, "workspace failed: {error}"),
             Self::ListFiles(error) => write!(f, "listing failed: {error}"),
+            Self::Discard(error) => write!(f, "discard failed: {error}"),
         }
     }
 }
@@ -280,6 +334,7 @@ impl std::error::Error for SourceControlError {
             Self::Blame(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::ListFiles(error) => Some(error),
+            Self::Discard(error) => Some(error),
         }
     }
 }
@@ -644,6 +699,12 @@ pub struct Workspace {
     pub base: Option<Address>,
     /// What the work is for; empty until set.
     pub description: String,
+    /// When the workspace was opened, last recorded into or last described, in seconds since
+    /// 1970-01-01T00:00:00Z.
+    pub recorded_at: i64,
+    /// When the workspace expires unless recorded into before; `None` where expiry is off
+    /// (ADR 0075).
+    pub expires_at: Option<i64>,
     /// The paths the workspace changes, in path order. A path whose change leaves the base's file
     /// as it is is not listed.
     pub changes: Vec<ChangedPath>,

@@ -6,6 +6,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,10 +38,12 @@ use app::port::driven::identity_verification::{IdentityError, IdentityVerificati
 use app::port::driven::object_store::ObjectStoreError;
 use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
+use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::export_bundle::ExportError;
 use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::relay::{DirectoryRelay, RelayEnvironment};
+use app::use_case::relay::DirectoryRelay;
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -63,8 +66,8 @@ pub use settings::{
     AuthzenClientOptions, AuthzenProfile, BundleCommand, BundleDeploymentOptions,
     BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
     BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
-    Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, Role,
-    RunnerApiOptions, RunnerOptions, WorkerOptions,
+    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
+    ObjectOptions, Role, RunnerApiOptions, RunnerOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, IdentityMode, Serving, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER,
@@ -208,16 +211,25 @@ fn pause(duration: Duration) -> Pause {
     Box::pin(tokio::time::sleep(duration))
 }
 
-/// What the relay takes from the process: the system clock, the runtime's timer and stderr.
-struct ServerEnvironment;
+/// The system clock, in seconds since the Unix epoch.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
 
-impl RelayEnvironment for ServerEnvironment {
+/// What a background task takes from the process: the system clock, the runtime's timer and
+/// stderr.
+struct ServerEnvironment {
+    /// Starts each line the task logs.
+    task: &'static str,
+}
+
+impl BackgroundEnvironment for ServerEnvironment {
     fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-            })
+        unix_now()
     }
 
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
@@ -226,7 +238,7 @@ impl RelayEnvironment for ServerEnvironment {
 
     fn log(&self, line: &str) {
         // Nowhere left to report a failed stderr write.
-        let _ = writeln!(std::io::stderr(), "directory relay: {line}");
+        let _ = writeln!(std::io::stderr(), "{}: {line}", self.task);
     }
 }
 
@@ -352,6 +364,8 @@ struct Http<'a> {
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
     landing: &'a LandingOptions,
+    /// After how long idle a workspace expires, for a role that serves the user API.
+    idle_expiry: Option<Duration>,
     /// How long what is deleted is kept.
     retention: Retention,
     overload: &'a OverloadOptions,
@@ -394,6 +408,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                idle_expiry: options.expiry.idle(),
                 retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
@@ -414,6 +429,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                idle_expiry: None,
                 retention: Retention::default(),
                 overload: &options.overload,
                 timing: &options.timing,
@@ -434,6 +450,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: Some(&options.migration),
                 objects: &options.objects,
                 landing: &options.landing,
+                idle_expiry: options.expiry.idle(),
                 retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
@@ -471,12 +488,39 @@ fn relay(
     Arc::new(DirectoryRelay::new(
         Arc::new(PostgresDirectoryOutbox::new(database)),
         changes,
-        Arc::new(ServerEnvironment),
+        Arc::new(ServerEnvironment {
+            task: "directory relay",
+        }),
         Duration::from_secs(delivery_wait),
     ))
 }
 
-/// Delivers the directory outbox, and answers the probes on the listening address.
+/// A task a process runs beside its server until the server stops.
+type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// The directory outbox's relay, as a background task.
+fn delivering(relay: Arc<DirectoryRelay<ServerEnvironment>>) -> Background {
+    Box::pin(async move { relay.run().await })
+}
+
+/// The sweep that expires the workspaces idle for `idle`, as a background task.
+fn expiring(database: &Database, idle: Duration) -> Background {
+    let expiry = WorkspaceExpiry::new(
+        ExpiryAdapters {
+            drafts: Arc::new(PostgresDraftStore::new(database)),
+            queue: Arc::new(PostgresJobQueue::new(database)),
+            cache_refs: Arc::new(PostgresCacheRefs::new(database)),
+        },
+        Arc::new(ServerEnvironment {
+            task: "workspace expiry",
+        }),
+        idle,
+    );
+    Box::pin(async move { expiry.run().await })
+}
+
+/// Delivers the directory outbox, expires idle workspaces, and answers the probes on the listening
+/// address.
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
     let database = connect(&options.database).await?;
@@ -506,6 +550,8 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             Duration::from_secs(u64::from(options.backlog.backlog_interval.get())),
         )),
     );
+    let mut background = vec![delivering(relay)];
+    background.extend(options.expiry.idle().map(|idle| expiring(&database, idle)));
     let readiness = Probe {
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         schema: Arc::new(database),
@@ -516,7 +562,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     listen_and_serve(
         options.listen.listen,
         router,
-        Some(relay),
+        background,
         options.timing.shutdown_deadline(),
     )
     .await
@@ -532,6 +578,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         migration,
         objects: object_options,
         landing,
+        idle_expiry,
         retention,
         overload,
         timing,
@@ -601,6 +648,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let probed = Arc::new(store()?);
     let objects = Arc::new(Observed::new("object_store", store()?));
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
+    // Built here, before the readiness probe takes the database; only `all` runs it.
+    let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
@@ -622,6 +671,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         max_upload_size: object_options.max_object_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
+        idle_expiry,
     };
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
@@ -634,11 +684,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         registry_token: registry.map(|registry| {
-            Arc::new(
-                assembly.registry_token(registry.issuance, registry.service, || {
-                    ServerEnvironment.now()
-                }),
-            ) as Arc<dyn RegistryToken>
+            Arc::new(assembly.registry_token(registry.issuance, registry.service, unix_now))
+                as Arc<dyn RegistryToken>
         }),
         settings: RunnerSettings {
             hold: Duration::from_secs(runner.runner_claim_hold),
@@ -655,22 +702,26 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
         limits: overload.limits(rate_allowance),
     };
-    let (router, delivering) = match routes {
-        Routes::Api => (adapter_http::api_router(state), None),
-        Routes::RunnerApi => (adapter_http::runner_router(state), None),
-        Routes::All => (adapter_http::router(state), Some(relay)),
+    let (router, background) = match routes {
+        Routes::Api => (adapter_http::api_router(state), Vec::new()),
+        Routes::RunnerApi => (adapter_http::runner_router(state), Vec::new()),
+        Routes::All => {
+            let mut background = vec![delivering(relay)];
+            background.extend(expiry);
+            (adapter_http::router(state), background)
+        }
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
-    listen_and_serve(listen, router, delivering, timing.shutdown_deadline()).await
+    listen_and_serve(listen, router, background, timing.shutdown_deadline()).await
 }
 
-/// Binds `listen` and serves `router`, with `relay` delivering alongside where given, until
+/// Binds `listen` and serves `router`, with the `background` tasks running alongside, until
 /// SIGTERM or SIGINT; then lets the requests in flight finish for up to `deadline` and returns,
 /// dropping any still open.
 async fn listen_and_serve(
     listen: SocketAddr,
     router: axum::Router,
-    relay: Option<Arc<DirectoryRelay<ServerEnvironment>>>,
+    background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
     let listener = TcpListener::bind(listen)
@@ -681,7 +732,7 @@ async fn listen_and_serve(
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
     let _ = writeln!(std::io::stderr(), "codehub listening on {address}");
-    let delivering = relay.map(|relay| tokio::spawn(async move { relay.run().await }));
+    let background: Vec<_> = background.into_iter().map(tokio::spawn).collect();
     let served = serve_until(
         listener,
         router,
@@ -695,8 +746,8 @@ async fn listen_and_serve(
     )
     .await
     .map_err(Error::Serve);
-    if let Some(delivering) = delivering {
-        delivering.abort();
+    for task in background {
+        task.abort();
     }
     served
 }

@@ -320,6 +320,53 @@ async fn refuses_a_view_verb_after_land_and_outside_a_view() {
 }
 
 #[tokio::test]
+async fn discarding_in_a_view_closes_the_workspace_and_the_view() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    std::fs::write(view.join("a.txt"), "one\n").unwrap();
+    ok_at(&ada, view.path(), &["status"]).await;
+
+    ok_at(&ada, view.path(), &["discard"]).await;
+
+    let run = at(&ada, view.path(), &["status"]).await;
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(run.stderr.contains("ch open"), "{}", run.stderr);
+    let reopened = Scratch::new();
+    open(&ada, &reopened).await;
+    assert_eq!(ok_at(&ada, reopened.path(), &["status"]).await, "");
+}
+
+#[tokio::test]
+async fn refuses_a_view_whose_workspace_closed_without_it() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    let outside = Scratch::new();
+    std::fs::create_dir_all(outside.path()).unwrap();
+
+    // The server holds no workspace, as after an expiry.
+    ok_at(&ada, outside.path(), &["discard"]).await;
+    std::fs::write(view.join("a.txt"), "one\n").unwrap();
+    for arguments in [&["status"][..], &["land"], &["discard"]] {
+        let run = at(&ada, view.path(), arguments).await;
+        assert_eq!(run.code, Some(2), "{arguments:?}: {}", run.stderr);
+        assert!(run.stderr.contains("ch open"), "{}", run.stderr);
+    }
+
+    // A reopened name is a new instance, which the old view does not write into.
+    let reopened = Scratch::new();
+    open(&ada, &reopened).await;
+    let run = at(&ada, view.path(), &["status"]).await;
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(ok_at(&ada, reopened.path(), &["status"]).await, "");
+}
+
+#[tokio::test]
 async fn needs_a_message_to_land_outside_a_view() {
     let server = serve().await;
     let ada = server.user("ada");

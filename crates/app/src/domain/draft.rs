@@ -64,6 +64,9 @@ pub struct Draft {
     pub base: Option<Address>,
     /// What the work is for; a landing without a message takes it as the message. Empty until set.
     pub description: String,
+    /// When the draft was opened, last recorded into or last described, in seconds since
+    /// 1970-01-01T00:00:00Z, as the store told the time (ADR 0075).
+    pub recorded_at: i64,
     /// The staged paths, each with its latest change.
     pub changes: BTreeMap<Path, Change>,
 }

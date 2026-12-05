@@ -1,14 +1,24 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
 use app::domain::draft::{Draft, DraftId, Edit, Instance};
 use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError};
+use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 
 use crate::lock;
+
+/// Seconds since 1970-01-01T00:00:00Z.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
 
 /// A draft store in memory.
 #[derive(Default)]
@@ -32,6 +42,7 @@ impl DraftStore for MemoryDraftStore {
                 version: 0,
                 base,
                 description: String::new(),
+                recorded_at: now(),
                 changes: BTreeMap::new(),
             })
             .clone())
@@ -45,7 +56,10 @@ impl DraftStore for MemoryDraftStore {
     ) -> Result<(), DraftStoreError> {
         lock(&self.drafts)
             .get_mut(&(repository, draft.clone()))
-            .map(|held| held.description = description)
+            .map(|held| {
+                held.description = description;
+                held.recorded_at = now();
+            })
             .ok_or_else(|| DraftStoreError::NotFound(draft.clone()))
     }
 
@@ -68,6 +82,7 @@ impl DraftStore for MemoryDraftStore {
             });
         }
         held.version += 1;
+        held.recorded_at = now();
         for (path, edit) in edits {
             match edit {
                 Edit::Record(change) => {
@@ -112,5 +127,18 @@ impl DraftStore for MemoryDraftStore {
         }
         drafts.remove(&key);
         Ok(())
+    }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        Ok(lock(&self.drafts)
+            .iter()
+            .filter(|(_, held)| held.recorded_at < before)
+            .map(|((repository, draft), held)| IdleDraft {
+                repository: *repository,
+                draft: draft.clone(),
+                instance: held.instance,
+                version: held.version,
+            })
+            .collect())
     }
 }

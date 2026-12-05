@@ -1,0 +1,16 @@
+//! What a use case that runs in the background takes from the process.
+
+use std::future::Future;
+use std::time::Duration;
+
+/// The time, a way to wait, and where log lines go.
+pub trait BackgroundEnvironment {
+    /// Seconds since 1970-01-01T00:00:00Z.
+    fn now(&self) -> i64;
+
+    /// Completes after `duration`.
+    fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
+
+    /// Writes one line to the log.
+    fn log(&self, line: &str);
+}

@@ -11,13 +11,12 @@ use app::domain::bundle::LAYER_LIMIT;
 use app::port::driven::bundle_store::BundleStore;
 use app::use_case::export_bundle::Export;
 use app::use_case::import_bundle::Import;
-use app::use_case::relay::RelayEnvironment;
 
 use crate::settings::{
     BundleCommand, BundleDestination, BundleDestinationOptions, BundleExportOptions,
     BundleImportOptions, BundleOptions, ObjectOptions,
 };
-use crate::{Error, ObjectTimeoutOptions, ServerEnvironment, connect};
+use crate::{Error, ObjectTimeoutOptions, connect, unix_now};
 
 /// Runs the bundle command.
 pub(crate) async fn run(options: &BundleOptions) -> Result<(), Error> {
@@ -98,11 +97,7 @@ async fn export(options: &BundleExportOptions) -> Result<(), Error> {
         layer_limit: LAYER_LIMIT,
         codehub_version: env!("CARGO_PKG_VERSION"),
     }
-    .run(
-        &options.organisation,
-        &options.repository,
-        ServerEnvironment.now(),
-    )
+    .run(&options.organisation, &options.repository, unix_now())
     .await
     .map_err(Error::Export)
 }

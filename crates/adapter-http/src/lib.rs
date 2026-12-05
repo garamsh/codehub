@@ -157,7 +157,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
-        put(workspace::open), get(workspace::read);
+        put(workspace::open), get(workspace::read), delete(workspace::discard);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/description" => put(workspace::describe);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot" => post(workspace::snapshot);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/changes/{*path}" =>

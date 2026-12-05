@@ -2,6 +2,7 @@
 //! every harness that serves the application build the shipped graph through.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::domain::deletion::Retention;
 use crate::port::driven::authorisation_decision::AuthorisationDecision;
@@ -74,6 +75,9 @@ pub struct Assembly {
     pub attempts: LandingAttempts,
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
+    /// How long a workspace is held without a record before it expires; `None` where expiry is
+    /// off. Source control tells it; [`crate::use_case::expiry`] does the closing.
+    pub idle_expiry: Option<Duration>,
 }
 
 /// The source control the application ships: the landing of checks queued after each landing.
@@ -140,12 +144,14 @@ impl Assembly {
                 derived: Arc::clone(&self.derived),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
+                queue: Arc::clone(&self.queue),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
             },
             self.max_upload_size,
         )
         .with_landing_attempts(self.attempts)
+        .with_idle_expiry(self.idle_expiry)
         .with_after_landing(self.post_land_checks())
     }
 
