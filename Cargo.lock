@@ -104,6 +104,7 @@ dependencies = [
  "adapter-toml",
  "app",
  "async-trait",
+ "log",
  "sqlx",
  "test-support",
  "tokio",
@@ -190,6 +191,7 @@ version = "0.0.0"
 dependencies = [
  "adapter-memory",
  "async-trait",
+ "aws-lc-rs",
  "gix-imara-diff",
  "metrics",
  "metrics-exporter-prometheus",
@@ -449,6 +451,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "ignore",
+ "object-cache",
  "reqwest",
  "serde",
  "serde_json",
@@ -562,8 +565,8 @@ dependencies = [
  "metrics-util",
  "oauth-client",
  "opentelemetry",
- "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "otlp-export",
  "reqwest",
  "serde",
  "serde_json",
@@ -584,6 +587,10 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "object-cache",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "otlp-export",
  "reqwest",
  "rustix",
  "serde",
@@ -591,6 +598,9 @@ dependencies = [
  "sha2",
  "test-support",
  "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1906,8 +1916,10 @@ checksum = "d79fb220b4d9d7f17069360c58dfcefa37cc9d1eb455b340de00551d14139d89"
 dependencies = [
  "crossbeam-utils",
  "hashbrown 0.17.1",
+ "indexmap",
  "loom",
  "metrics",
+ "ordered-float",
  "quanta",
  "rand 0.10.3",
  "rand_xoshiro",
@@ -2020,6 +2032,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
 dependencies = [
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "object-cache"
+version = "0.0.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
@@ -2169,6 +2188,24 @@ dependencies = [
  "portable-atomic",
  "rand 0.9.5",
  "thiserror",
+]
+
+[[package]]
+name = "ordered-float"
+version = "5.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "otlp-export"
+version = "0.0.0"
+dependencies = [
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
 ]
 
 [[package]]

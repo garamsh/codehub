@@ -1,16 +1,19 @@
 //! The `traceparent` header the runner sends with every call to the server (ADR 0056), so that the
 //! server's spans for one job's calls share one trace.
 //!
-//! The runner exports no spans of its own: it names the trace and the server records it. A call
-//! for a job takes its trace id from the job's identifier and a random value drawn once per runner
-//! process, so a job's heartbeats and its result are one trace, and the same job number of two
-//! installations, or of two runner processes, is not one trace. A call for no job, the claim,
-//! starts a trace of its own.
+//! Where the runner exports spans (ADR 0063), the header names the span of the call. Elsewhere the
+//! runner names a trace and only the server records it: a call for a job takes its trace id from
+//! the job's identifier and a random value drawn once per runner process, so a job's heartbeats and
+//! its result are one trace, and the same job number of two installations, or of two runner
+//! processes, is not one trace. A call for no job, the claim, starts a trace of its own.
 
 use std::sync::OnceLock;
 
+use opentelemetry::trace::TraceContextExt;
 use rustix::rand::{GetRandomFlags, getrandom};
 use sha2::{Digest, Sha256};
+use tracing::Span;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0_u8; N];
@@ -30,6 +33,28 @@ fn hex(bytes: &[u8]) -> String {
 fn job_of(path: &str) -> Option<&str> {
     let id = path.strip_prefix("/v1/runner/jobs/")?.split('/').next()?;
     (!id.is_empty() && id != "claim").then_some(id)
+}
+
+/// The name of a call to `path`: the path with a job's id replaced, so that names are few.
+pub(crate) fn route(path: &str) -> String {
+    job_of(path).map_or_else(
+        || path.to_owned(),
+        |job| path.replacen(&format!("/jobs/{job}"), "/jobs/{id}", 1),
+    )
+}
+
+/// The header value naming `span`, or `None` where no span export is installed.
+pub(crate) fn of_span(span: &Span) -> Option<String> {
+    let context = span.context();
+    let context = context.span().span_context().clone();
+    context.is_valid().then(|| {
+        format!(
+            "00-{}-{}-{:02x}",
+            context.trace_id(),
+            context.span_id(),
+            context.trace_flags().to_u8()
+        )
+    })
 }
 
 /// The value drawn once for this process, or `None` where the system has no random bytes.
@@ -103,5 +128,39 @@ mod tests {
         let first = for_path("/v1/runner/jobs/claim").unwrap();
         let second = for_path("/v1/runner/jobs/claim").unwrap();
         assert_ne!(trace(&first), trace(&second));
+    }
+
+    #[test]
+    fn names_a_call_without_the_jobs_id() {
+        assert_eq!(
+            route("/v1/runner/jobs/7/heartbeat"),
+            "/v1/runner/jobs/{id}/heartbeat"
+        );
+        assert_eq!(route("/v1/runner/jobs/claim"), "/v1/runner/jobs/claim");
+    }
+
+    #[test]
+    fn names_the_exported_span_where_one_is() {
+        use opentelemetry::trace::TracerProvider as _;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        assert_eq!(of_span(&tracing::info_span!("call")), None);
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+        tracing::subscriber::with_default(subscriber, || {
+            let job = tracing::info_span!("job");
+            let first = job
+                .in_scope(|| of_span(&tracing::info_span!("call")))
+                .unwrap();
+            let second = job
+                .in_scope(|| of_span(&tracing::info_span!("call")))
+                .unwrap();
+            let parts =
+                |header: &str| -> Vec<String> { header.split('-').map(str::to_owned).collect() };
+            // One trace, a span each.
+            assert_eq!(parts(&first)[1], parts(&second)[1]);
+            assert_ne!(parts(&first)[2], parts(&second)[2]);
+        });
     }
 }

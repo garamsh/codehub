@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::Instrument;
 
@@ -23,17 +23,19 @@ use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::draft_store::{DraftStore, DraftStoreError};
+use crate::port::driven::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::{Grant, ObjectStore};
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
-    FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff, SourceControl,
-    SourceControlError, Version, Workspace, WorkspaceError,
+    DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
+    SourceControl, SourceControlError, Version, Walk, Workspace, WorkspaceError,
 };
-use crate::use_case::access::{readable_repository, require, require_paths};
-use crate::use_case::cache_refs::remove_workspace_cache_refs;
+use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
+use crate::use_case::blame::file_blame;
+use crate::use_case::close::{CloseError, close};
 use crate::use_case::history::history;
 use crate::use_case::land::land;
 use crate::use_case::landing_attempts::LandingAttempts;
@@ -53,8 +55,10 @@ pub struct SourceControlAdapters {
     pub derived: Arc<dyn DerivedData>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
-    /// Holds the cache refs, whose workspace refs a landing removes.
+    /// Holds the cache refs, whose workspace refs a landing and a discard remove.
     pub cache_refs: Arc<dyn CacheRefs>,
+    /// Holds the runs, which a discard cancels.
+    pub queue: Arc<dyn JobQueue>,
     /// Finds a repository's organisation.
     pub directory: Arc<dyn RepositoryDirectory>,
     /// Says what callers may do.
@@ -139,10 +143,13 @@ pub struct SourceControlService<P = NoAfterLanding> {
     derived: Arc<dyn DerivedData>,
     drafts: Arc<dyn DraftStore>,
     cache_refs: Arc<dyn CacheRefs>,
+    queue: Arc<dyn JobQueue>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     max_upload_size: u64,
     attempts: LandingAttempts,
+    /// How long a workspace is held without a record; `None` where it never expires.
+    idle_expiry: Option<Duration>,
     after_landing: P,
     /// One gate per repository, held while a landing of it rebases and swaps: the landings of one
     /// repository wait for one another within this service, and not across server processes.
@@ -160,6 +167,7 @@ impl SourceControlService {
             derived,
             drafts,
             cache_refs,
+            queue,
             directory,
             authorisation,
         } = adapters;
@@ -169,10 +177,12 @@ impl SourceControlService {
             derived,
             drafts,
             cache_refs,
+            queue,
             directory,
             authorisation,
             max_upload_size,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
+            idle_expiry: None,
             after_landing: NoAfterLanding,
             gates: LandingGates::new(),
         }
@@ -187,6 +197,16 @@ impl<P> SourceControlService<P> {
         Self { attempts, ..self }
     }
 
+    /// This source control telling each workspace that it expires after `idle` without a record,
+    /// or never where `idle` is `None`, which is what it tells until this is called.
+    #[must_use]
+    pub fn with_idle_expiry(self, idle: Option<Duration>) -> Self {
+        Self {
+            idle_expiry: idle,
+            ..self
+        }
+    }
+
     /// This source control running `after_landing` after each landing.
     #[must_use]
     pub fn with_after_landing<N>(self, after_landing: N) -> SourceControlService<N> {
@@ -196,10 +216,12 @@ impl<P> SourceControlService<P> {
             derived,
             drafts,
             cache_refs,
+            queue,
             directory,
             authorisation,
             max_upload_size,
             attempts,
+            idle_expiry,
             gates,
             after_landing: _,
         } = self;
@@ -209,10 +231,12 @@ impl<P> SourceControlService<P> {
             derived,
             drafts,
             cache_refs,
+            queue,
             directory,
             authorisation,
             max_upload_size,
             attempts,
+            idle_expiry,
             after_landing,
             gates,
         }
@@ -280,7 +304,11 @@ impl<P> SourceControlService<P> {
             changed.iter().map(|one| one.path),
         )
         .await?;
-        Ok(workspace(&*self.objects, repository, draft, &changed).await?)
+        let expires_at = self.idle_expiry.map(|idle| {
+            let idle = i64::try_from(idle.as_secs()).unwrap_or(i64::MAX);
+            draft.recorded_at.saturating_add(idle)
+        });
+        Ok(workspace(&*self.objects, repository, draft, &changed, expires_at).await?)
     }
 }
 
@@ -424,6 +452,66 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         Ok(())
     }
 
+    async fn discard(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        version: u64,
+    ) -> Result<(), SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::Write,
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await?;
+        let draft = draft_id(caller, draft);
+        let held = self
+            .drafts
+            .get(repository, &draft)
+            .await
+            .map_err(WorkspaceError::from)?;
+        // A stale version cancels nothing.
+        if held.version != version {
+            return Err(WorkspaceError::from(DraftStoreError::Moved {
+                current: held.version,
+            })
+            .into());
+        }
+        let runs = self
+            .queue
+            .open_runs(repository, &draft.principal, &draft.name, held.instance)
+            .await
+            .map_err(DiscardError::Runs)?;
+        for run in runs {
+            match self.queue.cancel_run(run).await {
+                // A run being written back cannot be cancelled; its write finds the instance
+                // closed.
+                Ok(_) | Err(JobQueueError::Finished(_) | JobQueueError::NotFound(_)) => {}
+                Err(error) => return Err(DiscardError::Runs(error).into()),
+            }
+        }
+        close(
+            &*self.drafts,
+            &*self.cache_refs,
+            repository,
+            &draft,
+            held.instance,
+            version,
+        )
+        .await
+        .map_err(|error| match error {
+            CloseError::Drafts(error) => WorkspaceError::from(error).into(),
+            CloseError::CacheRefs(error) => DiscardError::CacheRefs(error).into(),
+        })
+    }
+
     async fn snapshot(
         &self,
         caller: &Caller,
@@ -515,7 +603,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let files = files_under(&*self.derived, repository, root, prefix)
             .await
             .map_err(ListFilesError::from)?;
-        require_paths(
+        let readable = allowed_paths(
             &*self.authorisation,
             caller.principal(),
             &organisation,
@@ -526,7 +614,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         )
         .await?;
         let mut listed = Vec::new();
-        for (path, file) in files {
+        for (path, file) in files
+            .into_iter()
+            .filter(|(path, _)| readable.contains(path))
+        {
             listed.push(ListedFile {
                 path,
                 kind: file.kind,
@@ -605,20 +696,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         };
         // A record committed after the draft was read moves its version: the draft and its
         // instance stay open for the next landing, and the landing is answered as it landed.
-        match self
-            .drafts
-            .remove(repository, &draft, instance, version)
-            .await
+        // Before `after_landing`, whose failure returns early: the instance is closed either way.
+        match close(
+            &*self.drafts,
+            &*self.cache_refs,
+            repository,
+            &draft,
+            instance,
+            version,
+        )
+        .await
         {
-            Ok(()) => {
-                // Before `after_landing`, whose failure returns early: the instance is closed
-                // either way.
-                remove_workspace_cache_refs(&*self.cache_refs, repository, instance)
-                    .await
-                    .map_err(LandError::from)?;
-            }
-            Err(DraftStoreError::Moved { .. }) => {}
-            Err(error) => return Err(LandError::from(error).into()),
+            Ok(()) | Err(CloseError::Drafts(DraftStoreError::Moved { .. })) => {}
+            Err(CloseError::Drafts(error)) => return Err(LandError::from(error).into()),
+            Err(CloseError::CacheRefs(error)) => return Err(LandError::from(error).into()),
         }
         self.after_landing
             .after_landing(repository, landed, timestamp)
@@ -647,9 +738,30 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         repository: RepositoryId,
         at: Option<Address>,
         path: &Path,
+        walk: Walk,
     ) -> Result<Vec<Version>, SourceControlError> {
         self.require_path(caller, repository, Access::Read, path)
             .await?;
-        Ok(history(&*self.log, &*self.derived, repository, at, path).await?)
+        Ok(history(&*self.log, &*self.derived, repository, at, path, walk).await?)
+    }
+
+    async fn blame(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        at: Address,
+        path: &Path,
+    ) -> Result<FileBlame, SourceControlError> {
+        self.require_path(caller, repository, Access::Read, path)
+            .await?;
+        Ok(file_blame(
+            &*self.objects,
+            &*self.log,
+            &*self.derived,
+            repository,
+            at,
+            path,
+        )
+        .await?)
     }
 }

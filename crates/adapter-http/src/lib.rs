@@ -5,11 +5,13 @@
 mod checks;
 mod extract;
 mod health;
+mod job_api;
 mod jobs;
 mod jwks;
 mod members;
 mod observe;
 mod overload;
+mod principal;
 mod problem;
 mod registry;
 mod repositories;
@@ -24,6 +26,7 @@ use std::time::Duration;
 
 use app::port::driving::authentication::Authentication;
 use app::port::driving::checks::Checks;
+use app::port::driving::job_api::JobApi;
 use app::port::driving::jobs::Jobs;
 use app::port::driving::members::Members;
 use app::port::driving::registry_token::RegistryToken;
@@ -41,7 +44,7 @@ use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
-pub use crate::overload::{InFlight, Limits, RateLimiter};
+pub use crate::overload::{Admission, InFlight, Limits};
 
 /// The OpenAPI 3.1 document of the API, served at `/v1/openapi.json`.
 pub const OPENAPI: &str = include_str!("../openapi.json");
@@ -101,6 +104,8 @@ pub struct ApiState {
     pub runners: Arc<dyn Runners>,
     /// Serves the runner's job conversation.
     pub jobs: Arc<dyn Jobs>,
+    /// Serves a job's own agent, to its job token.
+    pub job_api: Arc<dyn JobApi>,
     /// Serves the checks and refs of a repository.
     pub checks: Arc<dyn Checks>,
     /// Starts, reads and cancels the runs of a workspace.
@@ -139,8 +144,13 @@ macro_rules! routes {
 routes! {
     ROUTES, routed, Arc<ApiState>;
     "/v1/openapi.json" => get(openapi);
+    "/v1/principal" => get(principal::own);
     "/v1/orgs" => post(repositories::create_organisation);
+    "/v1/orgs/{org}" => delete(repositories::delete_organisation);
+    "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
     "/v1/orgs/{org}/repos" => post(repositories::create_repository);
+    "/v1/orgs/{org}/repos/{repo}" => delete(repositories::delete_repository);
+    "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
         put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
@@ -149,7 +159,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
-        put(workspace::open), get(workspace::read);
+        put(workspace::open), get(workspace::read), delete(workspace::discard);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/description" => put(workspace::describe);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot" => post(workspace::snapshot);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/changes/{*path}" =>
@@ -157,6 +167,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/diff" => get(workspace::diff);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/land" => post(source_control::land);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/files" => get(workspace::list_files);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/blame/{*path}" => get(source_control::blame);
     "/v1/orgs/{org}/repos/{repo}/files/{*path}" => get(source_control::read_file);
     "/v1/orgs/{org}/repos/{repo}/history/{*path}" => get(source_control::history);
     "/v1/orgs/{org}/runners" => post(runners::register), get(runners::list);
@@ -191,6 +202,11 @@ routes! {
     "/v1/runner/jobs/{id}/heartbeat" => post(jobs::heartbeat);
     "/v1/runner/jobs/{id}/result" => post(jobs::report);
     "/v1/runner/jobs/{id}/uploads" => post(jobs::uploads);
+    "/v1/runner/jobs/{id}/release" => post(jobs::release);
+    "/v1/runner/jobs/held" => post(jobs::held);
+    "/v1/runner/job/{id}" => get(job_api::describe);
+    "/v1/runner/job/{id}/uploads" => post(job_api::uploads);
+    "/v1/runner/job/{id}/result" => post(job_api::report);
 }
 
 routes! {

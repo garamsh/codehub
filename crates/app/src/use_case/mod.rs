@@ -2,10 +2,15 @@
 
 pub mod access;
 pub mod administration;
+pub mod ancestry;
 pub mod assembly;
 pub mod authentication;
+pub mod blame;
 pub mod cache_refs;
 pub mod checks;
+mod close;
+pub mod environment;
+pub mod expiry;
 pub mod first_parent;
 pub mod history;
 pub mod jobs;

@@ -9,7 +9,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use app::domain::deletion::Retention;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -30,8 +32,20 @@ const DEFAULT_HEARTBEAT_INTERVAL: NonZeroU32 = NonZeroU32::MIN.saturating_add(4)
 /// The default of `--runner-lease`, in seconds.
 const DEFAULT_LEASE: NonZeroU32 = NonZeroU32::MIN.saturating_add(29);
 
+/// The default of `--workspace-idle-days`.
+const DEFAULT_WORKSPACE_IDLE_DAYS: u32 = 30;
+
+/// The most `--workspace-idle-days` takes: a century, far inside what the store can date.
+const MAX_WORKSPACE_IDLE_DAYS: i64 = 36_500;
+
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
 /// The default of `--directory-delivery-wait`, in seconds.
 const DEFAULT_DELIVERY_WAIT: u64 = 2;
+
+/// The default of `--authzen-client-id` in the `grn` profile: codehub's installation in an
+/// organisation, the principal garam knows it by (ADR 0070).
+const GARAM_CLIENT_ID_TEMPLATE: &str = "grn:{organisation}/iam/installation/codehub";
 
 /// The runner settings of a role that serves no runner: its values are never read.
 pub(crate) const UNUSED_RUNNER: RunnerOptions = RunnerOptions {
@@ -211,6 +225,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -218,6 +234,8 @@ pub struct ApiOptions {
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
+    #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
@@ -267,6 +285,10 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
+    #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -309,6 +331,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -316,6 +340,8 @@ pub struct AllOptions {
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
+    #[command(flatten)]
+    pub(crate) expiry: ExpiryOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
@@ -435,9 +461,11 @@ pub struct AuthzenClientOptions {
     /// credentials; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_TOKEN_ENDPOINT")]
     pub authzen_token_endpoint: Option<String>,
-    /// The client id used at that token endpoint; required with `--authorisation authzen`. With
+    /// The client id used at that token endpoint; required with `--authorisation authzen`, except
+    /// under `--authzen-profile grn`, where it defaults to
+    /// `grn:{organisation}/iam/installation/codehub`. With
     /// `--authzen-client-authentication private-key-jwt` it is a template holding
-    /// `{organisation}`, such as `grn:{organisation}/iam/service/codehub`.
+    /// `{organisation}`.
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_ID")]
     pub authzen_client_id: Option<String>,
     /// The client secret used at that token endpoint; required with
@@ -491,6 +519,28 @@ pub struct AuthzenClientOptions {
     pub transit: TransitOptions,
 }
 
+/// When an idle workspace expires (ADR 0075).
+#[derive(Args, Debug)]
+pub struct ExpiryOptions {
+    /// The days a workspace may go with nothing recorded into it before it is closed without
+    /// landing; 0 never closes one. A workspace with a run that has not ended stays.
+    #[arg(
+        long,
+        env = "CODEHUB_WORKSPACE_IDLE_DAYS",
+        default_value_t = DEFAULT_WORKSPACE_IDLE_DAYS,
+        value_parser = clap::value_parser!(u32).range(0..=MAX_WORKSPACE_IDLE_DAYS)
+    )]
+    pub workspace_idle_days: u32,
+}
+
+impl ExpiryOptions {
+    /// The idle time after which a workspace expires; `None` where none does.
+    pub(crate) fn idle(&self) -> Option<Duration> {
+        (self.workspace_idle_days > 0)
+            .then(|| Duration::from_secs(u64::from(self.workspace_idle_days) * SECONDS_PER_DAY))
+    }
+}
+
 /// How a landing is retried.
 #[derive(Args, Debug)]
 pub struct LandingOptions {
@@ -498,6 +548,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// How long deleted organisations and repositories are kept.
+#[derive(Args, Debug)]
+pub struct RetentionOptions {
+    /// How long, in seconds, a deleted organisation or repository can be undeleted before its
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
+    #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
+    pub deletion_retention_seconds: u64,
 }
 
 /// How runners claim jobs.
@@ -909,15 +968,13 @@ fn select_identity(options: &IdentityOptions) -> Result<IdentityMode<'_>, Error>
     })
 }
 
+const CLIENT_ID_SETTING: &str = "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)";
+
 /// The token endpoint and how the token client authenticates to it, the key file read.
 fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentication), Error> {
     let token_endpoint = require(
         &client.authzen_token_endpoint,
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
-    )?;
-    let client_id = require(
-        &client.authzen_client_id,
-        "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)",
     )?;
     let authentication = match client.authzen_client_authentication {
         AuthzenClientAuthentication::ClientSecret => {
@@ -934,7 +991,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
                 ));
             }
             ClientAuthentication::Secret {
-                client_id: client_id.to_owned(),
+                client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
                 client_secret: require(
                     &client.authzen_client_secret,
                     "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
@@ -947,8 +1004,15 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
                 &client.authzen_issuer,
                 "--authzen-issuer (CODEHUB_AUTHZEN_ISSUER)",
             )?;
+            let client_id_template = match client.authzen_profile {
+                AuthzenProfile::Grn => client
+                    .authzen_client_id
+                    .as_deref()
+                    .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
+                AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
+            };
             ClientAuthentication::Assertion {
-                client_id_template: client_id.to_owned(),
+                client_id_template: client_id_template.to_owned(),
                 issuer: issuer.to_owned(),
                 signer: select_authzen_signer(client)?,
             }
@@ -1161,6 +1225,8 @@ mod tests {
 
     use clap::CommandFactory;
 
+    use crate::overload::RateScope;
+
     use super::*;
 
     fn config(postgres_url: &str) -> AllOptions {
@@ -1196,6 +1262,12 @@ mod tests {
             },
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
+            },
+            expiry: ExpiryOptions {
+                workspace_idle_days: 30,
+            },
+            retention: RetentionOptions {
+                deletion_retention_seconds: 1,
             },
             runner: RunnerOptions {
                 runner_claim_hold: 1,
@@ -1261,6 +1333,7 @@ mod tests {
             overload: OverloadOptions {
                 rate_limit_per_second: NonZeroU32::MIN,
                 rate_limit_burst: NonZeroU32::MIN,
+                rate_limit_scope: RateScope::Process,
                 max_body_size: NonZeroUsize::MIN,
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
@@ -1403,6 +1476,8 @@ mod tests {
             "registry-key-id",
         ];
         let landing = ["landing-attempts"];
+        let expiry = ["workspace-idle-days"];
+        let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1426,6 +1501,8 @@ mod tests {
                 &directory_settings,
                 &creation_wait,
                 &registry_settings,
+                &expiry,
+                &retention,
                 &backlog,
                 &migration,
             ]),
@@ -1509,6 +1586,30 @@ mod tests {
             Some(clap::error::ErrorKind::UnknownArgument)
         );
         assert!(controls("api", "--directory-changes=none"));
+    }
+
+    #[test]
+    fn workspaces_expire_after_thirty_days_unless_set_and_never_at_zero() {
+        let idle = |words: &[&str]| {
+            let line = command_line(
+                &[
+                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    words,
+                ]
+                .concat(),
+            );
+            match Cli::try_from_args(line).map(|cli| cli.role) {
+                Ok(Role::Worker(options)) => Some(options.expiry.idle()),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            idle(&[]),
+            Some(Some(Duration::from_secs(30 * 24 * 60 * 60)))
+        );
+        assert_eq!(idle(&["--workspace-idle-days=0"]), Some(None));
+        assert_eq!(idle(&["--workspace-idle-days=36501"]), None);
     }
 
     #[test]
@@ -1913,6 +2014,38 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn names_codehubs_installation_in_the_grn_profile_unless_a_client_id_is_set() {
+        let cases = [
+            (None, "grn:{organisation}/iam/installation/codehub"),
+            (
+                Some("grn:{organisation}/iam/service/codehub"),
+                "grn:{organisation}/iam/service/codehub",
+            ),
+        ];
+        for (set, expected) in cases {
+            let mut config = config("postgres://db.example/codehub");
+            grn(&mut config);
+            config.authzen.authzen_client_id = set.map(str::to_owned);
+
+            let Ok(Selection {
+                authorisation: AuthorisationMode::Authzen(mode),
+                ..
+            }) = config.serving().select()
+            else {
+                panic!("the settings with the client id {set:?} were refused");
+            };
+            assert!(
+                matches!(
+                    mode.authentication,
+                    ClientAuthentication::Assertion { ref client_id_template, .. }
+                        if client_id_template == expected
+                ),
+                "{set:?}"
+            );
         }
     }
 

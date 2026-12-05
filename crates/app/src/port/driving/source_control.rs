@@ -23,6 +23,7 @@ use crate::port::driven::cache_refs::CacheRefsError;
 use crate::port::driven::changeset_log::ChangesetLogError;
 use crate::port::driven::derived_data::DerivedDataError;
 use crate::port::driven::draft_store::DraftStoreError;
+use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driving::access::AccessError;
 
@@ -155,13 +156,14 @@ pub trait SourceControl: Send + Sync {
         path: Option<&Path>,
     ) -> Result<Vec<PathDiff>, SourceControlError>;
 
-    /// Every file under `prefix` in the changeset `changeset`, in path order.
+    /// Every file under `prefix` in the changeset `changeset` that `caller` may read, in path
+    /// order. A file it may not read is left out with nothing to tell it exists (ADR 0064).
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] where `caller` may not read one of the files, which refuses
-    /// the whole listing, and [`SourceControlError::ListFiles`], naming why it could not be made;
-    /// an unknown changeset is [`DerivedDataError::NotFound`].
+    /// [`SourceControlError::Access`] where `caller` may not read the repository or a decision
+    /// could not be made, and [`SourceControlError::ListFiles`], naming why the listing could not
+    /// be made; an unknown changeset is [`DerivedDataError::NotFound`].
     async fn list_files(
         &self,
         caller: &Caller,
@@ -187,6 +189,23 @@ pub trait SourceControl: Send + Sync {
         draft: &DraftName,
         landing: Landing,
     ) -> Result<Address, SourceControlError>;
+
+    /// Closes the caller's workspace `draft` without landing it, where its version is `version`,
+    /// cancelling first each of its runs that has not ended (ADR 0075).
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not write the repository,
+    /// [`SourceControlError::Workspace`] with [`DraftStoreError::NotFound`] where the caller has no
+    /// such workspace and with [`DraftStoreError::Moved`] where its version is not `version`, and
+    /// [`SourceControlError::Discard`] where its runs or cache refs could not be dealt with.
+    async fn discard(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        version: u64,
+    ) -> Result<(), SourceControlError>;
 
     /// The file at `path` in `main`: its kind and a grant to download its content.
     ///
@@ -214,7 +233,22 @@ pub trait SourceControl: Send + Sync {
         repository: RepositoryId,
         at: Option<Address>,
         path: &Path,
+        walk: Walk,
     ) -> Result<Vec<Version>, SourceControlError>;
+
+    /// Which version introduced each line of the file at `path` as of the changeset `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not read `path`, and
+    /// [`SourceControlError::Blame`], naming why there is no blame.
+    async fn blame(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        at: Address,
+        path: &Path,
+    ) -> Result<FileBlame, SourceControlError>;
 }
 
 /// Why source control did not do what it was asked.
@@ -230,10 +264,47 @@ pub enum SourceControlError {
     ReadFile(ReadFileError),
     /// The history could not be read.
     History(HistoryError),
+    /// The blame could not be read.
+    Blame(BlameError),
     /// The workspace could not be read or changed.
     Workspace(WorkspaceError),
     /// The files could not be listed.
     ListFiles(ListFilesError),
+    /// The workspace was not discarded whole.
+    Discard(DiscardError),
+}
+
+/// Which part of a discard failed, beyond the draft itself.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DiscardError {
+    /// The workspace's runs could not be read or cancelled; the workspace stays open.
+    Runs(JobQueueError),
+    /// The workspace closed and its cache refs were not removed.
+    CacheRefs(CacheRefsError),
+}
+
+impl fmt::Display for DiscardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Runs(error) => write!(f, "{error}"),
+            Self::CacheRefs(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DiscardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runs(error) => Some(error),
+            Self::CacheRefs(error) => Some(error),
+        }
+    }
+}
+
+impl From<DiscardError> for SourceControlError {
+    fn from(error: DiscardError) -> Self {
+        Self::Discard(error)
+    }
 }
 
 impl fmt::Display for SourceControlError {
@@ -244,8 +315,10 @@ impl fmt::Display for SourceControlError {
             Self::Land(error) => write!(f, "landing failed: {error}"),
             Self::ReadFile(error) => write!(f, "reading failed: {error}"),
             Self::History(error) => write!(f, "history failed: {error}"),
+            Self::Blame(error) => write!(f, "blame failed: {error}"),
             Self::Workspace(error) => write!(f, "workspace failed: {error}"),
             Self::ListFiles(error) => write!(f, "listing failed: {error}"),
+            Self::Discard(error) => write!(f, "discard failed: {error}"),
         }
     }
 }
@@ -258,8 +331,10 @@ impl std::error::Error for SourceControlError {
             Self::Land(error) => Some(error),
             Self::ReadFile(error) => Some(error),
             Self::History(error) => Some(error),
+            Self::Blame(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::ListFiles(error) => Some(error),
+            Self::Discard(error) => Some(error),
         }
     }
 }
@@ -288,6 +363,12 @@ impl From<ReadFileError> for SourceControlError {
     }
 }
 
+impl From<BlameError> for SourceControlError {
+    fn from(error: BlameError) -> Self {
+        Self::Blame(error)
+    }
+}
+
 impl From<HistoryError> for SourceControlError {
     fn from(error: HistoryError) -> Self {
         Self::History(error)
@@ -312,6 +393,35 @@ pub struct Landing {
     /// Why.
     pub message: String,
     /// When, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
+}
+
+/// Which previous versions a history follows (ADR 0081).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Walk {
+    /// Every entry of every version's previous list.
+    Every,
+    /// The first entry of each version's previous list only.
+    FirstPrevious,
+}
+
+/// A file's blame.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FileBlame {
+    /// The file is text: where each of its lines came from, in line order.
+    Lines(Vec<BlameLine>),
+    /// The file is not text, and has no blame.
+    Binary,
+}
+
+/// The changeset that introduced a line.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlameLine {
+    /// The changeset.
+    pub changeset: Address,
+    /// Its author.
+    pub author: String,
+    /// Its timestamp, in seconds since 1970-01-01T00:00:00Z.
     pub timestamp: i64,
 }
 
@@ -589,6 +699,12 @@ pub struct Workspace {
     pub base: Option<Address>,
     /// What the work is for; empty until set.
     pub description: String,
+    /// When the workspace was opened, last recorded into or last described, in seconds since
+    /// 1970-01-01T00:00:00Z.
+    pub recorded_at: i64,
+    /// When the workspace expires unless recorded into before; `None` where expiry is off
+    /// (ADR 0075).
+    pub expires_at: Option<i64>,
     /// The paths the workspace changes, in path order. A path whose change leaves the base's file
     /// as it is is not listed.
     pub changes: Vec<ChangedPath>,
@@ -604,6 +720,8 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// The address of the workspace's content; none for a deleted path.
+    pub content: Option<Address>,
     /// A grant to download the workspace's content; none for a deleted path.
     pub download: Option<Grant>,
 }
@@ -715,6 +833,59 @@ impl From<ObjectStoreError> for ListFilesError {
 }
 
 impl From<DerivedDataError> for ListFilesError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+/// Why a blame could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BlameError {
+    /// The changeset holds no file at the path.
+    NotFound(Path),
+    /// The versions of the path could not be derived.
+    History(HistoryError),
+    /// The object store failed.
+    Objects(ObjectStoreError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for BlameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(path) => write!(f, "the changeset holds no file {path}"),
+            Self::History(error) => write!(f, "{error}"),
+            Self::Objects(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for BlameError {}
+
+impl From<HistoryError> for BlameError {
+    fn from(error: HistoryError) -> Self {
+        Self::History(error)
+    }
+}
+
+impl From<ObjectStoreError> for BlameError {
+    fn from(error: ObjectStoreError) -> Self {
+        Self::Objects(error)
+    }
+}
+
+impl From<ChangesetLogError> for BlameError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+impl From<DerivedDataError> for BlameError {
     fn from(error: DerivedDataError) -> Self {
         Self::Derived(error)
     }

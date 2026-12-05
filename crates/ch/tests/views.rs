@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use app::port::driven::membership::Access;
 use common::{Run, User, put, repository, serve, unique};
 
 /// How long one run of `ch` may take.
@@ -319,6 +320,53 @@ async fn refuses_a_view_verb_after_land_and_outside_a_view() {
 }
 
 #[tokio::test]
+async fn discarding_in_a_view_closes_the_workspace_and_the_view() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    std::fs::write(view.join("a.txt"), "one\n").unwrap();
+    ok_at(&ada, view.path(), &["status"]).await;
+
+    ok_at(&ada, view.path(), &["discard"]).await;
+
+    let run = at(&ada, view.path(), &["status"]).await;
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(run.stderr.contains("ch open"), "{}", run.stderr);
+    let reopened = Scratch::new();
+    open(&ada, &reopened).await;
+    assert_eq!(ok_at(&ada, reopened.path(), &["status"]).await, "");
+}
+
+#[tokio::test]
+async fn refuses_a_view_whose_workspace_closed_without_it() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    let outside = Scratch::new();
+    std::fs::create_dir_all(outside.path()).unwrap();
+
+    // The server holds no workspace, as after an expiry.
+    ok_at(&ada, outside.path(), &["discard"]).await;
+    std::fs::write(view.join("a.txt"), "one\n").unwrap();
+    for arguments in [&["status"][..], &["land"], &["discard"]] {
+        let run = at(&ada, view.path(), arguments).await;
+        assert_eq!(run.code, Some(2), "{arguments:?}: {}", run.stderr);
+        assert!(run.stderr.contains("ch open"), "{}", run.stderr);
+    }
+
+    // A reopened name is a new instance, which the old view does not write into.
+    let reopened = Scratch::new();
+    open(&ada, &reopened).await;
+    let run = at(&ada, view.path(), &["status"]).await;
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(ok_at(&ada, reopened.path(), &["status"]).await, "");
+}
+
+#[tokio::test]
 async fn needs_a_message_to_land_outside_a_view() {
     let server = serve().await;
     let ada = server.user("ada");
@@ -522,4 +570,63 @@ async fn plans_the_view_after_sending_its_edits() {
         ok_at(&ada, view.path(), &["checks", "plan"]).await,
         "unit blocking run (inputs changed)\n  inputs: **\n"
     );
+}
+
+#[tokio::test]
+async fn keeps_uploads_in_the_cache_and_leaves_them_when_a_view_file_is_edited() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    base(&ada, &[("a.txt", "one\n")]).await;
+    let objects = ada.home().join("ch").join("objects");
+
+    // `put` uploaded the content, so it is cached before any view holds it.
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    std::fs::write(view.join("a.txt"), "edited\n").unwrap();
+    let cached: Vec<_> = std::fs::read_dir(&objects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(cached.len(), 1, "{cached:?}");
+    assert_eq!(std::fs::read_to_string(&cached[0]).unwrap(), "one\n");
+}
+
+#[tokio::test]
+async fn caches_nothing_where_the_bound_is_zero() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    base(&ada, &[("a.txt", "one\n")]).await;
+    let objects = ada.home().join("ch").join("objects");
+    std::fs::remove_dir_all(&objects).unwrap();
+
+    let view = Scratch::new();
+    let mut command = ada.command(&["open", view.path().to_str().unwrap()]);
+    command.env("CH_CACHE_MAX_BYTES", "0");
+    let output = command.spawn().unwrap().wait_with_output().await.unwrap();
+    assert!(output.status.success());
+    assert_eq!(read(&view, "a.txt"), "one\n");
+    assert!(!objects.exists());
+}
+
+#[tokio::test]
+async fn lands_a_view_of_the_readable_files_without_deleting_the_rest() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let org = repository(&ada).await;
+    base(&ada, &[("src/a", "a\n"), ("secret/b", "b\n")]).await;
+    let bob = server.user("bob");
+    server.grant("ada", &org, "bob", "src", Access::Write).await;
+    bob.ok(&["use", &format!("{org}/app")]).await;
+
+    let view = Scratch::new();
+    open(&bob, &view).await;
+    assert_eq!(read(&view, "src/a"), "a\n");
+    assert!(!view.join("secret").exists());
+    // A deletion of `secret/b` would be listed here, and `bob` could not write it.
+    assert_eq!(ok_at(&bob, view.path(), &["status"]).await, "");
+    ok_at(&bob, view.path(), &["land", "-m", "nothing"]).await;
+
+    assert_eq!(ada.ok(&["read", "secret/b"]).await, "b\n");
 }

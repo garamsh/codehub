@@ -2,7 +2,7 @@
 //!
 //! Every helper panics when a reply is not the one expected, as a failed assertion does.
 
-use adapter_http::{ApiState, InFlight, Limits, Pause, RateLimiter, Readiness, RunnerSettings};
+use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, Readiness, RunnerSettings};
 use adapter_memory::MemoryRegistryTokenIssuance;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::port::driven::job_queue::JobQueue;
 use app::port::driven::object_store::ObjectStore;
+use app::port::driven::rate_allowance::BucketShape;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driving::authentication::Authentication;
 use app::port::driving::repositories::Repositories;
@@ -76,6 +77,7 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs()),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         registry_token: Some(Arc::new(assembly.registry_token(
@@ -93,10 +95,10 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
 /// ten thousand in flight, a minute a request and a mebibyte a body.
 pub fn limits() -> Limits {
     Limits {
-        rate: RateLimiter::new(
-            NonZeroU32::MIN.saturating_add(999),
-            NonZeroU32::MIN.saturating_add(999),
-        ),
+        rate: Admission::per_process(BucketShape {
+            per_second: NonZeroU32::MIN.saturating_add(999),
+            burst: NonZeroU32::MIN.saturating_add(999),
+        }),
         in_flight: InFlight::new(NonZeroUsize::MIN.saturating_add(9_999)),
         request_timeout: Duration::from_secs(60),
         body_bytes: 1 << 20,

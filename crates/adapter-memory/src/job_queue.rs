@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
@@ -7,13 +7,14 @@ use app::domain::draft::Instance;
 use app::domain::job::{
     Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason,
 };
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
 use app::domain::runner::{Registration, RegistrationId};
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 
 use crate::lock;
 
@@ -23,9 +24,30 @@ struct Jobs {
     held: BTreeMap<JobId, Job>,
     runs: BTreeMap<RunId, Run>,
     reserved: BTreeSet<(RepositoryId, Address)>,
+    /// The token hash of the latest claim of each job and run, by number.
+    tokens: BTreeMap<u64, JobTokenHash>,
+    /// The jobs and runs their own agents reported.
+    reported: BTreeSet<u64>,
 }
 
 impl Jobs {
+    /// Whether `reporter` may end the job or run numbered `number`.
+    fn admits(&self, number: u64, reporter: Reporter) -> bool {
+        match reporter {
+            Reporter::Runner => true,
+            Reporter::Job(token) => self
+                .tokens
+                .get(&number)
+                .is_some_and(|held| held.matches(&token)),
+        }
+    }
+
+    fn ended_by(&mut self, number: u64, reporter: Reporter) {
+        if matches!(reporter, Reporter::Job(_)) {
+            self.reported.insert(number);
+        }
+    }
+
     fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
         self.issued = self.issued.saturating_add(1);
         let job = Job {
@@ -50,7 +72,40 @@ impl Jobs {
 /// A job queue in memory; it numbers jobs from 1 in the order they were queued.
 #[derive(Default)]
 pub struct MemoryJobQueue {
-    jobs: Mutex<Jobs>,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+/// Cancels the work of a [`MemoryJobQueue`]'s repositories, for the directory that deletes them.
+pub(crate) struct Cancellation {
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+impl Cancellation {
+    /// Cancels the unfinished jobs and runs of `repositories`. A run being reported cannot be
+    /// cancelled.
+    pub(crate) fn cancel(&self, repositories: &[RepositoryId]) {
+        let mut held = lock(&self.jobs);
+        for job in held.held.values_mut() {
+            if repositories.contains(&job.repository) && !job.state.is_finished() {
+                job.state = JobState::Cancelled;
+            }
+        }
+        for run in held.runs.values_mut() {
+            if repositories.contains(&run.request.repository)
+                && matches!(run.state, RunState::Queued | RunState::Running { .. })
+            {
+                run.state = RunState::Cancelled;
+            }
+        }
+    }
+}
+
+impl MemoryJobQueue {
+    pub(crate) fn cancellation(&self) -> Cancellation {
+        Cancellation {
+            jobs: Arc::clone(&self.jobs),
+        }
+    }
 }
 
 fn held_by(run: &Run, runners: &[RegistrationId]) -> bool {
@@ -124,9 +179,13 @@ impl JobQueue for MemoryJobQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
         let mut held = lock(&self.jobs);
-        for job in held.held.values_mut() {
+        let Jobs {
+            held: jobs, tokens, ..
+        } = &mut *held;
+        for job in jobs.values_mut() {
             if job.state != JobState::Queued {
                 continue;
             }
@@ -142,6 +201,7 @@ impl JobQueue for MemoryJobQueue {
                 deadline: now.saturating_add(seconds(job.check.timeout.seconds())),
             };
             job.runner = Some(registration.id);
+            tokens.insert(job.id.value(), token);
             return Ok(Some(job.clone()));
         }
         Ok(None)
@@ -155,6 +215,7 @@ impl JobQueue for MemoryJobQueue {
         lease: i64,
     ) -> Result<Heartbeat, JobQueueError> {
         let mut held = lock(&self.jobs);
+        let reported = held.reported.contains(&job.value());
         let found = held
             .held
             .get_mut(&job)
@@ -171,6 +232,7 @@ impl JobQueue for MemoryJobQueue {
                 };
                 Ok(Heartbeat::Continue)
             }
+            JobState::Passed | JobState::Failed if reported => Ok(Heartbeat::Ended),
             JobState::Cancelled => Ok(Heartbeat::Stop(StopReason::Cancelled)),
             JobState::TimedOut => Ok(Heartbeat::Stop(StopReason::TimedOut)),
             JobState::Waiting
@@ -200,8 +262,12 @@ impl JobQueue for MemoryJobQueue {
         runners: &[RegistrationId],
         result: JobResult,
         output_tree: Address,
+        reporter: Reporter,
     ) -> Result<Job, JobQueueError> {
         let mut held = lock(&self.jobs);
+        if !held.admits(job.value(), reporter) {
+            return Err(JobQueueError::NotFound(job));
+        }
         let found = held
             .held
             .get_mut(&job)
@@ -214,7 +280,9 @@ impl JobQueue for MemoryJobQueue {
         found.output_tree = Some(output_tree);
         found.exit_code = result.exit_code;
         found.output = result.output;
-        Ok(found.clone())
+        let ended = found.clone();
+        held.ended_by(job.value(), reporter);
+        Ok(ended)
     }
 
     async fn cancel(
@@ -318,14 +386,37 @@ impl JobQueue for MemoryJobQueue {
             .cloned())
     }
 
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        Ok(lock(&self.jobs)
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                !run.state.ended()
+                    && run.request.repository == repository
+                    && run.request.principal == *principal
+                    && run.request.draft == *draft
+                    && run.request.instance == instance
+            })
+            .map(|(id, _)| *id)
+            .collect())
+    }
+
     async fn claim_run(
         &self,
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
         let mut held = lock(&self.jobs);
-        for run in held.runs.values_mut() {
+        let Jobs { runs, tokens, .. } = &mut *held;
+        for run in runs.values_mut() {
             if run.state != RunState::Queued {
                 continue;
             }
@@ -341,6 +432,7 @@ impl JobQueue for MemoryJobQueue {
                 deadline: now.saturating_add(seconds(run.request.timeout.seconds())),
             };
             run.runner = Some(registration.id);
+            tokens.insert(run.id.value(), token);
             return Ok(Some(run.clone()));
         }
         Ok(None)
@@ -354,6 +446,7 @@ impl JobQueue for MemoryJobQueue {
         lease: i64,
     ) -> Result<Heartbeat, JobQueueError> {
         let mut held = lock(&self.jobs);
+        let reported = held.reported.contains(&run.value());
         let found = held
             .runs
             .get_mut(&run)
@@ -370,6 +463,7 @@ impl JobQueue for MemoryJobQueue {
                 };
                 Ok(Heartbeat::Continue)
             }
+            RunState::Reporting { .. } | RunState::Finished if reported => Ok(Heartbeat::Ended),
             RunState::Reporting { .. } => Ok(Heartbeat::Continue),
             RunState::Cancelled => Ok(Heartbeat::Stop(StopReason::Cancelled)),
             RunState::TimedOut => Ok(Heartbeat::Stop(StopReason::TimedOut)),
@@ -399,8 +493,12 @@ impl JobQueue for MemoryJobQueue {
         runners: &[RegistrationId],
         now: i64,
         lease: i64,
+        reporter: Reporter,
     ) -> Result<Run, JobQueueError> {
         let mut held = lock(&self.jobs);
+        if !held.admits(run.value(), reporter) {
+            return Err(not_found(run));
+        }
         let found = held
             .runs
             .get_mut(&run)
@@ -411,7 +509,9 @@ impl JobQueue for MemoryJobQueue {
         found.state = RunState::Reporting {
             deadline: now.saturating_add(lease),
         };
-        Ok(found.clone())
+        let begun = found.clone();
+        held.ended_by(run.value(), reporter);
+        Ok(begun)
     }
 
     async fn complete_run(
@@ -438,6 +538,85 @@ impl JobQueue for MemoryJobQueue {
         }
         found.result = Some(result);
         Ok(found.clone())
+    }
+
+    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
+        let held = lock(&self.jobs);
+        let found = match (held.held.get(&job), held.runs.get(&RunId::new(job.value()))) {
+            (Some(check), _) => match check.state {
+                JobState::Running {
+                    lease_expires_at,
+                    deadline,
+                } if lease_expires_at > now && deadline > now => {
+                    check.runner.map(|runner| (JobKind::Check, runner))
+                }
+                _ => None,
+            },
+            (None, Some(run)) => match run.state {
+                RunState::Running {
+                    lease_expires_at,
+                    deadline,
+                } if lease_expires_at > now && deadline > now => {
+                    run.runner.map(|runner| (JobKind::Run, runner))
+                }
+                _ => None,
+            },
+            (None, None) => None,
+        };
+        Ok(found.and_then(|(kind, runner)| {
+            let token = *held.tokens.get(&job.value())?;
+            Some(TokenClaim {
+                kind,
+                runner,
+                token,
+            })
+        }))
+    }
+
+    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        if let Some(found) = held.held.get_mut(&job)
+            && matches!(found.state, JobState::Running { .. })
+            && found.runner.is_some_and(|runner| runners.contains(&runner))
+        {
+            found.state = JobState::Queued;
+            found.runner = None;
+            return Ok(());
+        }
+        let found = held
+            .runs
+            .get_mut(&RunId::new(job.value()))
+            .filter(|found| {
+                held_by(found, runners) && matches!(found.state, RunState::Running { .. })
+            })
+            .ok_or(JobQueueError::NotFound(job))?;
+        found.state = RunState::Queued;
+        found.runner = None;
+        Ok(())
+    }
+
+    async fn held_among(
+        &self,
+        jobs: &[JobId],
+        organisations: &[OrganisationName],
+    ) -> Result<Vec<JobId>, JobQueueError> {
+        let held = lock(&self.jobs);
+        Ok(jobs
+            .iter()
+            .copied()
+            .filter(|job| {
+                held.held.get(job).is_some_and(|check| {
+                    organisations.contains(&check.organisation)
+                        && matches!(check.state, JobState::Running { .. })
+                }) || held.runs.get(&RunId::new(job.value())).is_some_and(|run| {
+                    organisations.contains(&run.request.organisation)
+                        && matches!(
+                            run.state,
+                            RunState::Running { .. } | RunState::Reporting { .. }
+                        )
+                })
+            })
+            .collect())
     }
 
     async fn expire_runs(&self, now: i64) -> Result<(), JobQueueError> {

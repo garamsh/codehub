@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::directory_outbox::MemoryDirectoryOutbox;
+use crate::job_queue::{Cancellation, MemoryJobQueue};
 use crate::lock;
 
 /// An outbox entry and the time its lease lapses; an entry never claimed has lapsed already.
@@ -23,49 +25,52 @@ pub(crate) struct Directory {
     pub(crate) outbox: Vec<Entry>,
     /// The sequence of the last change written for each repository.
     sequences: BTreeMap<RepositoryId, u64>,
+    /// When each deleted organisation was deleted.
+    deleted_organisations: BTreeMap<OrganisationName, i64>,
+    deleted_repositories: BTreeMap<RepositoryId, Tombstone>,
 }
 
-/// A repository directory in memory; it numbers repositories from 1 in creation order, and writes
-/// each creation as an outbox entry under the lock the creation is made in.
-#[derive(Default)]
-pub struct MemoryRepositoryDirectory {
-    directory: Arc<Mutex<Directory>>,
+#[derive(Clone, Copy)]
+struct Tombstone {
+    deleted_at: i64,
+    with_organisation: bool,
 }
 
-impl MemoryRepositoryDirectory {
-    /// The outbox over the entries this directory writes.
-    #[must_use]
-    pub fn outbox(&self) -> MemoryDirectoryOutbox {
-        MemoryDirectoryOutbox::new(Arc::clone(&self.directory))
+impl Directory {
+    /// The identifier of `organisation`/`repository`, deleted or not.
+    fn holder(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Option<RepositoryId> {
+        self.organisations
+            .get(organisation)?
+            .get(repository)
+            .copied()
     }
 
-    /// Writes the entry of a further change to `repository`, with a sequence one above its last,
-    /// as the directory does for a deletion once repositories can be deleted. `None` where there
-    /// is no such repository.
-    #[must_use]
-    pub fn record_change(
-        &self,
-        repository: RepositoryId,
-        kind: ChangeKind,
-    ) -> Option<RepositoryChange> {
-        let mut directory = lock(&self.directory);
-        let (organisation, name) =
-            directory
-                .organisations
-                .iter()
-                .find_map(|(organisation, repositories)| {
-                    repositories
-                        .iter()
-                        .find(|(_, id)| **id == repository)
-                        .map(|(name, _)| (organisation.clone(), name.clone()))
-                })?;
-        let sequence = directory
+    /// The organisation and name of `repository`, deleted or not.
+    fn place_of(&self, repository: RepositoryId) -> Option<(OrganisationName, RepositoryName)> {
+        self.organisations
+            .iter()
+            .find_map(|(organisation, repositories)| {
+                repositories
+                    .iter()
+                    .find(|(_, id)| **id == repository)
+                    .map(|(name, _)| (organisation.clone(), name.clone()))
+            })
+    }
+
+    /// Writes the entry of a further change to `repository`, with a sequence one above its last.
+    fn record(&mut self, repository: RepositoryId, kind: ChangeKind) -> Option<RepositoryChange> {
+        let (organisation, name) = self.place_of(repository)?;
+        let sequence = self
             .sequences
             .get(&repository)
             .copied()
             .unwrap_or(0)
             .saturating_add(1);
-        directory.sequences.insert(repository, sequence);
+        self.sequences.insert(repository, sequence);
         let change = RepositoryChange {
             organisation,
             name,
@@ -73,11 +78,69 @@ impl MemoryRepositoryDirectory {
             kind,
             sequence,
         };
-        directory.outbox.push(Entry {
+        self.outbox.push(Entry {
             change: change.clone(),
             lease_expires_at: i64::MIN,
         });
         Some(change)
+    }
+
+    fn deleted(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.holder(organisation, repository)
+            .filter(|id| {
+                self.deleted_repositories.contains_key(id)
+                    && !self.deleted_organisations.contains_key(organisation)
+            })
+            .ok_or_else(|| {
+                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
+            })
+    }
+}
+
+/// A repository directory in memory; it numbers repositories from 1 in creation order, and writes
+/// each change as an outbox entry under the lock the change is made in. A deletion cancels work
+/// only in the queue it is [`MemoryRepositoryDirectory::cancelling`].
+#[derive(Default)]
+pub struct MemoryRepositoryDirectory {
+    directory: Arc<Mutex<Directory>>,
+    cancellation: Option<Cancellation>,
+}
+
+impl MemoryRepositoryDirectory {
+    /// An empty directory whose deletions cancel the unfinished jobs and runs of `queue`.
+    #[must_use]
+    pub fn cancelling(queue: &MemoryJobQueue) -> Self {
+        Self {
+            directory: Arc::default(),
+            cancellation: Some(queue.cancellation()),
+        }
+    }
+
+    /// The outbox over the entries this directory writes.
+    #[must_use]
+    pub fn outbox(&self) -> MemoryDirectoryOutbox {
+        MemoryDirectoryOutbox::new(Arc::clone(&self.directory))
+    }
+
+    /// Writes the entry of a further change to `repository`, with a sequence one above its last,
+    /// without changing the repository. `None` where there is no such repository.
+    #[must_use]
+    pub fn record_change(
+        &self,
+        repository: RepositoryId,
+        kind: ChangeKind,
+    ) -> Option<RepositoryChange> {
+        lock(&self.directory).record(repository, kind)
+    }
+
+    fn cancel(&self, repositories: &[RepositoryId]) {
+        if let Some(cancellation) = &self.cancellation {
+            cancellation.cancel(repositories);
+        }
     }
 }
 
@@ -85,6 +148,12 @@ impl MemoryRepositoryDirectory {
 impl RepositoryDirectory for MemoryRepositoryDirectory {
     async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
         let mut directory = lock(&self.directory);
+        if let Some(&deleted_at) = directory.deleted_organisations.get(name) {
+            return Err(DirectoryError::OrganisationDeleted {
+                organisation: name.clone(),
+                deleted_at,
+            });
+        }
         if directory.organisations.contains_key(name) {
             return Err(DirectoryError::OrganisationExists(name.clone()));
         }
@@ -101,6 +170,22 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
     ) -> Result<RepositoryId, DirectoryError> {
         let mut directory = lock(&self.directory);
         let id = RepositoryId::new(directory.repositories.saturating_add(1));
+        if let Some(&deleted_at) = directory.deleted_organisations.get(organisation) {
+            return Err(DirectoryError::OrganisationDeleted {
+                organisation: organisation.clone(),
+                deleted_at,
+            });
+        }
+        if let Some(tombstone) = directory
+            .holder(organisation, repository)
+            .and_then(|held| directory.deleted_repositories.get(&held))
+        {
+            return Err(DirectoryError::RepositoryDeleted {
+                organisation: organisation.clone(),
+                repository: repository.clone(),
+                deleted_at: tombstone.deleted_at,
+            });
+        }
         let repositories = directory
             .organisations
             .get_mut(organisation)
@@ -132,11 +217,10 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         organisation: &OrganisationName,
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError> {
-        lock(&self.directory)
-            .organisations
-            .get(organisation)
-            .and_then(|repositories| repositories.get(repository))
-            .copied()
+        let directory = lock(&self.directory);
+        directory
+            .holder(organisation, repository)
+            .filter(|id| !directory.deleted_repositories.contains_key(id))
             .ok_or_else(|| {
                 DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
             })
@@ -146,14 +230,115 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         &self,
         repository: RepositoryId,
     ) -> Result<Option<(OrganisationName, RepositoryName)>, DirectoryError> {
-        Ok(lock(&self.directory)
+        let directory = lock(&self.directory);
+        if directory.deleted_repositories.contains_key(&repository) {
+            return Ok(None);
+        }
+        Ok(directory.place_of(repository))
+    }
+
+    async fn find_deleted_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        lock(&self.directory).deleted(organisation, repository)
+    }
+
+    async fn delete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        deletion: &Deletion,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        let id = directory
+            .holder(organisation, repository)
+            .filter(|id| !directory.deleted_repositories.contains_key(id))
+            .ok_or_else(|| {
+                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
+            })?;
+        let tombstone = Tombstone {
+            deleted_at: deletion.at,
+            with_organisation: false,
+        };
+        directory.deleted_repositories.insert(id, tombstone);
+        directory.record(id, ChangeKind::Deleted);
+        self.cancel(&[id]);
+        Ok(id)
+    }
+
+    async fn undelete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        let id = directory.deleted(organisation, repository)?;
+        directory.deleted_repositories.remove(&id);
+        directory.record(id, ChangeKind::Created);
+        Ok(id)
+    }
+
+    async fn delete_organisation(
+        &self,
+        name: &OrganisationName,
+        deletion: &Deletion,
+    ) -> Result<Vec<RepositoryId>, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        if directory.deleted_organisations.contains_key(name) {
+            return Err(DirectoryError::OrganisationNotFound(name.clone()));
+        }
+        let mut live: Vec<RepositoryId> = directory
             .organisations
-            .iter()
-            .find_map(|(organisation, repositories)| {
-                repositories
-                    .iter()
-                    .find(|(_, id)| **id == repository)
-                    .map(|(name, _)| (organisation.clone(), name.clone()))
-            }))
+            .get(name)
+            .ok_or_else(|| DirectoryError::OrganisationNotFound(name.clone()))?
+            .values()
+            .copied()
+            .filter(|id| !directory.deleted_repositories.contains_key(id))
+            .collect();
+        live.sort_unstable();
+        directory
+            .deleted_organisations
+            .insert(name.clone(), deletion.at);
+        for &id in &live {
+            let tombstone = Tombstone {
+                deleted_at: deletion.at,
+                with_organisation: true,
+            };
+            directory.deleted_repositories.insert(id, tombstone);
+            directory.record(id, ChangeKind::Deleted);
+        }
+        self.cancel(&live);
+        Ok(live)
+    }
+
+    async fn undelete_organisation(
+        &self,
+        name: &OrganisationName,
+    ) -> Result<Vec<RepositoryId>, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        if directory.deleted_organisations.remove(name).is_none() {
+            return Err(DirectoryError::OrganisationNotFound(name.clone()));
+        }
+        let mut restored: Vec<RepositoryId> = directory
+            .organisations
+            .get(name)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .copied()
+            .filter(|id| {
+                directory
+                    .deleted_repositories
+                    .get(id)
+                    .is_some_and(|tombstone| tombstone.with_organisation)
+            })
+            .collect();
+        restored.sort_unstable();
+        for &id in &restored {
+            directory.deleted_repositories.remove(&id);
+            directory.record(id, ChangeKind::Created);
+        }
+        Ok(restored)
     }
 }

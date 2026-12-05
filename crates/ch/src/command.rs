@@ -1,26 +1,26 @@
 //! What each verb does: reads the local state, calls the API and prints the result.
 
-use std::fmt::Write as _;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use object_cache::Address;
 use reqwest::Client;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::api::{Api, transfer};
+use crate::cache::Cache;
 use crate::cli::{
-    Checks, ChecksCommand, Cli, Command, Credentials, Land, Login, MemberCommand, OrgCommand, Put,
-    RepoCommand, Role as CliRole, RunnerCommand,
+    Checks, ChecksCommand, Cli, Command, Credentials, Discard, Land, Login, MemberCommand,
+    OrgCommand, Put, RepoCommand, Role as CliRole, RunnerCommand,
 };
 use crate::failure::Failure;
 use crate::login;
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
-    Access, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
+    Access, Blame, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
     ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
@@ -29,12 +29,14 @@ mod find;
 mod run;
 mod workspace;
 
-/// What the verbs run against: the HTTP client and the local state.
+/// What the verbs run against: the HTTP client, the local state and the object cache.
 pub struct Context {
     /// The client for the server, the issuer and the object store.
     pub http: Client,
     /// The state file.
     pub state: StateFile,
+    /// The objects kept between invocations.
+    pub cache: Cache,
     /// The token source, server and exchange the command line or the environment gave.
     pub credentials: Credentials,
 }
@@ -56,6 +58,7 @@ pub async fn execute(
         Command::Use { repository } => select(context, repository),
         Command::Put(arguments) => put(context, &arguments).await,
         Command::Land(arguments) => land(context, &arguments, json, out).await,
+        Command::Discard(arguments) => discard(context, &arguments).await,
         Command::Find(arguments) => find::find(context, &arguments, json, out).await,
         Command::Edit(arguments) => edit::edit(context, &arguments, json, out).await,
         Command::Open(arguments) => workspace::open(context, &arguments).await,
@@ -63,14 +66,27 @@ pub async fn execute(
         Command::Diff { path } => workspace::diff(context, path.as_deref(), json, out).await,
         Command::Describe { message } => workspace::describe(context, &message).await,
         Command::Restore { path } => workspace::restore(context, &path).await,
-        Command::Log { path } => log(context, &path, json, out).await,
+        Command::Log { path, first_parent } => log(context, &path, first_parent, json, out).await,
+        Command::Blame { path, at } => blame(context, &path, at, json, out).await,
         Command::Read { path } => read(context, &path, json, out).await,
         Command::Org {
             command: OrgCommand::Create { organisation },
         } => create_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Delete { organisation },
+        } => delete_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Undelete { organisation },
+        } => undelete_organisation(context, &organisation, json, out).await,
         Command::Repo {
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Delete { repository },
+        } => delete_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Undelete { repository },
+        } => undelete_repository(context, &repository, json, out).await,
         Command::Member { command } => member(context, command).await,
         Command::Runner { command } => runner(context, command, json, out).await,
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
@@ -163,8 +179,9 @@ async fn log_in(
     let flow = login::start(&context.http, &arguments.issuer, &arguments.client_id).await?;
     writeln!(err, "{}", flow.prompt())?;
     let token = flow.poll(&context.http).await?;
-    let principal = login::principal(&token)?;
-    let server = arguments.server.trim_end_matches('/').to_owned();
+    let server = trim_server(&arguments.server);
+    // Asked before the state is saved, so that a login that names no one stores nothing.
+    let principal = Api::new(&context.http, &server, &token).principal().await?;
     let repository = context
         .state
         .load()
@@ -213,12 +230,7 @@ fn select(context: &Context, repository: RepositoryRef) -> Result<(), Failure> {
 
 /// The address of `bytes`: `sha256:` and the digest in lowercase hex.
 pub(crate) fn address(bytes: &[u8]) -> String {
-    let mut address = String::from("sha256:");
-    for byte in Sha256::digest(bytes) {
-        // Writing to a String does not fail.
-        let _ = write!(address, "{byte:02x}");
-    }
-    address
+    Address::of(bytes).to_string()
 }
 
 async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
@@ -239,6 +251,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
                 address: address(&bytes),
                 size: bytes.len() as u64,
             };
+            context.cache.keep(Address::of(&bytes), &bytes);
             let grant = api.request_upload(repository, &upload).await?;
             transfer(&context.http, &grant, bytes).await?;
             let staged = StagedFile {
@@ -288,16 +301,29 @@ async fn land(
     }
 }
 
+async fn discard(context: &Context, arguments: &Discard) -> Result<(), Failure> {
+    if let Some(view) = View::find(&std::env::current_dir()?)? {
+        return workspace::discard(context, view).await;
+    }
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let workspace = api.workspace(repository, &arguments.draft).await?;
+    api.discard(repository, &arguments.draft, workspace.version)
+        .await
+}
+
 async fn log(
     context: &Context,
     path: &str,
+    first_parent: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     let session = Session::open(context).await?;
     let history = session
         .api(context)
-        .history(session.repository()?, path)
+        .history(session.repository()?, path, first_parent)
         .await?;
     if json {
         return print_json(out, &history.versions);
@@ -305,6 +331,41 @@ async fn log(
     for version in &history.versions {
         let subject = version.message.lines().next().unwrap_or_default();
         writeln!(out, "{} {} {subject}", version.changeset, version.content)?;
+    }
+    Ok(())
+}
+
+/// Prints one line per line of the file: its number, and the changeset, timestamp and author that
+/// introduced it. A file that is not text prints that it is binary.
+async fn blame(
+    context: &Context,
+    path: &str,
+    at: Option<String>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let at = match at {
+        Some(at) => at,
+        None => api.reference(repository, "main").await?.changeset,
+    };
+    let blame = api.blame(repository, &at, path).await?;
+    if json {
+        return print_json(out, &blame);
+    }
+    match blame {
+        Blame::Lines { lines } => {
+            for (number, line) in (1_u64..).zip(&lines) {
+                writeln!(
+                    out,
+                    "{number} {} {} {}",
+                    line.changeset, line.timestamp, line.author
+                )?;
+            }
+        }
+        Blame::Binary => writeln!(out, "{path}: binary file")?,
     }
     Ok(())
 }
@@ -337,7 +398,10 @@ async fn read(
         .api(context)
         .file(session.repository()?, path)
         .await?;
-    let bytes = transfer(&context.http, &file.download, Vec::new()).await?;
+    let bytes = context
+        .cache
+        .download(&context.http, &file.download, None)
+        .await?;
     if !json {
         out.write_all(&bytes)?;
         return Ok(());
@@ -395,11 +459,93 @@ async fn create_repository(
     }
 }
 
-/// The issuer `--issuer` names, or else the token's.
-fn issuer(given: Option<String>, token: &str) -> Result<String, Failure> {
+async fn delete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session
+        .api(context)
+        .delete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted organisation {organisation}; purge due {}",
+            deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session
+        .api(context)
+        .undelete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(out, "undeleted organisation {}", undeleted.name)?;
+        Ok(())
+    }
+}
+
+async fn delete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session.api(context).delete_repository(repository).await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted repository {}/{}; purge due {}",
+            repository.organisation, repository.repository, deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session.api(context).undelete_repository(repository).await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(
+            out,
+            "undeleted repository {}/{}",
+            repository.organisation, undeleted.name
+        )?;
+        Ok(())
+    }
+}
+
+/// The issuer `--issuer` names, or else the caller's own.
+async fn issuer(api: &Api<'_>, given: Option<String>) -> Result<String, Failure> {
     match given {
         Some(issuer) => Ok(issuer),
-        None => Ok(login::principal(token)?.issuer),
+        None => Ok(api.principal().await?.issuer),
     }
 }
 
@@ -445,7 +591,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             image_push,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             let member = Member {
@@ -477,7 +623,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             write,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             if read.is_empty() && write.is_empty() {

@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ch::wire::{
-    Access, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History, Kind,
-    Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role, Runner,
-    StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History,
+    Kind, Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role,
+    Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -156,6 +156,15 @@ fn has_the_fields_of_every_schema() {
         },
         &schemas["Version"],
         "Version",
+    );
+    assert_fields(
+        &BlameLine {
+            changeset: address(),
+            author: "a".into(),
+            timestamp: 1,
+        },
+        &schemas["BlameLine"],
+        "BlameLine",
     );
     assert_fields(
         &History { versions: vec![] },
@@ -378,6 +387,7 @@ fn has_the_fields_of_the_workspace_schemas() {
         path: "a".to_owned(),
         status: Status::Added,
         kind: Kind::Regular,
+        content: Some(address()),
         download: Some(grant()),
     };
     assert_fields(&changed, &schemas["ChangedPath"], "ChangedPath");
@@ -386,6 +396,8 @@ fn has_the_fields_of_the_workspace_schemas() {
         version: 0,
         base: None,
         description: String::new(),
+        recorded_at: 0,
+        expires_at: None,
         changes: Vec::new(),
     };
     assert_fields(&workspace, &schemas["Workspace"], "Workspace");

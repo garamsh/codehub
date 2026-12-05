@@ -3,22 +3,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::contract::access::Admin;
-use crate::contract::{Deployment, Repo, draft};
+use crate::contract::access::{Admin, CountsCalls};
+use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
+use crate::contract::{IDLE, sweep};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::diff::{ContentDiff, KindChange};
 use app::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Instance};
 use app::domain::file::{File, FileKind};
 use app::domain::path::{Path, Prefix};
-use app::domain::principal::Caller;
+use app::domain::principal::{Caller, Principal};
 use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::Action;
+use app::port::driven::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::derived_data::DerivedDataError;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError};
+use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
@@ -453,8 +456,8 @@ pub async fn the_diff_shows_a_changed_line_and_marks_a_binary_path<H: Deployment
     assert_eq!(one[0].path, path("a"));
 }
 
-/// The file listing returns every file and refuses a caller lacking read on one.
-pub async fn the_file_listing_returns_every_file_and_refuses_a_caller_lacking_read_on_one<
+/// The file listing returns every file the caller may read and omits the rest.
+pub async fn the_file_listing_returns_every_file_the_caller_may_read_and_omits_the_rest<
     H: Deployment,
 >() {
     let harness = H::start().await;
@@ -522,25 +525,128 @@ pub async fn the_file_listing_returns_every_file_and_refuses_a_caller_lacking_re
         )))
     );
 
-    // Lacking read on one file refuses the whole listing, naming every path it lacks.
+    // A file bob may not read is left out of the listing rather than refusing it.
     let admin = Admin {
         harness: &harness,
         caller: &ada,
     };
     admin.add(&bob, Role::Member).await;
     admin.grant(&bob, "src", Access::Read).await;
+    let root = list(&repo, &bob, landed, Prefix::whole()).await.unwrap();
+    assert_eq!(paths(&root), ["src/a", "src/deep/c"]);
+
+    // Nothing readable under a prefix answers as a prefix holding no file does.
+    let unreadable = list(&repo, &bob, landed, Prefix::from(path("docs"))).await;
+    assert_eq!(unreadable, Ok(Vec::new()));
     assert_eq!(
-        list(&repo, &bob, landed, Prefix::whole()).await,
-        Err(SourceControlError::Access(AccessError::PathsDenied {
-            access: Access::Read,
-            paths: BTreeSet::from([path("docs/d"), path("e")]),
-        }))
+        list(&repo, &bob, landed, Prefix::from(path("sr"))).await,
+        unreadable
     );
-    // Control: a prefix holding only readable files lists.
-    let readable = list(&repo, &bob, landed, Prefix::from(path("src")))
+}
+
+/// A decision port whose single decisions come from `inner` and whose decisions on many resources
+/// fail, as an unreachable decision point does.
+struct FailsMany {
+    inner: Arc<dyn AuthorisationDecision>,
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for FailsMany {
+    async fn decide(
+        &self,
+        subject: &Principal,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        self.inner.decide(subject, action, resource).await
+    }
+
+    async fn decide_all(
+        &self,
+        _subject: &Principal,
+        _action: Action,
+        _resources: &[Resource],
+    ) -> Result<Vec<Decision>, AuthorisationError> {
+        Err(AuthorisationError::Backend("unreachable".to_owned()))
+    }
+}
+
+/// Source control over `harness` that asks `authorisation` for its decisions.
+fn deciding_by<H: Deployment>(
+    harness: &H,
+    authorisation: Arc<dyn AuthorisationDecision>,
+) -> SourceControlService {
+    SourceControlService::new(
+        SourceControlAdapters {
+            objects: harness.objects().clone(),
+            log: harness.log().clone(),
+            derived: harness.derived().clone(),
+            drafts: harness.drafts().clone(),
+            cache_refs: harness.cache_refs().clone(),
+            queue: harness.queue().clone(),
+            directory: harness.directory().clone(),
+            authorisation,
+        },
+        MAX_UPLOAD_SIZE,
+    )
+}
+
+/// A decision that cannot be made fails the listing, and nothing is listed.
+pub async fn a_listing_fails_where_its_decision_cannot_be_made<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_files(&repo, &ada, "base", &[("a", "a\n")]).await;
+    let source_control = deciding_by(
+        &harness,
+        Arc::new(FailsMany {
+            inner: harness.authorisation().clone(),
+        }),
+    );
+
+    assert_eq!(
+        source_control
+            .list_files(&ada, repo.id, landed, &Prefix::whole())
+            .await,
+        Err(SourceControlError::Access(AccessError::Authorisation(
+            AuthorisationError::Backend("unreachable".to_owned())
+        )))
+    );
+    // Control: the same listing with a working decision port answers the file.
+    let listed = list(&repo, &ada, landed, Prefix::whole()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+}
+
+/// A listing asks the decision port once for all its paths.
+pub async fn a_listing_of_many_paths_asks_the_decision_port_once<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_files(
+        &repo,
+        &ada,
+        "base",
+        &[("a", "a\n"), ("b/c", "c\n"), ("b/d", "d\n")],
+    )
+    .await;
+    let counted = Arc::new(CountsCalls {
+        inner: harness.authorisation().clone(),
+        many: AtomicU32::new(0),
+        single_paths: AtomicU32::new(0),
+    });
+    let source_control = deciding_by(
+        &harness,
+        Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
+    );
+
+    let listed = source_control
+        .list_files(&ada, repo.id, landed, &Prefix::whole())
         .await
         .unwrap();
-    assert_eq!(paths(&readable), ["src/a", "src/deep/c"]);
+
+    assert_eq!(listed.len(), 3);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.single_paths.load(Ordering::SeqCst), 0);
 }
 
 /// A landing without a message lands with the workspace's description.
@@ -1034,6 +1140,217 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterFirstGet<D> {
             .remove(repository, draft, instance, expected)
             .await
     }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        self.inner.idle(before).await
+    }
+}
+
+/// A draft store that records `edits` into `draft` right after listing the idle drafts, as a
+/// writer that commits between a sweep's read and its close does.
+struct RecordsAfterIdle<D> {
+    inner: Arc<D>,
+    draft: DraftId,
+    edits: BTreeMap<Path, Edit>,
+}
+
+#[async_trait::async_trait]
+impl<D: DraftStore + 'static> DraftStore for RecordsAfterIdle<D> {
+    async fn open(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        base: Option<Address>,
+    ) -> Result<Draft, DraftStoreError> {
+        self.inner.open(repository, draft, base).await
+    }
+
+    async fn describe(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        description: String,
+    ) -> Result<(), DraftStoreError> {
+        self.inner.describe(repository, draft, description).await
+    }
+
+    async fn record(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        instance: Instance,
+        expected: u64,
+        edits: BTreeMap<Path, Edit>,
+    ) -> Result<(), DraftStoreError> {
+        self.inner
+            .record(repository, draft, instance, expected, edits)
+            .await
+    }
+
+    async fn get(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+    ) -> Result<Draft, DraftStoreError> {
+        self.inner.get(repository, draft).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        instance: Instance,
+        expected: u64,
+    ) -> Result<(), DraftStoreError> {
+        self.inner
+            .remove(repository, draft, instance, expected)
+            .await
+    }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        let found = self.inner.idle(before).await?;
+        for idle in &found {
+            if idle.draft == self.draft {
+                self.inner
+                    .record(
+                        idle.repository,
+                        &idle.draft,
+                        idle.instance,
+                        idle.version,
+                        self.edits.clone(),
+                    )
+                    .await?;
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Discarding at the version held closes the instance, and opening the name again starts a new
+/// one at version 0.
+pub async fn discarding_at_the_version_held_closes_the_instance<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let first = open(&repo, &ada, "w").await.instance;
+    snapshot(&repo, &ada, "w", vec![("a", regular(&repo, "a\n").await)])
+        .await
+        .unwrap();
+
+    harness
+        .source_control()
+        .discard(&ada, repo.id, &draft("w"), 1)
+        .await
+        .unwrap();
+
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_err()
+    );
+    let reopened = open(&repo, &ada, "w").await;
+    assert_eq!((reopened.version, reopened.instance == first), (0, false));
+    assert!(reopened.changes.is_empty());
+}
+
+/// Discarding at another version than the one held is answered as moved, and keeps the workspace.
+pub async fn discarding_at_a_stale_version_is_answered_as_moved<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    snapshot(&repo, &ada, "w", vec![("a", regular(&repo, "a\n").await)])
+        .await
+        .unwrap();
+    let held = workspace(&repo, &ada, "w").await;
+
+    let discarded = harness
+        .source_control()
+        .discard(&ada, repo.id, &draft("w"), 0)
+        .await;
+
+    assert_eq!(
+        discarded,
+        Err(SourceControlError::Workspace(WorkspaceError::Drafts(
+            DraftStoreError::Moved { current: 1 }
+        )))
+    );
+    let after = workspace(&repo, &ada, "w").await;
+    assert_eq!((after.instance, after.version), (held.instance, 1));
+}
+
+/// A sweep closes a workspace only once nothing has been recorded into it for the idle time.
+pub async fn expiry_closes_a_workspace_once_it_has_been_idle<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    let recorded = workspace(&repo, &ada, "w").await.recorded_at;
+    let idle = i64::try_from(IDLE.as_secs()).unwrap();
+    let mut expiring = harness.assembly();
+    expiring.idle_expiry = Some(IDLE);
+    let read = expiring
+        .source_control()
+        .workspace(&ada, repo.id, &draft("w"))
+        .await
+        .unwrap();
+    assert_eq!(read.expires_at, Some(recorded + idle));
+    // Control: a deployment that expires nothing answers no expiry.
+    assert_eq!(workspace(&repo, &ada, "w").await.expires_at, None);
+
+    sweep(&harness, harness.drafts().clone(), recorded + idle - 1).await;
+    // Control: not idle long enough yet.
+    open(&repo, &ada, "w").await;
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_ok()
+    );
+
+    sweep(&harness, harness.drafts().clone(), recorded + idle + 1).await;
+
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_err()
+    );
+}
+
+/// A workspace recorded into between a sweep's read and its close stays.
+pub async fn expiry_spares_a_workspace_recorded_into_during_the_sweep<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    open(&repo, &ada, "other").await;
+    let recorded = workspace(&repo, &ada, "other").await.recorded_at;
+    let drafts = Arc::new(RecordsAfterIdle {
+        inner: harness.drafts().clone(),
+        draft: DraftId {
+            principal: ada.principal().clone(),
+            name: draft("w"),
+        },
+        edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
+    });
+
+    let idle = i64::try_from(IDLE.as_secs()).unwrap();
+    sweep(&harness, drafts, recorded + idle + 1).await;
+
+    assert_eq!(workspace(&repo, &ada, "w").await.version, 1);
+    // Control: the sweep closed the workspace nothing was recorded into.
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("other"))
+            .await
+            .is_err()
+    );
 }
 
 /// The paths of the files of `changeset`, in path order.
@@ -1078,6 +1395,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
                 fired: AtomicBool::new(false),
             }),
             cache_refs: assembly.cache_refs,
+            queue: assembly.queue,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
         },

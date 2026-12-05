@@ -69,17 +69,23 @@ pub(crate) async fn workspace(
     repository: RepositoryId,
     draft: &Draft,
     changed: &[Changed<'_>],
+    expires_at: Option<i64>,
 ) -> Result<Workspace, WorkspaceError> {
     let mut changes = Vec::new();
     for one in changed {
-        let download = match one.change {
-            Change::File(file) => Some(objects.download_grant(repository, file.content).await?),
+        let content = match one.change {
+            Change::File(file) => Some(file.content),
             Change::Deletion => None,
+        };
+        let download = match content {
+            Some(content) => Some(objects.download_grant(repository, content).await?),
+            None => None,
         };
         changes.push(ChangedPath {
             path: one.path.clone(),
             status: one.status,
             kind: one.kind(),
+            content,
             download,
         });
     }
@@ -88,6 +94,8 @@ pub(crate) async fn workspace(
         version: draft.version,
         base: draft.base,
         description: draft.description.clone(),
+        recorded_at: draft.recorded_at,
+        expires_at,
         changes,
     })
 }

@@ -8,6 +8,7 @@ use crate::domain::address::Address;
 use crate::domain::changeset::Change;
 use crate::domain::draft::{Draft, DraftId, Edit};
 use crate::domain::file::File;
+use crate::domain::job_token::JobToken;
 use crate::domain::path::{Path, Prefix};
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{
@@ -18,12 +19,12 @@ use crate::port::driven::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::job_queue::{JobQueue, JobQueueError};
+use crate::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
 use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
-use crate::port::driving::jobs::{ClaimedCache, ClaimedRun, JobsError};
+use crate::port::driving::jobs::{ClaimedCache, ClaimedFile, ClaimedRun, JobsError};
 use crate::use_case::access::require_paths;
 use crate::use_case::cache_refs::{CacheOutcome, move_workspace_cache_refs};
 use crate::use_case::jobs::{claimed_file, covered, relative, store_tree, walk_tree};
@@ -66,12 +67,31 @@ impl RunJobs {
     pub(crate) async fn claim(
         &self,
         registrations: &[Registration],
+        token: JobToken,
         now: i64,
         lease: i64,
     ) -> Result<Option<ClaimedRun>, JobsError> {
-        let Some(run) = self.queue.claim_run(registrations, now, lease).await? else {
+        let Some(run) = self
+            .queue
+            .claim_run(registrations, now, lease, token.hash())
+            .await?
+        else {
             return Ok(None);
         };
+        let (files, caches) = self.files(&run).await?;
+        Ok(Some(ClaimedRun {
+            run,
+            token,
+            files,
+            caches,
+        }))
+    }
+
+    /// The files and cache files `run` is sent, each with a grant to download it.
+    pub(crate) async fn files(
+        &self,
+        run: &Run,
+    ) -> Result<(Vec<ClaimedFile>, Vec<ClaimedCache>), JobsError> {
         let repository = run.request.repository;
         let mut files = Vec::new();
         for (path, file) in &run.request.files {
@@ -88,7 +108,35 @@ impl RunJobs {
                 files: cached,
             });
         }
-        Ok(Some(ClaimedRun { run, files, caches }))
+        Ok((files, caches))
+    }
+
+    /// Ends `held`, a running run, with the `report` of its own agent, whose token `reporter`
+    /// names. Unlike a runner's, the report ends nothing where it names an object the store lacks
+    /// or the claim has since lost the run.
+    pub(crate) async fn report_by_job(
+        &self,
+        runners: &[RegistrationId],
+        held: Run,
+        report: RunReport,
+        reporter: Reporter,
+        now: i64,
+        lease: i64,
+    ) -> Result<(), JobsError> {
+        bound_changes(&held.request, &report.changes)?;
+        if !self.stored(held.request.repository, &report).await? {
+            return Err(JobsError::Unstored);
+        }
+        let held = match self
+            .queue
+            .begin_report(held.id, runners, now, lease, reporter)
+            .await
+        {
+            Ok(held) => held,
+            Err(JobQueueError::NotFound(_)) => return Err(JobsError::TokenRefused),
+            Err(error) => return Err(error.into()),
+        };
+        self.finish(runners, held, report).await
     }
 
     /// Takes `report` of `held`, which one of `runners` holds. A running run moves to reporting,
@@ -105,7 +153,11 @@ impl RunJobs {
         let held = match held.state {
             RunState::Running { .. } => {
                 bound_changes(&held.request, &report.changes)?;
-                match self.queue.begin_report(held.id, runners, now, lease).await {
+                match self
+                    .queue
+                    .begin_report(held.id, runners, now, lease, Reporter::Runner)
+                    .await
+                {
                     Ok(held) => held,
                     // The principal cancelled it, or it timed out, since it was read.
                     Err(JobQueueError::NotFound(_)) => {
