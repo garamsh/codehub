@@ -17,6 +17,9 @@ pub enum ImageAction {
     Push,
     /// Delete the repository's images.
     Delete,
+    /// Every action, as the registry's catalogue asks for it. Only the purge's own token carries
+    /// it: no client's request reads as it, so none is granted it.
+    Every,
 }
 
 impl ImageAction {
@@ -27,6 +30,7 @@ impl ImageAction {
             Self::Pull => "pull",
             Self::Push => "push",
             Self::Delete => "delete",
+            Self::Every => "*",
         }
     }
 

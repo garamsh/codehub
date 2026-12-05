@@ -24,6 +24,7 @@ pub mod list_files;
 pub mod members;
 pub mod plan;
 pub mod post_land_checks;
+pub mod purge;
 pub mod read_file;
 pub mod registry_token;
 pub mod relay;

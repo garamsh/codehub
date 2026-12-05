@@ -16,7 +16,7 @@ use crate::port::driving::registry_token::{
 };
 
 /// How long a token lasts, in seconds.
-const LIFETIME: i64 = 300;
+pub(crate) const LIFETIME: i64 = 300;
 
 /// The driven ports the registry token is built over.
 pub struct RegistryTokenAdapters {
