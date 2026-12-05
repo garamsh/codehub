@@ -367,6 +367,13 @@ impl HostExecutor {
         if let Some(hidden) = &self.hidden {
             command.env_remove(hidden);
         }
+        // The headers of the runner's own trace export may hold the collector's credential.
+        for name in [
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        ] {
+            command.env_remove(name);
+        }
         let mut child = command.spawn().map_err(ExecutorError::Spawn)?;
         // The command object holds the write ends; they must close when the processes do.
         drop(command);

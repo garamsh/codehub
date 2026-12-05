@@ -1,0 +1,13 @@
+[package]
+name = "otlp-export"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+opentelemetry.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+
+[lints]
+workspace = true
