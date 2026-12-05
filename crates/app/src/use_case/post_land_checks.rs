@@ -19,6 +19,7 @@ use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::job_queue::JobQueue;
 use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::ObjectStore;
+use crate::port::driven::owed_checks::{OwedCheck, OwedChecks};
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::jobs::JobsError;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
@@ -195,6 +196,8 @@ pub struct PostLandChecksAdapters {
     pub queue: Arc<dyn JobQueue>,
     /// Reads the check definitions.
     pub definitions: Arc<dyn CheckDefinitions>,
+    /// Holds the entries of the checks landings owe.
+    pub owed: Arc<dyn OwedChecks>,
 }
 
 /// The post-land checks over the driven ports a landing and the queuing of its checks use, with
@@ -215,7 +218,8 @@ impl AfterLanding for PostLandChecks {
     /// Records the checks `landed` defines in `repository` and queues those that need nothing,
     /// unless their key passed already, or moves `last-green` to it where none blocks. Where its
     /// definitions cannot be read, the failure is recorded as a failed blocking
-    /// job and `landed` is reverted, with `timestamp` as the revert's time.
+    /// job and `landed` is reverted, with `timestamp` as the revert's time. The landing's
+    /// owed-checks entry is deleted once this is done.
     ///
     /// # Errors
     ///
@@ -227,8 +231,30 @@ impl AfterLanding for PostLandChecks {
         landed: Address,
         timestamp: i64,
     ) -> Result<(), AfterLandingError> {
+        let owed = OwedCheck {
+            repository,
+            changeset: landed,
+        };
+        self.queue_owed(owed, timestamp).await
+    }
+}
+
+impl PostLandChecks {
+    /// Does what [`AfterLanding::after_landing`] does for the landing `owed` names, and then
+    /// deletes its entry. It may be done more than once: a check that has a job gets no other, and
+    /// a changeset is reverted at most once. The entry stays where this fails.
+    ///
+    /// # Errors
+    ///
+    /// [`AfterLandingError::Queue`] where the checks were not queued, and
+    /// [`AfterLandingError::Revert`] where the revert failed.
+    pub async fn queue_owed(
+        &self,
+        owed: OwedCheck,
+        timestamp: i64,
+    ) -> Result<(), AfterLandingError> {
         let unreadable = self
-            .queue(repository, landed)
+            .queue(owed.repository, owed.changeset)
             .await
             .map_err(AfterLandingError::Queue)?;
         if let Some(failed) = unreadable {
@@ -236,11 +262,19 @@ impl AfterLanding for PostLandChecks {
                 .await
                 .map_err(AfterLandingError::Revert)?;
         }
+        self.delete_entry(owed).await;
         Ok(())
     }
-}
 
-impl PostLandChecks {
+    /// Deletes the entry of checks that are queued. A failure leaves it for the relay, which
+    /// queues nothing twice, so it is logged and fails nothing.
+    async fn delete_entry(&self, owed: OwedCheck) {
+        if let Err(error) = self.adapters.owed.delete(owed).await {
+            tracing::warn!(repository = %owed.repository, changeset = %owed.changeset, %error,
+                "an owed-checks entry was not deleted");
+        }
+    }
+
     /// Acts on time having passed to `now`: expires the queue's jobs and, for each job that timed
     /// out, resolves the checks of its changeset that wait for it and, where it blocks, reverts the
     /// changeset with `now` as the revert's time.
@@ -466,6 +500,11 @@ impl PostLandChecks {
             self.queue(repository, landed)
                 .await
                 .map_err(RevertError::ChecksNotQueued)?;
+            self.delete_entry(OwedCheck {
+                repository,
+                changeset: landed,
+            })
+            .await;
         }
         Ok(())
     }

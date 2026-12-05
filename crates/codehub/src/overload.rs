@@ -78,6 +78,14 @@ pub struct OverloadOptions {
     /// take, in seconds. A timeout fails the caller's request as a server error.
     #[arg(long, env = "CODEHUB_IDENTITY_TIMEOUT_SECONDS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub identity_timeout_seconds: u64,
+    /// The timeouts of the calls to the object store.
+    #[command(flatten)]
+    pub object_store: ObjectTimeoutOptions,
+}
+
+/// How long the calls to the object store may take, for every role that holds one.
+#[derive(Args, Debug)]
+pub struct ObjectTimeoutOptions {
     /// How long connecting to the object store may take, in seconds.
     #[arg(long, env = "CODEHUB_S3_CONNECT_TIMEOUT_SECONDS", default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub s3_connect_timeout_seconds: u64,
@@ -105,17 +113,19 @@ impl OverloadOptions {
         }
     }
 
+    /// How long a request to the identity provider may take.
+    pub(crate) const fn identity_timeout(&self) -> Duration {
+        Duration::from_secs(self.identity_timeout_seconds)
+    }
+}
+
+impl ObjectTimeoutOptions {
     /// The timeouts of the object store's client.
-    pub(crate) const fn object_timeouts(&self) -> Timeouts {
+    pub(crate) const fn timeouts(&self) -> Timeouts {
         Timeouts {
             connect: Duration::from_secs(self.s3_connect_timeout_seconds),
             read: Duration::from_secs(self.s3_timeout_seconds),
         }
-    }
-
-    /// How long a request to the identity provider may take.
-    pub(crate) const fn identity_timeout(&self) -> Duration {
-        Duration::from_secs(self.identity_timeout_seconds)
     }
 }
 

@@ -31,6 +31,15 @@ fn swap_tag() -> String {
     format!("/*swap {}-{nanos}-{attempt}*/", std::process::id())
 }
 
+/// Seconds since 1970-01-01T00:00:00Z, when an owed-checks entry is written.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
 /// The changeset log and the refs in PostgreSQL.
 ///
 /// A ref moves in one statement, so two moves of the same ref cannot interleave: the second finds
@@ -337,17 +346,34 @@ impl ChangesetLog for PostgresChangesetLog {
     ) -> Result<(), ChangesetLogError> {
         let column = repository_column(repository)?;
         let tag = swap_tag();
-        let statement = match expected {
-            None => format!(
-                "{tag} insert into refs (repository, name, target) values ($1, $2, $3) \
+        let write = match expected {
+            None => {
+                "insert into refs (repository, name, target) values ($1, $2, $3) \
                  on conflict (repository, name) do nothing"
-            ),
-            Some(_) => format!(
-                "{tag} update refs set target = $3 \
+            }
+            Some(_) => {
+                "update refs set target = $3 \
                  where repository = $1 and name = $2 and target = $4"
-            ),
+            }
         };
-        // The tag is digits and dashes made here, and nothing a caller supplies. The text is new
+        // A swap of `main` writes its owed-checks entry in the same statement, so the two commit
+        // or neither does. The statement affects as many rows as its insert writes: one where the
+        // ref moved, and none where it did not. An entry already there, of a changeset that was
+        // `main` before, is written anew and so still counts the move.
+        let statement = match name {
+            Ref::Main => {
+                let written_at = if expected.is_none() { "$4" } else { "$5" };
+                format!(
+                    "{tag} with moved as ({write} returning repository) \
+                     insert into owed_checks (repository, changeset, written_at) \
+                     select repository, $3, {written_at} from moved \
+                     on conflict (repository, changeset) do update \
+                     set written_at = excluded.written_at, lease_expires_at = null"
+                )
+            }
+            Ref::LastGreen => format!("{tag} {write}"),
+        };
+        // The tag is digits and dashes made here, and the rest is fixed text of this function. The text is new
         // for every attempt, so with a statement cache it is named once and the cache evicts it in
         // turn; sent unnamed behind a transaction pooler it would fail, its two rounds going to
         // two backends (ADR 0054).
@@ -360,6 +386,10 @@ impl ChangesetLog for PostgresChangesetLog {
         let query = match expected {
             None => query,
             Some(expected) => query.bind(expected.digest().as_slice()),
+        };
+        let query = match name {
+            Ref::Main => query.bind(now()),
+            Ref::LastGreen => query,
         };
         let moved = match query.execute(&self.pool).await {
             Ok(done) => done.rows_affected(),

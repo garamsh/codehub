@@ -14,6 +14,7 @@ use crate::port::driven::identity_verification::IdentityVerification;
 use crate::port::driven::job_queue::JobQueue;
 use crate::port::driven::membership::Membership;
 use crate::port::driven::object_store::ObjectStore;
+use crate::port::driven::owed_checks::OwedChecks;
 use crate::port::driven::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
@@ -39,6 +40,8 @@ pub struct Assembly {
     pub objects: Arc<dyn ObjectStore>,
     /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
+    /// Holds the entries of the checks landings owe, which `log`'s swaps of `main` write.
+    pub owed: Arc<dyn OwedChecks>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
     /// Stores drafts.
@@ -145,20 +148,25 @@ impl Assembly {
         .with_after_landing(self.post_land_checks())
     }
 
-    /// The post-land checks, the one place they are built, which source control, the jobs and the
-    /// checks are each handed.
+    /// The post-land checks, which source control, the jobs and the checks are each handed.
     fn post_land_checks(&self) -> Arc<PostLandChecks> {
         Arc::new(PostLandChecks::new(
-            PostLandChecksAdapters {
-                objects: Arc::clone(&self.objects),
-                derived: Arc::clone(&self.derived),
-                log: Arc::clone(&self.log),
-                directory: Arc::clone(&self.directory),
-                queue: Arc::clone(&self.queue),
-                definitions: Arc::clone(&self.definitions),
-            },
+            self.post_land_checks_adapters(),
             self.attempts,
         ))
+    }
+
+    /// The driven ports of the post-land checks, which the owed-checks relay is built over too.
+    pub fn post_land_checks_adapters(&self) -> PostLandChecksAdapters {
+        PostLandChecksAdapters {
+            objects: Arc::clone(&self.objects),
+            derived: Arc::clone(&self.derived),
+            log: Arc::clone(&self.log),
+            directory: Arc::clone(&self.directory),
+            queue: Arc::clone(&self.queue),
+            definitions: Arc::clone(&self.definitions),
+            owed: Arc::clone(&self.owed),
+        }
     }
 
     /// The runners port.

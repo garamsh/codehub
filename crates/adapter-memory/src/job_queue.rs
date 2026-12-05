@@ -26,7 +26,17 @@ struct Jobs {
 }
 
 impl Jobs {
+    /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
     fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
+        let held = self.held.values().find(|job| {
+            job.repository == new.repository
+                && job.changeset == new.changeset
+                && job.check.folder == new.check.folder
+                && job.check.name == new.check.name
+        });
+        if let Some(job) = held {
+            return job.clone();
+        }
         self.issued = self.issued.saturating_add(1);
         let job = Job {
             id: JobId::new(self.issued),

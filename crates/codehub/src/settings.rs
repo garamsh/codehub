@@ -143,7 +143,7 @@ pub enum Role {
     Api(ApiOptions),
     /// Serve `/v1/runner/`: claim, heartbeat, result and uploads.
     RunnerApi(RunnerApiOptions),
-    /// Run the background work: deliver the directory outbox.
+    /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),
     /// Apply the database migrations and exit.
     Migrate(MigrateOptions),
@@ -225,6 +225,14 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
+    pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) object_timeouts: ObjectTimeoutOptions,
+    #[command(flatten)]
+    pub(crate) landing: LandingOptions,
+    #[command(flatten)]
+    pub(crate) owed_checks: OwedChecksOptions,
+    #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
@@ -268,6 +276,8 @@ pub struct AllOptions {
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
+    #[command(flatten)]
+    pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
@@ -448,6 +458,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// When the background work queues the checks a landing still owes.
+#[derive(Args, Debug)]
+pub struct OwedChecksOptions {
+    /// How old an owed-checks entry is, in seconds, before its checks are queued in the
+    /// background: the time a landing has to queue them itself (ADR 0076).
+    #[arg(long, env = "CODEHUB_OWED_CHECKS_GRACE_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=3600))]
+    pub owed_checks_grace_seconds: u64,
 }
 
 /// How runners claim jobs.
