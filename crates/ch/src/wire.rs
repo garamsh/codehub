@@ -66,6 +66,8 @@ pub enum Access {
     ImagePull,
     /// Push the repository's images; the whole repository only.
     ImagePush,
+    /// Create, move and delete release refs; the whole repository only.
+    Release,
 }
 
 /// A principal and its role in an organisation.

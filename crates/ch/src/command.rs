@@ -589,6 +589,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             run,
             image_pull,
             image_push,
+            release,
         } => {
             let principal = Principal {
                 issuer: issuer(&api, given).await?,
@@ -607,6 +608,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
                 (run, Access::Run),
                 (image_pull, Access::ImagePull),
                 (image_push, Access::ImagePush),
+                (release, Access::Release),
             ]
             .into_iter()
             .filter_map(|(held, access)| held.then_some(access))

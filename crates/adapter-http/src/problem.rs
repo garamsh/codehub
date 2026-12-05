@@ -276,6 +276,7 @@ impl From<AccessError> for Problem {
                     Access::Run => "run",
                     Access::ImagePull => "image_pull",
                     Access::ImagePush => "image_push",
+                    Access::Release => "release",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,

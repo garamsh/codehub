@@ -527,6 +527,10 @@ pub enum MemberCommand {
         /// repository only.
         #[arg(long)]
         image_push: bool,
+        /// Grant the right to create, move and delete the repository's release refs; for the
+        /// whole repository only.
+        #[arg(long)]
+        release: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {

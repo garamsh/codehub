@@ -262,6 +262,7 @@ impl<'a> Api<'a> {
                 Access::Run => "run",
                 Access::ImagePull => "image_pull",
                 Access::ImagePush => "image_push",
+                Access::Release => "release",
             };
             let query = [
                 ("issuer", grant.issuer.as_str()),

@@ -49,8 +49,8 @@ pub trait Members: Send + Sync {
     /// [`MembersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where the
     /// organisation holds no such repository, and [`MembersError::Membership`] with
     /// [`MembershipError::NotAMember`] where `principal` is not a member, and
-    /// [`MembersError::WholeRepositoryGrantOnPrefix`] where `access` is `run`, `image_pull` or
-    /// `image_push` and `prefix` is not the whole repository.
+    /// [`MembersError::WholeRepositoryGrantOnPrefix`] where `access` is `run`, `image_pull`,
+    /// `image_push` or `release` and `prefix` is not the whole repository.
     async fn add_grant(
         &self,
         caller: &Caller,
@@ -86,8 +86,8 @@ pub enum MembersError {
     Directory(DirectoryError),
     /// Membership refused or failed.
     Membership(MembershipError),
-    /// A `run`, `image_pull` or `image_push` grant names a prefix other than the whole
-    /// repository (ADR 0051, 0053).
+    /// A `run`, `image_pull`, `image_push` or `release` grant names a prefix other than the
+    /// whole repository (ADR 0051, 0053, 0074).
     WholeRepositoryGrantOnPrefix,
     /// Members are administered outside codehub, which keeps none.
     ExternallyAdministered,
@@ -102,7 +102,7 @@ impl fmt::Display for MembersError {
             Self::WholeRepositoryGrantOnPrefix => {
                 write!(
                     f,
-                    "a run, image_pull or image_push grant covers the whole repository, with an empty prefix"
+                    "a run, image_pull, image_push or release grant covers the whole repository, with an empty prefix"
                 )
             }
             Self::ExternallyAdministered => {

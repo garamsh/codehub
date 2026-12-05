@@ -858,7 +858,7 @@
             "description": "The grant was given."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull` or `image_push` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push` or `release` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -974,7 +974,8 @@
                 "write",
                 "run",
                 "image_pull",
-                "image_push"
+                "image_push",
+                "release"
               ]
             }
           }
@@ -4956,9 +4957,10 @@
               "write",
               "run",
               "image_pull",
-              "image_push"
+              "image_push",
+              "release"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull` and `image_push` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push` and `release` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074)."
           }
         }
       },

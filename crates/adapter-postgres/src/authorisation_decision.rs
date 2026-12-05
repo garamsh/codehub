@@ -44,9 +44,15 @@ const fn covers(held: Access, asked: Action) -> bool {
         | (Access::Read, Action::Read)
         | (Access::Run, Action::Run)
         | (Access::ImagePull, Action::ImagePull)
-        | (Access::ImagePush, Action::ImagePush) => true,
+        | (Access::ImagePush, Action::ImagePush)
+        | (Access::Release, Action::Release) => true,
         (
-            Access::Write | Access::Read | Access::Run | Access::ImagePull | Access::ImagePush,
+            Access::Write
+            | Access::Read
+            | Access::Run
+            | Access::ImagePull
+            | Access::ImagePush
+            | Access::Release,
             Action::CreateOrganisation
             | Action::CreateRepository
             | Action::AdministerMembers
@@ -54,13 +60,38 @@ const fn covers(held: Access, asked: Action) -> bool {
             | Action::DeleteOrganisation
             | Action::DeleteRepository,
         )
-        | (Access::Read, Action::Write | Action::Run | Action::ImagePull | Action::ImagePush)
-        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush)
-        | (Access::Run, Action::Read | Action::Write | Action::ImagePull | Action::ImagePush)
-        | (Access::ImagePull, Action::Read | Action::Write | Action::Run | Action::ImagePush)
-        | (Access::ImagePush, Action::Read | Action::Write | Action::Run | Action::ImagePull) => {
-            false
-        }
+        | (
+            Access::Read,
+            Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
+        )
+        | (
+            Access::Write,
+            Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
+        )
+        | (
+            Access::Run,
+            Action::Read
+            | Action::Write
+            | Action::ImagePull
+            | Action::ImagePush
+            | Action::Release,
+        )
+        | (
+            Access::ImagePull,
+            Action::Read | Action::Write | Action::Run | Action::ImagePush | Action::Release,
+        )
+        | (
+            Access::ImagePush,
+            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::Release,
+        )
+        | (
+            Access::Release,
+            Action::Read
+            | Action::Write
+            | Action::Run
+            | Action::ImagePull
+            | Action::ImagePush,
+        ) => false,
     }
 }
 
@@ -87,6 +118,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::ImagePull
                     | Action::ImagePush
                     | Action::DeleteRepository
+                    | Action::Release
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -95,7 +127,10 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
             grants.iter().any(|(_, access)| covers(*access, action))
         }
         (Role::Member, Resource::Path { path, .. }) => {
-            !matches!(action, Action::Run | Action::ImagePull | Action::ImagePush)
+            !matches!(
+                action,
+                Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
+            )
                 && grants
                     .iter()
                     .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
