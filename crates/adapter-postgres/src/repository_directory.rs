@@ -2,7 +2,7 @@ use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::conversion;
 use crate::database::Database;
@@ -29,6 +29,78 @@ impl PostgresRepositoryDirectory {
             pool: database.pool.clone(),
             statements: database.statements,
         }
+    }
+}
+
+impl PostgresRepositoryDirectory {
+    /// Inserts the repository's row in a live organisation and returns its identifier and change
+    /// sequence.
+    async fn insert(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        hidden: bool,
+    ) -> Result<(i64, i64), DirectoryError> {
+        self.require_live(transaction, organisation).await?;
+        let inserted = self
+            .statements
+            .query_as::<(i64, i64)>(
+                "insert into repositories (organisation, name, hidden) values ($1, $2, $3) \
+             on conflict (organisation, name) do nothing returning id, change_sequence",
+            )
+            .bind(organisation.as_str())
+            .bind(repository.as_str())
+            .bind(hidden)
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(backend)?;
+        if let Some(inserted) = inserted {
+            return Ok(inserted);
+        }
+        let deleted_at = self
+            .statements
+            .query_scalar::<Option<i64>>(
+                "select deleted_at from repositories where organisation = $1 and name = $2",
+            )
+            .bind(organisation.as_str())
+            .bind(repository.as_str())
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(backend)?
+            .flatten();
+        Err(match deleted_at {
+            Some(deleted_at) => DirectoryError::RepositoryDeleted {
+                organisation: organisation.clone(),
+                repository: repository.clone(),
+                deleted_at,
+            },
+            None => DirectoryError::RepositoryExists(organisation.clone(), repository.clone()),
+        })
+    }
+
+    /// Writes the outbox entry of the repository's creation.
+    async fn announce(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: i64,
+        organisation: &str,
+        name: &str,
+        sequence: i64,
+    ) -> Result<(), DirectoryError> {
+        self.statements
+            .query(
+                "insert into directory_outbox (repository, organisation, name, kind, sequence) \
+             values ($1, $2, $3, 'created', $4)",
+            )
+            .bind(id)
+            .bind(organisation)
+            .bind(name)
+            .bind(sequence)
+            .execute(&mut **transaction)
+            .await
+            .map_err(backend)?;
+        Ok(())
     }
 }
 
@@ -73,6 +145,22 @@ impl PostgresRepositoryDirectory {
             Some(None) => Organisation::Live,
             Some(Some(deleted_at)) => Organisation::Deleted(deleted_at),
         })
+    }
+
+    /// Share-locks the organisation `name` and refuses one that is absent or deleted.
+    async fn require_live(
+        &self,
+        transaction: &mut PgConnection,
+        name: &OrganisationName,
+    ) -> Result<(), DirectoryError> {
+        match self.share_organisation(transaction, name).await? {
+            Organisation::Live => Ok(()),
+            Organisation::Absent => Err(DirectoryError::OrganisationNotFound(name.clone())),
+            Organisation::Deleted(deleted_at) => Err(DirectoryError::OrganisationDeleted {
+                organisation: name.clone(),
+                deleted_at,
+            }),
+        }
     }
 
     /// Cancels the unfinished jobs and runs of `repositories`. A run being reported cannot be
@@ -143,67 +231,73 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        match self
-            .share_organisation(&mut transaction, organisation)
-            .await?
-        {
-            Organisation::Live => {}
-            Organisation::Absent => {
-                return Err(DirectoryError::OrganisationNotFound(organisation.clone()));
-            }
-            Organisation::Deleted(deleted_at) => {
-                return Err(DirectoryError::OrganisationDeleted {
-                    organisation: organisation.clone(),
-                    deleted_at,
-                });
-            }
-        }
-        let inserted = self
+        let (id, sequence) = self
+            .insert(&mut transaction, organisation, repository, false)
+            .await?;
+        self.announce(
+            &mut transaction,
+            id,
+            organisation.as_str(),
+            repository.as_str(),
+            sequence,
+        )
+        .await?;
+        transaction.commit().await.map_err(backend)?;
+        identifier(id)
+    }
+
+    async fn create_hidden_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let (id, _) = self
+            .insert(&mut transaction, organisation, repository, true)
+            .await?;
+        transaction.commit().await.map_err(backend)?;
+        identifier(id)
+    }
+
+    async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        let id = conversion::repository_column(repository).map_err(backend)?;
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let hidden_in = self
             .statements
-            .query_as::<(i64, i64)>(
-                "insert into repositories (organisation, name) values ($1, $2) \
-             on conflict (organisation, name) do nothing returning id, change_sequence",
+            .query_scalar::<String>(
+                "select organisation from repositories where id = $1 and hidden",
             )
-            .bind(organisation.as_str())
-            .bind(repository.as_str())
+            .bind(id)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
-        let Some((id, sequence)) = inserted else {
-            let deleted_at = self
-                .statements
-                .query_scalar::<Option<i64>>(
-                    "select deleted_at from repositories where organisation = $1 and name = $2",
-                )
-                .bind(organisation.as_str())
-                .bind(repository.as_str())
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(backend)?
-                .flatten();
-            return Err(match deleted_at {
-                Some(deleted_at) => DirectoryError::RepositoryDeleted {
-                    organisation: organisation.clone(),
-                    repository: repository.clone(),
-                    deleted_at,
-                },
-                None => DirectoryError::RepositoryExists(organisation.clone(), repository.clone()),
-            });
-        };
-        self.statements
-            .query(
-                "insert into directory_outbox (repository, organisation, name, kind, sequence) \
-             values ($1, $2, $3, 'created', $4)",
+        if let Some(organisation) = hidden_in {
+            let organisation = organisation.parse().map_err(backend)?;
+            self.require_live(&mut transaction, &organisation).await?;
+        }
+        let revealed = self
+            .statements
+            .query_as::<(String, String, i64)>(
+                "update repositories set hidden = false where id = $1 and hidden \
+             returning organisation, name, change_sequence",
             )
             .bind(id)
-            .bind(organisation.as_str())
-            .bind(repository.as_str())
-            .bind(sequence)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
-        transaction.commit().await.map_err(backend)?;
-        identifier(id)
+        match revealed {
+            Some((organisation, name, sequence)) => {
+                self.announce(&mut transaction, id, &organisation, &name, sequence)
+                    .await?;
+                transaction.commit().await.map_err(backend)
+            }
+            None => match self.names_of(repository).await? {
+                Some(_) => Ok(()),
+                None => Err(backend(format!(
+                    "no repository has the identifier {repository}"
+                ))),
+            },
+        }
     }
 
     async fn find_repository(
@@ -215,7 +309,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_scalar::<i64>(
                 "select id from repositories \
-                 where organisation = $1 and name = $2 and deleted_at is null",
+                 where organisation = $1 and name = $2 and deleted_at is null and not hidden",
             )
             .bind(organisation.as_str())
             .bind(repository.as_str())
@@ -299,6 +393,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
                      update repositories set deleted_at = $3, deleted_by_issuer = $4, \
                          deleted_by_subject = $5, change_sequence = change_sequence + 1 \
                      where organisation = $1 and name = $2 and deleted_at is null \
+                         and not hidden \
                      returning id, organisation, name, change_sequence) \
                  insert into directory_outbox (repository, organisation, name, kind, sequence) \
                  select id, organisation, name, 'deleted', change_sequence from gone \
@@ -390,7 +485,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
                      update repositories set deleted_at = $2, deleted_by_issuer = $3, \
                          deleted_by_subject = $4, deleted_with_organisation = true, \
                          change_sequence = change_sequence + 1 \
-                     where organisation = $1 and deleted_at is null \
+                     where organisation = $1 and deleted_at is null and not hidden \
                      returning id, organisation, name, change_sequence) \
                  insert into directory_outbox (repository, organisation, name, kind, sequence) \
                  select id, organisation, name, 'deleted', change_sequence from gone order by id \

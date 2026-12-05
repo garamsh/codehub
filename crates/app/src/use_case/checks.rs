@@ -15,10 +15,11 @@ use crate::port::driven::check_definitions::CheckDefinitions;
 use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::draft_store::DraftStore;
 use crate::port::driven::job_queue::JobQueue;
+use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::{Checks, ChecksError, Plan};
-use crate::use_case::access::{readable_repository, require};
+use crate::use_case::access::{readable_repository, require, require_paths};
 use crate::use_case::plan::{PlanPorts, plan};
 use crate::use_case::post_land_checks::PostLandChecks;
 
@@ -109,13 +110,25 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         name: Ref,
     ) -> Result<Option<Address>, ChecksError> {
-        readable_repository(
+        let (organisation, repository_name) = readable_repository(
             &*self.directory,
             &*self.authorisation,
             caller.principal(),
             repository,
         )
         .await?;
+        if let Ref::FolderLastGreen(folder) = &name {
+            require_paths(
+                &*self.authorisation,
+                caller.principal(),
+                &organisation,
+                &repository_name,
+                repository,
+                Access::Read,
+                [folder],
+            )
+            .await?;
+        }
         Ok(self.log.read_ref(repository, name).await?)
     }
 

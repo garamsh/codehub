@@ -21,6 +21,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-filesystem"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "tokio",
+]
+
+[[package]]
 name = "adapter-garam-directory"
 version = "0.0.0"
 dependencies = [
@@ -79,6 +88,20 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+]
+
+[[package]]
+name = "adapter-oci"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "oci-spec",
+ "serde",
+ "serde_json",
+ "tar",
+ "time",
+ "zstd",
 ]
 
 [[package]]
@@ -544,9 +567,12 @@ name = "codehub"
 version = "0.0.0"
 dependencies = [
  "adapter-authzen",
+ "adapter-filesystem",
  "adapter-garam-directory",
  "adapter-http",
  "adapter-introspection",
+ "adapter-memory",
+ "adapter-oci",
  "adapter-oidc",
  "adapter-postgres",
  "adapter-registry-jwt",
@@ -994,6 +1020,16 @@ dependencies = [
  "hashbag",
  "left-right",
  "smallvec",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -3341,6 +3377,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "test-support"
 version = "0.0.0"
 dependencies = [
@@ -4328,3 +4374,31 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
+]

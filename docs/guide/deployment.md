@@ -7,6 +7,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 ## Contents
 - Images
 - Server roles
+- Exporting and importing a repository
 - Kubernetes
 - Secret contract
 - Server settings
@@ -48,11 +49,27 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `worker` | The background work: delivering the directory outbox (ADR 0044). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and delivers the outbox, in one process. |
+| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
 - Each role takes only the options its row in the table below lists, and refuses another with exit code 2. An environment variable of an option a role does not take is ignored.
 - `api` and `runner-api` serve the probes below on the listening address, as `worker` does for its own.
+
+## Exporting and importing a repository
+
+`codehub bundle export` writes a repository as a full bundle into an OCI image layout (ADR 0071), and `codehub bundle import` creates a new repository from a bundle in one. Both run once and exit, and reach PostgreSQL and the object store as the roles do, so they take `--postgres-*`, `--s3-*` and `--log-*` settings; neither migrates the database.
+
+```sh
+codehub bundle export --organisation acme --repository widgets --to /var/backups/widgets
+codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
+```
+
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
+- The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
+- A bundle is not encrypted; encrypt the destination at rest.
+- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
 
 ## Kubernetes
 

@@ -1,20 +1,25 @@
 //! The changeset log: a repository's changesets and the refs naming them (ADR 0012).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::domain::address::Address;
 use crate::domain::changeset::Changeset;
 use crate::domain::encoding::EncodeError;
+use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
 
 /// A named ref of a repository.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Ref {
     /// What agents base their work on, and what landing advances.
     Main,
     /// The newest changeset on `main` whose blocking checks have all passed; it only moves
     /// forward along `main`.
     LastGreen,
+    /// The newest changeset on `main` at which the checks of this folder, and every check they
+    /// need, have passed; it only moves forward along `main` (ADR 0074). The root has none.
+    FolderLastGreen(Path),
 }
 
 /// Holds the changesets of each repository and moves its refs. Each operation reads or writes the
@@ -85,6 +90,28 @@ pub trait ChangesetLog: Send + Sync {
         expected: Option<Address>,
         new: Address,
     ) -> Result<(), ChangesetLogError>;
+
+    /// Removes `name` where it still points at `expected`, and leaves it unchanged otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`ChangesetLogError::RefMoved`] where `name` does not point at `expected`.
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError>;
+
+    /// Every folder that has a [`Ref::FolderLastGreen`], with the changeset it points at.
+    ///
+    /// # Errors
+    ///
+    /// The log's [`ChangesetLogError`].
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError>;
 }
 
 /// Why the changeset log refused or did not answer.

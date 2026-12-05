@@ -32,6 +32,7 @@ use app::domain::path::PathError;
 use app::observability::Observed;
 use app::port::driven::authorisation_decision::{AuthorisationDecision, AuthorisationError};
 use app::port::driven::backlog::Backlog;
+use app::port::driven::bundle_store::BundleStoreError;
 use app::port::driven::directory_changes::DirectoryChanges;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::object_store::ObjectStoreError;
@@ -39,6 +40,8 @@ use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
+use app::use_case::export_bundle::ExportError;
+use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
@@ -46,6 +49,7 @@ use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod bundle;
 mod database_timing;
 mod overload;
 mod postgres;
@@ -54,16 +58,18 @@ mod registry;
 mod settings;
 mod telemetry;
 
-pub use overload::{OverloadOptions, RateScope, TimingOptions};
+pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 pub use registry::{RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, Cli, DatabaseOptions, DeliveryOptions,
-    DirectoryChangesMode, DirectoryOptions, ExpiryOptions, Identity, IdentityOptions,
-    LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, Role, RunnerApiOptions,
-    RunnerOptions, SignerKind, TransitOptions, WorkerOptions,
+    AuthzenClientOptions, AuthzenProfile, BundleCommand, BundleDeploymentOptions,
+    BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
+    BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
+    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
+    ObjectOptions, Role, RunnerApiOptions, RunnerOptions, SignerKind, TransitOptions,
+    WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
@@ -121,8 +127,15 @@ pub enum Error {
     Registry(RegistryError),
     /// The listening address could not be bound.
     Bind(SocketAddr, std::io::Error),
-    /// Signal handlers could not be installed, the address read or the server run.
+    /// Signal handlers could not be installed, the address read, the server run or a command's
+    /// result written.
     Serve(std::io::Error),
+    /// The bundle's destination could not be configured.
+    BundleStore(BundleStoreError),
+    /// The repository could not be exported.
+    Export(ExportError),
+    /// The bundle could not be imported.
+    Import(ImportError),
 }
 
 impl fmt::Display for Error {
@@ -184,6 +197,15 @@ impl fmt::Display for Error {
             Self::Registry(error) => error.fmt(f),
             Self::Bind(address, error) => write!(f, "binding {address} failed: {error}"),
             Self::Serve(error) => write!(f, "serving failed: {error}"),
+            Self::BundleStore(error) => {
+                write!(
+                    f,
+                    "configuring the bundle's destination failed: {}",
+                    error.0
+                )
+            }
+            Self::Export(error) => write!(f, "the export failed: {error}"),
+            Self::Import(error) => write!(f, "the import failed: {error}"),
         }
     }
 }
@@ -436,6 +458,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
     match role {
         Role::Migrate(options) => migrate(&options.database, &options.migration).await,
         Role::Worker(options) => work(&options, telemetry).await,
+        Role::Bundle(options) => bundle::run(&options).await,
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
@@ -679,7 +702,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             &object_options.s3_access_key,
             &object_options.s3_secret_key,
             object_options.max_object_size,
-            overload.object_timeouts(),
+            overload.objects.object_timeouts(),
         )
         .map(|store| store.with_expiry(Duration::from_secs(object_options.grant_expiry_seconds)))
         .map_err(Error::ObjectStore)

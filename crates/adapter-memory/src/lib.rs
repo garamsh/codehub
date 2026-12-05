@@ -2,6 +2,7 @@
 //! substitute them for the real technologies.
 
 mod authorisation_decision;
+mod bundle_store;
 mod cache_refs;
 mod changeset_log;
 mod check_definitions;
@@ -21,6 +22,7 @@ mod runner_registry;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use authorisation_decision::MemoryAuthorisationDecision;
+pub use bundle_store::MemoryBundleStore;
 pub use cache_refs::MemoryCacheRefs;
 pub use changeset_log::MemoryChangesetLog;
 pub use check_definitions::MemoryCheckDefinitions;
