@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::domain::pool::{Isolation, RunnerStatement};
 use crate::domain::encoding::{DecodeError, EncodeError};
 use crate::domain::job::{Heartbeat, JobId, JobResult, Produced};
 use crate::domain::path::{Path, PathError};
@@ -32,7 +33,25 @@ pub trait Jobs: Send + Sync {
     /// # Errors
     ///
     /// [`JobsError::NotRegistered`] where the caller is not registered as a runner.
-    async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError>;
+    async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError> {
+        self.claim_as(caller, &RunnerStatement::default(), now)
+            .await
+    }
+
+    /// [`Jobs::claim`] by a runner that states `runner`: only the registrations whose pool takes
+    /// its isolation claim, and its instance is recorded as heard from.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::NotRegistered`] where the caller is not registered as a runner, and
+    /// [`JobsError::BelowIsolation`] where every pool it is registered in asks for a stronger
+    /// isolation than `runner` states.
+    async fn claim_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<Claimed>, JobsError>;
 
     /// Takes the oldest queued run the caller's registrations may take, or `None` where none is
     /// queued. The caller holds it for the service's lease, and keeps it by heartbeating.
@@ -40,7 +59,22 @@ pub trait Jobs: Send + Sync {
     /// # Errors
     ///
     /// [`JobsError::NotRegistered`] where the caller is not registered as a runner.
-    async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError>;
+    async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError> {
+        self.claim_run_as(caller, &RunnerStatement::default(), now)
+            .await
+    }
+
+    /// [`Jobs::claim_run`] by a runner that states `runner`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Jobs::claim_as`].
+    async fn claim_run_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<ClaimedRun>, JobsError>;
 
     /// Extends the lease on `job`, which is a check's job or a run, which the caller holds, or
     /// tells it to stop.
@@ -134,6 +168,8 @@ pub trait Jobs: Send + Sync {
 pub enum JobsError {
     /// The caller is not registered as a runner.
     NotRegistered,
+    /// The runner states a weaker isolation than every pool it is registered in asks for.
+    BelowIsolation(Isolation),
     /// The job token is not the one of a claim that still holds the job.
     TokenRefused,
     /// A job's report names an object the store does not hold; the job is not ended.
@@ -171,6 +207,11 @@ impl fmt::Display for JobsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRegistered => f.write_str("the caller is not a registered runner"),
+            Self::BelowIsolation(isolation) => write!(
+                f,
+                "the caller's pools ask for a stronger isolation than {}",
+                isolation.as_str()
+            ),
             Self::TokenRefused => f.write_str("the job token is refused"),
             Self::Unstored => f.write_str("the report names an object the store does not hold"),
             Self::Entropy => f.write_str("no random bytes were to be had for a job token"),
@@ -201,7 +242,8 @@ impl fmt::Display for JobsError {
 impl std::error::Error for JobsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotRegistered
+            Self::BelowIsolation(_)
+            | Self::NotRegistered
             | Self::TokenRefused
             | Self::Unstored
             | Self::Entropy

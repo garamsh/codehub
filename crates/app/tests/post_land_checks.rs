@@ -7,6 +7,7 @@ pub mod common;
 use std::sync::Arc;
 
 use adapter_memory::MemoryJobQueue;
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
 use app::domain::draft::{DraftId, Instance};
@@ -202,6 +203,40 @@ impl JobQueue for RefusingQueue {
 
     async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
         self.0.token_claim(job, now).await
+    }
+
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        self.0.attend(registrations, instance, now).await
+    }
+
+    async fn assign(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        instance: Option<&InstanceName>,
+    ) -> Result<(), JobQueueError> {
+        self.0.assign(job, registrations, instance).await
+    }
+
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        self.0.touch(job, registrations, now).await
+    }
+
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError> {
+        self.0.instances(registrations).await
     }
 
     async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {

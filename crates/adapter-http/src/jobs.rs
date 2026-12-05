@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::domain::pool::{InstanceName, Isolation, RunnerStatement};
 use app::domain::changeset::Change;
 use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason};
@@ -217,6 +218,30 @@ pub enum ExecutorBody {
 #[derive(Deserialize, Default)]
 pub struct ClaimRequest {
     executor: Option<ExecutorBody>,
+    isolation: Option<String>,
+    instance: Option<String>,
+}
+
+impl ClaimRequest {
+    /// What the runner states. One that states no isolation has its executor's.
+    fn statement(&self) -> Result<RunnerStatement, Problem> {
+        let isolation = match &self.isolation {
+            Some(isolation) => parse::<Isolation>("isolation", isolation)?,
+            None => match self.executor {
+                Some(ExecutorBody::Gaon) => Isolation::Vm,
+                Some(ExecutorBody::Host) | None => Isolation::None,
+            },
+        };
+        let instance = self
+            .instance
+            .as_deref()
+            .map(|instance| parse::<InstanceName>("instance name", instance))
+            .transpose()?;
+        Ok(RunnerStatement {
+            isolation,
+            instance,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -435,17 +460,18 @@ pub async fn claim(
         serde_json::from_slice(&body)
             .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?
     };
-    // A runner that states no executor takes it to be the host.
+    let runner = request.statement()?;
+    // The `gaon` executor cannot carry a run (#328 removes it); every other runner can.
     let takes_runs = !matches!(request.executor, Some(ExecutorBody::Gaon));
     let settings = ports.settings;
     let mut waited = Duration::ZERO;
     loop {
         // A run has a person waiting for it, so it goes before a check's job.
-        if takes_runs && let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
+        if takes_runs && let Some(claimed) = ports.jobs.claim_run_as(&caller, &runner, now()).await? {
             let body = RunJobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Run(Box::new(body))).into_response());
         }
-        if let Some(claimed) = ports.jobs.claim(&caller, now()).await? {
+        if let Some(claimed) = ports.jobs.claim_as(&caller, &runner, now()).await? {
             let body = JobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Check(Box::new(body))).into_response());
         }

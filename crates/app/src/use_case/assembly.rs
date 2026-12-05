@@ -175,6 +175,7 @@ impl Assembly {
     pub fn runners(&self) -> RunnersService {
         RunnersService::new(RunnersAdapters {
             registry: Arc::clone(&self.registry),
+            queue: Arc::clone(&self.queue),
             directory: Arc::clone(&self.directory),
             authorisation: Arc::clone(&self.authorisation),
         })

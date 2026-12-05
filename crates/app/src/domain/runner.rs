@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::domain::job::Job;
 use crate::domain::name::{Label, OrganisationName};
+use crate::domain::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories, PoolRules};
 use crate::domain::principal::Principal;
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::NewRun;
@@ -36,16 +37,52 @@ impl fmt::Display for RegistrationId {
     }
 }
 
+/// The pool a new registration joins.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Placement {
+    /// A pool the organisation has.
+    Pool(PoolName),
+    /// No named pool, for every repository: the pool `default`, made where it is missing.
+    Organisation,
+    /// No named pool, for one repository: the pool `repository-<id>`, made where it is missing.
+    Repository(RepositoryId),
+}
+
+impl Placement {
+    /// The pool's name, and what it admits where the placement makes it.
+    #[must_use]
+    pub fn target(&self) -> (PoolName, Option<PoolRules>) {
+        let rules = |repositories| PoolRules {
+            repositories,
+            kinds: PoolKinds::Both,
+            least_isolation: Isolation::None,
+        };
+        match self {
+            Self::Pool(name) => (name.clone(), None),
+            Self::Organisation => (
+                PoolName::organisation_wide(),
+                Some(rules(PoolRepositories::All)),
+            ),
+            Self::Repository(repository) => (
+                PoolName::of_repository(*repository),
+                Some(rules(PoolRepositories::Listed(BTreeSet::from([
+                    *repository,
+                ])))),
+            ),
+        }
+    }
+}
+
 /// What a registration says before the registry has given it an identifier.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NewRegistration {
-    /// The organisation whose checks the principal may take.
+    /// The organisation whose jobs the principal may take.
     pub organisation: OrganisationName,
-    /// The one repository of the organisation it may take checks of; `None` for all of them.
-    pub repository: Option<RepositoryId>,
+    /// The pool it joins.
+    pub placement: Placement,
     /// The runner.
     pub principal: Principal,
-    /// What the runner offers; a check is taken only by a runner that offers all its labels.
+    /// What the runner offers; a job is taken only by a runner that offers all its labels.
     pub labels: BTreeSet<Label>,
 }
 
@@ -54,35 +91,35 @@ pub struct NewRegistration {
 pub struct Registration {
     /// Names the registration.
     pub id: RegistrationId,
-    /// What was registered.
-    pub registered: NewRegistration,
+    /// The organisation it is registered in.
+    pub organisation: OrganisationName,
+    /// The runner.
+    pub principal: Principal,
+    /// What the runner offers.
+    pub labels: BTreeSet<Label>,
+    /// The pool it serves, as the pool is now.
+    pub pool: Pool,
 }
 
 impl Registration {
-    /// Whether this registration may take `job`: the job is of its organisation and, where the
-    /// registration names a repository, of that repository, and the runner offers every label the
-    /// job's check requires.
+    /// Whether this registration may take `job`: the job is of its organisation, its pool admits
+    /// checks and the job's repository, and the runner offers every label the check requires.
     #[must_use]
     pub fn matches(&self, job: &Job) -> bool {
-        let registered = &self.registered;
-        registered.organisation == job.organisation
-            && registered
-                .repository
-                .is_none_or(|repository| repository == job.repository)
-            && job.check.labels.is_subset(&registered.labels)
+        self.pool.rules.kinds.checks()
+            && self.organisation == job.organisation
+            && self.pool.rules.repositories.admits(job.repository)
+            && job.check.labels.is_subset(&self.labels)
     }
 
-    /// Whether this registration may take `run`, by the rule of [`Registration::matches`]: the
-    /// run is of its organisation and repository, and the runner offers every label the run
-    /// requires.
+    /// Whether this registration may take `run`, by the rule of [`Registration::matches`] with
+    /// the pool admitting runs.
     #[must_use]
     pub fn takes_run(&self, run: &NewRun) -> bool {
-        let registered = &self.registered;
-        registered.organisation == run.organisation
-            && registered
-                .repository
-                .is_none_or(|repository| repository == run.repository)
-            && run.labels.is_subset(&registered.labels)
+        self.pool.rules.kinds.runs()
+            && self.organisation == run.organisation
+            && self.pool.rules.repositories.admits(run.repository)
+            && run.labels.is_subset(&self.labels)
     }
 }
 

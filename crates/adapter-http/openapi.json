@@ -3246,7 +3246,17 @@
             }
           },
           "404": {
-            "description": "The organisation or the named repository does not exist.",
+            "description": "The organisation, the named pool or the named repository does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The principal already has a registration in another pool of the organisation.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3328,6 +3338,477 @@
           },
           "404": {
             "description": "The organisation does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/pools": {
+      "post": {
+        "summary": "Make a runner pool.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPool"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The pool is made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not administer the organisation's runners.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation or a listed repository does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The organisation has a pool of that name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "get": {
+        "summary": "List the organisation's pools.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pools, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pools"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not administer the organisation's runners.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/pools/{pool}": {
+      "put": {
+        "summary": "Replace what a pool admits.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "required": true,
+            "description": "The pool's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolRules"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pool as changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not administer the organisation's runners.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation, the pool or a listed repository does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove a pool.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "required": true,
+            "description": "The pool's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The pool was removed."
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not administer the organisation's runners.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation or the pool does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A registration is still in the pool.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/pools/{pool}/runners": {
+      "get": {
+        "summary": "List a pool's registrations and their instances.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "required": true,
+            "description": "The pool's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registrations, oldest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolRunners"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not administer the organisation's runners.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation or the pool does not exist.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3442,10 +3923,10 @@
     },
     "/v1/runner/jobs/claim": {
       "post": {
-        "summary": "Claim the oldest queued job a registration of the caller matches; a run's job is offered before a check's. A run's job goes only to a runner whose executor is `host` or absent; a runner that states `gaon` is never handed one.",
+        "summary": "Claim the oldest queued job a registration of the caller matches; a run's job is offered before a check's. A job goes to a registration whose pool admits its repository and kind, whose labels hold the job's, and whose pool asks no stronger isolation than the runner states. A runner whose executor is `gaon` is never handed a run's job.",
         "responses": {
           "200": {
-            "description": "A job, now held by the caller: a check's job, or a run's job where the runner's executor is `host` or absent.",
+            "description": "A job, now held by the caller: a check's job or a run's job.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3464,6 +3945,16 @@
           "204": {
             "description": "No job matched before the hold ended; the runner claims again."
           },
+          "400": {
+            "description": "The body, the isolation or the instance name is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No valid bearer token was presented.",
             "content": {
@@ -3475,7 +3966,7 @@
             }
           },
           "403": {
-            "description": "The caller is not a registered runner.",
+            "description": "The caller is not a registered runner, or states a weaker isolation than every pool it is registered in asks for.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3514,6 +4005,22 @@
                       "gaon"
                     ],
                     "description": "What the runner runs a command with. Absent means `host`. A runner whose executor is `gaon` is never handed a run's job."
+                  },
+                  "isolation": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "container",
+                      "vm"
+                    ],
+                    "description": "How far the runner's executor separates a job from its host. Absent means `vm` for the executor `gaon` and `none` otherwise."
+                  },
+                  "instance": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[!-~]+$",
+                    "description": "The runner process's name, unique among the instances of one pool. A claim without one is not recorded."
                   }
                 }
               }
@@ -5073,6 +5580,197 @@
           }
         }
       },
+      "PoolRules": {
+        "type": "object",
+        "required": [
+          "kinds",
+          "least_isolation"
+        ],
+        "properties": {
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The repositories the pool admits, by name; absent for every repository of the organisation."
+          },
+          "kinds": {
+            "type": "string",
+            "enum": [
+              "checks",
+              "runs",
+              "both"
+            ],
+            "description": "The kinds of job the pool admits."
+          },
+          "least_isolation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "container",
+              "vm"
+            ],
+            "description": "The weakest isolation a runner may state and still take the pool's jobs."
+          }
+        }
+      },
+      "NewPool": {
+        "type": "object",
+        "required": [
+          "name",
+          "kinds",
+          "least_isolation"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The pool's name, unique in its organisation."
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The repositories the pool admits, by name; absent for every repository of the organisation."
+          },
+          "kinds": {
+            "type": "string",
+            "enum": [
+              "checks",
+              "runs",
+              "both"
+            ],
+            "description": "The kinds of job the pool admits."
+          },
+          "least_isolation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "container",
+              "vm"
+            ],
+            "description": "The weakest isolation a runner may state and still take the pool's jobs."
+          }
+        }
+      },
+      "Pool": {
+        "type": "object",
+        "required": [
+          "name",
+          "repository_ids",
+          "kinds",
+          "least_isolation"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The pool's name, unique in its organisation."
+          },
+          "repository_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "`null` for every repository."
+          },
+          "kinds": {
+            "type": "string",
+            "enum": [
+              "checks",
+              "runs",
+              "both"
+            ],
+            "description": "The kinds of job the pool admits."
+          },
+          "least_isolation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "container",
+              "vm"
+            ],
+            "description": "The weakest isolation a runner may state and still take the pool's jobs."
+          }
+        }
+      },
+      "Pools": {
+        "type": "object",
+        "required": [
+          "pools"
+        ],
+        "properties": {
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pool"
+            }
+          }
+        }
+      },
+      "RunnerInstance": {
+        "type": "object",
+        "required": [
+          "name",
+          "seen_at",
+          "jobs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "seen_at": {
+            "type": "integer",
+            "description": "The last claim or heartbeat, in seconds since 1970-01-01T00:00:00Z."
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The jobs the instance holds, oldest first."
+          }
+        }
+      },
+      "PoolRunner": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Runner"
+          },
+          {
+            "type": "object",
+            "required": [
+              "instances"
+            ],
+            "properties": {
+              "instances": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RunnerInstance"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PoolRunners": {
+        "type": "object",
+        "required": [
+          "runners"
+        ],
+        "properties": {
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PoolRunner"
+            }
+          }
+        }
+      },
       "NewRunner": {
         "type": "object",
         "required": [
@@ -5099,7 +5797,11 @@
           },
           "repository": {
             "type": "string",
-            "description": "The repository's name, where the runner takes only its jobs; absent for any repository of the organisation."
+            "description": "The repository's name, where the runner takes only its jobs; the registration joins the pool `repository-<id>`. Not to be sent with `pool`."
+          },
+          "pool": {
+            "type": "string",
+            "description": "The pool the registration joins. With neither `pool` nor `repository` it joins the pool `default`."
           }
         }
       },
@@ -5108,6 +5810,7 @@
         "required": [
           "id",
           "organisation",
+          "pool",
           "repository_id",
           "issuer",
           "subject",
@@ -5121,12 +5824,16 @@
           "organisation": {
             "type": "string"
           },
+          "pool": {
+            "type": "string"
+          },
           "repository_id": {
             "type": [
               "integer",
               "null"
             ],
-            "minimum": 0
+            "minimum": 0,
+            "description": "The pool's repository where it admits exactly one."
           },
           "issuer": {
             "type": "string"
@@ -6445,7 +7152,7 @@
           "caches",
           "token"
         ],
-        "description": "The job of a run, as a runner whose executor is `host` or absent claims it.",
+        "description": "The job of a run, as a runner claims it.",
         "properties": {
           "id": {
             "type": "integer",

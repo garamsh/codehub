@@ -19,6 +19,7 @@ pub mod job_token;
 pub mod merge;
 pub mod name;
 pub mod path;
+pub mod pool;
 pub mod principal;
 pub mod repository;
 pub mod revert;

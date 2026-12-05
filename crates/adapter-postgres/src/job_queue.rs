@@ -1,3 +1,4 @@
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
 use app::domain::draft::Instance;
@@ -358,8 +359,10 @@ impl JobQueue for PostgresJobQueue {
                      join runner_registrations r \
                          on r.id = any($1) \
                          and r.organisation = j.organisation \
-                         and (r.repository is null or r.repository = j.repository) \
                          and j.check_labels <@ r.labels \
+                         join runner_pools p \
+                         on p.id = r.pool and p.kinds <> 'runs' \
+                         and (p.repositories is null or j.repository = any(p.repositories)) \
                      where j.state = 'queued' \
                      and not exists (select 1 from repositories d \
                          where d.id = j.repository and d.deleted_at is not null))",
@@ -383,8 +386,10 @@ impl JobQueue for PostgresJobQueue {
                  join runner_registrations r \
                      on r.id = any($1) \
                      and r.organisation = j.organisation \
-                     and (r.repository is null or r.repository = j.repository) \
                      and j.check_labels <@ r.labels \
+                     join runner_pools p \
+                     on p.id = r.pool and p.kinds <> 'runs' \
+                     and (p.repositories is null or j.repository = any(p.repositories)) \
                  where j.state = 'queued' \
                      and not exists (select 1 from repositories d \
                          where d.id = j.repository and d.deleted_at is not null) \
@@ -718,6 +723,118 @@ impl JobQueue for PostgresJobQueue {
                 })
             })
             .transpose()
+    }
+
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        // A waiting claim asks many times a second; a row already at `now` is left alone.
+        self.statements
+            .query(
+                "insert into runner_instances (registration, name, seen_at) \
+                 select r.id, $2, $3 from runner_registrations r where r.id = any($1) \
+                 order by r.id \
+                 on conflict (registration, name) do update set seen_at = excluded.seen_at \
+                 where runner_instances.seen_at < excluded.seen_at",
+            )
+            .bind(numbers(registrations)?)
+            .bind(instance.as_str())
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn assign(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        instance: Option<&InstanceName>,
+    ) -> Result<(), JobQueueError> {
+        let id = number(job)?;
+        let runners = numbers(registrations)?;
+        for statement in [
+            "update jobs set instance = $3 \
+             where id = $1 and state = 'running' and runner = any($2)",
+            "update runs set instance = $3 \
+             where id = $1 and state = 'running' and runner = any($2)",
+        ] {
+            self.statements
+                .query(statement)
+                .bind(id)
+                .bind(&runners)
+                .bind(instance.map(InstanceName::as_str))
+                .execute(&self.pool)
+                .await
+                .map_err(backend)?;
+        }
+        Ok(())
+    }
+
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        self.statements
+            .query(
+                "update runner_instances i set seen_at = $3 \
+                 from ( \
+                     select runner, instance from jobs where id = $1 and runner = any($2) \
+                     union all \
+                     select runner, instance from runs where id = $1 and runner = any($2) \
+                 ) held \
+                 where i.registration = held.runner and i.name = held.instance \
+                 and i.seen_at < $3",
+            )
+            .bind(number(job)?)
+            .bind(numbers(registrations)?)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError> {
+        self.statements
+            .query_as::<(i64, String, i64, Vec<i64>)>(
+                "select i.registration, i.name, i.seen_at, array( \
+                     select id from jobs \
+                     where runner = i.registration and instance = i.name and state = 'running' \
+                     union all \
+                     select id from runs \
+                     where runner = i.registration and instance = i.name \
+                     and state in ('running', 'reporting') \
+                     order by id) \
+                 from runner_instances i where i.registration = any($1) \
+                 order by i.registration, i.name collate \"C\"",
+            )
+            .bind(numbers(registrations)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .into_iter()
+            .map(|(registration, name, seen_at, holds)| {
+                Ok(InstanceRecord {
+                    registration: conversion::registration(registration).map_err(backend)?,
+                    name: name.parse().map_err(backend)?,
+                    seen_at,
+                    holds: holds
+                        .into_iter()
+                        .map(|id| conversion::job(id).map_err(backend))
+                        .collect::<Result<_, JobQueueError>>()?,
+                })
+            })
+            .collect()
     }
 
     async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {

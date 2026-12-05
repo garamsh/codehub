@@ -150,7 +150,7 @@ impl Problem {
     }
 
     /// A failure of ours; the body names no internals.
-    fn internal() -> Self {
+    pub(crate) fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed")
     }
 }
@@ -491,6 +491,12 @@ impl From<RunnerRegistryError> for Problem {
                 StatusCode::NOT_FOUND,
                 format!("no runner registration {id}"),
             ),
+            RunnerRegistryError::NoPool(_) => Self::new(StatusCode::NOT_FOUND, error.to_string()),
+            RunnerRegistryError::PoolExists(_)
+            | RunnerRegistryError::PoolInUse(_)
+            | RunnerRegistryError::InAnotherPool(_) => {
+                Self::new(StatusCode::CONFLICT, error.to_string())
+            }
             RunnerRegistryError::Backend(_) => Self::internal(),
         }
     }
@@ -514,6 +520,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Access(error) => error.into(),
             RunnersError::Directory(error) => error.into(),
             RunnersError::Registry(error) => error.into(),
+            RunnersError::Queue(error) => error.into(),
         }
     }
 }
@@ -525,6 +532,7 @@ impl From<JobsError> for Problem {
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
             ),
+            JobsError::BelowIsolation(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::TokenRefused => Self::unauthorised("the job token is refused"),
             JobsError::Unstored => {
                 Self::bad_request("the report names an object the store does not hold")

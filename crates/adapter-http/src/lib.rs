@@ -170,6 +170,9 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/history/{*path}" => get(source_control::history);
     "/v1/orgs/{org}/runners" => post(runners::register), get(runners::list);
     "/v1/orgs/{org}/runners/{id}" => delete(runners::remove);
+    "/v1/orgs/{org}/pools" => post(runners::create_pool), get(runners::pools);
+    "/v1/orgs/{org}/pools/{pool}" => put(runners::change_pool), delete(runners::remove_pool);
+    "/v1/orgs/{org}/pools/{pool}/runners" => get(runners::pool_runners);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/checks" => get(checks::list);
     "/v1/orgs/{org}/repos/{repo}/jobs/{id}/cancel" => post(checks::cancel);
     "/v1/orgs/{org}/repos/{repo}/refs/{name}" => get(checks::reference);

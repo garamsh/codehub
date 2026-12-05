@@ -547,8 +547,10 @@ pub(crate) async fn claim(
                  join runner_registrations r \
                      on r.id = any($1) \
                      and r.organisation = u.organisation \
-                     and (r.repository is null or r.repository = u.repository) \
                      and u.labels <@ r.labels \
+                     join runner_pools p \
+                     on p.id = r.pool and p.kinds <> 'checks' \
+                     and (p.repositories is null or u.repository = any(p.repositories)) \
                  where u.state = 'queued' \
                  and not exists (select 1 from repositories d \
                      where d.id = u.repository and d.deleted_at is not null))",
@@ -570,8 +572,10 @@ pub(crate) async fn claim(
              join runner_registrations r \
                  on r.id = any($1) \
                  and r.organisation = u.organisation \
-                 and (r.repository is null or r.repository = u.repository) \
                  and u.labels <@ r.labels \
+                 join runner_pools p \
+                 on p.id = r.pool and p.kinds <> 'checks' \
+                 and (p.repositories is null or u.repository = any(p.repositories)) \
              where u.state = 'queued' \
                  and not exists (select 1 from repositories d \
                      where d.id = u.repository and d.deleted_at is not null) \
