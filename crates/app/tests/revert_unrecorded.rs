@@ -333,6 +333,7 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
             directory: harness.directory.clone(),
             queue: queue.clone(),
             definitions: harness.definitions.clone(),
+            owed: harness.owed.clone(),
         },
         LandingAttempts::default(),
     ));
