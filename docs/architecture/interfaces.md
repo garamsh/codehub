@@ -22,6 +22,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
   - the view keeps its own state in `.ch/` at its root, which is never snapshotted;
   - `land` in a view takes the description when `--message` is absent, closes the view, and a later command in it is refused and names `ch open`.
 - **The CLI keeps three items of local state**: the server URL, the token and the selected `<org>/<repo>`, in `$XDG_CONFIG_HOME/ch/` with mode 0600 (ADR 0025), and a fourth item, a view's state, in the view (ADR 0048). Its object cache is not state (ADR 0084). Its output is human text by default and JSON with `--json`. It holds no PostgreSQL or S3 driver and moves object bytes with plain HTTP to presigned URLs (ADR 0025).
+- **The server tells a caller who it is** (ADR 0085): `GET /v1/principal` answers the `issuer` and `subject` the server verified the bearer token to be. `ch` reads no token: `login` asks this before it saves anything, so a login the server does not accept stores nothing, and `member add` and `member remove` without `--issuer` ask it for the issuer.
 - **The API is versioned in the path and described by OpenAPI 3.1** (ADR 0024). Its prefix is `/v1`, resources are under `/v1/orgs/{org}/repos/{repo}/…`, errors are RFC 9457 problem details, and callers present bearer tokens, except on the two probes and the metrics route below and the registry token endpoint, which also takes Basic.
 - **Two probes sit outside `/v1` and need no token** (ADR 0045): `GET /healthz`, 200 while the process serves, and `GET /readyz`, 200 where PostgreSQL answers with a schema at least as new as the binary's latest migration and, in a role that holds one, the object store answers, each within 2 seconds, and otherwise 503 as a problem detail naming the dependency or the schema (ADR 0052). Every role that serves answers both, the worker included. Both are in the OpenAPI document.
 - **`GET /metrics` sits outside `/v1` and needs no token** (ADR 0056): the Prometheus text format of the request, landing gate, outbound call, queue and database pool metrics, on every role that serves, the worker included. Routes are labelled by template, never by path. It is in the OpenAPI document.
@@ -41,6 +42,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
 
 - Why two first-class interfaces over server-side work: ADR 0010; why neither is an MCP server: ADR 0026.
 - The token sources and exchange of `ch`: ADR 0031.
+- Why `ch` learns who it is from the server and not from a token: ADR 0085.
 - Why `find` matches paths in the client and `edit` replaces exact text: ADR 0062.
 - Why the probes sit outside `/v1` and need no token: ADR 0045.
 - Why interfaces are adapters over shared ports: ADR 0001 and `structure.md`.

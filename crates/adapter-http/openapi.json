@@ -75,6 +75,48 @@
         }
       }
     },
+    "/v1/principal": {
+      "get": {
+        "summary": "The principal the bearer token identifies.",
+        "responses": {
+          "200": {
+            "description": "The caller's issuer and subject, as the server verified them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Principal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs": {
       "post": {
         "summary": "Create an organisation, administered by the caller.",
