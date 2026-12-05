@@ -33,7 +33,7 @@ const DEFAULT_LEASE: NonZeroU32 = NonZeroU32::MIN.saturating_add(29);
 const DEFAULT_DELIVERY_WAIT: u64 = 2;
 
 /// The default of `--authzen-client-id` in the `grn` profile: codehub's installation in an
-/// organisation, the principal garam knows it by (ADR 0067).
+/// organisation, the principal garam knows it by (ADR 0070).
 const GARAM_CLIENT_ID_TEMPLATE: &str = "grn:{organisation}/iam/installation/codehub";
 
 /// The runner settings of a role that serves no runner: its values are never read.

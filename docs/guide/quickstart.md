@@ -178,7 +178,7 @@ Stop `codehub` with Ctrl-C. The services keep running; stop them and delete thei
 
 ## Federated mode
 
-The same `ch` and `codehub`, with an external identity provider and an external decision point instead of the built-in ones: `codehub` verifies each token by introspection (RFC 7662) against Keycloak, and asks Cerbos, over AuthZEN 1.0, whether each request is allowed. Members and organisations are then administered outside `codehub`: `ch org create` and `ch member add` are not used.
+The same `ch` and `codehub`, with tokens verified by introspection and an external decision point, instead of the JWTs and PostgreSQL grants above: `codehub` verifies each token by introspection (RFC 7662) against Keycloak, and asks Cerbos, over AuthZEN 1.0, whether each request is allowed. Members and organisations are then administered outside `codehub`: `ch org create` and `ch member add` are not used.
 
 The output below was produced on 2026-11-12 from the commit `ccd033a216e799dd232531a55f496b344e38a3f4` plus this file's change, with the services of `compose.yaml` running and port 8080 free. Changeset identifiers contain a timestamp, so yours differ; every other line is the same.
 

@@ -14,6 +14,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Checking an executor
 - The runner on gaon
 - What the server needs
+- Identity provider and decision point
 - PostgreSQL
 - Health
 - Telemetry
@@ -214,7 +215,37 @@ Egress and ingress are the cluster's. A job's MicroVM must reach the object stor
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   The identity needs `s3:ListBucket` on the bucket as well as object access: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
-- **An identity issuer** the server verifies tokens against, as `CODEHUB_IDENTITY` selects (`docs/architecture/access.md`), and, in the external mode, an AuthZEN decision point.
+- **An identity provider**, and in the external mode a decision point, as the next section states.
+
+## Identity provider and decision point
+
+What the two services beside codehub must offer. No codehub artefact (server, chart or image) contains or starts either one, on a single machine included; the operator runs them (ADR 0065).
+
+An identity provider:
+
+- **Issues access tokens bound to the deployment's one audience**, the configured `CODEHUB_OIDC_AUDIENCE` or `CODEHUB_INTROSPECTION_AUDIENCE` in `aud` (ADR 0028, ADR 0065).
+- **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
+  - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
+  - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).
+- **For `ch login`**, offers the Device Authorization Grant (RFC 8628) and names its endpoint in OpenID Connect discovery, whichever way the server verifies (ADR 0021, ADR 0065). `ch` sends a client id, `ch` unless `--client-id` says otherwise, and no client secret, and the access token it receives must be a JWT with `iss` and `sub`: an opaque token fails the login (`crates/ch/src/login.rs`). A token obtained another way reaches `ch` through a token source (ADR 0031).
+
+A decision point is needed only with `CODEHUB_AUTHORISATION=authzen`, the external mode; the default, `postgres`, needs none (ADR 0030, ADR 0065). It:
+
+- **Answers OpenID AuthZEN Authorization API 1.0 Access Evaluation over HTTP** (ADR 0030).
+- **Accepts a bearer token obtained by OAuth client credentials**, with a client secret or, where configured, a `private_key_jwt` assertion (RFC 7523) and one token per organisation (ADR 0030, ADR 0042).
+- **Understands one of the two profiles**, `plain` or `grn`, selected by `CODEHUB_AUTHZEN_PROFILE`; `grn` needs `private_key_jwt` (ADR 0043). The names each sends are in `crates/adapter-authzen/src/lib.rs` and `docs/architecture/access.md`.
+- **Matches a path prefix by whole components**, where its policies grant by path: `src` covers `src/a` and not `srcx/a` (ADR 0021, ADR 0065).
+- **Answers each evaluation of an Access Evaluations request on its own**, wherever `CODEHUB_AUTHZEN_EVALUATIONS` is on. It is off by default, and codehub then sends one Access Evaluation per resource (ADR 0041, ADR 0065).
+- **Is reachable.** An unreachable or failing decision point fails the request as a server error and allows nothing (ADR 0033).
+
+These are tested or reference implementations, not requirements; any service meeting the conditions above serves (ADR 0065).
+
+| Service | Used as | Where |
+|---|---|---|
+| Dex | identity provider, device grant and JWT | `compose.yaml`, `dev/dex/config.yaml`, `deploy/helm/tests/dex.yaml` |
+| Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
+| Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
+| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
 
