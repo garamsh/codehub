@@ -69,6 +69,7 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
+- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
 
 ## Kubernetes
 
