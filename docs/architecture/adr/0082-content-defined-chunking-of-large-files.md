@@ -1,4 +1,4 @@
-# ADR 0062: A file above 8 MiB is stored as FastCDC chunks listed by a chunk-list object
+# ADR 0082: A file above 8 MiB is stored as FastCDC chunks listed by a chunk-list object
 
 > Status: accepted
 > Date: 2026-12-05
@@ -50,7 +50,7 @@ Alternatives not taken:
 - A small change to a large file stores the chunks around the change and a new chunk list, not a new copy.
 - A client that chunks differently names the same content by a different address: storage is deduplicated less and the file shows as changed. Nothing else breaks, and nothing detects it.
 - Text files above 8 MiB lose line merge and line diff.
-- Garbage collection walks chunk lists to reach chunks (ADR 0063).
+- Garbage collection walks chunk lists to reach chunks (ADR 0083).
 
 ## Signs the decision was wrong
 

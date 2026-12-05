@@ -4,7 +4,7 @@ How versions of a repository's content are stored, changed, landed and queried.
 
 ## Current decisions
 
-- **The server holds the truth.** Clients (`ch`, runners) keep at most a bounded cache of objects: `ch` one per user by address, from which a view is copied (ADR 0064; `interfaces.md`). Everything that creates a changeset, rebases, lands or reverts runs on the server (ADR 0003).
+- **The server holds the truth.** Clients (`ch`, runners) keep at most a bounded cache of objects: `ch` one per user by address, from which a view is copied (ADR 0084; `interfaces.md`). Everything that creates a changeset, rebases, lands or reverts runs on the server (ADR 0003).
 - **Objects are content-addressed and immutable.** An object is identified by the SHA-256 of its content, written with an algorithm prefix (`sha256:<hex>`) so that a later algorithm can coexist, and is never modified (ADR 0011).
 - **Changesets, trees and file-version nodes have exactly one encoding each**, specified in §Object encoding, and an object's address is the SHA-256 of its encoded bytes (ADR 0016).
 - **A changeset is identified by its address**, the SHA-256 of its encoding, and not by anything the log assigns (ADR 0016).
@@ -14,10 +14,10 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **One derivation mechanism.** Every derived type is computed recursively from its values for the parents, and each type is flagged eager or deferred (ADR 0011). The types and their flags:
   - **Merkle directory trees** — eager, computed at landing, because checkout and sparse fetch start from a root tree and request missing subtrees and blobs recursively.
   - **File-version nodes** — deferred, one per changed file, pointing at the previous version node of the same path.
-  - **Skip lists** — eager, computed when a changeset is appended: its depth along first parents and one jump pointer to a first-parent ancestor, chosen from its first parent's by Myers' rule, so that the ancestor at any depth, and so whether one changeset is later on `main` than another, is found in logarithmic steps (ADR 0061). Not implemented.
-  - **Blame** — deferred, per file-version node of a text file: each line names the version that introduced it, carried from the first previous version whose Histogram diff matches the line, and otherwise the node itself; a query computes and stores what it needs, and binary and chunked files have none (ADR 0061). Not implemented.
-- **A path's history walks every previous node:** from the path's file-version node in a changeset back through every entry of each node's previous list, each node once, newest first in an order where a version precedes every version it reaches, ties broken by the newer changeset timestamp and then the smaller address, each version carrying its changeset's landing message. `--first-parent` keeps the walk along first previous nodes only, which is all that is implemented (ADR 0061).
-- **A repository has named refs** (ADR 0012, ADR 0058), and no others:
+  - **Skip lists** — eager, computed when a changeset is appended: its depth along first parents and one jump pointer to a first-parent ancestor, chosen from its first parent's by Myers' rule, so that the ancestor at any depth, and so whether one changeset is later on `main` than another, is found in logarithmic steps (ADR 0081). Not implemented.
+  - **Blame** — deferred, per file-version node of a text file: each line names the version that introduced it, carried from the first previous version whose Histogram diff matches the line, and otherwise the node itself; a query computes and stores what it needs, and binary and chunked files have none (ADR 0081). Not implemented.
+- **A path's history walks every previous node:** from the path's file-version node in a changeset back through every entry of each node's previous list, each node once, newest first in an order where a version precedes every version it reaches, ties broken by the newer changeset timestamp and then the smaller address, each version carrying its changeset's landing message. `--first-parent` keeps the walk along first previous nodes only, which is all that is implemented (ADR 0081).
+- **A repository has named refs** (ADR 0012, ADR 0074), and no others:
   - `main` — what agents base their work on, and what landing advances;
   - `last-green` — what CI and deployment base on;
   - `last-green/<folder>` — for each folder other than the root that declares checks, the newest changeset on `main` where every blocking check of the folder, and every check those need wherever declared, passed; it moves forward only, is created at the first such changeset, is removed when `last-green` reaches a tree that declares no check in the folder, and is read with `read` on the folder;
@@ -25,10 +25,10 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `main` and `last-green` are implemented; `last-green/<folder>` and release refs are not.
 - **PostgreSQL holds the directory, the changeset log, refs, drafts, derived data and grants** in one schema shared by all organisations, with a repository identifier on every row below the directory. The minimum major version is 18, the server takes a connection URL, migrations are forward-only SQL files in `crates/adapter-postgres` applied by the `migrate` role, or at start by `all` (ADR 0052), and connections are pooled in process, 40 per server process by default, with the sum over processes kept below PostgreSQL's `max_connections` (ADR 0022, ADR 0037). The server finds the writable primary among the hosts of a URL and follows it after a failover, retries the statements a transient error interrupted where a retry is safe, bounds the wait for a connection and the running time of a statement, serves the reads of immutable data from a read replica where one is set, and runs behind a transaction-mode pooler (ADR 0054).
 - **A draft is identified by repository, principal and draft name** (ADR 0022).
-- **A landing that lost the compare-and-swap leaves its changeset and derived rows**, which a retry reuses because they are content-addressed (ADR 0022); collection removes them once no ref reaches them (ADR 0063).
+- **A landing that lost the compare-and-swap leaves its changeset and derived rows**, which a retry reuses because they are content-addressed (ADR 0022); collection removes them once no ref reaches them (ADR 0083).
 - **Object keys are `<repository id>/<sha256 hex>`.** Uploads are single-part with `x-amz-checksum-sha256` signed, so the store verifies the bytes against the address; objects are not compressed, so the address covers the stored bytes. The server refuses a grant above a configured maximum no larger than S3's single-PUT limit, and presigned URLs expire after a configured time, 15 minutes by default (ADR 0023).
-- **A file above 8 MiB is stored only as chunks** (ADR 0062): FastCDC boundaries of the `fastcdc` crate's `v2020` module, normalisation level 1, minimum 512 KiB, average 2 MiB, maximum 8 MiB, each chunk a blob, listed in order by a chunk-list object whose address is the file's content address. Every writer of a tree chunks; the server checks a chunk list's sizes and that its chunks exist, not its boundaries, and bounds a file by `CODEHUB_MAX_FILE_SIZE` (64 GiB by default). The landing merge and the diff treat a chunked file as binary. Not implemented.
-- **Objects reachable from a ref are kept forever, and others are collected** (ADR 0063): kept while reached by a ref through any parent, an open workspace, a cache ref used within the output retention, or a check's or run's outputs within `CODEHUB_OUTPUT_RETENTION_DAYS` (30 by default); the `worker` role marks what is unreachable and older than the grace (7 days by default), and deletes it in a later sweep if it is still unreachable; a request that references a marked object removes the mark in its transaction, and one that meets a claimed mark is answered as missing the object. Not implemented.
+- **A file above 8 MiB is stored only as chunks** (ADR 0082): FastCDC boundaries of the `fastcdc` crate's `v2020` module, normalisation level 1, minimum 512 KiB, average 2 MiB, maximum 8 MiB, each chunk a blob, listed in order by a chunk-list object whose address is the file's content address. Every writer of a tree chunks; the server checks a chunk list's sizes and that its chunks exist, not its boundaries, and bounds a file by `CODEHUB_MAX_FILE_SIZE` (64 GiB by default). The landing merge and the diff treat a chunked file as binary. Not implemented.
+- **Objects reachable from a ref are kept forever, and others are collected** (ADR 0083): kept while reached by a ref through any parent, an open workspace, a cache ref used within the output retention, or a check's or run's outputs within `CODEHUB_OUTPUT_RETENTION_DAYS` (30 by default); the `worker` role marks what is unreachable and older than the grace (7 days by default), and deletes it in a later sweep if it is still unreachable; a request that references a marked object removes the mark in its transaction, and one that meets a claimed mark is answered as missing the object. Not implemented.
 - **There are no work branches.** Pending work is a server-side draft changeset outside the log (ADR 0012).
 - **A draft is the caller's workspace** (ADR 0048):
   - its base is fixed at `main` when it is opened, and is absent where `main` is unset, and it carries a description that a landing without a message takes as its message;
@@ -36,7 +36,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - its changes are recorded path by path or as one snapshot of several paths applied together, and a restore removes a path's change;
   - the server answers what it changes against its base, as statuses and as a line diff;
   - it has a version, 0 when it opens and one more each time its changes are recorded (a snapshot, a `put`, a restore or a write-back), and setting the description does not change it; each opening is an instance, which landing closes, so reopening the name starts a new instance at version 0 (ADR 0051);
-  - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0059). Not implemented.
+  - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0075). Not implemented.
 - **A run executes one command against the caller's workspace on a runner** (ADR 0051):
   - it is a job on the check path that is not blocking, reverts nothing, enters no result cache and does not move `last-green`;
   - its files are the workspace's tree at the version current when it starts, limited to an optional prefix; starting it asks, in one decision, `run` on the repository, `read` on every path sent and on `.codehub/run.toml`, and `read` on the whole repository where a cache ref would be seeded from `main`'s;
@@ -51,7 +51,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - advance `main` by compare-and-swap, so a landing that lost a race to another landing is not applied;
   - on a lost swap, read `main` again, rebase the same delta and swap again, up to a bound set by the server (32 by default), with authorisation and the draft read done once; when the bound is spent the landing is answered as moved (ADR 0036);
   - remove the draft by compare-and-swap at the version the landing read, which closes its instance; a draft recorded into since stays open with that record for the next landing, and the landing is answered as landed;
-  - queue the post-land checks; the swap writes an owed-checks entry in its transaction, the landing deletes it once the checks are queued, and the `worker` role queues those of any entry older than a grace (60 s by default), queuing being idempotent by changeset and check name (ADR 0060; not implemented);
+  - queue the post-land checks; the swap writes an owed-checks entry in its transaction, the landing deletes it once the checks are queued, and the `worker` role queues those of any entry older than a grace (60 s by default), queuing being idempotent by changeset and check name (ADR 0076; not implemented);
   - revert the landing when a blocking check fails.
 - **Post-land checks are configured in the repository** (ADR 0035, ADR 0049). Any folder's `.codehub/checks.toml` in the landed tree lists checks, each with a name, a command, labels, `blocking` (default true) and a timeout (default 600 s), and optionally:
   - `inputs`: path patterns, relative to the folder, or to the root when they start with `//`. Without them, the check's input is its folder.
@@ -96,7 +96,7 @@ Field types:
 |---|---|
 | `u8` | one unsigned byte |
 | `u32` | four bytes, unsigned, big-endian |
-| `u64` | eight bytes, unsigned, big-endian (ADR 0062) |
+| `u64` | eight bytes, unsigned, big-endian (ADR 0082) |
 | `i64` | eight bytes, two's complement, big-endian |
 | `bytes` | a `u32` length, then that many bytes |
 | `text` | `bytes` holding valid UTF-8 |
@@ -117,8 +117,8 @@ Entry kinds, one `u8`:
 | `0x01` | file | the blob's `address` | changeset change, tree entry, file-version node |
 | `0x02` | executable file | the blob's `address` | changeset change, tree entry, file-version node |
 | `0x03` | directory | the subtree's `address` | tree entry |
-| `0x04` | chunked file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0062) |
-| `0x05` | chunked executable file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0062) |
+| `0x04` | chunked file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0082) |
+| `0x05` | chunked executable file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0082) |
 
 The executable bit is the only file mode. Symbolic links are not represented in format version 1.
 
@@ -148,7 +148,7 @@ File-version node, fields in order:
 
 A deletion creates no file-version node.
 
-Chunk list, fields in order (ADR 0062):
+Chunk list, fields in order (ADR 0082):
 
 1. Header, kind `0x04`.
 2. Size: `u64`, the file's size in bytes, above 8 388 608.
@@ -166,9 +166,9 @@ Addresses:
 The ports below follow from the decisions, named for the conversation and in the application's terms (`docs/architecture/structure.md`). Whether each is earned by two adapters is settled when it is written.
 
 - **Object store** — put and get immutable objects by content address, answer an object's size without its bytes, and issue presigned URLs through which clients upload and download object bytes directly to and from the store, so the bytes do not pass through the server API (ADR 0015). Served by an S3-compatible adapter; the same technology also holds filesystem images, delivered the same way (`docs/architecture/execution.md`, ADR 0008).
-- **Changeset log** — append a changeset, read the log, read the first-parent chain from a head back to a base in one call, bounded by a depth the caller gives, read a ref, and move a ref by compare-and-swap on that ref alone; the swap of `main` that lands a changeset writes its owed-checks entry with it (ADR 0060). A swap whose connection failed after its statement was sent is settled: the backend that runs the statement, found by a tag of the attempt in the statement, is ended, and the swap is won exactly where its changeset is `main` or on `main`'s first-parent chain. Served by a PostgreSQL adapter, the log as a table (ADR 0013, ADR 0022).
+- **Changeset log** — append a changeset, read the log, read the first-parent chain from a head back to a base in one call, bounded by a depth the caller gives, read a ref, and move a ref by compare-and-swap on that ref alone; the swap of `main` that lands a changeset writes its owed-checks entry with it (ADR 0076). A swap whose connection failed after its statement was sent is settled: the backend that runs the statement, found by a tag of the attempt in the statement, is ended, and the swap is won exactly where its changeset is `main` or on `main`'s first-parent chain. Served by a PostgreSQL adapter, the log as a table (ADR 0013, ADR 0022).
 - **Derived data** — read and write computed trees, file-version nodes, blame and skip lists (depth and jump) for a repository. Served by PostgreSQL (ADR 0022); the reads of a root, a tree, a file-version node, the versions of a file and a changeset by its id may be served by a read replica, which a miss or a failure sends to the primary (ADR 0054).
-- **Draft store** — put and get draft changesets with their description, version and time of last record, held outside the log until they land, record changes, remove a draft, only where the instance and version are the ones expected, and list those idle past a time (ADR 0012, ADR 0048, ADR 0051, ADR 0059). Served by PostgreSQL (ADR 0022).
+- **Draft store** — put and get draft changesets with their description, version and time of last record, held outside the log until they land, record changes, remove a draft, only where the instance and version are the ones expected, and list those idle past a time (ADR 0012, ADR 0048, ADR 0051, ADR 0075). Served by PostgreSQL (ADR 0022).
 - **Check dispatch** — ask for the post-land checks to run and receive their results. Served by the job queue port (`docs/architecture/runner.md`).
 - **Check definitions** — read the checks a changeset declares from the bytes of each folder's `.codehub/checks.toml`. Served by a TOML adapter, and an in-memory adapter for tests (ADR 0035, ADR 0049).
 - Driving adapters are the server API behind `ch` (`docs/architecture/interfaces.md`). They reach the application through four driving ports: **source control** (open, read, describe, snapshot, restore and diff a workspace, stage a change into a draft (served as opening the draft if absent and recording one edit), grant an upload, land or discard a draft, read a file, read a path's blame, read, create, move and delete release refs, list a changeset's files, read a path's history with each version's landing message, and start, read and wait for a workspace's runs and list a run's output tree), **repositories** (create organisations and repositories), **members** (add and remove members and grants) and **authentication** (verify the credential presented with a request).
@@ -190,13 +190,13 @@ The ports below follow from the decisions, named for the conversation and in the
 - The object key, checksum verification, no compression and single-part uploads are ADR 0023: per-repository keys because export and deletion are per repository; compression and multipart upload not taken because each forgoes the store's check of the bytes against the address. Facts checked on 2026-11-11 are cited there.
 - Checks in the repository, `last-green` on blocking checks only, and automatic revert as a new changeset: ADR 0035, with the alternatives not taken.
 - Checks per folder with `inputs`, `needs`, `outputs` and `caches`, and the result cache, over Bazel-style targets, an external CI service, inferred dependencies, a `with` relation, default inputs per language and copy-on-write volumes: ADR 0049.
-- Release refs that move forward through checked changesets on `main` only, under their own action, and a `last-green` per folder beside the repository's, over release branches and a per-folder ref counting only the folder's own checks: ADR 0058.
-- Workspaces that close by discarding or after an idle time, over keeping them until they land and over a fixed lifetime: ADR 0059.
-- An outbox for owed checks in the swap's transaction, over accepting the loss and over a scan at server start: ADR 0060.
-- One eager jump pointer per changeset after Myers (1983), history through every previous version, and blame per file version through the landing merge's diff: ADR 0061.
-- FastCDC chunking above 8 MiB with a chunk list as the file's address, over fixed-size chunks, multipart upload and chunking every file: ADR 0062.
-- History kept forever and everything else collected by a two-pass sweep serialised with references, over never deleting and over reference counts: ADR 0063.
-- A per-user object cache for `ch` from which views are copied, over no cache, a cache per repository and hard links: ADR 0064.
+- Release refs that move forward through checked changesets on `main` only, under their own action, and a `last-green` per folder beside the repository's, over release branches and a per-folder ref counting only the folder's own checks: ADR 0074.
+- Workspaces that close by discarding or after an idle time, over keeping them until they land and over a fixed lifetime: ADR 0075.
+- An outbox for owed checks in the swap's transaction, over accepting the loss and over a scan at server start: ADR 0076.
+- One eager jump pointer per changeset after Myers (1983), history through every previous version, and blame per file version through the landing merge's diff: ADR 0081.
+- FastCDC chunking above 8 MiB with a chunk list as the file's address, over fixed-size chunks, multipart upload and chunking every file: ADR 0082.
+- History kept forever and everything else collected by a two-pass sweep serialised with references, over never deleting and over reference counts: ADR 0083.
+- A per-user object cache for `ch` from which views are copied, over no cache, a cache per repository and hard links: ADR 0084.
 - Tenancy that scopes the log to a repository is ADR 0004.
 - Bundle-based export is ADR 0005.
 
@@ -204,4 +204,4 @@ The ports below follow from the decisions, named for the conversation and in the
 
 Each is undecided; the recommendation is not a decision.
 
-- **Removing content from history**, such as a leaked secret, which collection never touches (ADR 0063). No option has been examined.
+- **Removing content from history**, such as a leaked secret, which collection never touches (ADR 0083). No option has been examined.

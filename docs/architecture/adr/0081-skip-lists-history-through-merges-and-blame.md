@@ -1,4 +1,4 @@
-# ADR 0061: Skip lists are one eager jump pointer per changeset, history walks every previous version, and blame is derived per file version
+# ADR 0081: Skip lists are one eager jump pointer per changeset, history walks every previous version, and blame is derived per file version
 
 > Status: accepted
 > Date: 2026-12-05
@@ -9,7 +9,7 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 ADR 0011 makes trees, file-version nodes, blame and skip lists derived data, each computed recursively from its parents' values and flagged eager or deferred. It flags trees eager and blame deferred, leaves skip lists unflagged, and specifies neither skip-list spacing nor blame. A path's history follows only the first entry of each file-version node's previous list. These points were left open in `source-control.md` and are settled here for the long-term final form (issue #336).
 
-Ancestry questions the server already asks are all first-parent ones: whether a changeset is on `main`'s first-parent chain (settling a swap in the changeset log port), and whether one changeset is later on `main` than another (`last-green`, cache refs, release refs; ADR 0035, ADR 0049, ADR 0058). Each walks the chain today. Landing makes no merge changeset (ADR 0012), so a changeset with several parents comes only from history brought in from elsewhere, such as an import (ADR 0005).
+Ancestry questions the server already asks are all first-parent ones: whether a changeset is on `main`'s first-parent chain (settling a swap in the changeset log port), and whether one changeset is later on `main` than another (`last-green`, cache refs, release refs; ADR 0035, ADR 0049, ADR 0074). Each walks the chain today. Landing makes no merge changeset (ADR 0012), so a changeset with several parents comes only from history brought in from elsewhere, such as an import (ADR 0005).
 
 Eugene W. Myers, "An applicative random-access stack", Information Processing Letters 17(5), 1983, gives each node of a list one jump pointer, chosen from its parent's pointers in constant time, so that the ancestor at any depth is reached in a number of steps logarithmic in the depth.
 
@@ -37,7 +37,7 @@ Alternatives not taken:
 **Blame**
 - The blame of a file-version node of a text file (ADR 0017's rule) names, for each of its lines, the file-version node that introduced that line.
 - It is computed from the blames of the node's previous versions: the content is diffed against each previous version's content in previous-list order, with the landing merge's Histogram diff (ADR 0017); a line matched in a previous version takes that version's blame for the matched line, from the first previous version that matches it; a line no previous version matches is blamed on the node itself.
-- Blame is deferred: a query computes and stores the blame of each version it needs, back to versions already computed or with no previous version. Binary and chunked files (ADR 0062) have none, and a query for one is answered as binary.
+- Blame is deferred: a query computes and stores the blame of each version it needs, back to versions already computed or with no previous version. Binary and chunked files (ADR 0082) have none, and a query for one is answered as binary.
 - `GET changesets/{id}/blame/{*path}` answers it, with `read` on the path; each line names the changeset, the author and the timestamp. `ch blame <path> [--at <changeset>]` prints it.
 
 ## Consequences

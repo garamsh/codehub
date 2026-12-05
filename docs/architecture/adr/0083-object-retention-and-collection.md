@@ -1,4 +1,4 @@
-# ADR 0063: Objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
+# ADR 0083: Objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
 
 > Status: accepted
 > Date: 2026-12-05
@@ -7,7 +7,7 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 ## Context
 
-Objects are never deleted today. Some are never referenced by history: uploads whose snapshot never came, the changes of workspaces that closed without landing (ADR 0059), changesets left by a lost swap (ADR 0022), run logs and output trees (ADR 0051), check output trees and cache trees (ADR 0049). They grow with agent activity, not with the code. Retention was left open in `source-control.md`, with a recommendation to collect after a grace period, and is settled here for the long-term final form (issue #336).
+Objects are never deleted today. Some are never referenced by history: uploads whose snapshot never came, the changes of workspaces that closed without landing (ADR 0075), changesets left by a lost swap (ADR 0022), run logs and output trees (ADR 0051), check output trees and cache trees (ADR 0049). They grow with agent activity, not with the code. Retention was left open in `source-control.md`, with a recommendation to collect after a grace period, and is settled here for the long-term final form (issue #336).
 
 An object is written by a client through a presigned URL before the request that references it (ADR 0015), so an object with no reference may be one whose reference is on its way. The store's own lifecycle rules delete by age or prefix, not by reference.
 
@@ -21,7 +21,7 @@ Alternatives not taken:
 ## Decision
 
 **What is kept**
-- Forever: every changeset reachable from a ref through any parent, its trees and file-version nodes, and every blob, chunk list and chunk they reach (ADR 0062).
+- Forever: every changeset reachable from a ref through any parent, its trees and file-version nodes, and every blob, chunk list and chunk they reach (ADR 0082).
 - While the workspace instance is open: what its changes reach.
 - While the cache ref exists: its tree and what it reaches. A cache ref neither advanced nor read for `CODEHUB_OUTPUT_RETENTION_DAYS` is removed.
 - For `CODEHUB_OUTPUT_RETENTION_DAYS` after the job or run ended, 30 by default: a check job's output tree and a run's logs and output tree, and what they reach. A result-cache entry whose output tree is past retention is removed, so the check runs again; the job's record and result stay.

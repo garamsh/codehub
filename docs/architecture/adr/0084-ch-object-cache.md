@@ -1,4 +1,4 @@
-# ADR 0064: `ch` keeps a bounded object cache by address and lays out a view by copying from it
+# ADR 0084: `ch` keeps a bounded object cache by address and lays out a view by copying from it
 
 > Status: accepted
 > Date: 2026-12-05
@@ -19,7 +19,7 @@ Alternatives not taken:
 ## Decision
 
 - `ch` keeps one object cache per user, in `$XDG_CACHE_HOME/ch/objects/`, one file per object named by its address's hex digest.
-- An object enters the cache only when its bytes hash to its address, and is written to a temporary file and renamed into place, so a reader never sees a partial object. Uploaded content enters it as well as downloaded content, chunks and chunk lists included (ADR 0062).
+- An object enters the cache only when its bytes hash to its address, and is written to a temporary file and renamed into place, so a reader never sees a partial object. Uploaded content enters it as well as downloaded content, chunks and chunk lists included (ADR 0082).
 - The cache is bounded by `CH_CACHE_MAX_BYTES`, 4 GiB by default; when a write takes it over the bound, the least recently used objects are removed until it is under. `0` turns the cache off.
 - `ch open` lays out the view by copying each file from the cache, by reflink where the filesystem offers one, and downloads only the objects the cache lacks. A chunked file is assembled from its chunks.
 - The cache is not state (ADR 0025, ADR 0048): removing it changes nothing but speed, and no command reads a cached object without its address from the server.

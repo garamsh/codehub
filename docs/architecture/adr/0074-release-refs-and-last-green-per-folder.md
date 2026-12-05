@@ -1,4 +1,4 @@
-# ADR 0058: Release refs point at checked changesets on `main`, and each folder that declares checks has its own `last-green`
+# ADR 0074: Release refs point at checked changesets on `main`, and each folder that declares checks has its own `last-green`
 
 > Status: accepted
 > Date: 2026-12-05
@@ -46,7 +46,7 @@ Alternatives not taken:
 
 - A deployment of one folder bases on its `last-green/<folder>`, and a failure elsewhere no longer holds it back, unless a check it needs failed.
 - A release is always a changeset whose blocking checks passed. A fix for an old release lands on `main` and the release moves forward to it, carrying everything landed since.
-- Moving a ref forward needs to know whether one changeset is later on `main`'s first-parent chain than another, which ADR 0061's skip lists answer.
+- Moving a ref forward needs to know whether one changeset is later on `main`'s first-parent chain than another, which ADR 0081's skip lists answer.
 - In external mode, nobody can release until the organisation's decision point allows `codehub:repo.release`; as with `codehub:repo.run`, whether garam's allows it is garam's to settle (`access.md`).
 - The ref namespace is closed: a new kind of ref is a new decision.
 

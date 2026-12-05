@@ -1,4 +1,4 @@
-# ADR 0060: A landing owes its checks through an outbox written in the swap's transaction
+# ADR 0076: A landing owes its checks through an outbox written in the swap's transaction
 
 > Status: accepted
 > Date: 2026-12-05
