@@ -241,6 +241,10 @@ impl From<DirectoryError> for Problem {
                 StatusCode::NOT_FOUND,
                 format!("no repository {organisation}/{name}"),
             ),
+            held @ (DirectoryError::OrganisationDeleted { .. }
+            | DirectoryError::RepositoryDeleted { .. }) => {
+                Self::new(StatusCode::CONFLICT, held.to_string())
+            }
             DirectoryError::Backend(_) => Self::internal(),
         }
     }
@@ -291,6 +295,9 @@ impl From<RepositoriesError> for Problem {
             RepositoriesError::Access(error) => error.into(),
             RepositoriesError::Directory(error) => error.into(),
             RepositoriesError::Membership(error) => error.into(),
+            held @ RepositoriesError::NameHeld { .. } => {
+                Self::new(StatusCode::CONFLICT, held.to_string())
+            }
         }
     }
 }

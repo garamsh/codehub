@@ -624,6 +624,42 @@ impl Repositories for Failing {
     ) -> Result<RepositoryId, RepositoriesError> {
         Err(failure())
     }
+
+    async fn delete_repository(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+        _now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn undelete_repository(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+    ) -> Result<RepositoryId, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn delete_organisation(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _name: &OrganisationName,
+        _now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn undelete_organisation(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _name: &OrganisationName,
+    ) -> Result<(), RepositoriesError> {
+        Err(failure())
+    }
 }
 
 #[cfg(test)]
