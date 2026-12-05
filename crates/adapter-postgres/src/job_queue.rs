@@ -1,4 +1,3 @@
-use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
 use app::domain::draft::Instance;
@@ -7,6 +6,7 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -158,6 +158,7 @@ fn token_column(reporter: Reporter) -> Option<Vec<u8>> {
     }
 }
 
+/// Inserts `job`, or returns the row its check already has in its changeset, unchanged.
 async fn insert(
     statements: Statements,
     connection: &mut PgConnection,
@@ -173,7 +174,9 @@ async fn insert(
             "insert into jobs (organisation, repository, changeset, check_name, command, \
          check_labels, blocking, timeout_seconds, folder, inputs, needs, outputs, caches, \
          state, output) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning ",
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+         on conflict (repository, changeset, folder, check_name) \
+         do update set check_name = excluded.check_name returning ",
             job_columns!()
         ))
         .bind(job.organisation.as_str())

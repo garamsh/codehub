@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::pool::{InstanceName, Isolation, RunnerStatement};
 use app::domain::changeset::Change;
 use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason};
 use app::domain::path::{Path, Prefix};
+use app::domain::pool::{InstanceName, Isolation, RunnerStatement};
 use app::domain::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
 use app::port::driving::jobs::{
     Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
@@ -467,7 +467,9 @@ pub async fn claim(
     let mut waited = Duration::ZERO;
     loop {
         // A run has a person waiting for it, so it goes before a check's job.
-        if takes_runs && let Some(claimed) = ports.jobs.claim_run_as(&caller, &runner, now()).await? {
+        if takes_runs
+            && let Some(claimed) = ports.jobs.claim_run_as(&caller, &runner, now()).await?
+        {
             let body = RunJobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Run(Box::new(body))).into_response());
         }

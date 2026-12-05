@@ -9,6 +9,7 @@ use app::domain::principal::Caller;
 use app::domain::run::RunSettings;
 use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driving::runners::Runners;
+use app::port::driving::runners::Scope;
 use app::port::driving::source_control::{SourceControl, SourceControlError};
 use app::use_case::assembly::ShippedSourceControl;
 use app::use_case::checks::ChecksService;
@@ -251,7 +252,7 @@ pub async fn runner<H: RunnerDeployment>(
         .register(
             admin,
             organisation,
-            None,
+            &Scope::Organisation,
             &H::principal(name),
             labels(offered),
         )

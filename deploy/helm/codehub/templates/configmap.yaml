@@ -22,6 +22,17 @@ data:
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem
   {{- end }}
+  {{- if eq (include "codehub.transit" .) "true" }}
+  CODEHUB_AUTHZEN_SIGNER: transit
+  CODEHUB_AUTHZEN_TRANSIT_KEY: {{ required "authzen.transitKey is required where authzen.signer is transit" .Values.authzen.transitKey | quote }}
+  CODEHUB_TRANSIT_ADDR: {{ required "transit.addr is required where authzen.signer is transit" .Values.transit.addr | quote }}
+  CODEHUB_TRANSIT_MOUNT: {{ .Values.transit.mount | quote }}
+  CODEHUB_TRANSIT_AUTH_PATH: {{ .Values.transit.authPath | quote }}
+  CODEHUB_TRANSIT_ROLE: {{ required "transit.role is required where authzen.signer is transit" .Values.transit.role | quote }}
+  {{- if .Values.transit.caSecret.name }}
+  CODEHUB_TRANSIT_CA_FILE: /etc/codehub/transit-ca/ca.crt
+  {{- end }}
+  {{- end }}
   {{- if .Values.authzen.caSecret.name }}
   CODEHUB_AUTHZEN_CA_FILE: /etc/codehub/authzen-ca/ca.crt
   {{- end }}

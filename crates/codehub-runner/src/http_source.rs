@@ -69,6 +69,9 @@ struct WireRunCache {
 #[derive(Serialize)]
 struct WireClaimRequest {
     executor: &'static str,
+    isolation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -399,6 +402,7 @@ pub struct HttpJobSource {
     tokens: TokenSource,
     call_timeout: Duration,
     executor: Option<ExecutorKind>,
+    instance: Option<String>,
 }
 
 impl HttpJobSource {
@@ -411,6 +415,7 @@ impl HttpJobSource {
             tokens,
             call_timeout: CALL_TIMEOUT,
             executor: None,
+            instance: None,
         }
     }
 
@@ -419,6 +424,13 @@ impl HttpJobSource {
     #[must_use]
     pub const fn with_executor(mut self, executor: ExecutorKind) -> Self {
         self.executor = Some(executor);
+        self
+    }
+
+    /// The same source, claiming as the instance `name`. It is sent only beside an executor.
+    #[must_use]
+    pub fn with_instance(mut self, name: String) -> Self {
+        self.instance = Some(name);
         self
     }
 
@@ -550,11 +562,16 @@ fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<(A
 #[async_trait]
 impl JobSource for HttpJobSource {
     async fn claim(&self) -> Result<Option<Job>, SourceError> {
-        let body = self.executor.map(|executor| WireClaimRequest {
-            executor: match executor {
-                ExecutorKind::Host => "host",
-                ExecutorKind::Gaon => "gaon",
-            },
+        let body = self.executor.map(|executor| {
+            let (executor, isolation) = match executor {
+                ExecutorKind::Host => ("host", "none"),
+                ExecutorKind::Gaon => ("gaon", "vm"),
+            };
+            WireClaimRequest {
+                executor,
+                isolation,
+                instance: self.instance.clone(),
+            }
         });
         let response = self
             .post("/v1/runner/jobs/claim", CLAIM_TIMEOUT, body.as_ref())

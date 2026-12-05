@@ -1,5 +1,6 @@
 //! A changeset whose blocking check failed or timed out is reverted by a new changeset on `main`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::contract::runner_deployment::{
@@ -10,6 +11,7 @@ use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::job::{Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason};
 use app::domain::job_token::JobTokenHash;
+use app::domain::path::Path;
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -84,6 +86,22 @@ impl ChangesetLog for FailsMainSwap {
             .compare_and_swap(repository, name, expected, new)
             .await
     }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.0.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.0.folder_refs(repository).await
+    }
 }
 
 /// Claims the next job as `bot` at `now` and reports it as `result` to a jobs service whose log
@@ -104,6 +122,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
             definitions: harness.definitions().clone(),
+            owed: harness.owed().clone(),
         },
         LandingAttempts::default(),
     ));

@@ -271,6 +271,191 @@ pub async fn last_green_never_moves_backward<H: RunnerDeployment>() {
     );
 }
 
+async fn folder_green<H: RunnerDeployment>(
+    harness: &H,
+    caller: &Caller,
+    repo: &crate::contract::Repo<'_, H>,
+    folder: &str,
+) -> Option<Address> {
+    let name = Ref::FolderLastGreen(folder.parse().unwrap());
+    harness
+        .checks()
+        .reference(caller, repo.id, name)
+        .await
+        .unwrap()
+}
+
+/// Claims every queued job as `bot`, oldest first.
+async fn claim_all<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<Job> {
+    let mut claimed = Vec::new();
+    while let Some(next) = harness.jobs().claim(bot, 0).await.unwrap() {
+        claimed.push(next.job);
+    }
+    claimed
+}
+
+/// Reports `result` as `bot` for the job of `claimed` that is the check `name` of `changeset`.
+async fn report_check<H: RunnerDeployment>(
+    harness: &H,
+    bot: &Caller,
+    claimed: &[Job],
+    changeset: Address,
+    name: &str,
+    result: JobResult,
+) {
+    let job = claimed
+        .iter()
+        .find(|job| job.changeset == changeset && job.check.name.as_str() == name)
+        .unwrap();
+    harness
+        .jobs()
+        .report(bot, job.id, result, Produced::default(), 1)
+        .await
+        .unwrap();
+}
+
+/// A failed check holds back the `last-green` of its folder and the repository's, and not that of
+/// another folder.
+pub async fn a_failure_in_a_folder_does_not_hold_back_another_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let first = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[("a", &[check("one")]), ("b", &[check("two")])],
+        &[("a/x", "1\n")],
+    )
+    .await;
+    // A later change to what `first` added makes the revert of `first` conflict, so no revert
+    // puts the checked content back.
+    land(&repo, &ada, "later", &[("a/x", "2\n")]).await.unwrap();
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, first, "one", failed()).await;
+    report_check(&harness, &bot, &claimed, first, "two", passed()).await;
+
+    assert_eq!(folder_green(&harness, &ada, &repo, "b").await, Some(first));
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+    assert_eq!(last_green(&harness, &ada, &repo).await, None);
+}
+
+/// A failed check that a folder's checks need, in another folder, holds that folder back.
+pub async fn a_failed_needed_check_holds_back_the_folder_that_needs_it<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let first = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[
+            ("a", &[check("one")]),
+            ("b", &[check("two").needing(&["//a:one"])]),
+            ("c", &[check("three")]),
+        ],
+        &[("a/x", "1\n")],
+    )
+    .await;
+    land(&repo, &ada, "later", &[("a/x", "2\n")]).await.unwrap();
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, first, "one", failed()).await;
+    report_check(&harness, &bot, &claimed, first, "three", passed()).await;
+
+    assert_eq!(folder_green(&harness, &ada, &repo, "b").await, None);
+    assert_eq!(folder_green(&harness, &ada, &repo, "c").await, Some(first));
+}
+
+/// A folder's `last-green` never moves backward.
+pub async fn a_folder_last_green_never_moves_backward<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("a", &[check("one")])];
+    let older = land_checks_with(&repo, &ada, "older", folders, &[("a/x", "1\n")]).await;
+    let newer = land_checks_with(&repo, &ada, "newer", folders, &[("a/x", "2\n")]).await;
+
+    let claimed = claim_all(&harness, &bot).await;
+    report_check(&harness, &bot, &claimed, newer, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(newer));
+    report_check(&harness, &bot, &claimed, older, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(newer));
+}
+
+/// A folder's `last-green` is created at the first changeset that passes, is removed when
+/// `last-green` reaches a tree declaring no checks in the folder, and is not brought back by an
+/// older changeset whose checks end later.
+pub async fn a_folder_last_green_is_created_and_removed<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("a", &[check("one")])];
+    let first = land_checks_with(&repo, &ada, "first", folders, &[("a/x", "1\n")]).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+    run_all(&harness, &bot, &[], 0).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, Some(first));
+
+    let slow = land_checks_with(&repo, &ada, "slow", folders, &[("a/x", "2\n")]).await;
+    let claimed = claim_all(&harness, &bot).await;
+    let removed = land_checks_with(&repo, &ada, "removed", &[("a", &[])], &[]).await;
+    assert_eq!(last_green(&harness, &ada, &repo).await, Some(removed));
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+
+    report_check(&harness, &bot, &claimed, slow, "one", passed()).await;
+    assert_eq!(folder_green(&harness, &ada, &repo, "a").await, None);
+}
+
+/// A folder's `last-green` is read only with `read` on the folder.
+pub async fn a_folder_last_green_takes_read_on_the_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        &[("a", &[check("lint").non_blocking()]), ("b", &[])],
+        &[],
+    )
+    .await;
+    let rae = harness.caller("rae").await;
+    let members = MembersService::new(
+        MembersAdapters {
+            directory: harness.directory().clone(),
+            authorisation: harness.authorisation().clone(),
+            membership: harness.membership().clone(),
+        },
+        Administration::BuiltIn,
+    );
+    let acme = organisation("acme");
+    members
+        .add_member(&ada, &acme, rae.principal(), Role::Member)
+        .await
+        .unwrap();
+    members
+        .add_grant(
+            &ada,
+            &acme,
+            rae.principal(),
+            &"app".parse().unwrap(),
+            Prefix::from("a".parse::<Path>().unwrap()),
+            Access::Read,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(folder_green(&harness, &rae, &repo, "a").await, Some(landed));
+    let other = Ref::FolderLastGreen("b".parse().unwrap());
+    let seen = harness.checks().reference(&rae, repo.id, other).await;
+    assert!(matches!(seen, Err(ChecksError::Access(_))), "{seen:?}");
+}
+
 /// A heartbeat keeps a job leased past the lease of the claim.
 pub async fn a_heartbeat_extends_the_lease<H: RunnerDeployment>() {
     let harness = H::start().await;
@@ -1630,6 +1815,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
             definitions: harness.definitions().clone(),
+            owed: harness.owed().clone(),
         },
         LandingAttempts::default(),
     ));

@@ -58,7 +58,11 @@ impl From<Registration> for RegistrationBody {
             repository_id,
             issuer: registration.principal.issuer().to_owned(),
             subject: registration.principal.subject().to_owned(),
-            labels: registration.labels.iter().map(ToString::to_string).collect(),
+            labels: registration
+                .labels
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
     }
 }

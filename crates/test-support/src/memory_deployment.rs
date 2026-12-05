@@ -7,7 +7,7 @@ use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
     MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore,
     MemoryIdentityVerification, MemoryJobQueue, MemoryMembership, MemoryObjectStore,
-    MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryOwedChecks, MemoryRepositoryDirectory, MemoryRunnerRegistry,
 };
 use app::domain::check::CheckDefinition;
 use app::domain::repository::RepositoryId;
@@ -83,6 +83,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub objects: Arc<MemoryObjectStore>,
     /// The changeset log.
     pub log: Arc<MemoryChangesetLog>,
+    /// The owed checks, over the entries the log's swaps of `main` write.
+    pub owed: Arc<MemoryOwedChecks>,
     /// The derived data.
     pub derived: Arc<MemoryDerivedData>,
     /// The draft store.
@@ -116,9 +118,11 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
         let membership = MemoryMembership::default();
         let queue = MemoryJobQueue::default();
         let directory = MemoryRepositoryDirectory::cancelling(&queue);
+        let log = MemoryChangesetLog::default();
         Self {
             objects: Arc::default(),
-            log: Arc::default(),
+            owed: Arc::new(log.owed_checks()),
+            log: Arc::new(log),
             derived: Arc::default(),
             drafts: Arc::default(),
             outbox: Arc::new(directory.outbox()),
@@ -138,6 +142,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
 
 impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Log = MemoryChangesetLog;
+    type Owed = MemoryOwedChecks;
     type Derived = MemoryDerivedData;
     type Drafts = MemoryDraftStore;
     type Directory = MemoryRepositoryDirectory;
@@ -161,6 +166,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn log(&self) -> &Arc<MemoryChangesetLog> {
         &self.log
+    }
+
+    fn owed(&self) -> &Arc<MemoryOwedChecks> {
+        &self.owed
     }
 
     fn derived(&self) -> &Arc<MemoryDerivedData> {

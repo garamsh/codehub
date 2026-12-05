@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use crate::domain::pool::{Isolation, RunnerStatement};
 use crate::domain::encoding::{DecodeError, EncodeError};
 use crate::domain::job::{Heartbeat, JobId, JobResult, Produced};
 use crate::domain::path::{Path, PathError};
+use crate::domain::pool::{Isolation, RunnerStatement};
 use crate::domain::principal::Caller;
 use crate::domain::run::{RunId, RunReport};
 use crate::domain::tree::DeriveError;

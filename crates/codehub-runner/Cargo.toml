@@ -14,7 +14,7 @@ opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 otlp-export = { path = "../otlp-export" }
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
-rustix = { workspace = true, features = ["process", "rand", "std"] }
+rustix = { workspace = true, features = ["process", "rand", "std", "system"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

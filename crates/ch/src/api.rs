@@ -10,9 +10,9 @@ use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
     Access, Blame, Checks, Created, CreatedRepository, Deleted, Description, Diff, File, Files,
-    Grant, History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run,
-    RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod,
-    Upload, Workspace,
+    Grant, History, Landed, Landing, Member, NewName, NewPool, NewRunner, Plan, Pool, PoolRules,
+    Pools, Principal, Ref, Run, RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun,
+    TransferGrant, TransferMethod, Upload, Workspace,
 };
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
@@ -624,6 +624,54 @@ impl<'a> Api<'a> {
     /// Fails where the request or the server's answer fails.
     pub async fn remove_runner(&self, organisation: &str, id: u64) -> Result<(), Failure> {
         let path = format!("orgs/{}/runners/{id}", encode(organisation));
+        self.call_empty(Method::DELETE, &path, None::<&()>).await
+    }
+
+    /// Makes a runner pool in `organisation`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn create_pool(&self, organisation: &str, pool: &NewPool) -> Result<Pool, Failure> {
+        let path = format!("orgs/{}/pools", encode(organisation));
+        self.call(Method::POST, &path, Some(pool), Operation::Other)
+            .await
+    }
+
+    /// Replaces what the pool `name` of `organisation` admits.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn change_pool(
+        &self,
+        organisation: &str,
+        name: &str,
+        rules: &PoolRules,
+    ) -> Result<Pool, Failure> {
+        let path = format!("orgs/{}/pools/{}", encode(organisation), encode(name));
+        self.call(Method::PUT, &path, Some(rules), Operation::Other)
+            .await
+    }
+
+    /// The runner pools of `organisation`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn pools(&self, organisation: &str) -> Result<Pools, Failure> {
+        let path = format!("orgs/{}/pools", encode(organisation));
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Removes the pool `name` from `organisation`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn remove_pool(&self, organisation: &str, name: &str) -> Result<(), Failure> {
+        let path = format!("orgs/{}/pools/{}", encode(organisation), encode(name));
         self.call_empty(Method::DELETE, &path, None::<&()>).await
     }
 

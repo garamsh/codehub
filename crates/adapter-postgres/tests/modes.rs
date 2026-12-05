@@ -17,7 +17,7 @@ use app::domain::changeset::Changeset;
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::Label;
 use app::domain::repository::RepositoryId;
-use app::domain::runner::{NewRegistration, Registration};
+use app::domain::runner::{NewRegistration, Placement, Registration};
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driven::job_queue::JobQueue;
 use app::port::driven::runner_registry::RunnerRegistry;
@@ -266,14 +266,20 @@ async fn a_write_that_committed_before_the_connection_failed_is_written_again_wi
 #[cfg(test)]
 async fn idle_runner(harness: &Harness) -> Registration {
     repository(harness).await;
-    let registered = NewRegistration {
+    let new = NewRegistration {
         organisation: "acme".parse().unwrap(),
-        repository: None,
+        placement: Placement::Organisation,
         principal: Harness::principal("bot"),
         labels: BTreeSet::<Label>::new(),
     };
-    let id = harness.registry.register(registered.clone()).await.unwrap();
-    Registration { id, registered }
+    harness.registry.register(new.clone()).await.unwrap();
+    let registration = harness
+        .registry
+        .of_principal(&new.principal)
+        .await
+        .unwrap()
+        .remove(0);
+    registration
 }
 
 #[tokio::test]

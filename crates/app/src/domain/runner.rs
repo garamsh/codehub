@@ -130,6 +130,7 @@ mod tests {
     use crate::domain::check::{CheckDefinition, Command, Timeout};
     use crate::domain::job::JobState;
     use crate::domain::path::Prefix;
+    use crate::domain::pool::{Isolation, PoolId, PoolKinds, PoolRepositories, PoolRules};
     use crate::domain::run::NewRun;
 
     fn job(organisation: &str, repository: u64, labels: &[&str]) -> Job {
@@ -156,15 +157,36 @@ mod tests {
     }
 
     fn registration(repository: Option<u64>, labels: &[&str]) -> Registration {
+        let repositories = repository.map_or(PoolRepositories::All, |id| {
+            PoolRepositories::Listed(BTreeSet::from([RepositoryId::new(id)]))
+        });
         Registration {
             id: RegistrationId::new(1),
-            registered: NewRegistration {
-                organisation: "acme".parse().unwrap(),
-                repository: repository.map(RepositoryId::new),
-                principal: Principal::new("https://id.test", "runner").unwrap(),
-                labels: labels.iter().map(|l| l.parse().unwrap()).collect(),
+            organisation: "acme".parse().unwrap(),
+            principal: Principal::new("https://id.test", "runner").unwrap(),
+            labels: labels.iter().map(|l| l.parse().unwrap()).collect(),
+            pool: Pool {
+                id: PoolId::new(1),
+                name: PoolName::organisation_wide(),
+                rules: PoolRules {
+                    repositories,
+                    kinds: PoolKinds::Both,
+                    least_isolation: Isolation::None,
+                },
             },
         }
+    }
+
+    #[test]
+    fn a_pool_of_one_kind_admits_only_it() {
+        let mut checks = registration(None, &[]);
+        checks.pool.rules.kinds = PoolKinds::Checks;
+        assert!(checks.matches(&job("acme", 1, &[])));
+        assert!(!checks.takes_run(&run("acme", 1, &[])));
+        let mut runs = registration(None, &[]);
+        runs.pool.rules.kinds = PoolKinds::Runs;
+        assert!(!runs.matches(&job("acme", 1, &[])));
+        assert!(runs.takes_run(&run("acme", 1, &[])));
     }
 
     #[test]

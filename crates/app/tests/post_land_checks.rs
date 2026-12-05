@@ -7,7 +7,6 @@ pub mod common;
 use std::sync::Arc;
 
 use adapter_memory::MemoryJobQueue;
-use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
 use app::domain::draft::{DraftId, Instance};
@@ -17,6 +16,7 @@ use app::domain::job::{
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -278,6 +278,7 @@ fn adapters(harness: &Harness, queue: Arc<dyn JobQueue>) -> PostLandChecksAdapte
         directory: harness.directory().clone(),
         queue,
         definitions: harness.definitions().clone(),
+        owed: harness.owed().clone(),
     }
 }
 

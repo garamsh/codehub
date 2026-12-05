@@ -250,6 +250,7 @@ fn has_the_fields_of_the_runner_and_check_schemas() {
             subject: subject.clone(),
             labels: vec![],
             repository: Some("app".into()),
+            pool: Some("builders".into()),
         },
         &schemas["NewRunner"],
         "NewRunner",
@@ -258,6 +259,7 @@ fn has_the_fields_of_the_runner_and_check_schemas() {
         &Runner {
             id: 1,
             organisation: "acme".into(),
+            pool: "default".into(),
             repository_id: None,
             issuer,
             subject,

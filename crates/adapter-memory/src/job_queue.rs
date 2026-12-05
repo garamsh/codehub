@@ -9,9 +9,9 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
-use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
 use app::domain::runner::{Registration, RegistrationId};
@@ -69,7 +69,17 @@ impl Jobs {
             .and_then(|run| run.runner)
     }
 
+    /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
     fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
+        let held = self.held.values().find(|job| {
+            job.repository == new.repository
+                && job.changeset == new.changeset
+                && job.check.folder == new.check.folder
+                && job.check.name == new.check.name
+        });
+        if let Some(job) = held {
+            return job.clone();
+        }
         self.issued = self.issued.saturating_add(1);
         let job = Job {
             id: JobId::new(self.issued),
@@ -615,7 +625,10 @@ impl JobQueue for MemoryJobQueue {
         instance: Option<&InstanceName>,
     ) -> Result<(), JobQueueError> {
         let mut held = lock(&self.jobs);
-        if held.runner_of(job).is_some_and(|runner| registrations.contains(&runner)) {
+        if held
+            .runner_of(job)
+            .is_some_and(|runner| registrations.contains(&runner))
+        {
             match instance {
                 Some(instance) => held.assigned.insert(job, instance.clone()),
                 None => held.assigned.remove(&job),

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use app::domain::address::Address;
 use app::domain::job::{Job, JobId, JobState};
 use app::domain::name::DraftName;
+use app::domain::principal::Caller;
+use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::port::driven::changeset_log::Ref;
 use app::port::driving::checks::{Plan, PlanOutcome, RunReason};
@@ -143,7 +145,7 @@ impl From<Plan> for PlanBody {
 
 #[derive(Serialize)]
 pub struct RefBody {
-    name: &'static str,
+    name: String,
     changeset: String,
 }
 
@@ -213,14 +215,36 @@ pub async fn reference(
     Params((organisation, repository, name)): Params<(String, String, String)>,
 ) -> Result<Json<RefBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
-    let (name, reference) = match name.as_str() {
-        "main" => ("main", Ref::Main),
-        "last-green" => ("last-green", Ref::LastGreen),
+    let reference = match name.as_str() {
+        "main" => Ref::Main,
+        "last-green" => Ref::LastGreen,
         _ => return Err(Problem::not_found("no such ref")),
     };
+    read_ref(&ports, &caller, repository, name, reference).await
+}
+
+pub async fn folder_reference(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, folder)): Params<(String, String, String)>,
+) -> Result<Json<RefBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let name = format!("last-green/{folder}");
+    let reference = Ref::FolderLastGreen(parse("path", &folder)?);
+    read_ref(&ports, &caller, repository, name, reference).await
+}
+
+/// The answer of reading `reference`, which is called `name`, for `caller`.
+async fn read_ref(
+    ports: &ApiState,
+    caller: &Caller,
+    repository: RepositoryId,
+    name: String,
+    reference: Ref,
+) -> Result<Json<RefBody>, Problem> {
     let changeset = ports
         .checks
-        .reference(&caller, repository, reference)
+        .reference(caller, repository, reference)
         .await?;
     let changeset = changeset.ok_or_else(|| Problem::not_found("the ref is not set"))?;
     Ok(Json(RefBody {

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::domain::pool::RunnerStatement;
 use crate::domain::address::Address;
 use crate::domain::changeset::Change;
 use crate::domain::encoding::DecodeError;
@@ -15,6 +14,7 @@ use crate::domain::job::{
 };
 use crate::domain::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::path::{Path, PathError, Prefix};
+use crate::domain::pool::RunnerStatement;
 use crate::domain::principal::{Caller, Principal};
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{RunId, RunOutcome, RunReport};
@@ -133,8 +133,7 @@ impl JobsService {
         now: i64,
     ) -> Result<Vec<Registration>, JobsError> {
         let mut registrations = self.registrations(principal).await?;
-        registrations
-            .retain(|found| runner.isolation >= found.pool.rules.least_isolation);
+        registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
         if registrations.is_empty() {
             return Err(JobsError::BelowIsolation(runner.isolation));
         }

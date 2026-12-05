@@ -1,18 +1,30 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
+use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 
 use crate::lock;
+use crate::owed_checks::{Entries, Entry, MemoryOwedChecks};
 
 /// A changeset log in memory.
 #[derive(Default)]
 pub struct MemoryChangesetLog {
     changesets: Mutex<BTreeMap<(RepositoryId, Address), Changeset>>,
     refs: Mutex<BTreeMap<(RepositoryId, Ref), Address>>,
+    owed: Entries,
+}
+
+impl MemoryChangesetLog {
+    /// The owed checks this log's swaps of `main` write.
+    #[must_use]
+    pub fn owed_checks(&self) -> MemoryOwedChecks {
+        MemoryOwedChecks::new(Arc::clone(&self.owed))
+    }
 }
 
 #[async_trait::async_trait]
@@ -87,11 +99,57 @@ impl ChangesetLog for MemoryChangesetLog {
         new: Address,
     ) -> Result<(), ChangesetLogError> {
         let mut refs = lock(&self.refs);
-        let current = refs.get(&(repository, name)).copied();
+        let key = (repository, name);
+        let current = refs.get(&key).copied();
         if current != expected {
             return Err(ChangesetLogError::RefMoved { current });
         }
-        refs.insert((repository, name), new);
+        let moved_main = key.1 == Ref::Main;
+        refs.insert(key, new);
+        if moved_main {
+            let written_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+                });
+            lock(&self.owed).insert(
+                (repository, new),
+                Entry {
+                    written_at,
+                    lease_expires_at: None,
+                },
+            );
+        }
         Ok(())
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        let mut refs = lock(&self.refs);
+        let key = (repository, name);
+        let current = refs.get(&key).copied();
+        if current != Some(expected) {
+            return Err(ChangesetLogError::RefMoved { current });
+        }
+        refs.remove(&key);
+        Ok(())
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        Ok(lock(&self.refs)
+            .iter()
+            .filter(|((of, _), _)| *of == repository)
+            .filter_map(|((_, name), target)| match name {
+                Ref::FolderLastGreen(folder) => Some((folder.clone(), *target)),
+                Ref::Main | Ref::LastGreen => None,
+            })
+            .collect())
     }
 }

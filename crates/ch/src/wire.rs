@@ -263,6 +263,9 @@ pub struct NewRunner {
     /// The repository's name, where the runner takes only its jobs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    /// The pool the registration joins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
 }
 
 /// A registered runner.
@@ -272,7 +275,9 @@ pub struct Runner {
     pub id: u64,
     /// The organisation the runner is registered in.
     pub organisation: String,
-    /// The repository it takes jobs of; absent for any repository of the organisation.
+    /// The pool the registration is in.
+    pub pool: String,
+    /// The pool's repository where it admits exactly one.
     pub repository_id: Option<u64>,
     /// The issuer URL.
     pub issuer: String,
@@ -287,6 +292,48 @@ pub struct Runner {
 pub struct Runners {
     /// The registrations, oldest first.
     pub runners: Vec<Runner>,
+}
+
+/// What a runner pool admits, as a request says it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PoolRules {
+    /// The repositories by name; absent for all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repositories: Option<Vec<String>>,
+    /// `checks`, `runs` or `both`.
+    pub kinds: String,
+    /// `none`, `container` or `vm`.
+    pub least_isolation: String,
+}
+
+/// A runner pool to make.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewPool {
+    /// The pool's name.
+    pub name: String,
+    /// What it admits.
+    #[serde(flatten)]
+    pub rules: PoolRules,
+}
+
+/// A runner pool.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pool {
+    /// The pool's name.
+    pub name: String,
+    /// The repositories it admits; absent for all of them.
+    pub repository_ids: Option<Vec<u64>>,
+    /// `checks`, `runs` or `both`.
+    pub kinds: String,
+    /// The weakest isolation a runner may state.
+    pub least_isolation: String,
+}
+
+/// The pools of an organisation.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pools {
+    /// The pools, by name.
+    pub pools: Vec<Pool>,
 }
 
 /// Where a check's job is.
