@@ -3,6 +3,8 @@
 pub mod access;
 pub mod authentication;
 pub mod checks;
+pub mod job_api;
+pub mod job_files;
 pub mod jobs;
 pub mod members;
 pub mod registry_token;

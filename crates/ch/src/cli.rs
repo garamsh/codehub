@@ -200,6 +200,17 @@ pub enum Command {
     Log {
         /// The file's path.
         path: String,
+        /// Follow only the first version each version was made from.
+        #[arg(long)]
+        first_parent: bool,
+    },
+    /// Name the changeset, time and author that introduced each line of a file.
+    Blame {
+        /// The file's path.
+        path: String,
+        /// The changeset to read at; `main` where absent.
+        #[arg(long, value_name = "CHANGESET")]
+        at: Option<String>,
     },
     /// Write a file's bytes to stdout.
     Read {

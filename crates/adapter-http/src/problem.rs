@@ -19,6 +19,7 @@ use app::port::driving::registry_token::RegistryTokenError;
 use app::port::driving::repositories::RepositoriesError;
 use app::port::driving::runners::RunnersError;
 use app::port::driving::runs::RunsError;
+use app::port::driving::source_control::BlameError;
 use app::port::driving::source_control::HistoryError;
 use app::port::driving::source_control::LandError;
 use app::port::driving::source_control::ListFilesError;
@@ -423,6 +424,20 @@ impl From<HistoryError> for Problem {
     }
 }
 
+impl From<BlameError> for Problem {
+    fn from(error: BlameError) -> Self {
+        match error {
+            BlameError::NotFound(path) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no file at {path}"))
+            }
+            BlameError::History(error) => error.into(),
+            BlameError::Objects(error) => error.into(),
+            BlameError::Log(error) => error.into(),
+            BlameError::Derived(error) => error.into(),
+        }
+    }
+}
+
 impl From<WorkspaceError> for Problem {
     fn from(error: WorkspaceError) -> Self {
         match error {
@@ -454,6 +469,7 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Land(error) => error.into(),
             SourceControlError::ReadFile(error) => error.into(),
             SourceControlError::History(error) => error.into(),
+            SourceControlError::Blame(error) => error.into(),
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
         }
@@ -501,6 +517,10 @@ impl From<JobsError> for Problem {
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
             ),
+            JobsError::TokenRefused => Self::unauthorised("the job token is refused"),
+            JobsError::Unstored => {
+                Self::bad_request("the report names an object the store does not hold")
+            }
             JobsError::Queue(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
@@ -516,7 +536,8 @@ impl From<JobsError> for Problem {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            JobsError::CacheRefs(_)
+            JobsError::Entropy
+            | JobsError::CacheRefs(_)
             | JobsError::Objects(_)
             | JobsError::Derived(_)
             | JobsError::Log(_)

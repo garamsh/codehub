@@ -5,6 +5,7 @@ pub mod administration;
 pub mod ancestry;
 pub mod assembly;
 pub mod authentication;
+pub mod blame;
 pub mod cache_refs;
 pub mod checks;
 pub mod export_bundle;
