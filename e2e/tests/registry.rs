@@ -23,7 +23,7 @@ use oci_client::manifest::IMAGE_LAYER_MEDIA_TYPE;
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 /// A person of Keycloak and the token codehub accepts for them: the subject and issuer a grant
@@ -174,6 +174,23 @@ async fn tags_with(token: &str, repository: &str) -> StatusCode {
         .status()
 }
 
+/// The registry's answer to `method` on the manifest `reference` of `acme/app/web` presented with
+/// the bearer `token`.
+#[cfg(test)]
+async fn manifest(token: &str, method: Method, reference: &str) -> reqwest::Response {
+    let host = env("CODEHUB_TEST_REGISTRY_URL");
+    reqwest::Client::new()
+        .request(
+            method,
+            format!("{host}/v2/acme/app/web/manifests/{reference}"),
+        )
+        .header("accept", "application/vnd.oci.image.manifest.v1+json")
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     let keys = PathBuf::from(env("CODEHUB_REGISTRY_E2E_DIR"));
@@ -289,4 +306,31 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     );
     assert_eq!(accepted, StatusCode::OK);
     assert_eq!(stranger, StatusCode::UNAUTHORIZED);
+
+    // Step 7: carol, who may not push acme/app, is granted no delete. Bob, who may, deletes the
+    // image by its digest, and it is gone.
+    let scope = "repository:acme/app/web:pull,delete";
+    let refused = manifest(
+        &token_for(&server, &carol, scope).await,
+        Method::DELETE,
+        "latest",
+    )
+    .await;
+    let token = token_for(&server, &bob, scope).await;
+    let found = manifest(&token, Method::HEAD, "latest").await;
+    let digest = found.headers()["docker-content-digest"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let deleted = manifest(&token, Method::DELETE, &digest).await;
+    let gone = manifest(&token, Method::HEAD, "latest").await;
+    eprintln!(
+        "step 7: carol's delete {}; bob's {}; the tag afterwards {}",
+        refused.status(),
+        deleted.status(),
+        gone.status()
+    );
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(deleted.status(), StatusCode::ACCEPTED);
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
 }

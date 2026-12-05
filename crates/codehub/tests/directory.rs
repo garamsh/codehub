@@ -152,7 +152,7 @@ fn garam_settings(garam: &Garam, key_file: &str) -> Vec<(&'static str, String)> 
         ),
         (
             "CODEHUB_AUTHZEN_CLIENT_ID",
-            "grn:{organisation}/iam/service/codehub".to_owned(),
+            "grn:{organisation}/iam/installation/codehub".to_owned(),
         ),
         ("CODEHUB_AUTHZEN_KEY_FILE", key_file.to_owned()),
         ("CODEHUB_AUTHZEN_ISSUER", "https://garam.test".to_owned()),

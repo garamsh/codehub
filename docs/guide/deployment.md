@@ -67,6 +67,16 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
+### Registry garbage collection
+
+Where the registry is enabled the chart renders the CronJob `<release>-registry-gc` (`registry.gc`, ADR 0073), weekly by default (`registry.gc.schedule`). It makes the registry Deployment read-only, waits for the rollout, runs `registry garbage-collect --delete-untagged`, and makes the registry writable again whether the collection succeeded or not.
+
+- **Pushes are refused while it runs**; pulls go on. Choose a quiet hour.
+- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest, and deleting a tag removes the tag only. The next collection reclaims the bytes.
+- **An image to keep carries a tag**: a manifest no tag reaches, such as one pushed by digest only, is removed. A multi-platform image pushed by tag keeps every platform.
+- **A run killed without warning** (its node is lost) can leave the registry read-only until the next run. Make it writable by hand: `kubectl set env deployment/<release>-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-`.
+- **The kubectl image** (`registry.gc.kubectlImage`) needs `kubectl` and `sh`.
+
 ## Secret contract
 
 Every Secret the chart reads, by value path. A Secret is never a value: it exists in the release's namespace before the install, and the chart reads it by `name` and key. The default key is the value's own `key` (`pemKey` and `jwksKey` for the registry's); a Secret of another key is named by setting it.
@@ -93,9 +103,10 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
   - `codehub-s3`, key `secret-key`, for both `s3.secretKeySecret` and `registry.storage.secretKeySecret`; its identity is scoped to the buckets `codehub` and `codehub-registry`.
   - `codehub-registry-http`, key `secret`, so `registry.httpSecret.key` is `secret`.
   - `codehub-registry-signing`, keys `key.pem` and `jwks.json`, so `registry.keySecret.pemKey` is `key.pem`.
-  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint.
+  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint.
   - `garam-policy-ca`, key `ca.crt`, for `authzen.caSecret`: the CA of garam's policy service, which serves the decision point and the directory changes. `garam-server-root`, key `ca.crt`, for `authzen.tokenCaSecret`: the root CA of garam's token endpoint. Both are in namespace `codehub`, and each holds one or several certificates (discussioncomment-19779859, 2026-11-21).
   - `ecr-pull`, in `imagePullSecrets`.
+- **codehub's principal in garam** (ADR 0070): a garam with garam#2085 knows `grn:<org>/iam/installation/codehub`, the default under the `grn` profile, so `CODEHUB_AUTHZEN_CLIENT_ID` is left unset; a deployment that sets `grn:{organisation}/iam/service/codehub` removes it when garam moves to that release. A garam without it needs that value set.
 - **The pooler behind `codehub-db-runtime`** (ADR 0054): PgBouncer 1.21 or later in transaction mode, with `max_prepared_statements` above 0 and `ignore_startup_parameters` holding `options`, and `postgres.statementCache` set to 1 or more. `max_connections` and `default_pool_size` cover the pods' pool sizes (50 at the chart's defaults: replicas times `postgres.poolSize`), the migrate connection and headroom (ADR 0037).
 - **Restore order** (ADR 0057): take the database to a point no later than the copy of the objects, the base backup's consistency point or a target time at or before the object copy. Replaying all archived WAL past the object copy leaves landings that refer to missing objects.
 - **A rotated key or Secret takes a rollout.** A mounted Secret file is updated in place, but a role reads `CODEHUB_AUTHZEN_KEY_FILE`, `CODEHUB_AUTHZEN_TOKEN_CA_FILE`, `CODEHUB_AUTHZEN_CA_FILE` and the registry key at start, and a Secret read as a variable is fixed at the pod's start; restart the Deployments after replacing one.
@@ -154,7 +165,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authorisation` | `CODEHUB_AUTHORISATION` | no | api, runner-api, all | `postgres` (default) or `authzen`. |
 | `--authzen-url` | `CODEHUB_AUTHZEN_URL` | no | api, runner-api, all | The AuthZEN decision point; required with `authzen`. |
 | `--authzen-token-endpoint` | `CODEHUB_AUTHZEN_TOKEN_ENDPOINT` | no | api, runner-api, worker, all | The token endpoint for the decision point's bearer token; required with `authzen`. |
-| `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`. With `private-key-jwt` a template holding `{organisation}`, such as `grn:{organisation}/iam/service/codehub`. |
+| `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`, except under `--authzen-profile grn`, where it defaults to `grn:{organisation}/iam/installation/codehub` (ADR 0070). With `private-key-jwt` a template holding `{organisation}`. |
 | `--authzen-client-secret` | `CODEHUB_AUTHZEN_CLIENT_SECRET` | yes | api, runner-api, worker, all | The client secret there; required with `client-secret`, unused with `private-key-jwt`. |
 | `--authzen-evaluations` | `CODEHUB_AUTHZEN_EVALUATIONS` | no | api, runner-api, all | Send Access Evaluations where the decision point offers them (ADR 0041). |
 | `--authzen-profile` | `CODEHUB_AUTHZEN_PROFILE` | no | api, runner-api, worker, all | The names the adapter sends: `plain` (default) or `grn`, garam's. `grn` needs `authzen` and `private-key-jwt` (ADR 0043). |
@@ -226,7 +237,7 @@ An identity provider:
 - **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
   - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
   - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).
-- **For `ch login`**, offers the Device Authorization Grant (RFC 8628) and names its endpoint in OpenID Connect discovery, whichever way the server verifies (ADR 0021, ADR 0065). `ch` sends a client id, `ch` unless `--client-id` says otherwise, and no client secret, and the access token it receives must be a JWT with `iss` and `sub`: an opaque token fails the login (`crates/ch/src/login.rs`). A token obtained another way reaches `ch` through a token source (ADR 0031).
+- **For `ch login`**, offers the Device Authorization Grant (RFC 8628) and names its endpoint in OpenID Connect discovery, whichever way the server verifies (ADR 0021, ADR 0065). `ch` sends a client id, `ch` unless `--client-id` says otherwise, and no client secret. The access token may be a JWT or opaque: `ch` does not read it, and asks the server who logged in (ADR 0085), so the login succeeds only where the server accepts the token. A token obtained another way reaches `ch` through a token source (ADR 0031).
 
 A decision point is needed only with `CODEHUB_AUTHORISATION=authzen`, the external mode; the default, `postgres`, needs none (ADR 0030, ADR 0065). It:
 
