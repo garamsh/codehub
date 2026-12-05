@@ -33,6 +33,10 @@ const DEFAULT_LEASE: NonZeroU32 = NonZeroU32::MIN.saturating_add(29);
 /// The default of `--directory-delivery-wait`, in seconds.
 const DEFAULT_DELIVERY_WAIT: u64 = 2;
 
+/// The default of `--authzen-client-id` in the `grn` profile: codehub's installation in an
+/// organisation, the principal garam knows it by (ADR 0070).
+const GARAM_CLIENT_ID_TEMPLATE: &str = "grn:{organisation}/iam/installation/codehub";
+
 /// The runner settings of a role that serves no runner: its values are never read.
 pub(crate) const UNUSED_RUNNER: RunnerOptions = RunnerOptions {
     runner_claim_hold: DEFAULT_CLAIM_HOLD,
@@ -404,9 +408,11 @@ pub struct AuthzenClientOptions {
     /// credentials; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_TOKEN_ENDPOINT")]
     pub authzen_token_endpoint: Option<String>,
-    /// The client id used at that token endpoint; required with `--authorisation authzen`. With
+    /// The client id used at that token endpoint; required with `--authorisation authzen`, except
+    /// under `--authzen-profile grn`, where it defaults to
+    /// `grn:{organisation}/iam/installation/codehub`. With
     /// `--authzen-client-authentication private-key-jwt` it is a template holding
-    /// `{organisation}`, such as `grn:{organisation}/iam/service/codehub`.
+    /// `{organisation}`.
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_ID")]
     pub authzen_client_id: Option<String>,
     /// The client secret used at that token endpoint; required with
@@ -841,15 +847,13 @@ fn select_identity(options: &IdentityOptions) -> Result<IdentityMode<'_>, Error>
     })
 }
 
+const CLIENT_ID_SETTING: &str = "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)";
+
 /// The token endpoint and how the token client authenticates to it, the key file read.
 fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication), Error> {
     let token_endpoint = require(
         &client.authzen_token_endpoint,
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
-    )?;
-    let client_id = require(
-        &client.authzen_client_id,
-        "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)",
     )?;
     let authentication = match client.authzen_client_authentication {
         AuthzenClientAuthentication::ClientSecret => {
@@ -860,7 +864,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                 ));
             }
             Authentication::ClientSecret {
-                client_id: client_id.to_owned(),
+                client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
                 client_secret: require(
                     &client.authzen_client_secret,
                     "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
@@ -869,6 +873,13 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             }
         }
         AuthzenClientAuthentication::PrivateKeyJwt => {
+            let client_id_template = match client.authzen_profile {
+                AuthzenProfile::Grn => client
+                    .authzen_client_id
+                    .as_deref()
+                    .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
+                AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
+            };
             let key_file = client
                 .authzen_key_file
                 .as_ref()
@@ -882,7 +893,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             let key_pem =
                 std::fs::read(key_file).map_err(|error| Error::KeyFile(key_file.clone(), error))?;
             Authentication::PrivateKeyJwt {
-                client_id_template: client_id.to_owned(),
+                client_id_template: client_id_template.to_owned(),
                 key_pem,
                 key_id: client.authzen_key_id.clone(),
                 issuer: issuer.to_owned(),
@@ -1696,6 +1707,38 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn names_codehubs_installation_in_the_grn_profile_unless_a_client_id_is_set() {
+        let cases = [
+            (None, "grn:{organisation}/iam/installation/codehub"),
+            (
+                Some("grn:{organisation}/iam/service/codehub"),
+                "grn:{organisation}/iam/service/codehub",
+            ),
+        ];
+        for (set, expected) in cases {
+            let mut config = config("postgres://db.example/codehub");
+            grn(&mut config);
+            config.authzen.authzen_client_id = set.map(str::to_owned);
+
+            let Ok(Selection {
+                authorisation: AuthorisationMode::Authzen(mode),
+                ..
+            }) = config.serving().select()
+            else {
+                panic!("the settings with the client id {set:?} were refused");
+            };
+            assert!(
+                matches!(
+                    mode.authentication,
+                    Authentication::PrivateKeyJwt { ref client_id_template, .. }
+                        if client_id_template == expected
+                ),
+                "{set:?}"
+            );
         }
     }
 
