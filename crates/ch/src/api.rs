@@ -10,9 +10,9 @@ use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
     Access, Blame, Checks, Created, CreatedRepository, Deleted, Description, Diff, File, Files,
-    Grant, History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run,
-    RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod,
-    Upload, Workspace,
+    Grant, History, Landed, Landing, ListedRef, Member, NewName, NewRunner, Plan, Principal,
+    PutReleaseRef, Ref, RefList, Run, RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun,
+    TransferGrant, TransferMethod, Upload, Workspace,
 };
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
@@ -262,6 +262,7 @@ impl<'a> Api<'a> {
                 Access::Run => "run",
                 Access::ImagePull => "image_pull",
                 Access::ImagePush => "image_push",
+                Access::Release => "release",
             };
             let query = [
                 ("issuer", grant.issuer.as_str()),
@@ -673,6 +674,48 @@ impl<'a> Api<'a> {
             .await
     }
 
+    /// The refs of `repository` the caller may read.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn refs(&self, repository: &RepositoryRef) -> Result<RefList, Failure> {
+        let path = format!("{}/refs", repo_path(repository));
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Creates or moves the release ref `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn put_release_ref(
+        &self,
+        repository: &RepositoryRef,
+        name: &str,
+        body: &PutReleaseRef,
+    ) -> Result<ListedRef, Failure> {
+        let path = release_path(repository, name);
+        self.call(Method::PUT, &path, Some(body), Operation::Other)
+            .await
+    }
+
+    /// Deletes the release ref `name` where it points at `expected`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn delete_release_ref(
+        &self,
+        repository: &RepositoryRef,
+        name: &str,
+        expected: &str,
+    ) -> Result<(), Failure> {
+        self.delete_with_query(&release_path(repository, name), &[("expected", expected)])
+            .await
+    }
+
     /// The versions of the file at `path`, following only each version's first previous version
     /// where `first_parent` is set.
     ///
@@ -726,6 +769,14 @@ fn repo_path(repository: &RepositoryRef) -> String {
         "orgs/{}/repos/{}",
         encode(&repository.organisation),
         encode(&repository.repository)
+    )
+}
+
+fn release_path(repository: &RepositoryRef, name: &str) -> String {
+    format!(
+        "{}/refs/release/{}",
+        repo_path(repository),
+        encode_path(name)
     )
 }
 

@@ -14,6 +14,7 @@ mod overload;
 mod principal;
 mod problem;
 mod registry;
+mod releases;
 mod repositories;
 mod runners;
 mod runs;
@@ -174,8 +175,11 @@ routes! {
     "/v1/orgs/{org}/runners/{id}" => delete(runners::remove);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/checks" => get(checks::list);
     "/v1/orgs/{org}/repos/{repo}/jobs/{id}/cancel" => post(checks::cancel);
+    "/v1/orgs/{org}/repos/{repo}/refs" => get(releases::list);
     "/v1/orgs/{org}/repos/{repo}/refs/{name}" => get(checks::reference);
     "/v1/orgs/{org}/repos/{repo}/refs/last-green/{*path}" => get(checks::folder_reference);
+    "/v1/orgs/{org}/repos/{repo}/refs/release/{*name}" =>
+        put(releases::put), delete(releases::delete);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs" => post(runs::start);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs/latest" => get(runs::latest);

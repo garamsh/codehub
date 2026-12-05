@@ -24,7 +24,7 @@ use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
     PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::deletion::Retention;
@@ -780,6 +780,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         membership: Arc::new(PostgresMembership::new(&database)),
         queue: Arc::new(PostgresJobQueue::new(&database)),
         cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
+        releases: Arc::new(PostgresReleaseRefs::new(&database)),
         registry: Arc::new(PostgresRunnerRegistry::new(&database)),
         definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
         changes,

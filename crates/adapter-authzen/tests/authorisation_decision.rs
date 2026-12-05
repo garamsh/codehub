@@ -2062,6 +2062,7 @@ async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
         (Action::Run, repository("acme", "app")),
         (Action::ImagePull, repository("acme", "app")),
         (Action::ImagePush, repository("acme", "app")),
+        (Action::Release, repository("acme", "app")),
         (Action::DeleteRepository, repository("acme", "app")),
         (Action::DeleteOrganisation, org("acme")),
     ];

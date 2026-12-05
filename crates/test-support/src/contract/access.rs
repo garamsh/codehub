@@ -80,7 +80,7 @@ impl<H: Deployment> Admin<'_, H> {
         self.try_grant(member, path, access).await.unwrap();
     }
 
-    async fn try_grant(
+    pub(crate) async fn try_grant(
         &self,
         member: &Caller,
         path: &str,
@@ -515,6 +515,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::new(Down),
         },
@@ -595,6 +596,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
         },

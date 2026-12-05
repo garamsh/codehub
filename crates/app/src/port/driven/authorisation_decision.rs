@@ -38,6 +38,9 @@ pub enum Action {
     /// Delete the repository, and undelete it (ADR 0072); asked of a [`Resource::Repository`]. No
     /// other action includes it.
     DeleteRepository,
+    /// Create, move and delete the release refs of the repository (ADR 0074); asked of a
+    /// [`Resource::Repository`]. It includes no other action and none includes it.
+    Release,
 }
 
 /// What the action is on.

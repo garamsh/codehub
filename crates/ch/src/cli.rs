@@ -251,6 +251,25 @@ pub enum Command {
     /// Show the check results of a changeset of the selected repository, and `last-green`; or, with
     /// `plan`, what landing a draft would do about each check.
     Checks(Checks),
+    /// Create or move the release ref `release/<name>` of the selected repository, or delete it.
+    Release(Release),
+    /// List the refs of the selected repository: name, changeset and, where it names one, folder.
+    Refs,
+}
+
+/// Arguments of `release`.
+#[derive(Debug, Args)]
+pub struct Release {
+    /// The name after `release/`; may hold `/`.
+    pub name: String,
+    /// The changeset to point at; where absent, `last-green`, or that of the ref's folder.
+    pub changeset: Option<String>,
+    /// When creating the ref, bound it by this folder's last-green.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    /// Delete the ref.
+    #[arg(long, conflicts_with_all = ["changeset", "folder"])]
+    pub delete: bool,
 }
 
 /// Arguments of `checks`.
@@ -527,6 +546,10 @@ pub enum MemberCommand {
         /// repository only.
         #[arg(long)]
         image_push: bool,
+        /// Grant the right to create, move and delete the repository's release refs; for the
+        /// whole repository only.
+        #[arg(long)]
+        release: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {
@@ -625,6 +648,19 @@ mod tests {
         };
         assert!(image_pull && image_push && !run);
         assert!(parse(&["member", "add", "bob", "--image-pull", "src"]).is_err());
+    }
+
+    #[test]
+    fn takes_the_release_grant_as_a_flag_for_the_whole_repository() {
+        let cli = parse(&["member", "add", "bob", "--release"]).unwrap();
+        let Command::Member {
+            command: MemberCommand::Add { release, run, .. },
+        } = cli.command
+        else {
+            panic!("not member add");
+        };
+        assert!(release && !run);
+        assert!(parse(&["member", "add", "bob", "--release", "src"]).is_err());
     }
 
     #[test]

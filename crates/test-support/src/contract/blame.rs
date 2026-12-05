@@ -100,6 +100,7 @@ pub async fn a_second_blame_query_computes_nothing_new<H: Deployment>() {
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
+            releases: assembly.releases,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
         },

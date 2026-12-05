@@ -20,6 +20,7 @@ pub mod object_store;
 pub mod outbox;
 mod recorded_derived;
 pub mod registry_token;
+pub mod release_refs;
 pub mod reverts;
 pub mod runner_deployment;
 pub mod runners;
@@ -53,6 +54,7 @@ use app::port::driven::job_queue::JobQueue;
 use app::port::driven::membership::Membership;
 use app::port::driven::object_store::ObjectStore;
 use app::port::driven::owed_checks::OwedChecks;
+use app::port::driven::release_refs::ReleaseRefs;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::authentication::Authentication;
@@ -103,6 +105,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Queue: JobQueue + 'static;
     /// The cache refs.
     type CacheRefs: CacheRefs + 'static;
+    /// The release refs.
+    type Releases: ReleaseRefs + 'static;
     /// The check definitions.
     type Definitions: CheckDefinitions + 'static;
 
@@ -139,6 +143,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn queue(&self) -> &Arc<Self::Queue>;
     /// The cache refs.
     fn cache_refs(&self) -> &Arc<Self::CacheRefs>;
+    /// The release refs.
+    fn releases(&self) -> &Arc<Self::Releases>;
     /// The check definitions.
     fn definitions(&self) -> &Arc<Self::Definitions>;
 
@@ -165,6 +171,7 @@ pub trait Deployment: Sized + Send + Sync {
             membership: self.membership().clone(),
             queue: self.queue().clone(),
             cache_refs: self.cache_refs().clone(),
+            releases: self.releases().clone(),
             registry: self.registry().clone(),
             definitions: self.definitions().clone(),
             changes: self.changes().clone(),
@@ -208,6 +215,7 @@ pub trait Deployment: Sized + Send + Sync {
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
+                releases: assembly.releases,
                 directory: assembly.directory,
                 authorisation: assembly.authorisation,
             },
