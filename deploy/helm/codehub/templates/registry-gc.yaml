@@ -1,0 +1,146 @@
+{{- if and .Values.registry.enabled .Values.registry.gc.enabled }}
+{{- $r := .Values.registry }}
+{{- $gc := $r.gc }}
+{{- $registry := printf "%s-registry" (include "codehub.fullname" .) }}
+{{- $name := printf "%s-gc" $registry }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry-gc
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry-gc
+rules:
+  # The registry's Deployment and no other; list and watch are what `kubectl rollout status` reads.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [{{ $registry }}]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry-gc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry-gc
+data:
+  registry-gc.sh: |
+    {{- .Files.Get "files/registry-gc.sh" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry-gc
+spec:
+  schedule: {{ $gc.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ $gc.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "codehub.labels" . | nindent 12 }}
+            app.kubernetes.io/component: registry-gc
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $name }}
+          # Long enough for the script to make the registry writable after SIGTERM.
+          terminationGracePeriodSeconds: 600
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $r.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          initContainers:
+            - name: registry-binary
+              image: {{ printf "%s:%s@%s" $r.image.repository $r.image.tag $r.image.digest }}
+              command: [cp, /bin/registry, /work/registry]
+              volumeMounts:
+                - {name: work, mountPath: /work}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+          containers:
+            - name: collect
+              image: {{ printf "%s:%s@%s" $gc.kubectlImage.repository $gc.kubectlImage.tag $gc.kubectlImage.digest }}
+              command: [sh, /etc/registry-gc/registry-gc.sh]
+              env:
+                - name: DEPLOYMENT
+                  value: {{ $registry }}
+                - name: REGISTRY_BINARY
+                  value: /work/registry
+                - name: REGISTRY_CONFIG
+                  value: /etc/registry/config/config.yml
+                - name: ROLLOUT_TIMEOUT
+                  value: {{ $gc.rolloutTimeout | quote }}
+                # kubectl writes its cache under the home directory.
+                - name: HOME
+                  value: /work
+                - name: REGISTRY_STORAGE_S3_ACCESSKEY
+                  value: {{ required "registry.storage.accessKey is required" $r.storage.accessKey | quote }}
+                {{- include "codehub.secretEnv" (dict "name" "REGISTRY_STORAGE_S3_SECRETKEY" "secret" $r.storage.secretKeySecret "what" "registry.storage.secretKeySecret") | nindent 16 }}
+              volumeMounts:
+                - {name: config, mountPath: /etc/registry/config, readOnly: true}
+                - {name: script, mountPath: /etc/registry-gc, readOnly: true}
+                - {name: work, mountPath: /work}
+              resources:
+                {{- toYaml $gc.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: config
+              configMap:
+                name: {{ $registry }}
+            - name: script
+              configMap:
+                name: {{ $name }}
+            - name: work
+              emptyDir: {}
+{{- end }}

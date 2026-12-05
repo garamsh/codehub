@@ -17,6 +17,7 @@ use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 use crate::port::driving::source_control::LandError;
+use crate::use_case::ancestry;
 use crate::use_case::land::derive_trees;
 
 /// What an import reads from and writes to.
@@ -140,7 +141,16 @@ impl Import<'_> {
                 self.derived
                     .put_trees(repository, entry.address, trees.value, trees.objects)
                     .await?;
+                let parent = changeset.parents.first().copied();
                 self.log.append(repository, changeset).await?;
+                ancestry::record::<ImportError>(
+                    self.log,
+                    self.derived,
+                    repository,
+                    entry.address,
+                    parent,
+                )
+                .await?;
                 written.changesets.insert(entry.address);
             }
         }

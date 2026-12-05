@@ -32,7 +32,7 @@ use crate::port::driving::source_control::{
     FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff, SourceControl,
     SourceControlError, Version, Workspace, WorkspaceError,
 };
-use crate::use_case::access::{readable_repository, require, require_paths};
+use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
 use crate::use_case::cache_refs::remove_workspace_cache_refs;
 use crate::use_case::history::history;
 use crate::use_case::land::land;
@@ -515,7 +515,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let files = files_under(&*self.derived, repository, root, prefix)
             .await
             .map_err(ListFilesError::from)?;
-        require_paths(
+        let readable = allowed_paths(
             &*self.authorisation,
             caller.principal(),
             &organisation,
@@ -526,7 +526,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         )
         .await?;
         let mut listed = Vec::new();
-        for (path, file) in files {
+        for (path, file) in files
+            .into_iter()
+            .filter(|(path, _)| readable.contains(path))
+        {
             listed.push(ListedFile {
                 path,
                 kind: file.kind,

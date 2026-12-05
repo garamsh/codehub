@@ -7,6 +7,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 ## Contents
 - Images
 - Server roles
+- Exporting and importing a repository
 - Kubernetes
 - Secret contract
 - Server settings
@@ -14,6 +15,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Checking an executor
 - The runner on gaon
 - What the server needs
+- Identity provider and decision point
 - PostgreSQL
 - Health
 - Telemetry
@@ -47,11 +49,26 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `worker` | The background work: delivering the directory outbox (ADR 0044). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and delivers the outbox, in one process. |
+| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
 - Each role takes only the options its row in the table below lists, and refuses another with exit code 2. An environment variable of an option a role does not take is ignored.
 - `api` and `runner-api` serve the probes below on the listening address, as `worker` does for its own.
+
+## Exporting and importing a repository
+
+`codehub bundle export` writes a repository as a full bundle into an OCI image layout (ADR 0071), and `codehub bundle import` creates a new repository from a bundle in one. Both run once and exit, and reach PostgreSQL and the object store as the roles do, so they take `--postgres-*`, `--s3-*` and `--log-*` settings; neither migrates the database.
+
+```sh
+codehub bundle export --organisation acme --repository widgets --to /var/backups/widgets
+codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
+```
+
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
+- The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
+- A bundle is not encrypted; encrypt the destination at rest.
 
 ## Kubernetes
 
@@ -65,6 +82,16 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 - **Both split the same way:** `/v1/runner/` goes to `runner-api` and the rest of `/v1/` to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
+
+### Registry garbage collection
+
+Where the registry is enabled the chart renders the CronJob `<release>-registry-gc` (`registry.gc`, ADR 0073), weekly by default (`registry.gc.schedule`). It makes the registry Deployment read-only, waits for the rollout, runs `registry garbage-collect --delete-untagged`, and makes the registry writable again whether the collection succeeded or not.
+
+- **Pushes are refused while it runs**; pulls go on. Choose a quiet hour.
+- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest, and deleting a tag removes the tag only. The next collection reclaims the bytes.
+- **An image to keep carries a tag**: a manifest no tag reaches, such as one pushed by digest only, is removed. A multi-platform image pushed by tag keeps every platform.
+- **A run killed without warning** (its node is lost) can leave the registry read-only until the next run. Make it writable by hand: `kubectl set env deployment/<release>-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-`.
+- **The kubectl image** (`registry.gc.kubectlImage`) needs `kubectl` and `sh`.
 
 ## Secret contract
 
@@ -92,9 +119,10 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
   - `codehub-s3`, key `secret-key`, for both `s3.secretKeySecret` and `registry.storage.secretKeySecret`; its identity is scoped to the buckets `codehub` and `codehub-registry`.
   - `codehub-registry-http`, key `secret`, so `registry.httpSecret.key` is `secret`.
   - `codehub-registry-signing`, keys `key.pem` and `jwks.json`, so `registry.keySecret.pemKey` is `key.pem`.
-  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint.
+  - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint.
   - `garam-policy-ca`, key `ca.crt`, for `authzen.caSecret`: the CA of garam's policy service, which serves the decision point and the directory changes. `garam-server-root`, key `ca.crt`, for `authzen.tokenCaSecret`: the root CA of garam's token endpoint. Both are in namespace `codehub`, and each holds one or several certificates (discussioncomment-19779859, 2026-11-21).
   - `ecr-pull`, in `imagePullSecrets`.
+- **codehub's principal in garam** (ADR 0070): a garam with garam#2085 knows `grn:<org>/iam/installation/codehub`, the default under the `grn` profile, so `CODEHUB_AUTHZEN_CLIENT_ID` is left unset; a deployment that sets `grn:{organisation}/iam/service/codehub` removes it when garam moves to that release. A garam without it needs that value set.
 - **The pooler behind `codehub-db-runtime`** (ADR 0054): PgBouncer 1.21 or later in transaction mode, with `max_prepared_statements` above 0 and `ignore_startup_parameters` holding `options`, and `postgres.statementCache` set to 1 or more. `max_connections` and `default_pool_size` cover the pods' pool sizes (50 at the chart's defaults: replicas times `postgres.poolSize`), the migrate connection and headroom (ADR 0037).
 - **Restore order** (ADR 0057): take the database to a point no later than the copy of the objects, the base backup's consistency point or a target time at or before the object copy. Replaying all archived WAL past the object copy leaves landings that refer to missing objects.
 - **A rotated key or Secret takes a rollout.** A mounted Secret file is updated in place, but a role reads `CODEHUB_AUTHZEN_KEY_FILE`, `CODEHUB_AUTHZEN_TOKEN_CA_FILE`, `CODEHUB_AUTHZEN_CA_FILE` and the registry key at start, and a Secret read as a variable is fixed at the pod's start; restart the Deployments after replacing one.
@@ -153,7 +181,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authorisation` | `CODEHUB_AUTHORISATION` | no | api, runner-api, all | `postgres` (default) or `authzen`. |
 | `--authzen-url` | `CODEHUB_AUTHZEN_URL` | no | api, runner-api, all | The AuthZEN decision point; required with `authzen`. |
 | `--authzen-token-endpoint` | `CODEHUB_AUTHZEN_TOKEN_ENDPOINT` | no | api, runner-api, worker, all | The token endpoint for the decision point's bearer token; required with `authzen`. |
-| `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`. With `private-key-jwt` a template holding `{organisation}`, such as `grn:{organisation}/iam/service/codehub`. |
+| `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`, except under `--authzen-profile grn`, where it defaults to `grn:{organisation}/iam/installation/codehub` (ADR 0070). With `private-key-jwt` a template holding `{organisation}`. |
 | `--authzen-client-secret` | `CODEHUB_AUTHZEN_CLIENT_SECRET` | yes | api, runner-api, worker, all | The client secret there; required with `client-secret`, unused with `private-key-jwt`. |
 | `--authzen-evaluations` | `CODEHUB_AUTHZEN_EVALUATIONS` | no | api, runner-api, all | Send Access Evaluations where the decision point offers them (ADR 0041). |
 | `--authzen-profile` | `CODEHUB_AUTHZEN_PROFILE` | no | api, runner-api, worker, all | The names the adapter sends: `plain` (default) or `grn`, garam's. `grn` needs `authzen` and `private-key-jwt` (ADR 0043). |
@@ -213,7 +241,37 @@ Egress and ingress are the cluster's. A job's MicroVM must reach the object stor
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   The identity needs `s3:ListBucket` on the bucket as well as object access: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
-- **An identity issuer** the server verifies tokens against, as `CODEHUB_IDENTITY` selects (`docs/architecture/access.md`), and, in the external mode, an AuthZEN decision point.
+- **An identity provider**, and in the external mode a decision point, as the next section states.
+
+## Identity provider and decision point
+
+What the two services beside codehub must offer. No codehub artefact (server, chart or image) contains or starts either one, on a single machine included; the operator runs them (ADR 0065).
+
+An identity provider:
+
+- **Issues access tokens bound to the deployment's one audience**, the configured `CODEHUB_OIDC_AUDIENCE` or `CODEHUB_INTROSPECTION_AUDIENCE` in `aud` (ADR 0028, ADR 0065).
+- **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
+  - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
+  - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).
+- **For `ch login`**, offers the Device Authorization Grant (RFC 8628) and names its endpoint in OpenID Connect discovery, whichever way the server verifies (ADR 0021, ADR 0065). `ch` sends a client id, `ch` unless `--client-id` says otherwise, and no client secret. The access token may be a JWT or opaque: `ch` does not read it, and asks the server who logged in (ADR 0085), so the login succeeds only where the server accepts the token. A token obtained another way reaches `ch` through a token source (ADR 0031).
+
+A decision point is needed only with `CODEHUB_AUTHORISATION=authzen`, the external mode; the default, `postgres`, needs none (ADR 0030, ADR 0065). It:
+
+- **Answers OpenID AuthZEN Authorization API 1.0 Access Evaluation over HTTP** (ADR 0030).
+- **Accepts a bearer token obtained by OAuth client credentials**, with a client secret or, where configured, a `private_key_jwt` assertion (RFC 7523) and one token per organisation (ADR 0030, ADR 0042).
+- **Understands one of the two profiles**, `plain` or `grn`, selected by `CODEHUB_AUTHZEN_PROFILE`; `grn` needs `private_key_jwt` (ADR 0043). The names each sends are in `crates/adapter-authzen/src/lib.rs` and `docs/architecture/access.md`.
+- **Matches a path prefix by whole components**, where its policies grant by path: `src` covers `src/a` and not `srcx/a` (ADR 0021, ADR 0065).
+- **Answers each evaluation of an Access Evaluations request on its own**, wherever `CODEHUB_AUTHZEN_EVALUATIONS` is on. It is off by default, and codehub then sends one Access Evaluation per resource (ADR 0041, ADR 0065).
+- **Is reachable.** An unreachable or failing decision point fails the request as a server error and allows nothing (ADR 0033).
+
+These are tested or reference implementations, not requirements; any service meeting the conditions above serves (ADR 0065).
+
+| Service | Used as | Where |
+|---|---|---|
+| Dex | identity provider, device grant and JWT | `compose.yaml`, `dev/dex/config.yaml`, `deploy/helm/tests/dex.yaml` |
+| Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
+| Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
+| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
 
