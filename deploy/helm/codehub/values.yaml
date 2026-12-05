@@ -181,10 +181,36 @@ httpRoute:
 # is mounted read-only at /etc/codehub/authzen-ca/ca.crt or /etc/codehub/authzen-token-ca/ca.crt.
 # Where one names none, nothing is mounted and that client trusts the system roots. The files are
 # read at start, so a rotated CA takes a rollout; add the new CA beside the old one first.
+#
+# The signer (ADR 0068, CODEHUB_AUTHZEN_SIGNER) is `file`, the key of keySecret, or `transit`, the
+# OpenBao Transit key named transitKey, reached as `transit` below says. A key the deployment never
+# sees cannot leak from it, so `transit` is the mode for production; keySecret must then name no
+# Secret.
 authzen:
+  signer: file
+  transitKey: ""
   keySecret: {name: "", key: key.pem}
   caSecret: {name: "", key: ca.crt}
   tokenCaSecret: {name: "", key: ca.crt}
+
+# OpenBao Transit, where a key is held and signs (ADR 0068): read only where a signer is `transit`.
+# A pod logs in by Kubernetes auth at authPath as role, with the token of the ServiceAccount below.
+# caSecret is the CA OpenBao's certificate is pinned to, mounted read-only at
+# /etc/codehub/transit-ca/ca.crt; where it names none, the system roots are trusted.
+transit:
+  addr: ""
+  mount: transit
+  authPath: kubernetes
+  role: ""
+  caSecret: {name: "", key: ca.crt}
+
+# The ServiceAccount api, runner-api and worker run as. OpenBao's Kubernetes auth role is bound to
+# its name and namespace, so the name is not derived from the release. Its token is mounted only
+# where a signer is `transit`; elsewhere the pods hold no Kubernetes credential. Where create is
+# false, the ServiceAccount must already exist.
+serviceAccount:
+  create: true
+  name: codehub-api
 
 # Scrape annotations on every pod of every role.
 metrics:

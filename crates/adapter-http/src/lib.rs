@@ -6,6 +6,7 @@ mod checks;
 mod extract;
 mod health;
 mod jobs;
+mod jwks;
 mod members;
 mod observe;
 mod overload;
@@ -36,6 +37,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
+use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
@@ -202,6 +204,11 @@ routes! {
     "/metrics" => get(observe::scrape);
 }
 
+routes! {
+    JWKS_ROUTES, jwks_routed, Arc<dyn Signer>;
+    "/.well-known/jwks.json" => get(jwks::keys);
+}
+
 async fn openapi() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], OPENAPI)
 }
@@ -279,4 +286,11 @@ pub fn health_router(readiness: Arc<dyn Readiness>) -> Router {
 /// outside `/v1`, needs no token and is not itself observed (ADR 0056).
 pub fn metrics_router(scrape: Arc<dyn Scrape>) -> Router {
     metrics_routed().with_state(scrape)
+}
+
+/// The router of `/.well-known/jwks.json` over `signer`, to merge into the router of a role that
+/// publishes the keys its tokens are verified with: it is outside `/v1` and needs no token
+/// (ADR 0068).
+pub fn jwks_router(signer: Arc<dyn Signer>) -> Router {
+    jwks_routed().with_state(signer)
 }

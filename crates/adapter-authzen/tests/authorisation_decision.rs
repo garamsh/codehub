@@ -1381,8 +1381,11 @@ impl Idp {
         if header.alg != self.algorithm {
             return invalid("alg");
         }
-        if header.kid.as_deref() != self.options.kid {
-            return invalid("kid");
+        // Every assertion names its key: the configured name, or else the key's thumbprint.
+        match (header.kid.as_deref(), self.options.kid) {
+            (None, _) => return invalid("kid"),
+            (Some(sent), Some(kid)) if sent != kid => return invalid("kid"),
+            _ => {}
         }
         let mut validation = Validation::new(self.algorithm);
         validation.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
@@ -1514,8 +1517,7 @@ fn assertion_tokens(
             audience.map(str::to_owned),
             Authentication::PrivateKeyJwt {
                 client_id_template: TEMPLATE.to_owned(),
-                key_pem: key.pem.clone(),
-                key_id: kid.map(str::to_owned),
+                signer: Arc::new(jwt_signer::FileSigner::new(&key.pem, kid).unwrap()),
                 issuer: ISSUER.to_owned(),
             },
             None,
@@ -1579,7 +1581,11 @@ async fn authenticates_by_an_assertion_with_the_claims_and_header_of_adr_0042() 
             let principal = "grn:acme/iam/service/codehub";
             assert_eq!(header["typ"], "client-authentication+jwt");
             assert_eq!(header["alg"], format!("{:?}", key.algorithm));
-            assert_eq!(header.get("kid").and_then(Value::as_str), kid);
+            let sent = header.get("kid").and_then(Value::as_str);
+            assert!(
+                sent.is_some_and(|sent| kid.is_none_or(|kid| sent == kid)),
+                "{sent:?}"
+            );
             assert_eq!(claims["iss"], principal);
             assert_eq!(claims["sub"], principal);
             assert_eq!(claims["aud"], ISSUER);

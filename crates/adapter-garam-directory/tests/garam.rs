@@ -179,6 +179,12 @@ fn key_pem() -> Vec<u8> {
     .into_bytes()
 }
 
+/// A signer of a fresh P-256 key.
+#[cfg(test)]
+fn signer() -> Arc<dyn jwt_signer::Signer> {
+    Arc::new(jwt_signer::FileSigner::new(&key_pem(), None).unwrap())
+}
+
 /// A token client that authenticates by an assertion, one client per organisation.
 #[cfg(test)]
 fn tokens(token_endpoint: &str) -> Arc<TokenClient> {
@@ -188,8 +194,7 @@ fn tokens(token_endpoint: &str) -> Arc<TokenClient> {
             None,
             Authentication::PrivateKeyJwt {
                 client_id_template: "grn:{organisation}/iam/service/codehub".to_owned(),
-                key_pem: key_pem(),
-                key_id: None,
+                signer: signer(),
                 issuer: "https://garam.test".to_owned(),
             },
             None,
@@ -441,8 +446,7 @@ async fn trusts_only_the_authority_pinned_for_each_of_the_token_endpoint_and_gar
                 None,
                 Authentication::PrivateKeyJwt {
                     client_id_template: "grn:{organisation}/iam/service/codehub".to_owned(),
-                    key_pem: key_pem(),
-                    key_id: None,
+                    signer: signer(),
                     issuer: "https://garam.test".to_owned(),
                 },
                 Some(&pinned(token_ca)),
