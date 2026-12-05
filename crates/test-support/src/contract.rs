@@ -26,6 +26,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
+use app::domain::deletion::Retention;
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::credential::Credential;
@@ -157,6 +158,7 @@ pub trait Deployment: Sized + Send + Sync {
             delivery: self.delivery().clone(),
             identity: self.identity().clone(),
             administration: Administration::BuiltIn,
+            retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
             attempts: LandingAttempts::default(),
             lease: LEASE,

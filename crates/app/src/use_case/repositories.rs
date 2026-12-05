@@ -1,9 +1,10 @@
 //! The repositories driving port, served by the repository directory, the authorisation decision,
 //! the membership and the directory changes it is given, and the delivery of a repository's outbox
-//! entries once its creation has committed (ADR 0044).
+//! entries once a change to it has committed (ADR 0044). Deletion leaves a tombstone (ADR 0063).
 
 use std::sync::Arc;
 
+use crate::domain::deletion::{Deletion, Retention};
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::principal::Caller;
 use crate::domain::repository::RepositoryId;
@@ -27,15 +28,15 @@ pub struct RepositoriesAdapters {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Keeps members and their grants.
     pub membership: Arc<dyn Membership>,
-    /// Receives each organisation creation.
+    /// Receives each organisation creation and deletion.
     pub changes: Arc<dyn DirectoryChanges>,
-    /// Delivers the entries of a repository's creation once it has committed.
+    /// Delivers the entries of a repository's change once it has committed.
     pub delivery: Arc<dyn Delivery>,
 }
 
 /// Organisations and repositories kept in the directory the composition site passes to it, for
-/// the callers the authorisation decision allows, each organisation creation reported to the
-/// directory changes and each repository creation followed by the delivery of its entries.
+/// the callers the authorisation decision allows, each organisation change reported to the
+/// directory changes and each repository change followed by the delivery of its entries.
 #[derive(Clone)]
 pub struct RepositoriesService {
     directory: Arc<dyn RepositoryDirectory>,
@@ -44,13 +45,19 @@ pub struct RepositoriesService {
     changes: Arc<dyn DirectoryChanges>,
     delivery: Arc<dyn Delivery>,
     administration: Administration,
+    retention: Retention,
 }
 
 impl RepositoriesService {
     /// Repositories over `adapters`. Where `administration` is built-in, the creator of an
     /// organisation is made its admin in the membership; where it is external, no grant is
-    /// written and an organisation missing from the directory is created on first use.
-    pub fn new(adapters: RepositoriesAdapters, administration: Administration) -> Self {
+    /// written and an organisation missing from the directory is created on first use. What is
+    /// deleted is due for purge after `retention`.
+    pub fn new(
+        adapters: RepositoriesAdapters,
+        administration: Administration,
+        retention: Retention,
+    ) -> Self {
         let RepositoriesAdapters {
             directory,
             authorisation,
@@ -65,6 +72,7 @@ impl RepositoriesService {
             changes,
             delivery,
             administration,
+            retention,
         }
     }
 }
@@ -99,7 +107,75 @@ impl RepositoriesService {
                 Ok(())
             }
             Err(DirectoryError::OrganisationExists(_)) => Ok(()),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(self.refused(error)),
+        }
+    }
+
+    /// `error` of a creation, with when the purge is due where something deleted holds the name.
+    fn refused(&self, error: DirectoryError) -> RepositoriesError {
+        match error {
+            DirectoryError::OrganisationDeleted { deleted_at, .. }
+            | DirectoryError::RepositoryDeleted { deleted_at, .. } => RepositoriesError::NameHeld {
+                held: error,
+                purge_at: self.retention.purge_at(deleted_at),
+            },
+            DirectoryError::OrganisationExists(_)
+            | DirectoryError::OrganisationNotFound(_)
+            | DirectoryError::RepositoryExists(..)
+            | DirectoryError::RepositoryNotFound(..)
+            | DirectoryError::Backend(_) => error.into(),
+        }
+    }
+
+    /// Requires that `caller` may delete the repository `id`, answering as for a missing one
+    /// where they may not read it either (ADR 0024).
+    async fn require_delete_repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        id: RepositoryId,
+    ) -> Result<(), RepositoriesError> {
+        let resource = Resource::Repository {
+            organisation: organisation.clone(),
+            name: repository.clone(),
+            repository: id,
+        };
+        let subject = caller.principal();
+        let may = |action| allowed(&*self.authorisation, subject, action, &resource);
+        if may(Action::DeleteRepository)
+            .await
+            .map_err(AccessError::from)?
+        {
+            return Ok(());
+        }
+        if may(Action::Read).await.map_err(AccessError::from)? {
+            Err(AccessError::Denied(Action::DeleteRepository).into())
+        } else {
+            Err(
+                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into(),
+            )
+        }
+    }
+
+    async fn require_delete_organisation(
+        &self,
+        caller: &Caller,
+        name: &OrganisationName,
+    ) -> Result<(), RepositoriesError> {
+        require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::DeleteOrganisation,
+            &Resource::Organisation(name.clone()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn deliver_each(&self, repositories: Vec<RepositoryId>) {
+        for repository in repositories {
+            self.delivery.deliver(repository).await;
         }
     }
 }
@@ -118,7 +194,10 @@ impl Repositories for RepositoriesService {
             &Resource::Organisation(name.clone()),
         )
         .await?;
-        self.directory.create_organisation(name).await?;
+        self.directory
+            .create_organisation(name)
+            .await
+            .map_err(|error| self.refused(error))?;
         self.changes
             .organisation_changed(&OrganisationChange::Created(name.clone()))
             .await;
@@ -155,9 +234,10 @@ impl Repositories for RepositoriesService {
                     .await?;
                 self.directory
                     .create_repository(organisation, repository)
-                    .await?
+                    .await
+                    .map_err(|error| self.refused(error))?
             }
-            created => created?,
+            created => created.map_err(|error| self.refused(error))?,
         };
         self.delivery.deliver(id).await;
         Ok(id)
@@ -191,5 +271,84 @@ impl Repositories for RepositoriesService {
             )
             .into()),
         }
+    }
+
+    async fn delete_repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        let id = self
+            .directory
+            .find_repository(organisation, repository)
+            .await?;
+        self.require_delete_repository(caller, organisation, repository, id)
+            .await?;
+        let deletion = Deletion {
+            at: now,
+            by: caller.principal().clone(),
+        };
+        let id = self
+            .directory
+            .delete_repository(organisation, repository, &deletion)
+            .await?;
+        self.delivery.deliver(id).await;
+        Ok(self.retention.purge_at(now))
+    }
+
+    async fn undelete_repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, RepositoriesError> {
+        let id = self
+            .directory
+            .find_deleted_repository(organisation, repository)
+            .await?;
+        self.require_delete_repository(caller, organisation, repository, id)
+            .await?;
+        let id = self
+            .directory
+            .undelete_repository(organisation, repository)
+            .await?;
+        self.delivery.deliver(id).await;
+        Ok(id)
+    }
+
+    async fn delete_organisation(
+        &self,
+        caller: &Caller,
+        name: &OrganisationName,
+        now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        self.require_delete_organisation(caller, name).await?;
+        let deletion = Deletion {
+            at: now,
+            by: caller.principal().clone(),
+        };
+        let deleted = self.directory.delete_organisation(name, &deletion).await?;
+        // The repositories' deletions are reported before the organisation's (ADR 0067).
+        self.deliver_each(deleted).await;
+        self.changes
+            .organisation_changed(&OrganisationChange::Deleted(name.clone()))
+            .await;
+        Ok(self.retention.purge_at(now))
+    }
+
+    async fn undelete_organisation(
+        &self,
+        caller: &Caller,
+        name: &OrganisationName,
+    ) -> Result<(), RepositoriesError> {
+        self.require_delete_organisation(caller, name).await?;
+        let restored = self.directory.undelete_organisation(name).await?;
+        self.changes
+            .organisation_changed(&OrganisationChange::Created(name.clone()))
+            .await;
+        self.deliver_each(restored).await;
+        Ok(())
     }
 }

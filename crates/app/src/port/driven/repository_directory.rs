@@ -1,8 +1,12 @@
 //! The repository directory: the organisations and the repositories in them, and the identifier
 //! each repository is known by inside the core.
+//!
+//! A deletion leaves a tombstone (ADR 0063): what is deleted is found by no lookup but the ones
+//! that ask for deleted things, and keeps its name until it is purged.
 
 use std::fmt;
 
+use crate::domain::deletion::Deletion;
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::repository::RepositoryId;
 
@@ -13,15 +17,18 @@ pub trait RepositoryDirectory: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`DirectoryError::OrganisationExists`] where `name` is taken.
+    /// [`DirectoryError::OrganisationExists`] where `name` is taken, and
+    /// [`DirectoryError::OrganisationDeleted`] where a deleted organisation holds it.
     async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError>;
 
     /// Creates the repository `repository` in `organisation` and returns its identifier.
     ///
     /// # Errors
     ///
-    /// [`DirectoryError::OrganisationNotFound`] where `organisation` does not exist, and
-    /// [`DirectoryError::RepositoryExists`] where it already holds a repository of that name.
+    /// [`DirectoryError::OrganisationNotFound`] where `organisation` does not exist,
+    /// [`DirectoryError::OrganisationDeleted`] where it is deleted,
+    /// [`DirectoryError::RepositoryExists`] where it already holds a repository of that name, and
+    /// [`DirectoryError::RepositoryDeleted`] where a deleted repository holds the name.
     async fn create_repository(
         &self,
         organisation: &OrganisationName,
@@ -32,7 +39,8 @@ pub trait RepositoryDirectory: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`DirectoryError::RepositoryNotFound`] where there is no such repository.
+    /// [`DirectoryError::RepositoryNotFound`] where there is no such repository, or it is
+    /// deleted.
     async fn find_repository(
         &self,
         organisation: &OrganisationName,
@@ -40,7 +48,7 @@ pub trait RepositoryDirectory: Send + Sync {
     ) -> Result<RepositoryId, DirectoryError>;
 
     /// The organisation holding `repository` and the name it has there; `None` where no
-    /// repository has this identifier.
+    /// repository has this identifier or it is deleted.
     ///
     /// # Errors
     ///
@@ -49,6 +57,74 @@ pub trait RepositoryDirectory: Send + Sync {
         &self,
         repository: RepositoryId,
     ) -> Result<Option<(OrganisationName, RepositoryName)>, DirectoryError>;
+
+    /// The identifier of the deleted repository `organisation`/`repository` that can be undeleted
+    /// on its own: one in an organisation that is not deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::RepositoryNotFound`] where there is no such repository.
+    async fn find_deleted_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError>;
+
+    /// Deletes the repository `organisation`/`repository` and returns its identifier. In one
+    /// step, it records the tombstone, writes the deletion to the outbox and cancels the
+    /// repository's unfinished jobs and runs.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::RepositoryNotFound`] where there is no such repository, or it is deleted
+    /// already.
+    async fn delete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        deletion: &Deletion,
+    ) -> Result<RepositoryId, DirectoryError>;
+
+    /// Removes the tombstone of the deleted repository `organisation`/`repository`, writes its
+    /// creation to the outbox again and returns its identifier. The jobs and runs its deletion
+    /// cancelled stay cancelled.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::RepositoryNotFound`] where
+    /// [`RepositoryDirectory::find_deleted_repository`] finds none.
+    async fn undelete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError>;
+
+    /// Deletes the organisation `name` and, in the same step, each of its repositories not
+    /// deleted already, as [`RepositoryDirectory::delete_repository`] does. Returns the
+    /// repositories it deleted, in identifier order.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::OrganisationNotFound`] where there is no such organisation, or it is
+    /// deleted already.
+    async fn delete_organisation(
+        &self,
+        name: &OrganisationName,
+        deletion: &Deletion,
+    ) -> Result<Vec<RepositoryId>, DirectoryError>;
+
+    /// Removes the tombstone of the deleted organisation `name` and of the repositories deleted
+    /// with it, writing each one's creation to the outbox again. Returns those repositories, in
+    /// identifier order; one deleted before the organisation stays deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::OrganisationNotFound`] where there is no deleted organisation of this
+    /// name.
+    async fn undelete_organisation(
+        &self,
+        name: &OrganisationName,
+    ) -> Result<Vec<RepositoryId>, DirectoryError>;
 }
 
 /// Why the directory refused or did not answer.
@@ -62,6 +138,22 @@ pub enum DirectoryError {
     RepositoryExists(OrganisationName, RepositoryName),
     /// The organisation holds no repository of this name.
     RepositoryNotFound(OrganisationName, RepositoryName),
+    /// A deleted organisation holds the name until it is purged.
+    OrganisationDeleted {
+        /// The name.
+        organisation: OrganisationName,
+        /// When it was deleted, in seconds since 1970-01-01T00:00:00Z.
+        deleted_at: i64,
+    },
+    /// A deleted repository holds the name until it is purged.
+    RepositoryDeleted {
+        /// The organisation.
+        organisation: OrganisationName,
+        /// The name.
+        repository: RepositoryName,
+        /// When it was deleted, in seconds since 1970-01-01T00:00:00Z.
+        deleted_at: i64,
+    },
     /// The directory's backend failed; carries a description.
     Backend(String),
 }
@@ -77,6 +169,14 @@ impl fmt::Display for DirectoryError {
             Self::RepositoryNotFound(organisation, name) => {
                 write!(f, "no repository {organisation}/{name}")
             }
+            Self::OrganisationDeleted { organisation, .. } => {
+                write!(f, "organisation {organisation} is deleted")
+            }
+            Self::RepositoryDeleted {
+                organisation,
+                repository,
+                ..
+            } => write!(f, "repository {organisation}/{repository} is deleted"),
             Self::Backend(description) => write!(f, "directory failed: {description}"),
         }
     }

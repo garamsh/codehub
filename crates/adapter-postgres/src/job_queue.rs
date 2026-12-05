@@ -350,7 +350,9 @@ impl JobQueue for PostgresJobQueue {
                          and r.organisation = j.organisation \
                          and (r.repository is null or r.repository = j.repository) \
                          and j.check_labels <@ r.labels \
-                     where j.state = 'queued')",
+                     where j.state = 'queued' \
+                     and not exists (select 1 from repositories d \
+                         where d.id = j.repository and d.deleted_at is not null))",
                 )
                 .bind(&ids)
                 .fetch_one(&self.pool)
@@ -374,6 +376,8 @@ impl JobQueue for PostgresJobQueue {
                      and (r.repository is null or r.repository = j.repository) \
                      and j.check_labels <@ r.labels \
                  where j.state = 'queued' \
+                     and not exists (select 1 from repositories d \
+                         where d.id = j.repository and d.deleted_at is not null) \
                  order by j.id, r.id \
                  limit 1 \
                  for update of j skip locked) \

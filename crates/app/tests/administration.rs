@@ -7,6 +7,7 @@ pub mod common;
 use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
+use app::domain::deletion::{Deletion, Retention};
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::path::{Path, Prefix};
 use app::domain::principal::{Caller, Principal};
@@ -159,6 +160,52 @@ impl RepositoryDirectory for Racing {
     ) -> Result<Option<(OrganisationName, RepositoryName)>, DirectoryError> {
         self.inner.names_of(repository).await
     }
+
+    async fn find_deleted_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .find_deleted_repository(organisation, repository)
+            .await
+    }
+
+    async fn delete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        deletion: &Deletion,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .delete_repository(organisation, repository, deletion)
+            .await
+    }
+
+    async fn undelete_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .undelete_repository(organisation, repository)
+            .await
+    }
+
+    async fn delete_organisation(
+        &self,
+        name: &OrganisationName,
+        deletion: &Deletion,
+    ) -> Result<Vec<RepositoryId>, DirectoryError> {
+        self.inner.delete_organisation(name, deletion).await
+    }
+
+    async fn undelete_organisation(
+        &self,
+        name: &OrganisationName,
+    ) -> Result<Vec<RepositoryId>, DirectoryError> {
+        self.inner.undelete_organisation(name).await
+    }
 }
 
 /// Every members operation, as `caller` asking for `member`, over `authorisation`.
@@ -250,6 +297,7 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
             membership: harness.membership.clone(),
         },
         Administration::BuiltIn,
+        Retention::default(),
     )
     .add_member(&ada, &organisation("acme"), bob.principal(), Role::Admin)
     .await
@@ -384,6 +432,7 @@ async fn counts_an_organisation_a_concurrent_creator_made_as_created_and_does_no
             delivery: harness.delivery.clone(),
         },
         Administration::External,
+        Retention::default(),
     );
 
     let id = repositories
@@ -537,6 +586,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
             delivery: harness.delivery.clone(),
         },
         Administration::BuiltIn,
+        Retention::default(),
     )
     .find_repository(&ada, &organisation("acme"), &app_repository())
     .await

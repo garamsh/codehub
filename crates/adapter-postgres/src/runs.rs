@@ -519,7 +519,9 @@ pub(crate) async fn claim(
                      and r.organisation = u.organisation \
                      and (r.repository is null or r.repository = u.repository) \
                      and u.labels <@ r.labels \
-                 where u.state = 'queued')",
+                 where u.state = 'queued' \
+                 and not exists (select 1 from repositories d \
+                     where d.id = u.repository and d.deleted_at is not null))",
             )
             .bind(&ids)
             .fetch_one(pool)
@@ -541,6 +543,8 @@ pub(crate) async fn claim(
                  and (r.repository is null or r.repository = u.repository) \
                  and u.labels <@ r.labels \
              where u.state = 'queued' \
+                 and not exists (select 1 from repositories d \
+                     where d.id = u.repository and d.deleted_at is not null) \
              order by u.id, r.id \
              limit 1 \
              for update of u skip locked) \
