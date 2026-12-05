@@ -2,9 +2,9 @@
 
 use std::io::Write;
 
+use object_cache::Address;
 use serde::Serialize;
 
-use super::workspace::download;
 use super::{Context, Session, address, print_json};
 use crate::api::{Api, transfer};
 use crate::cli::Edit;
@@ -42,7 +42,10 @@ async fn held(
         let grant = change.download.as_ref().ok_or_else(missing)?;
         return Ok(Held {
             kind: change.kind,
-            bytes: download(context, grant).await?,
+            bytes: context
+                .cache
+                .download(&context.http, grant, change.content.as_deref())
+                .await?,
         });
     }
     let base = workspace.base.ok_or_else(missing)?;
@@ -53,7 +56,10 @@ async fn held(
         .ok_or_else(missing)?;
     Ok(Held {
         kind: file.kind,
-        bytes: download(context, &file.download).await?,
+        bytes: context
+            .cache
+            .download(&context.http, &file.download, Some(&file.content))
+            .await?,
     })
 }
 
@@ -101,6 +107,7 @@ pub(super) async fn edit(
         address: address(&bytes),
         size: bytes.len() as u64,
     };
+    context.cache.keep(Address::of(&bytes), &bytes);
     let grant = api.request_upload(repository, &upload).await?;
     transfer(&context.http, &grant, bytes).await?;
     let staged = StagedFile {

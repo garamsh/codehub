@@ -1,6 +1,7 @@
 //! The `ch` command-line client and its composition site.
 
 pub mod api;
+pub mod cache;
 pub mod cli;
 pub mod command;
 pub mod failure;
@@ -15,6 +16,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use crate::cache::Cache;
 use crate::cli::Cli;
 use crate::command::{Context, execute};
 use crate::failure::EXIT_OTHER;
@@ -22,8 +24,8 @@ use crate::state::StateFile;
 
 /// Runs `ch` over the arguments after the program name, reporting on stdout and stderr.
 ///
-/// This is the composition site: it builds the HTTP client and the state file the verbs run
-/// against.
+/// This is the composition site: it builds the HTTP client, the state file and the object cache
+/// the verbs run against.
 pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
     let cli = match Cli::try_parse_checked(std::iter::once(OsString::from("ch")).chain(args)) {
         Ok(cli) => cli,
@@ -55,8 +57,14 @@ fn run_verb(cli: Cli, stderr: &mut std::io::Stderr) -> Result<(), failure::Failu
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .build()?;
+    let cache = Cache::from_environment(
+        std::env::var_os("CH_CACHE_MAX_BYTES"),
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("HOME"),
+    )?;
     let context = Context {
         http,
+        cache,
         state: StateFile::at(path),
         credentials: cli.credentials.clone(),
     };
