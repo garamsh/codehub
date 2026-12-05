@@ -8,6 +8,7 @@ use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::directory_outbox::MemoryDirectoryOutbox;
+use crate::directory_purge::MemoryDirectoryPurge;
 use crate::job_queue::{Cancellation, MemoryJobQueue};
 use crate::lock;
 
@@ -19,23 +20,27 @@ pub(crate) struct Entry {
 
 #[derive(Default)]
 pub(crate) struct Directory {
-    organisations: BTreeMap<OrganisationName, BTreeMap<RepositoryName, RepositoryId>>,
+    pub(crate) organisations: BTreeMap<OrganisationName, BTreeMap<RepositoryName, RepositoryId>>,
     repositories: u64,
     /// The repositories created hidden and not yet revealed.
-    hidden: BTreeSet<RepositoryId>,
+    pub(crate) hidden: BTreeSet<RepositoryId>,
     /// The entries not yet deleted, in the order written.
     pub(crate) outbox: Vec<Entry>,
     /// The sequence of the last change written for each repository.
     sequences: BTreeMap<RepositoryId, u64>,
     /// When each deleted organisation was deleted.
-    deleted_organisations: BTreeMap<OrganisationName, i64>,
-    deleted_repositories: BTreeMap<RepositoryId, Tombstone>,
+    pub(crate) deleted_organisations: BTreeMap<OrganisationName, i64>,
+    pub(crate) deleted_repositories: BTreeMap<RepositoryId, Tombstone>,
+    /// When each purge claim lapses. An entry says the purge has started, and none is cleared
+    /// while what it covers is left.
+    pub(crate) repository_leases: BTreeMap<RepositoryId, i64>,
+    pub(crate) organisation_leases: BTreeMap<OrganisationName, i64>,
 }
 
 #[derive(Clone, Copy)]
-struct Tombstone {
-    deleted_at: i64,
-    with_organisation: bool,
+pub(crate) struct Tombstone {
+    pub(crate) deleted_at: i64,
+    pub(crate) with_organisation: bool,
 }
 
 impl Directory {
@@ -95,6 +100,7 @@ impl Directory {
         self.holder(organisation, repository)
             .filter(|id| {
                 self.deleted_repositories.contains_key(id)
+                    && !self.repository_leases.contains_key(id)
                     && !self.deleted_organisations.contains_key(organisation)
             })
             .ok_or_else(|| {
@@ -126,6 +132,12 @@ impl MemoryRepositoryDirectory {
     #[must_use]
     pub fn outbox(&self) -> MemoryDirectoryOutbox {
         MemoryDirectoryOutbox::new(Arc::clone(&self.directory))
+    }
+
+    /// The purge over this directory's deletions.
+    #[must_use]
+    pub fn purge(&self) -> MemoryDirectoryPurge {
+        MemoryDirectoryPurge::new(Arc::clone(&self.directory))
     }
 
     /// Writes the entry of a further change to `repository`, with a sequence one above its last,
@@ -378,7 +390,9 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         name: &OrganisationName,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
         let mut directory = lock(&self.directory);
-        if directory.deleted_organisations.remove(name).is_none() {
+        if directory.organisation_leases.contains_key(name)
+            || directory.deleted_organisations.remove(name).is_none()
+        {
             return Err(DirectoryError::OrganisationNotFound(name.clone()));
         }
         let mut restored: Vec<RepositoryId> = directory

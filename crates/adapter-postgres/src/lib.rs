@@ -10,6 +10,7 @@ mod changeset_log;
 mod conversion;
 mod database;
 mod derived_data;
+mod directory_purge;
 mod directory_outbox;
 mod draft_store;
 mod job_queue;

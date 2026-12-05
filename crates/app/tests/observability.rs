@@ -108,6 +108,9 @@ impl ObjectStore for FailingStore {
     async fn download_grant(&self, _: RepositoryId, _: Address) -> Result<Grant, ObjectStoreError> {
         Err(self.0.clone())
     }
+    async fn remove_batch(&self, _: RepositoryId) -> Result<u64, ObjectStoreError> {
+        Err(self.0.clone())
+    }
 }
 
 #[tokio::test]

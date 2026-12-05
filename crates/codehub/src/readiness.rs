@@ -242,6 +242,10 @@ mod tests {
         ) -> Result<Grant, ObjectStoreError> {
             Err(ObjectStoreError::NotFound(address))
         }
+
+        async fn remove_batch(&self, _: RepositoryId) -> Result<u64, ObjectStoreError> {
+            Ok(0)
+        }
     }
 
     /// A schema that is current, older than the binary, or whose question fails, on a server that

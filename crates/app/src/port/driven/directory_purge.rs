@@ -39,13 +39,18 @@ impl fmt::Display for Condemned {
 }
 
 /// Claims and removes deletions. Once something has been claimed it can no longer be undeleted,
-/// whether or not its purge then finishes; claiming a repository deleted with its organisation
-/// ends the organisation's undeletion too.
+/// whether or not its purge then finishes; claiming a repository deleted with its organisation,
+/// or a hidden one in it, ends the organisation's undeletion too.
+///
+/// A repository still hidden by its import (ADR 0071) is due once its organisation's deletion is:
+/// it can no longer be revealed, and the organisation cannot go while it holds it. A hidden
+/// repository in a live organisation is not claimed, since nothing tells an abandoned import from
+/// a running one.
 #[async_trait::async_trait]
 pub trait DirectoryPurge: Send + Sync {
-    /// Claims until `now + lease` one repository deleted at or before `deleted_before` that no
-    /// claim holds at `now`, or, where there is none, one such organisation with no repository
-    /// left. One never claimed goes first, so a purge that keeps failing holds no other back.
+    /// Claims until `now + lease` one repository deleted at or before `deleted_before`, or hidden
+    /// in an organisation deleted at or before it, that no claim holds at `now`, or, where there
+    /// is none, one such organisation with no repository left. One never claimed goes first, so a purge that keeps failing holds no other back.
     /// Times are seconds since 1970-01-01T00:00:00Z.
     ///
     /// # Errors
@@ -73,8 +78,8 @@ pub trait DirectoryPurge: Send + Sync {
     /// [`DirectoryPurgeError::Backend`] where the rows could not be removed.
     async fn remove_rows(&self, repository: RepositoryId) -> Result<u64, DirectoryPurgeError>;
 
-    /// Removes the deleted repository's own row, which frees its name. A live repository, and one
-    /// already removed, are left as they are.
+    /// Removes the own row of a deleted repository, or of a hidden one in a deleted organisation,
+    /// which frees its name. Any other repository, and one already removed, are left as they are.
     ///
     /// # Errors
     ///

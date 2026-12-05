@@ -15,8 +15,8 @@ use crate::port::driven::directory_purge::{Condemned, DirectoryPurge};
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
 use crate::port::driven::repository_images::RepositoryImages;
-use crate::use_case::registry_token;
 use crate::use_case::environment::BackgroundEnvironment;
+use crate::use_case::registry_token;
 
 /// How long a claim lasts. It is renewed before each bounded step, and is also how long a purge
 /// that failed waits before it is tried again.

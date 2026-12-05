@@ -100,4 +100,11 @@ impl ObjectStore for MemoryObjectStore {
     ) -> Result<Grant, ObjectStoreError> {
         Ok(grant(repository, address, GrantMethod::Get, Vec::new()))
     }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        let mut objects = lock(&self.objects);
+        let held = objects.len();
+        objects.retain(|(owner, _), _| *owner != repository);
+        Ok(u64::try_from(held.saturating_sub(objects.len())).unwrap_or(u64::MAX))
+    }
 }
