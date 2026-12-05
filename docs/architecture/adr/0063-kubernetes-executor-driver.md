@@ -41,6 +41,8 @@ Alternatives not taken:
 
 **The runner's permissions** are a `Role` in the job namespace only: create, get, list, watch and delete `pods`; create, get, list, update and delete `secrets`. No `pods/exec`, `pods/attach` or `pods/log`, and nothing cluster-wide.
 
+**`check-executor`** (ADR 0047) on this driver places the description in the Secret beside the token, and the agent, with no server, writes the last 4 KiB of its output to the container's termination message. The driver prints the container's exit code and that message, so the runner needs no `pods/log`.
+
 **Leftovers.** The sweep of ADR 0065 lists Pods and Secrets by `codehub.garam.sh/pool` and deletes those whose job the server says no runner holds.
 
 **Caches.** A job's build caches arrive as cache trees through the job API (ADR 0049), as on every driver. A cache on the node beside them is executor caches' (#330).
