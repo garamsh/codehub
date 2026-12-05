@@ -1,17 +1,15 @@
 //! Checks queued on landing, run by runners, and what they do to `last-green`.
 
 use crate::contract::draft;
+use crate::contract::recorded_derived::RecordedDerived;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, Spec, check, land, land_checks, land_checks_in, land_checks_with,
     organisation, runner,
 };
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use app::domain::address::Address;
-use app::domain::ancestry::Skip;
 use app::domain::file::{File, FileKind};
-use app::domain::file_version::FileVersionNode;
 use app::domain::job::{
     CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile, StopReason,
     empty_output_tree,
@@ -19,12 +17,12 @@ use app::domain::job::{
 use app::domain::path::{Component, Path, Prefix};
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
-use app::domain::tree::{Entry, Tree};
+use app::domain::tree::Entry;
 use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::check_definitions::CheckDefinitions;
 use app::port::driven::check_definitions::CheckFileError;
-use app::port::driven::derived_data::{DerivedData, DerivedDataError};
+use app::port::driven::derived_data::DerivedData;
 use app::port::driven::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::ObjectStore;
@@ -1768,92 +1766,6 @@ pub async fn a_cache_ref_moves_only_from_the_changeset_it_records<H: RunnerDeplo
     assert_eq!(elsewhere, None);
 }
 
-/// Derived data that records the addresses of the trees it is asked for and otherwise answers as
-/// `inner` does.
-struct CountingTrees {
-    inner: Arc<dyn DerivedData>,
-    read: Mutex<Vec<Address>>,
-}
-
-#[async_trait::async_trait]
-impl DerivedData for CountingTrees {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        self.inner
-            .put_trees(repository, changeset, root, trees)
-            .await
-    }
-
-    async fn root(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Address, DerivedDataError> {
-        self.inner.root(repository, changeset).await
-    }
-
-    async fn tree(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-    ) -> Result<Tree, DerivedDataError> {
-        if let Ok(mut read) = self.read.lock() {
-            read.push(address);
-        }
-        self.inner.tree(repository, address).await
-    }
-
-    async fn put_file_versions(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        value: BTreeMap<Path, Address>,
-        nodes: BTreeMap<Address, FileVersionNode>,
-    ) -> Result<(), DerivedDataError> {
-        self.inner
-            .put_file_versions(repository, changeset, value, nodes)
-            .await
-    }
-
-    async fn file_versions(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Option<BTreeMap<Path, Address>>, DerivedDataError> {
-        self.inner.file_versions(repository, changeset).await
-    }
-
-    async fn file_version_node(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-    ) -> Result<FileVersionNode, DerivedDataError> {
-        self.inner.file_version_node(repository, address).await
-    }
-
-    async fn put_skip(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        skip: Skip,
-    ) -> Result<(), DerivedDataError> {
-        self.inner.put_skip(repository, changeset, skip).await
-    }
-
-    async fn skip(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Option<Skip>, DerivedDataError> {
-        self.inner.skip(repository, changeset).await
-    }
-}
-
 /// The address of the tree of the directory `name` in the tree at `address`.
 async fn subtree<H: RunnerDeployment>(
     harness: &H,
@@ -1894,10 +1806,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
     ];
     let reachable = subtree(&harness, repo.id, web, "src").await;
 
-    let counting = Arc::new(CountingTrees {
-        inner: harness.derived().clone(),
-        read: Mutex::new(Vec::new()),
-    });
+    let counting = Arc::new(RecordedDerived::new(harness.derived().clone()));
     let checks = Arc::new(PostLandChecks::new(
         PostLandChecksAdapters {
             objects: harness.objects().clone(),
@@ -1927,7 +1836,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
     let claimed = jobs.claim(&bot, 0).await.unwrap().unwrap();
 
     assert_eq!(granted(&claimed), ["web/src/a"]);
-    let read = counting.read.lock().unwrap();
+    let read = counting.trees_read.lock().unwrap();
     // The control: the tree its input selects was read, so the claim did walk.
     assert!(read.contains(&reachable));
     for tree in unreachable {

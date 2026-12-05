@@ -6,6 +6,7 @@ use crate::retry;
 use crate::statements::Statements;
 use app::domain::address::Address;
 use app::domain::ancestry::{Jump, Skip};
+use app::domain::blame::{Blame, Run};
 use app::domain::encoding::EncodeError;
 use app::domain::file_version::FileVersionNode;
 use app::domain::path::Path;
@@ -353,5 +354,74 @@ impl DerivedData for PostgresDerivedData {
             .map_err(backend)?
             .map(|row| skip_from_row(row).map_err(DerivedDataError::Backend))
             .transpose()
+    }
+
+    async fn put_blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+        blame: Blame,
+    ) -> Result<(), DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let (origins, lines): (Vec<_>, Vec<_>) = blame
+            .runs()
+            .iter()
+            .map(|run| (run.origin.digest().to_vec(), i64::from(run.lines)))
+            .unzip();
+        let (origins, lines) = (&origins, &lines);
+        retry::idempotent(|| async move {
+            self.database
+                .statements
+                .query(
+                    "insert into blames (repository, node, origins, lines) values ($1, $2, $3, $4) \
+                     on conflict (repository, node) do nothing",
+                )
+                .bind(repository)
+                .bind(node.digest().as_slice())
+                .bind(origins.clone())
+                .bind(lines.clone())
+                .execute(&self.database.pool)
+                .await
+                .map(drop)
+        })
+        .await
+        .map_err(backend)
+    }
+
+    async fn blame(
+        &self,
+        repository: RepositoryId,
+        node: Address,
+    ) -> Result<Option<Blame>, DerivedDataError> {
+        let repository = repository_column(repository)?;
+        let row = self
+            .database
+            .immutable(|pool| async move {
+                self.database
+                    .statements
+                    .query_as::<(Vec<Vec<u8>>, Vec<i64>)>(
+                        "select origins, lines from blames where repository = $1 and node = $2",
+                    )
+                    .bind(repository)
+                    .bind(node.digest().as_slice())
+                    .fetch_optional(&pool)
+                    .await
+            })
+            .await
+            .map_err(backend)?;
+        let Some((origins, lines)) = row else {
+            return Ok(None);
+        };
+        origins
+            .into_iter()
+            .zip(lines)
+            .map(|(origin, lines)| {
+                Ok(Run {
+                    origin: conversion::address(origin).map_err(DerivedDataError::Backend)?,
+                    lines: u32::try_from(lines).map_err(backend)?,
+                })
+            })
+            .collect::<Result<Blame, _>>()
+            .map(Some)
     }
 }

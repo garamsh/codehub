@@ -20,7 +20,7 @@ use crate::login;
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
-    Access, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
+    Access, Blame, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
     ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
@@ -65,7 +65,8 @@ pub async fn execute(
         Command::Diff { path } => workspace::diff(context, path.as_deref(), json, out).await,
         Command::Describe { message } => workspace::describe(context, &message).await,
         Command::Restore { path } => workspace::restore(context, &path).await,
-        Command::Log { path } => log(context, &path, json, out).await,
+        Command::Log { path, first_parent } => log(context, &path, first_parent, json, out).await,
+        Command::Blame { path, at } => blame(context, &path, at, json, out).await,
         Command::Read { path } => read(context, &path, json, out).await,
         Command::Org {
             command: OrgCommand::Create { organisation },
@@ -290,13 +291,14 @@ async fn land(
 async fn log(
     context: &Context,
     path: &str,
+    first_parent: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     let session = Session::open(context).await?;
     let history = session
         .api(context)
-        .history(session.repository()?, path)
+        .history(session.repository()?, path, first_parent)
         .await?;
     if json {
         return print_json(out, &history.versions);
@@ -304,6 +306,41 @@ async fn log(
     for version in &history.versions {
         let subject = version.message.lines().next().unwrap_or_default();
         writeln!(out, "{} {} {subject}", version.changeset, version.content)?;
+    }
+    Ok(())
+}
+
+/// Prints one line per line of the file: its number, and the changeset, timestamp and author that
+/// introduced it. A file that is not text prints that it is binary.
+async fn blame(
+    context: &Context,
+    path: &str,
+    at: Option<String>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let at = match at {
+        Some(at) => at,
+        None => api.reference(repository, "main").await?.changeset,
+    };
+    let blame = api.blame(repository, &at, path).await?;
+    if json {
+        return print_json(out, &blame);
+    }
+    match blame {
+        Blame::Lines { lines } => {
+            for (number, line) in (1_u64..).zip(&lines) {
+                writeln!(
+                    out,
+                    "{number} {} {} {}",
+                    line.changeset, line.timestamp, line.author
+                )?;
+            }
+        }
+        Blame::Binary => writeln!(out, "{path}: binary file")?,
     }
     Ok(())
 }

@@ -2489,9 +2489,119 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/blame/{path}": {
+      "get": {
+        "summary": "Which changeset introduced each line of a file as of a changeset.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The changeset's address.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "A file path: components separated by `/`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The blame.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blame"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not read the path; the body names it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository, the changeset or the file does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/repos/{repo}/history/{path}": {
       "get": {
-        "summary": "The versions of a path, newest first.",
+        "summary": "The versions of a path through merges, newest first, a version before every version it was made from.",
         "parameters": [
           {
             "name": "org",
@@ -2527,6 +2637,15 @@
             "description": "A changeset address; the history is as of it, and as of `main` where absent.",
             "schema": {
               "$ref": "#/components/schemas/Address"
+            }
+          },
+          {
+            "name": "first_parent",
+            "in": "query",
+            "required": false,
+            "description": "Follow only the first previous version of each version; every previous version where false or absent.",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -4144,6 +4263,60 @@
           "message": {
             "type": "string",
             "description": "The landing message of the changeset that introduced this version."
+          }
+        }
+      },
+      "Blame": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "lines"
+            ],
+            "properties": {
+              "type": {
+                "const": "lines"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BlameLine"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "binary"
+              }
+            }
+          }
+        ],
+        "description": "`lines` holds a text file's lines in order; `binary` answers a file that is not text, which has no blame."
+      },
+      "BlameLine": {
+        "type": "object",
+        "required": [
+          "changeset",
+          "author",
+          "timestamp"
+        ],
+        "properties": {
+          "changeset": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "author": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "description": "The changeset's time, in seconds since 1970-01-01T00:00:00Z."
           }
         }
       },
