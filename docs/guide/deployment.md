@@ -67,6 +67,16 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
+### Registry garbage collection
+
+Where the registry is enabled the chart renders the CronJob `<release>-registry-gc` (`registry.gc`, ADR 0073), weekly by default (`registry.gc.schedule`). It makes the registry Deployment read-only, waits for the rollout, runs `registry garbage-collect --delete-untagged`, and makes the registry writable again whether the collection succeeded or not.
+
+- **Pushes are refused while it runs**; pulls go on. Choose a quiet hour.
+- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest, and deleting a tag removes the tag only. The next collection reclaims the bytes.
+- **An image to keep carries a tag**: a manifest no tag reaches, such as one pushed by digest only, is removed. A multi-platform image pushed by tag keeps every platform.
+- **A run killed without warning** (its node is lost) can leave the registry read-only until the next run. Make it writable by hand: `kubectl set env deployment/<release>-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-`.
+- **The kubectl image** (`registry.gc.kubectlImage`) needs `kubectl` and `sh`.
+
 ## Secret contract
 
 Every Secret the chart reads, by value path. A Secret is never a value: it exists in the release's namespace before the install, and the chart reads it by `name` and key. The default key is the value's own `key` (`pemKey` and `jwksKey` for the registry's); a Secret of another key is named by setting it.

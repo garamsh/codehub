@@ -9,6 +9,7 @@ use crate::domain::path::{Path, Prefix};
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::cache_refs::{CacheRefs, CacheRefsError};
 use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError};
+use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
 use crate::use_case::first_parent::advance_forward;
 
 /// Points the cache ref of `path`, which is relative to `folder`, in `repository` at `tree`, as
@@ -18,10 +19,11 @@ use crate::use_case::first_parent::advance_forward;
 ///
 /// # Errors
 ///
-/// The failure of the cache refs or of the changeset log.
+/// The failure of the cache refs, of the changeset log or of derived data.
 pub(crate) async fn advance<E>(
     refs: &dyn CacheRefs,
     log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
     repository: RepositoryId,
     folder: &Prefix,
     path: &Path,
@@ -29,10 +31,11 @@ pub(crate) async fn advance<E>(
     tree: Address,
 ) -> Result<(), E>
 where
-    E: From<CacheRefsError> + From<ChangesetLogError>,
+    E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
 {
     advance_forward(
         log,
+        derived,
         repository,
         changeset,
         || async {
