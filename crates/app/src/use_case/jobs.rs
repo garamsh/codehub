@@ -292,6 +292,7 @@ impl JobsService {
             advance::<JobsError>(
                 &*self.cache_refs,
                 &*self.log,
+                &*self.derived,
                 job.repository,
                 &job.check.folder,
                 path,
