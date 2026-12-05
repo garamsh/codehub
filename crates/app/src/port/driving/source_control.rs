@@ -155,13 +155,14 @@ pub trait SourceControl: Send + Sync {
         path: Option<&Path>,
     ) -> Result<Vec<PathDiff>, SourceControlError>;
 
-    /// Every file under `prefix` in the changeset `changeset`, in path order.
+    /// Every file under `prefix` in the changeset `changeset` that `caller` may read, in path
+    /// order. A file it may not read is left out with nothing to tell it exists (ADR 0064).
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] where `caller` may not read one of the files, which refuses
-    /// the whole listing, and [`SourceControlError::ListFiles`], naming why it could not be made;
-    /// an unknown changeset is [`DerivedDataError::NotFound`].
+    /// [`SourceControlError::Access`] where `caller` may not read the repository or a decision
+    /// could not be made, and [`SourceControlError::ListFiles`], naming why the listing could not
+    /// be made; an unknown changeset is [`DerivedDataError::NotFound`].
     async fn list_files(
         &self,
         caller: &Caller,
@@ -604,6 +605,8 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// The address of the workspace's content; none for a deleted path.
+    pub content: Option<Address>,
     /// A grant to download the workspace's content; none for a deleted path.
     pub download: Option<Grant>,
 }

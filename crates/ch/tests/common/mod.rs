@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
-
 use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
@@ -22,8 +20,11 @@ use app::domain::revert::Revert;
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::identity_verification::IdentityVerification;
 use app::port::driven::job_queue::JobQueue;
+use app::port::driven::membership::{Access, Role};
 use app::port::driven::rate_allowance::BucketShape;
 use app::port::driven::repository_directory::RepositoryDirectory;
+use app::port::driving::authentication::Authentication;
+use app::port::driving::members::Members;
 use serde_json::json;
 use test_support::contract::Deployment;
 use test_support::{MemoryDeployment, Taught};
@@ -182,26 +183,53 @@ impl Server {
         self.user_with_token(&self.token(name))
     }
 
-    /// The credential the server accepts for the principal `name`: a JWT in shape, so that `ch`
-    /// can read the issuer from it.
+    /// The credential the server accepts for the principal `name`: an opaque token, which only the
+    /// server can tell whom it identifies.
     ///
     /// # Panics
     ///
     /// Panics when `name` is not a valid subject.
     #[must_use]
     pub fn token(&self, name: &str) -> String {
-        // A JWT in shape, so that `ch` can read the issuer from it; only the server's verification
-        // means anything, and here that is the registration below.
-        let claims = serde_json::json!({"iss": Self::ISSUER, "sub": name}).to_string();
-        let token = format!(
-            "e30.{}.sig",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
-        );
+        let token = format!("opaque-{name}");
         self.stores.identity.register(
             &token.parse().unwrap(),
             Principal::new(Self::ISSUER, name).unwrap(),
         );
         token
+    }
+
+    /// Makes `name` a member of `<org>/app`'s organisation, by `admin`, with `access` on the
+    /// paths under `prefix`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `admin` may not administer the organisation, or a name or prefix is invalid.
+    pub async fn grant(&self, admin: &str, org: &str, name: &str, prefix: &str, access: Access) {
+        let assembly = self.stores.assembly();
+        let caller = assembly
+            .authentication()
+            .authenticate(&self.token(admin).parse().unwrap())
+            .await
+            .unwrap();
+        let organisation: OrganisationName = org.parse().unwrap();
+        let member = Principal::new(Self::ISSUER, name).unwrap();
+        let members = assembly.members();
+        members
+            .add_member(&caller, &organisation, &member, Role::Member)
+            .await
+            .unwrap();
+        members
+            .add_grant(
+                &caller,
+                &organisation,
+                &member,
+                &"app".parse().unwrap(),
+                prefix.parse::<app::domain::path::Path>().unwrap().into(),
+                access,
+            )
+            .await
+            .unwrap();
     }
 
     /// A user whose state file holds `token`, which the server may not accept.

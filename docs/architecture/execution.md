@@ -16,6 +16,7 @@ How a job's environment is built from repository data: caches, images, their del
   - The ref advances to the tree the job leaves only when the job passed and its changeset is later on `main` than the one the ref records. Otherwise the job's changes are dropped.
   - A trusted job is a post-land job on `main`.
   - A cache is not part of a check's key.
+  - A ref neither advanced nor read for `CODEHUB_OUTPUT_RETENTION_DAYS` (30 by default) is removed, and a check's output tree is kept for that long after its job ended; a result-cache entry whose output tree is past it is removed, so the check runs again (ADR 0083). Not implemented.
 - **A workspace has its own cache refs** (ADR 0051).
   - Each maps (repository, workspace instance, cache path) to a tree, for each cache path `.codehub/run.toml` names. The first run naming the path creates it from the root folder's ref of that path on `main`, or empty; seeding from `main`'s needs `read` on the whole repository.
   - It moves to the tree a run leaves when the command ended with an exit code, whatever the code, and the instance is open, by compare-and-swap from the tree the run started from; a ref moved meanwhile keeps the newer tree.
@@ -76,5 +77,5 @@ Declared in the application's terms (`docs/architecture/structure.md`); the adap
 - **Chunking and lazy fetch.** Options: whole-file fetch, chunked images fetched on demand. Recommendation: whole-file first, chunking when image size makes fetch time dominate.
 - **Image cache eviction.** The runner's object cache is bounded and evicts the least recently used objects (ADR 0051); images have no cache yet. Options: least recently used per host, a fixed per-host budget, explicit retention per repository. Recommendation: least recently used within a per-host budget.
 - **Scheduling by cache locality.** Options: ignore, prefer runners already holding the version, require it. Recommendation: prefer; expressed through the label and pool routing in `runner.md`.
-- **Quotas and eviction of cache refs and outputs** per organisation. Options: none until a store fills; a per-organisation budget enforced through garam. No recommendation yet.
+- **Quotas of cache refs and outputs** per organisation, beyond their removal after the output retention (ADR 0083). Options: none until a store fills; a per-organisation budget enforced through garam. No recommendation yet.
 - **Working-cache volumes attached to a microVM** in place of downloaded cache trees. Under the machine driver this builds on naru's Machine volumes, available now (ADR 0079); under the Kubernetes driver it needs a node-local cache (ADR 0078). Executor caches (#330) decide it.
