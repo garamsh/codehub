@@ -1,4 +1,4 @@
-//! Source control: upload grants, staging, landing, reading and history.
+//! Source control: upload grants, staging, landing, reading, history and blame.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +9,7 @@ use app::domain::file::{File, FileKind};
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
 use app::port::driven::object_store::{Grant, GrantMethod};
-use app::port::driving::source_control::Landing;
+use app::port::driving::source_control::{FileBlame, Landing, Walk};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -108,6 +108,9 @@ pub struct FileBody {
 #[derive(Deserialize)]
 pub struct HistoryQuery {
     at: Option<String>,
+    /// Follow only each version's first previous version.
+    #[serde(default)]
+    first_parent: bool,
 }
 
 #[derive(Serialize)]
@@ -123,6 +126,38 @@ pub struct VersionBody {
 #[derive(Serialize)]
 pub struct HistoryBody {
     versions: Vec<VersionBody>,
+}
+
+#[derive(Serialize)]
+pub struct BlameLineBody {
+    changeset: String,
+    author: String,
+    timestamp: i64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum BlameBody {
+    Lines { lines: Vec<BlameLineBody> },
+    Binary,
+}
+
+impl From<FileBlame> for BlameBody {
+    fn from(blame: FileBlame) -> Self {
+        match blame {
+            FileBlame::Lines(lines) => Self::Lines {
+                lines: lines
+                    .into_iter()
+                    .map(|line| BlameLineBody {
+                        changeset: line.changeset.to_string(),
+                        author: line.author,
+                        timestamp: line.timestamp,
+                    })
+                    .collect(),
+            },
+            FileBlame::Binary => Self::Binary,
+        }
+    }
 }
 
 /// The server's current time, in seconds since 1970-01-01T00:00:00Z.
@@ -241,9 +276,14 @@ pub async fn history(
         .as_deref()
         .map(|at| parse::<Address>("address", at))
         .transpose()?;
+    let walk = if query.first_parent {
+        Walk::FirstPrevious
+    } else {
+        Walk::Every
+    };
     let versions = ports
         .source_control
-        .history(&caller, repository, at, &parse("path", &path)?)
+        .history(&caller, repository, at, &parse("path", &path)?, walk)
         .await?;
     Ok(Json(HistoryBody {
         versions: versions
@@ -258,4 +298,22 @@ pub async fn history(
             })
             .collect(),
     }))
+}
+
+pub async fn blame(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, id, path)): Params<(String, String, String, String)>,
+) -> Result<Json<BlameBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let blame = ports
+        .source_control
+        .blame(
+            &caller,
+            repository,
+            parse("address", &id)?,
+            &parse("path", &path)?,
+        )
+        .await?;
+    Ok(Json(blame.into()))
 }
