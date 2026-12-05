@@ -253,6 +253,32 @@ async fn exits_3_without_a_token_and_when_the_server_refuses_it() {
 }
 
 #[tokio::test]
+async fn deletes_and_undeletes_a_repository_and_an_organisation() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let org = unique("org");
+    let repo = format!("{org}/app");
+    ada.ok(&["org", "create", &org]).await;
+    ada.ok(&["repo", "create", &repo]).await;
+
+    let deleted: Value =
+        serde_json::from_str(&ada.ok(&["repo", "delete", &repo, "--json"]).await).unwrap();
+    assert!(deleted["purge_at"].is_string(), "{deleted}");
+    let gone = ada.ch(&["repo", "delete", &repo]).await;
+    assert_eq!(gone.code, Some(5), "{}", gone.stderr);
+    let held = ada.ch(&["repo", "create", &repo]).await;
+    assert_eq!(held.code, Some(1), "{}", held.stderr);
+    assert!(held.stderr.contains("purge"), "{}", held.stderr);
+    ada.ok(&["repo", "undelete", &repo]).await;
+
+    ada.ok(&["org", "delete", &org]).await;
+    let held = ada.ch(&["org", "create", &org]).await;
+    assert_eq!(held.code, Some(1), "{}", held.stderr);
+    ada.ok(&["org", "undelete", &org]).await;
+    ada.ok(&["repo", "delete", &repo]).await;
+}
+
+#[tokio::test]
 async fn keeps_the_state_private_and_to_three_items() {
     let server = serve().await;
     let ada = server.user("ada");

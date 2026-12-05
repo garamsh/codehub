@@ -10,6 +10,7 @@
 pub mod access;
 pub mod cache_refs;
 pub mod checks;
+pub mod deletion;
 pub mod history;
 pub mod landing;
 pub mod object_store;
@@ -130,8 +131,8 @@ pub trait Deployment: Sized + Send + Sync {
     /// The check definitions.
     fn definitions(&self) -> &Arc<Self::Definitions>;
 
-    /// Writes the entry of a further change to `repository`, as the repository directory does for
-    /// a deletion once repositories can be deleted, and returns it.
+    /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
+    /// it.
     fn write_change(
         &self,
         repository: RepositoryId,
