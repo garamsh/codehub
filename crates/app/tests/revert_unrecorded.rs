@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adapter_memory::MemoryJobQueue;
@@ -13,6 +14,7 @@ use app::domain::draft::Instance;
 use app::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Outcome, Produced, Resolution};
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::path::Path;
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -90,6 +92,22 @@ impl ChangesetLog for FailsMainSwap {
         self.0
             .compare_and_swap(repository, name, expected, new)
             .await
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.0.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.0.folder_refs(repository).await
     }
 }
 
