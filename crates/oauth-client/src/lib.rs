@@ -532,7 +532,7 @@ mod tests {
             "http://token.test/token",
             None,
             Authentication::PrivateKeyJwt {
-                client_id_template: "grn:{organisation}/iam/service/codehub".to_owned(),
+                client_id_template: "grn:{organisation}/iam/installation/codehub".to_owned(),
                 key_pem,
                 key_id: None,
                 issuer: "https://garam.test".to_owned(),

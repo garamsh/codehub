@@ -337,7 +337,7 @@ fn grn_settings(key_file: &str) -> Vec<(&'static str, String)> {
         ),
         (
             "CODEHUB_AUTHZEN_CLIENT_ID",
-            "grn:{organisation}/iam/service/codehub".to_owned(),
+            "grn:{organisation}/iam/installation/codehub".to_owned(),
         ),
         ("CODEHUB_AUTHZEN_KEY_FILE", key_file.to_owned()),
         ("CODEHUB_AUTHZEN_ISSUER", "https://garam.test".to_owned()),
@@ -409,7 +409,7 @@ async fn does_not_start_where_the_private_key_jwt_settings_are_wrong() {
             with_setting(
                 valid.clone(),
                 "CODEHUB_AUTHZEN_CLIENT_ID",
-                Some("grn:acme/iam/service/codehub"),
+                Some("grn:acme/iam/installation/codehub"),
             ),
             "(CODEHUB_AUTHZEN_CLIENT_ID, CODEHUB_AUTHZEN_KEY_FILE) are invalid: the client id \
              template has no {organisation}",
