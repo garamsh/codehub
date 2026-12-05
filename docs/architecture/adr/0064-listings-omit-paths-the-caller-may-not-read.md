@@ -1,4 +1,4 @@
-# ADR 0063: A listing omits the paths its caller may not read
+# ADR 0064: A listing omits the paths its caller may not read
 
 > Status: accepted
 > Date: 2026-12-05

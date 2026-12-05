@@ -1,4 +1,4 @@
-# ADR 0065: codehub receives no provisioning, and the SCIM intake is dropped
+# ADR 0066: codehub receives no provisioning, and the SCIM intake is dropped
 
 > Status: accepted
 > Date: 2026-12-05
@@ -19,7 +19,7 @@ Alternatives not taken:
 
 - **Serve SCIM Users and Groups, as `access.md` recommended.** The core would hold a copy of a directory that the identity provider or the decision point already owns, and keep it in step, which is the user directory ADR 0006 keeps out.
 - **Serve SCIM Users only, to remove a departed user's grants.** The grants of a principal whose tokens are no longer issued grant nothing, and an administrator removes them with `member remove`.
-- **Give the PostgreSQL default groups.** A deployment that needs groups runs a decision point that has them (ADR 0064).
+- **Give the PostgreSQL default groups.** A deployment that needs groups runs a decision point that has them (ADR 0065).
 
 ## Decision
 

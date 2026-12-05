@@ -1,4 +1,4 @@
-# ADR 0064: Every deployment runs its identity provider and decision point outside codehub, which states what each must offer and takes its token rules from RFCs
+# ADR 0065: Every deployment runs its identity provider and decision point outside codehub, which states what each must offer and takes its token rules from RFCs
 
 > Status: accepted
 > Date: 2026-12-05

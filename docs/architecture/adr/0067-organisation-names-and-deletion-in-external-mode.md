@@ -1,4 +1,4 @@
-# ADR 0066: In external mode an organisation takes any valid name the decision point allows, and is deleted only by an explicit, decided call
+# ADR 0067: In external mode an organisation takes any valid name the decision point allows, and is deleted only by an explicit, decided call
 
 > Status: accepted
 > Date: 2026-12-05
