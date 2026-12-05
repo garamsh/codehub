@@ -1,5 +1,5 @@
 //! The directory changes: what the application reports of the organisations and repositories it
-//! creates and deletes, so an outside layer can learn of them (ADR 0030, ADR 0044, ADR 0063).
+//! creates and deletes, so an outside layer can learn of them (ADR 0030, ADR 0044, ADR 0072).
 //!
 //! A repository change is delivered at least once, from the directory outbox by the relay. An
 //! organisation change is reported once by the use case, with no retry.

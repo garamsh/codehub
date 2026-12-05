@@ -59,7 +59,7 @@ pub trait Repositories: Send + Sync {
     ) -> Result<RepositoryId, RepositoriesError>;
 
     /// Deletes the repository `organisation`/`repository` at `now`, in seconds since
-    /// 1970-01-01T00:00:00Z, and returns when its purge is due (ADR 0063).
+    /// 1970-01-01T00:00:00Z, and returns when its purge is due (ADR 0072).
     ///
     /// # Errors
     ///

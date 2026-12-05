@@ -467,7 +467,7 @@ pub struct LandingOptions {
 #[derive(Args, Debug)]
 pub struct RetentionOptions {
     /// How long, in seconds, a deleted organisation or repository can be undeleted before its
-    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0063).
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
     #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
     pub deletion_retention_seconds: u64,
 }

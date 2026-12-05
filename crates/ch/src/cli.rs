@@ -434,6 +434,16 @@ pub enum OrgCommand {
         /// The organisation's name.
         organisation: String,
     },
+    /// Delete an organisation and its repositories; undelete it until the purge is due.
+    Delete {
+        /// The organisation's name.
+        organisation: String,
+    },
+    /// Undelete an organisation and the repositories deleted with it.
+    Undelete {
+        /// The organisation's name.
+        organisation: String,
+    },
 }
 
 /// A verb on repositories.
@@ -441,6 +451,16 @@ pub enum OrgCommand {
 pub enum RepoCommand {
     /// Create a repository.
     Create {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
+    /// Delete a repository; undelete it until the purge is due.
+    Delete {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
+    /// Undelete a repository.
+    Undelete {
         /// The repository, as `<org>/<repo>`.
         repository: RepositoryRef,
     },

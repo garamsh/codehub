@@ -297,7 +297,6 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
             membership: harness.membership.clone(),
         },
         Administration::BuiltIn,
-        Retention::default(),
     )
     .add_member(&ada, &organisation("acme"), bob.principal(), Role::Admin)
     .await

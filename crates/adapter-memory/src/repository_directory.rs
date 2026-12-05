@@ -43,7 +43,10 @@ impl Directory {
         organisation: &OrganisationName,
         repository: &RepositoryName,
     ) -> Option<RepositoryId> {
-        self.organisations.get(organisation)?.get(repository).copied()
+        self.organisations
+            .get(organisation)?
+            .get(repository)
+            .copied()
     }
 
     /// The organisation and name of `repository`, deleted or not.

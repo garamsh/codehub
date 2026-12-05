@@ -1,6 +1,6 @@
 //! The repositories driving port, served by the repository directory, the authorisation decision,
 //! the membership and the directory changes it is given, and the delivery of a repository's outbox
-//! entries once a change to it has committed (ADR 0044). Deletion leaves a tombstone (ADR 0063).
+//! entries once a change to it has committed (ADR 0044). Deletion leaves a tombstone (ADR 0072).
 
 use std::sync::Arc;
 
@@ -152,9 +152,7 @@ impl RepositoriesService {
         if may(Action::Read).await.map_err(AccessError::from)? {
             Err(AccessError::Denied(Action::DeleteRepository).into())
         } else {
-            Err(
-                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into(),
-            )
+            Err(DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into())
         }
     }
 

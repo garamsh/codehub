@@ -1,4 +1,4 @@
--- Deleting an organisation or a repository leaves a tombstone until it is purged (ADR 0063):
+-- Deleting an organisation or a repository leaves a tombstone until it is purged (ADR 0072):
 -- `deleted_at` is seconds since 1970-01-01T00:00:00Z and `deleted_by_*` the principal, all null
 -- where it is not deleted. `deleted_with_organisation` says the repository was deleted by its
 -- organisation's deletion, so that undeleting the organisation brings back those alone.

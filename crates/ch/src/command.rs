@@ -68,9 +68,21 @@ pub async fn execute(
         Command::Org {
             command: OrgCommand::Create { organisation },
         } => create_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Delete { organisation },
+        } => delete_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Undelete { organisation },
+        } => undelete_organisation(context, &organisation, json, out).await,
         Command::Repo {
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Delete { repository },
+        } => delete_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Undelete { repository },
+        } => undelete_repository(context, &repository, json, out).await,
         Command::Member { command } => member(context, command).await,
         Command::Runner { command } => runner(context, command, json, out).await,
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
@@ -391,6 +403,88 @@ async fn create_repository(
             out,
             "created repository {}/{}",
             repository.organisation, created.name
+        )?;
+        Ok(())
+    }
+}
+
+async fn delete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session
+        .api(context)
+        .delete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted organisation {organisation}; purge due {}",
+            deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session
+        .api(context)
+        .undelete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(out, "undeleted organisation {}", undeleted.name)?;
+        Ok(())
+    }
+}
+
+async fn delete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session.api(context).delete_repository(repository).await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted repository {}/{}; purge due {}",
+            repository.organisation, repository.repository, deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session.api(context).undelete_repository(repository).await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(
+            out,
+            "undeleted repository {}/{}",
+            repository.organisation, undeleted.name
         )?;
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! The repository directory: the organisations and the repositories in them, and the identifier
 //! each repository is known by inside the core.
 //!
-//! A deletion leaves a tombstone (ADR 0063): what is deleted is found by no lookup but the ones
+//! A deletion leaves a tombstone (ADR 0072): what is deleted is found by no lookup but the ones
 //! that ask for deleted things, and keeps its name until it is purged.
 
 use std::fmt;

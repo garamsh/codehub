@@ -26,10 +26,10 @@ use std::future::Future;
 use std::sync::Arc;
 
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
-use app::domain::deletion::Retention;
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::credential::Credential;
+use app::domain::deletion::Retention;
 use app::domain::file::{File, FileKind};
 use app::domain::name::{DraftName, OrganisationName, RepositoryName};
 use app::domain::path::Path;
