@@ -59,14 +59,16 @@ impl ChUser {
         self.home.join("ch").join("state.json")
     }
 
-    /// `ch` with `arguments`, this user's configuration directory and no `HOME`, so that a state
-    /// file anywhere else is not found, with stdout and stderr piped.
+    /// `ch` with `arguments`, this user's configuration and cache directory and no `HOME`, so that
+    /// a state file anywhere else is not found, with stdout and stderr piped.
     #[must_use]
     pub fn command(&self, arguments: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.binary);
         command
             .args(arguments)
             .env("XDG_CONFIG_HOME", &self.home)
+            .env("XDG_CACHE_HOME", &self.home)
+            .env_remove("CH_CACHE_MAX_BYTES")
             .env_remove("HOME")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

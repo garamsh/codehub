@@ -76,6 +76,7 @@ The runner stops its job when a heartbeat answers stop.
 ### Object cache (ADR 0051)
 
 - Every job takes its files through the runner's object cache, a directory of files named by address under `--work-dir` (`objects/`).
+- The cache is the `object-cache` library, which `ch`'s cache (ADR 0084) is built on too.
 - An object enters it only once its bytes match its address, and is copied into the job's directory, never linked.
 - An object enters it when the runner downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
 - It is bounded by `--object-cache-size`, 10 GiB by default; after each job the least recently used objects are removed until it is within the bound.

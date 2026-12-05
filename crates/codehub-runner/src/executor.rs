@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use tokio::sync::watch;
 
 use crate::job_source::{Job, Produced, RunOutcome, StopReason};
-use crate::object_cache::ObjectCounts;
 
 /// How the job's command ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,6 +16,15 @@ pub enum End {
     Signalled,
     /// The driver stopped the command because it was told to.
     Stopped(StopReason),
+}
+
+/// How many of a job's objects the runner downloaded and how many it took from the cache.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct ObjectCounts {
+    /// Objects fetched from the server.
+    pub downloaded: usize,
+    /// Objects copied from the cache.
+    pub cached: usize,
 }
 
 /// What running a job produced.
