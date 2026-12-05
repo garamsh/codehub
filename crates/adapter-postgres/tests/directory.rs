@@ -3,7 +3,9 @@
 #[cfg(test)]
 pub mod common;
 
+use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
+use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 use common::Harness;
@@ -64,5 +66,45 @@ async fn finds_a_hidden_repository_only_once_revealed_and_holds_its_name_meanwhi
     assert_eq!(
         harness.directory.find_repository(&acme, &copy).await,
         Ok(id)
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_does_not_reach_a_hidden_repository_which_a_deleted_organisation_keeps_hidden() {
+    let harness = Harness::new().await;
+    let ada = harness.caller("ada").await;
+    let live = harness.repository(&ada, "acme").await.id;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    let copy: RepositoryName = "copy".parse().unwrap();
+    let hidden = harness
+        .directory
+        .create_hidden_repository(&acme, &copy)
+        .await
+        .unwrap();
+    let deletion = Deletion {
+        at: 1_000,
+        by: Principal::new("https://id", "ada").unwrap(),
+    };
+
+    assert_eq!(
+        harness
+            .directory
+            .delete_repository(&acme, &copy, &deletion)
+            .await,
+        Err(DirectoryError::RepositoryNotFound(acme.clone(), copy))
+    );
+    assert_eq!(
+        harness
+            .directory
+            .delete_organisation(&acme, &deletion)
+            .await,
+        Ok(vec![live])
+    );
+    assert_eq!(
+        harness.directory.reveal_repository(hidden).await,
+        Err(DirectoryError::OrganisationDeleted {
+            organisation: acme,
+            deleted_at: 1_000
+        })
     );
 }

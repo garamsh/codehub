@@ -30,7 +30,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the changesets reachable from the current refs and not from the base's with the objects they name; full otherwise, or every 30 increments (ADR 0071).
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
 - **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix; `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
-- **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071).
+- **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
 
 ### Deletion
 

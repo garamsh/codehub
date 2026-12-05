@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::domain::deletion::Retention;
 use crate::port::driven::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::changeset_log::ChangesetLog;
@@ -65,6 +66,8 @@ pub struct Assembly {
     pub identity: Arc<dyn IdentityVerification>,
     /// Whether members are kept here or in an external directory.
     pub administration: Administration,
+    /// How long what is deleted is kept before its purge is due.
+    pub retention: Retention,
     /// The largest upload source control grants, in bytes.
     pub max_upload_size: u64,
     /// How many times a landing or a revert that lost the compare-and-swap on `main` is tried.
@@ -93,6 +96,7 @@ impl Assembly {
                 delivery: Arc::clone(&self.delivery),
             },
             self.administration,
+            self.retention,
         )
     }
 

@@ -49,7 +49,9 @@ const fn covers(held: Access, asked: Action) -> bool {
             Action::CreateOrganisation
             | Action::CreateRepository
             | Action::AdministerMembers
-            | Action::AdministerRunners,
+            | Action::AdministerRunners
+            | Action::DeleteOrganisation
+            | Action::DeleteRepository,
         )
         | (Access::Read, Action::Write | Action::Run | Action::ImagePull | Action::ImagePush)
         | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush)
@@ -66,13 +68,21 @@ fn permits(member: &Member, action: Action, resource: &Resource) -> bool {
         (Role::Admin, Resource::Organisation(_)) => {
             matches!(
                 action,
-                Action::CreateRepository | Action::AdministerMembers | Action::AdministerRunners
+                Action::CreateRepository
+                    | Action::AdministerMembers
+                    | Action::AdministerRunners
+                    | Action::DeleteOrganisation
             )
         }
         (Role::Admin, Resource::Repository { .. }) => {
             matches!(
                 action,
-                Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush
+                Action::Read
+                    | Action::Write
+                    | Action::Run
+                    | Action::ImagePull
+                    | Action::ImagePush
+                    | Action::DeleteRepository
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
