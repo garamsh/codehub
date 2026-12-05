@@ -10,6 +10,7 @@ use crate::contract::{Repo, draft};
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::job::{Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason};
+use app::domain::job_token::JobTokenHash;
 use app::domain::path::Path;
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
@@ -745,7 +746,12 @@ pub async fn a_claim_at_a_later_time_leaves_a_timed_out_blocking_job_to_the_reve
 
     let claimed = harness
         .queue()
-        .claim(&registrations(&harness, &bot).await, 200, LEASE)
+        .claim(
+            &registrations(&harness, &bot).await,
+            200,
+            LEASE,
+            JobTokenHash::new([0; 32]),
+        )
         .await
         .unwrap();
 

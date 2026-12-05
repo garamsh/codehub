@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use app::domain::credential::Credential;
+use app::domain::job_token::JobToken;
 use app::domain::path::{Path, Prefix};
 use app::domain::principal::{Caller, Principal};
 use app::domain::repository::RepositoryId;
@@ -50,19 +51,36 @@ impl FromRequestParts<Arc<ApiState>> for AuthenticatedRunner {
     }
 }
 
-async fn authenticate(parts: &Parts, ports: &ApiState) -> Result<Caller, Problem> {
+/// The job token the request presents, which only the job API's routes take. It identifies no
+/// caller; whether it is good for the job is the application's to say. Not rate limited, as a
+/// runner is not.
+pub struct JobBearer(pub JobToken);
+
+impl<S: Send + Sync> FromRequestParts<S> for JobBearer {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Problem> {
+        bearer(parts).map(|token| Self(JobToken::presented(token)))
+    }
+}
+
+/// The text of the request's bearer token.
+fn bearer(parts: &Parts) -> Result<&str, Problem> {
     let header = parts
         .headers
         .get(header::AUTHORIZATION)
         .ok_or_else(|| Problem::unauthorised("a bearer token is required"))?;
-    let token = header
+    header
         .to_str()
         .ok()
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token)
-        .ok_or_else(|| Problem::unauthorised("the authorization header is not a bearer token"))?;
-    let credential: Credential = token
+        .ok_or_else(|| Problem::unauthorised("the authorization header is not a bearer token"))
+}
+
+async fn authenticate(parts: &Parts, ports: &ApiState) -> Result<Caller, Problem> {
+    let credential: Credential = bearer(parts)?
         .parse()
         .map_err(|_| Problem::unauthorised("the bearer token is empty"))?;
     Ok(ports.authentication.authenticate(&credential).await?)

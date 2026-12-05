@@ -5,6 +5,7 @@
 mod checks;
 mod extract;
 mod health;
+mod job_api;
 mod jobs;
 mod members;
 mod observe;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use app::port::driving::authentication::Authentication;
 use app::port::driving::checks::Checks;
+use app::port::driving::job_api::JobApi;
 use app::port::driving::jobs::Jobs;
 use app::port::driving::members::Members;
 use app::port::driving::registry_token::RegistryToken;
@@ -100,6 +102,8 @@ pub struct ApiState {
     pub runners: Arc<dyn Runners>,
     /// Serves the runner's job conversation.
     pub jobs: Arc<dyn Jobs>,
+    /// Serves a job's own agent, to its job token.
+    pub job_api: Arc<dyn JobApi>,
     /// Serves the checks and refs of a repository.
     pub checks: Arc<dyn Checks>,
     /// Starts, reads and cancels the runs of a workspace.
@@ -140,7 +144,11 @@ routes! {
     "/v1/openapi.json" => get(openapi);
     "/v1/principal" => get(principal::own);
     "/v1/orgs" => post(repositories::create_organisation);
+    "/v1/orgs/{org}" => delete(repositories::delete_organisation);
+    "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
     "/v1/orgs/{org}/repos" => post(repositories::create_repository);
+    "/v1/orgs/{org}/repos/{repo}" => delete(repositories::delete_repository);
+    "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
         put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
@@ -193,6 +201,11 @@ routes! {
     "/v1/runner/jobs/{id}/heartbeat" => post(jobs::heartbeat);
     "/v1/runner/jobs/{id}/result" => post(jobs::report);
     "/v1/runner/jobs/{id}/uploads" => post(jobs::uploads);
+    "/v1/runner/jobs/{id}/release" => post(jobs::release);
+    "/v1/runner/jobs/held" => post(jobs::held);
+    "/v1/runner/job/{id}" => get(job_api::describe);
+    "/v1/runner/job/{id}/uploads" => post(job_api::uploads);
+    "/v1/runner/job/{id}/result" => post(job_api::report);
 }
 
 routes! {

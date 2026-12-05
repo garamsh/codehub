@@ -624,6 +624,42 @@ impl Repositories for Failing {
     ) -> Result<RepositoryId, RepositoriesError> {
         Err(failure())
     }
+
+    async fn delete_repository(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+        _now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn undelete_repository(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+    ) -> Result<RepositoryId, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn delete_organisation(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _name: &OrganisationName,
+        _now: i64,
+    ) -> Result<i64, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn undelete_organisation(
+        &self,
+        _caller: &app::domain::principal::Caller,
+        _name: &OrganisationName,
+    ) -> Result<(), RepositoriesError> {
+        Err(failure())
+    }
 }
 
 #[cfg(test)]
@@ -1921,4 +1957,201 @@ async fn refuses_an_exit_code_that_does_not_fit_the_outcome() {
     // Control: an exit code with an exit is taken.
     let taken = api.post(&result, &runner, run_report(json!([]))).await;
     assert_eq!(taken.status, StatusCode::NO_CONTENT, "{}", taken.body);
+}
+
+/// The three calls of the job API for `job`, made with `token`, each with a body it accepts.
+#[cfg(test)]
+async fn job_api_statuses(api: &Api, job: u64, token: &str) -> [StatusCode; 3] {
+    let base = format!("/v1/runner/job/{job}");
+    [
+        api.get(&base, token).await.status,
+        api.post(&format!("{base}/uploads"), token, json!({"files": []}))
+            .await
+            .status,
+        api.post(&format!("{base}/result"), token, agent_report())
+            .await
+            .status,
+    ]
+}
+
+/// A check job's report by its agent, of a command that exited with 0.
+#[cfg(test)]
+fn agent_report() -> Value {
+    json!({"end": {"kind": "exited", "code": 0}, "output_tail": "ok\n"})
+}
+
+#[cfg(test)]
+const REFUSED: [StatusCode; 3] = [StatusCode::UNAUTHORIZED; 3];
+
+/// Claims a job as `runner` and returns its identifier and job token.
+#[cfg(test)]
+async fn claim_with_token(api: &Api, runner: &str) -> (u64, String) {
+    let claimed = claim(api, runner).await;
+    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    (
+        claimed.body["id"].as_u64().unwrap(),
+        claimed.body["token"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn serves_a_job_to_its_token_until_the_first_report() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let changeset = landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    assert_eq!(token.len(), 64);
+    let base = format!("/v1/runner/job/{id}");
+
+    let described = api.get(&base, &token).await;
+    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
+    assert_eq!(described.body["kind"], "check");
+    assert_eq!(described.body["command"], "true");
+    assert_eq!(described.body["env"]["CODEHUB_CHANGESET"], changeset);
+    assert!(described.body["files"][0]["download"]["url"].is_string());
+
+    let missing = Address::of(b"made\n").to_string();
+    let granted = api
+        .post(
+            &format!("{base}/uploads"),
+            &token,
+            json!({"files": [{"address": missing, "size": 5}]}),
+        )
+        .await;
+    assert_eq!(granted.status, StatusCode::OK, "{}", granted.body);
+    assert_eq!(granted.body["grants"][0]["address"], missing);
+
+    // A report naming an object the store lacks ends nothing.
+    let mut unstored = agent_report();
+    unstored["outputs"] = json!([{"path": "out", "address": missing, "executable": false}]);
+    let refused = api.post(&format!("{base}/result"), &token, unstored).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+
+    let heartbeat = format!("/v1/runner/jobs/{id}/heartbeat");
+    let before = api.post(&heartbeat, &runner, json!({})).await;
+    assert_eq!(before.body, json!({"action": "continue"}));
+    let reported = api
+        .post(&format!("{base}/result"), &token, agent_report())
+        .await;
+    assert_eq!(reported.status, StatusCode::NO_CONTENT, "{}", reported.body);
+    let after = api.post(&heartbeat, &runner, json!({})).await;
+    assert_eq!(after.body, json!({"action": "ended"}));
+
+    // After the report the token is refused, a second report with it.
+    assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+}
+
+#[tokio::test]
+async fn refuses_the_job_api_to_every_other_token_and_the_job_token_elsewhere() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_checks(&api, &ada, &[("one", &["linux"]), ("two", &["linux"])]).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let (_, other) = claim_with_token(&api, &runner).await;
+
+    for (name, wrong) in [
+        ("the runner's", runner.as_str()),
+        ("a user's", ada.as_str()),
+        ("another job's", other.as_str()),
+    ] {
+        assert_eq!(job_api_statuses(&api, id, wrong).await, REFUSED, "{name}");
+    }
+    let elsewhere = claim(&api, &token).await;
+    assert_eq!(elsewhere.status, StatusCode::UNAUTHORIZED);
+
+    // The control: the job's own token is served.
+    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
+}
+
+#[tokio::test]
+async fn refuses_the_token_of_a_cancelled_job() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let base = format!("/v1/runner/job/{id}");
+    assert_eq!(api.get(&base, &token).await.status, StatusCode::OK);
+
+    let cancel = format!("/v1/orgs/acme/repos/app/jobs/{id}/cancel");
+    let cancelled = api.post(&cancel, &ada, json!({})).await;
+    assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
+    assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+}
+
+#[tokio::test]
+async fn releases_a_held_job_and_refuses_its_token() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let other = register_runner(&api, &ada, "r2", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let release = format!("/v1/runner/jobs/{id}/release");
+    let held = |jobs: Value| api.post("/v1/runner/jobs/held", &runner, jobs);
+    assert_eq!(
+        held(json!({"jobs": [id, 999]})).await.body,
+        json!({"held": [id]})
+    );
+
+    // Only the holder releases.
+    let stranger = api.post(&release, &other, json!({})).await;
+    assert_eq!(stranger.status, StatusCode::NOT_FOUND);
+    let released = api.post(&release, &runner, json!({})).await;
+    assert_eq!(released.status, StatusCode::NO_CONTENT, "{}", released.body);
+    assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+    assert_eq!(held(json!({"jobs": [id]})).await.body, json!({"held": []}));
+
+    // It is claimed again at once, with a new token; the old one stays refused.
+    let (again, fresh) = claim_with_token(&api, &other).await;
+    assert_eq!(again, id);
+    assert_ne!(fresh, token);
+    assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+    let described = api.get(&format!("/v1/runner/job/{id}"), &fresh).await;
+    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
+}
+
+#[tokio::test]
+async fn takes_a_runs_report_from_its_agent_and_answers_ended() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let runner = register_runner(&api, &ada, "bot", &[]).await;
+    api.stage(&ada, "acme", "work", "src/a.txt", "a\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let result = format!("/v1/runner/job/{id}/result");
+
+    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    assert_eq!(described.body["kind"], "run", "{}", described.body);
+    assert_eq!(described.body["env"]["CODEHUB_DRAFT"], "work");
+
+    let wrong = api.post(&result, &token, agent_report()).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{}", wrong.body);
+    let mut report = run_report(json!([]));
+    report["end"] = json!({"kind": "signalled", "signal": 9});
+    let reported = api.post(&result, &token, report).await;
+    assert_eq!(reported.status, StatusCode::NO_CONTENT, "{}", reported.body);
+
+    let ended = api.get(&format!("{RUNS}/runs/{id}"), &ada).await;
+    assert_eq!(ended.body["result"]["exit_code"], 137, "{}", ended.body);
+    let heartbeat = api
+        .post(
+            &format!("/v1/runner/jobs/{id}/heartbeat"),
+            &runner,
+            json!({}),
+        )
+        .await;
+    assert_eq!(heartbeat.body, json!({"action": "ended"}));
+    assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
 }

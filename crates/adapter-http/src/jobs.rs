@@ -8,8 +8,10 @@ use app::domain::changeset::Change;
 use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason};
 use app::domain::path::{Path, Prefix};
-use app::domain::run::{ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
-use app::port::driving::jobs::{Claimed, ClaimedFile, ClaimedRun, Upload};
+use app::domain::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
+use app::port::driving::jobs::{
+    Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
+};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -59,11 +61,13 @@ pub struct JobBody {
     check: CheckBody,
     heartbeat_interval: u64,
     files: Vec<JobFileBody>,
+    /// The job token of this claim, which the job API takes.
+    token: String,
 }
 
 impl JobBody {
     fn new(claimed: Claimed, heartbeat_interval: Duration) -> Self {
-        let Claimed { job, files } = claimed;
+        let Claimed { job, token, files } = claimed;
         let outputs = job.output_prefixes().iter().map(text).collect();
         let caches = job.cache_prefixes().iter().map(text).collect();
         Self {
@@ -81,6 +85,7 @@ impl JobBody {
             },
             heartbeat_interval: heartbeat_interval.as_secs(),
             files: files.into_iter().map(JobFileBody::from).collect(),
+            token: token.expose().to_owned(),
         }
     }
 }
@@ -103,6 +108,27 @@ pub struct RunCacheBody {
     files: Vec<JobFileBody>,
 }
 
+impl From<ClaimedCache> for RunCacheBody {
+    fn from(cache: ClaimedCache) -> Self {
+        Self {
+            path: cache.path.to_string(),
+            files: cache.files.into_iter().map(JobFileBody::from).collect(),
+        }
+    }
+}
+
+/// The `CODEHUB_*` values of a run's command.
+pub(crate) fn run_env(request: &NewRun) -> BTreeMap<&'static str, String> {
+    let mut env = BTreeMap::new();
+    env.insert("CODEHUB_ORGANISATION", request.organisation.to_string());
+    env.insert("CODEHUB_REPOSITORY", request.repository.to_string());
+    env.insert("CODEHUB_DRAFT", request.draft.to_string());
+    if let Some(base) = request.base {
+        env.insert("CODEHUB_CHANGESET", base.to_string());
+    }
+    env
+}
+
 #[derive(Serialize)]
 pub struct RunJobBody {
     id: u64,
@@ -117,19 +143,20 @@ pub struct RunJobBody {
     heartbeat_interval: u64,
     files: Vec<JobFileBody>,
     caches: Vec<RunCacheBody>,
+    /// The job token of this claim, which the job API takes.
+    token: String,
 }
 
 impl RunJobBody {
     fn new(claimed: ClaimedRun, heartbeat_interval: Duration) -> Self {
-        let ClaimedRun { run, files, caches } = claimed;
+        let ClaimedRun {
+            run,
+            token,
+            files,
+            caches,
+        } = claimed;
+        let env = run_env(&run.request);
         let request = run.request;
-        let mut env = BTreeMap::new();
-        env.insert("CODEHUB_ORGANISATION", request.organisation.to_string());
-        env.insert("CODEHUB_REPOSITORY", request.repository.to_string());
-        env.insert("CODEHUB_DRAFT", request.draft.to_string());
-        if let Some(base) = request.base {
-            env.insert("CODEHUB_CHANGESET", base.to_string());
-        }
         Self {
             id: run.id.value(),
             organisation: request.organisation.to_string(),
@@ -142,13 +169,8 @@ impl RunJobBody {
             env,
             heartbeat_interval: heartbeat_interval.as_secs(),
             files: files.into_iter().map(JobFileBody::from).collect(),
-            caches: caches
-                .into_iter()
-                .map(|cache| RunCacheBody {
-                    path: cache.path.to_string(),
-                    files: cache.files.into_iter().map(JobFileBody::from).collect(),
-                })
-                .collect(),
+            caches: caches.into_iter().map(RunCacheBody::from).collect(),
+            token: token.expose().to_owned(),
         }
     }
 }
@@ -172,6 +194,7 @@ pub enum ReasonBody {
 pub enum HeartbeatBody {
     Continue,
     Stop { reason: ReasonBody },
+    Ended,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +249,7 @@ pub struct ProducedBody {
 }
 
 impl ProducedBody {
-    fn file(self) -> Result<ProducedFile, Problem> {
+    pub(crate) fn file(self) -> Result<ProducedFile, Problem> {
         Ok(ProducedFile {
             path: parse("path", &self.path)?,
             file: File {
@@ -284,8 +307,17 @@ pub struct RunReportBody {
     refused: Vec<String>,
 }
 
+impl ObjectCountsBody {
+    pub(crate) const fn counts(&self) -> ObjectCounts {
+        ObjectCounts {
+            downloaded: self.downloaded,
+            from_cache: self.from_cache,
+        }
+    }
+}
+
 impl StreamIn {
-    fn stream(self) -> Result<RunStream, Problem> {
+    pub(crate) fn stream(self) -> Result<RunStream, Problem> {
         Ok(RunStream {
             address: parse("address", &self.address)?,
             cut: self.cut,
@@ -294,7 +326,7 @@ impl StreamIn {
 }
 
 impl ChangeIn {
-    fn change(self) -> Result<(Path, Change), Problem> {
+    pub(crate) fn change(self) -> Result<(Path, Change), Problem> {
         let path = parse("path", &self.path)?;
         let kind = match self.kind {
             ChangeKindIn::Regular => FileKind::Regular,
@@ -340,10 +372,7 @@ impl RunReportBody {
             exit_code: self.exit_code,
             stdout: self.stdout.map(StreamIn::stream).transpose()?,
             stderr: self.stderr.map(StreamIn::stream).transpose()?,
-            objects: ObjectCounts {
-                downloaded: self.objects.downloaded,
-                from_cache: self.objects.from_cache,
-            },
+            objects: self.objects.counts(),
             outputs: self
                 .outputs
                 .into_iter()
@@ -450,6 +479,39 @@ pub async fn heartbeat(
         Heartbeat::Stop(StopReason::TimedOut) => HeartbeatBody::Stop {
             reason: ReasonBody::TimedOut,
         },
+        Heartbeat::Ended => HeartbeatBody::Ended,
+    }))
+}
+
+pub async fn release(
+    State(ports): State<Arc<ApiState>>,
+    AuthenticatedRunner(caller): AuthenticatedRunner,
+    Params(job): Params<u64>,
+) -> Result<StatusCode, Problem> {
+    ports.jobs.release(&caller, JobId::new(job), now()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Jobs a runner asks about, or those of them that are held.
+#[derive(Deserialize)]
+pub struct HeldBody {
+    jobs: Vec<u64>,
+}
+
+#[derive(Serialize)]
+pub struct HeldAnswerBody {
+    held: Vec<u64>,
+}
+
+pub async fn held(
+    State(ports): State<Arc<ApiState>>,
+    AuthenticatedRunner(caller): AuthenticatedRunner,
+    Body(request): Body<HeldBody>,
+) -> Result<Json<HeldAnswerBody>, Problem> {
+    let jobs = request.jobs.into_iter().map(JobId::new).collect();
+    let held = ports.jobs.held(&caller, jobs, now()).await?;
+    Ok(Json(HeldAnswerBody {
+        held: held.into_iter().map(JobId::value).collect(),
     }))
 }
 
@@ -499,33 +561,44 @@ pub async fn report(
     Ok(StatusCode::NO_CONTENT)
 }
 
+impl UploadsBody {
+    /// The files asked about.
+    pub(crate) fn files(self) -> Result<Vec<Upload>, Problem> {
+        self.files
+            .into_iter()
+            .map(|file| {
+                Ok(Upload {
+                    address: parse("address", &file.address)?,
+                    size: file.size,
+                })
+            })
+            .collect()
+    }
+}
+
+impl From<Vec<UploadGrant>> for UploadGrantsBody {
+    fn from(grants: Vec<UploadGrant>) -> Self {
+        Self {
+            grants: grants
+                .into_iter()
+                .map(|grant| UploadGrantBody {
+                    address: grant.address.to_string(),
+                    grant: grant.grant.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
 pub async fn uploads(
     State(ports): State<Arc<ApiState>>,
     AuthenticatedRunner(caller): AuthenticatedRunner,
     Params(job): Params<u64>,
     Body(request): Body<UploadsBody>,
 ) -> Result<Json<UploadGrantsBody>, Problem> {
-    let files = request
-        .files
-        .into_iter()
-        .map(|file| {
-            Ok(Upload {
-                address: parse("address", &file.address)?,
-                size: file.size,
-            })
-        })
-        .collect::<Result<Vec<_>, Problem>>()?;
     let grants = ports
         .jobs
-        .upload_grants(&caller, JobId::new(job), files, now())
+        .upload_grants(&caller, JobId::new(job), request.files()?, now())
         .await?;
-    Ok(Json(UploadGrantsBody {
-        grants: grants
-            .into_iter()
-            .map(|grant| UploadGrantBody {
-                address: grant.address.to_string(),
-                grant: grant.grant.into(),
-            })
-            .collect(),
-    }))
+    Ok(Json(grants.into()))
 }

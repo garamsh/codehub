@@ -26,6 +26,7 @@ use adapter_postgres::{
     PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
+use app::domain::deletion::Retention;
 use app::domain::path::PathError;
 use app::observability::Observed;
 use app::port::driven::authorisation_decision::{AuthorisationDecision, AuthorisationError};
@@ -330,6 +331,8 @@ struct Http<'a> {
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
     landing: &'a LandingOptions,
+    /// How long what is deleted is kept.
+    retention: Retention,
     overload: &'a OverloadOptions,
     timing: &'a TimingOptions,
     /// How long answering a creation waits for its change, in seconds.
@@ -369,6 +372,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -388,6 +392,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: None,
                 objects: &options.objects,
                 landing: &options.landing,
+                retention: Retention::default(),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: UNUSED_DELIVERY_WAIT,
@@ -407,6 +412,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 migration: Some(&options.migration),
                 objects: &options.objects,
                 landing: &options.landing,
+                retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -504,6 +510,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         migration,
         objects: object_options,
         landing,
+        retention,
         overload,
         timing,
         delivery_wait,
@@ -589,6 +596,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         identity,
 
         administration,
+        retention,
         max_upload_size: object_options.max_object_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
@@ -600,6 +608,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs()),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         registry_token: registry.map(|registry| {

@@ -42,7 +42,7 @@ pub trait RelayEnvironment {
     fn log(&self, line: &str);
 }
 
-/// What the creation of a repository asks once it has committed.
+/// What a repository's creation, deletion or undeletion asks once it has committed.
 #[async_trait::async_trait]
 pub trait Delivery: Send + Sync {
     /// Delivers the entries of `repository`, returning when that is done or given up on. Where

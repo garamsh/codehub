@@ -1,0 +1,210 @@
+//! The job API (ADR 0077): what a job's own agent describes, uploads and reports its job with, to
+//! the job token its claim issued.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use app::domain::job::{End, Job, JobId, Produced};
+use app::domain::run::Run;
+use app::port::driving::job_api::{AgentReport, Description};
+use app::port::driving::jobs::{ClaimedCache, ClaimedFile};
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
+use crate::ApiState;
+use crate::extract::{Body, JobBearer, Params};
+use crate::jobs::{
+    ChangeIn, JobFileBody, ObjectCountsBody, ProducedBody, RunCacheBody, StreamIn,
+    UploadGrantsBody, UploadsBody, run_env, text,
+};
+use crate::problem::Problem;
+use crate::source_control::now;
+
+/// A job as its agent is told of it.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DescriptionBody {
+    Check {
+        id: u64,
+        command: String,
+        timeout: u64,
+        env: BTreeMap<&'static str, String>,
+        outputs: Vec<String>,
+        caches: Vec<String>,
+        files: Vec<JobFileBody>,
+    },
+    Run {
+        id: u64,
+        command: String,
+        timeout: u64,
+        env: BTreeMap<&'static str, String>,
+        add: Vec<String>,
+        outputs: Vec<String>,
+        files: Vec<JobFileBody>,
+        caches: Vec<RunCacheBody>,
+    },
+}
+
+impl DescriptionBody {
+    fn check(job: &Job, files: Vec<ClaimedFile>) -> Self {
+        let mut env = BTreeMap::new();
+        env.insert("CODEHUB_ORGANISATION", job.organisation.to_string());
+        env.insert("CODEHUB_REPOSITORY", job.repository.to_string());
+        env.insert("CODEHUB_CHANGESET", job.changeset.to_string());
+        env.insert("CODEHUB_CHECK", job.check.id().to_string());
+        env.insert("CODEHUB_FOLDER", text(&job.check.folder));
+        Self::Check {
+            id: job.id.value(),
+            command: job.check.command.as_str().to_owned(),
+            timeout: job.check.timeout.seconds(),
+            env,
+            outputs: job.output_prefixes().iter().map(text).collect(),
+            caches: job.cache_prefixes().iter().map(text).collect(),
+            files: files.into_iter().map(JobFileBody::from).collect(),
+        }
+    }
+
+    fn run(run: &Run, files: Vec<ClaimedFile>, caches: Vec<ClaimedCache>) -> Self {
+        let request = &run.request;
+        Self::Run {
+            id: run.id.value(),
+            command: request.command.as_str().to_owned(),
+            timeout: request.timeout.seconds(),
+            env: run_env(request),
+            add: request.add.iter().map(ToString::to_string).collect(),
+            outputs: request.outputs.iter().map(ToString::to_string).collect(),
+            files: files.into_iter().map(JobFileBody::from).collect(),
+            caches: caches.into_iter().map(RunCacheBody::from).collect(),
+        }
+    }
+}
+
+/// How the command ended.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EndIn {
+    Exited { code: i32 },
+    Signalled { signal: u8 },
+    NotStarted,
+}
+
+impl From<EndIn> for End {
+    fn from(end: EndIn) -> Self {
+        match end {
+            EndIn::Exited { code } => Self::Exited(code),
+            EndIn::Signalled { signal } => Self::Signalled(signal),
+            EndIn::NotStarted => Self::NotStarted,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CheckReportBody {
+    end: EndIn,
+    output_tail: String,
+    #[serde(default)]
+    outputs: Vec<ProducedBody>,
+    #[serde(default)]
+    caches: Vec<ProducedBody>,
+}
+
+#[derive(Deserialize)]
+pub struct AgentRunReportBody {
+    end: EndIn,
+    stdout: Option<StreamIn>,
+    stderr: Option<StreamIn>,
+    objects: ObjectCountsBody,
+    outputs: Vec<ProducedBody>,
+    caches: Vec<ProducedBody>,
+    changes: Vec<ChangeIn>,
+    refused: Vec<String>,
+}
+
+/// An agent's report: a run's names its `changes`, a check's its `output_tail`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum AgentReportBody {
+    Run(AgentRunReportBody),
+    Check(CheckReportBody),
+}
+
+fn produced(outputs: Vec<ProducedBody>, caches: Vec<ProducedBody>) -> Result<Produced, Problem> {
+    Ok(Produced {
+        outputs: outputs
+            .into_iter()
+            .map(ProducedBody::file)
+            .collect::<Result<_, _>>()?,
+        caches: caches
+            .into_iter()
+            .map(ProducedBody::file)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+impl AgentReportBody {
+    fn report(self) -> Result<AgentReport, Problem> {
+        Ok(match self {
+            Self::Check(body) => AgentReport::Check {
+                end: body.end.into(),
+                output: body.output_tail.into_bytes(),
+                produced: produced(body.outputs, body.caches)?,
+            },
+            Self::Run(body) => AgentReport::Run {
+                end: body.end.into(),
+                stdout: body.stdout.map(StreamIn::stream).transpose()?,
+                stderr: body.stderr.map(StreamIn::stream).transpose()?,
+                objects: body.objects.counts(),
+                produced: produced(body.outputs, body.caches)?,
+                changes: body
+                    .changes
+                    .into_iter()
+                    .map(ChangeIn::change)
+                    .collect::<Result<_, _>>()?,
+                refused: body.refused,
+            },
+        })
+    }
+}
+
+pub async fn describe(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+) -> Result<Json<DescriptionBody>, Problem> {
+    let described = ports
+        .job_api
+        .describe(JobId::new(job), &token, now())
+        .await?;
+    Ok(Json(match described {
+        Description::Check { job, files } => DescriptionBody::check(&job, files),
+        Description::Run { run, files, caches } => DescriptionBody::run(&run, files, caches),
+    }))
+}
+
+pub async fn uploads(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+    Body(request): Body<UploadsBody>,
+) -> Result<Json<UploadGrantsBody>, Problem> {
+    let grants = ports
+        .job_api
+        .grant_uploads(JobId::new(job), &token, request.files()?, now())
+        .await?;
+    Ok(Json(grants.into()))
+}
+
+pub async fn report(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+    Body(report): Body<AgentReportBody>,
+) -> Result<StatusCode, Problem> {
+    ports
+        .job_api
+        .report_job(JobId::new(job), &token, report.report()?, now())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

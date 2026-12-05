@@ -241,6 +241,10 @@ impl From<DirectoryError> for Problem {
                 StatusCode::NOT_FOUND,
                 format!("no repository {organisation}/{name}"),
             ),
+            held @ (DirectoryError::OrganisationDeleted { .. }
+            | DirectoryError::RepositoryDeleted { .. }) => {
+                Self::new(StatusCode::CONFLICT, held.to_string())
+            }
             DirectoryError::Backend(_) => Self::internal(),
         }
     }
@@ -291,6 +295,9 @@ impl From<RepositoriesError> for Problem {
             RepositoriesError::Access(error) => error.into(),
             RepositoriesError::Directory(error) => error.into(),
             RepositoriesError::Membership(error) => error.into(),
+            held @ RepositoriesError::NameHeld { .. } => {
+                Self::new(StatusCode::CONFLICT, held.to_string())
+            }
         }
     }
 }
@@ -517,6 +524,10 @@ impl From<JobsError> for Problem {
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
             ),
+            JobsError::TokenRefused => Self::unauthorised("the job token is refused"),
+            JobsError::Unstored => {
+                Self::bad_request("the report names an object the store does not hold")
+            }
             JobsError::Queue(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
@@ -532,7 +543,8 @@ impl From<JobsError> for Problem {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            JobsError::CacheRefs(_)
+            JobsError::Entropy
+            | JobsError::CacheRefs(_)
             | JobsError::Objects(_)
             | JobsError::Derived(_)
             | JobsError::Log(_)
