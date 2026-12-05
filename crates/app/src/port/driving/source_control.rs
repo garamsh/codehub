@@ -666,6 +666,8 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// The address of the workspace's content; none for a deleted path.
+    pub content: Option<Address>,
     /// A grant to download the workspace's content; none for a deleted path.
     pub download: Option<Grant>,
 }

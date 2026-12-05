@@ -1,16 +1,16 @@
 //! What each verb does: reads the local state, calls the API and prints the result.
 
-use std::fmt::Write as _;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use object_cache::Address;
 use reqwest::Client;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::api::{Api, transfer};
+use crate::cache::Cache;
 use crate::cli::{
     Checks, ChecksCommand, Cli, Command, Credentials, Land, Login, MemberCommand, OrgCommand, Put,
     RepoCommand, Role as CliRole, RunnerCommand,
@@ -29,12 +29,14 @@ mod find;
 mod run;
 mod workspace;
 
-/// What the verbs run against: the HTTP client and the local state.
+/// What the verbs run against: the HTTP client, the local state and the object cache.
 pub struct Context {
     /// The client for the server, the issuer and the object store.
     pub http: Client,
     /// The state file.
     pub state: StateFile,
+    /// The objects kept between invocations.
+    pub cache: Cache,
     /// The token source, server and exchange the command line or the environment gave.
     pub credentials: Credentials,
 }
@@ -163,8 +165,9 @@ async fn log_in(
     let flow = login::start(&context.http, &arguments.issuer, &arguments.client_id).await?;
     writeln!(err, "{}", flow.prompt())?;
     let token = flow.poll(&context.http).await?;
-    let principal = login::principal(&token)?;
-    let server = arguments.server.trim_end_matches('/').to_owned();
+    let server = trim_server(&arguments.server);
+    // Asked before the state is saved, so that a login that names no one stores nothing.
+    let principal = Api::new(&context.http, &server, &token).principal().await?;
     let repository = context
         .state
         .load()
@@ -213,12 +216,7 @@ fn select(context: &Context, repository: RepositoryRef) -> Result<(), Failure> {
 
 /// The address of `bytes`: `sha256:` and the digest in lowercase hex.
 pub(crate) fn address(bytes: &[u8]) -> String {
-    let mut address = String::from("sha256:");
-    for byte in Sha256::digest(bytes) {
-        // Writing to a String does not fail.
-        let _ = write!(address, "{byte:02x}");
-    }
-    address
+    Address::of(bytes).to_string()
 }
 
 async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
@@ -239,6 +237,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
                 address: address(&bytes),
                 size: bytes.len() as u64,
             };
+            context.cache.keep(Address::of(&bytes), &bytes);
             let grant = api.request_upload(repository, &upload).await?;
             transfer(&context.http, &grant, bytes).await?;
             let staged = StagedFile {
@@ -337,7 +336,10 @@ async fn read(
         .api(context)
         .file(session.repository()?, path)
         .await?;
-    let bytes = transfer(&context.http, &file.download, Vec::new()).await?;
+    let bytes = context
+        .cache
+        .download(&context.http, &file.download, None)
+        .await?;
     if !json {
         out.write_all(&bytes)?;
         return Ok(());
@@ -395,11 +397,11 @@ async fn create_repository(
     }
 }
 
-/// The issuer `--issuer` names, or else the token's.
-fn issuer(given: Option<String>, token: &str) -> Result<String, Failure> {
+/// The issuer `--issuer` names, or else the caller's own.
+async fn issuer(api: &Api<'_>, given: Option<String>) -> Result<String, Failure> {
     match given {
         Some(issuer) => Ok(issuer),
-        None => Ok(login::principal(token)?.issuer),
+        None => Ok(api.principal().await?.issuer),
     }
 }
 
@@ -445,7 +447,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             image_push,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             let member = Member {
@@ -477,7 +479,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             write,
         } => {
             let principal = Principal {
-                issuer: issuer(given, &session.token)?,
+                issuer: issuer(&api, given).await?,
                 subject,
             };
             if read.is_empty() && write.is_empty() {

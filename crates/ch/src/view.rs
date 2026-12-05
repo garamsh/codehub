@@ -149,17 +149,36 @@ fn kind_of(metadata: &fs::Metadata) -> Kind {
 ///
 /// Fails where the path is not one a view holds or the file cannot be written.
 pub fn write_file(root: &Path, path: &str, kind: Kind, bytes: &[u8]) -> Result<(), Failure> {
+    let target = target_path(root, path)?;
+    fs::write(&target, bytes).map_err(|error| failure(&target, &error))?;
+    set_mode(&target, kind)
+}
+
+/// [`file_path`], with the directories above the file created.
+///
+/// # Errors
+///
+/// Fails where the path is not one a view holds or a directory cannot be created.
+pub fn target_path(root: &Path, path: &str) -> Result<PathBuf, Failure> {
     let target = file_path(root, path)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|error| failure(parent, &error))?;
     }
-    fs::write(&target, bytes).map_err(|error| failure(&target, &error))?;
+    Ok(target)
+}
+
+/// Gives the file at `target` the mode `kind` says.
+///
+/// # Errors
+///
+/// Fails where the mode cannot be set.
+pub fn set_mode(target: &Path, kind: Kind) -> Result<(), Failure> {
     let mode = match kind {
         Kind::Regular => 0o644,
         Kind::Executable => 0o755,
     };
-    fs::set_permissions(&target, fs::Permissions::from_mode(mode))
-        .map_err(|error| failure(&target, &error))
+    fs::set_permissions(target, fs::Permissions::from_mode(mode))
+        .map_err(|error| failure(target, &error))
 }
 
 fn failure(path: &Path, error: &io::Error) -> Failure {

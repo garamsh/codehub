@@ -324,7 +324,13 @@ impl PostLandChecks {
             }
             if !settled {
                 if blocking_checks_passed(&jobs) {
-                    advance(&*adapters.log, repository, changeset).await?;
+                    advance::<ProgressError>(
+                        &*adapters.log,
+                        &*adapters.derived,
+                        repository,
+                        changeset,
+                    )
+                    .await?;
                 }
                 return Ok(());
             }

@@ -75,6 +75,48 @@
         }
       }
     },
+    "/v1/principal": {
+      "get": {
+        "summary": "The principal the bearer token identifies.",
+        "responses": {
+          "200": {
+            "description": "The caller's issuer and subject, as the server verified them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Principal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs": {
       "post": {
         "summary": "Create an organisation, administered by the caller.",
@@ -4551,6 +4593,7 @@
           "path",
           "status",
           "kind",
+          "content",
           "download"
         ],
         "properties": {
@@ -4563,6 +4606,13 @@
           "kind": {
             "$ref": "#/components/schemas/Kind",
             "description": "The file mode; a deleted path's is the base's."
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of an added or modified path's content; null for a deleted one."
           },
           "download": {
             "oneOf": [
