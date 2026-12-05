@@ -446,6 +446,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "ignore",
+ "object-cache",
  "reqwest",
  "serde",
  "serde_json",
@@ -580,6 +581,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "object-cache",
  "opentelemetry",
  "opentelemetry_sdk",
  "otlp-export",
@@ -2008,6 +2010,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
 dependencies = [
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "object-cache"
+version = "0.0.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

@@ -45,6 +45,7 @@ pub struct ChangedPathBody {
     path: String,
     status: StatusBody,
     kind: KindBody,
+    content: Option<String>,
     download: Option<GrantBody>,
 }
 
@@ -71,6 +72,7 @@ impl From<Workspace> for WorkspaceBody {
                     path: changed.path.to_string(),
                     status: changed.status.into(),
                     kind: changed.kind.into(),
+                    content: changed.content.map(|content| content.to_string()),
                     download: changed.download.map(GrantBody::from),
                 })
                 .collect(),

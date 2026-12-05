@@ -387,6 +387,7 @@ fn has_the_fields_of_the_workspace_schemas() {
         path: "a".to_owned(),
         status: Status::Added,
         kind: Kind::Regular,
+        content: Some(address()),
         download: Some(grant()),
     };
     assert_fields(&changed, &schemas["ChangedPath"], "ChangedPath");
