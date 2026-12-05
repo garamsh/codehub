@@ -9,13 +9,15 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::str::FromStr;
 
+use app::domain::name::{OrganisationName, RepositoryName};
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use oauth_client::{Authentication, PinnedCa};
 
-use crate::overload::{OverloadOptions, TimingOptions};
+use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
 use crate::{Error, RegistryOptions};
@@ -149,6 +151,8 @@ pub enum Role {
     Migrate(MigrateOptions),
     /// Migrate, then run every role in this process.
     All(AllOptions),
+    /// Export a repository as a bundle, or import one, and exit.
+    Bundle(BundleOptions),
 }
 
 /// The options of `api`.
@@ -280,6 +284,134 @@ pub struct AllOptions {
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
+}
+
+/// The options of `bundle`.
+#[derive(Args, Debug)]
+pub struct BundleOptions {
+    /// What to do with a bundle.
+    #[command(subcommand)]
+    pub(crate) command: BundleCommand,
+}
+
+impl BundleOptions {
+    /// The logging options of the command.
+    pub(crate) fn telemetry(&self) -> &TelemetryOptions {
+        match &self.command {
+            BundleCommand::Export(options) => &options.deployment.telemetry,
+            BundleCommand::Import(options) => &options.deployment.telemetry,
+        }
+    }
+}
+
+/// The operator's bundle commands (ADR 0071).
+#[derive(Subcommand, Debug)]
+pub enum BundleCommand {
+    /// Write a repository as a full bundle into an OCI image layout.
+    Export(BundleExportOptions),
+    /// Create a new repository from a bundle in an OCI image layout, in an existing organisation.
+    Import(BundleImportOptions),
+}
+
+/// The options of `bundle export`.
+#[derive(Args, Debug)]
+pub struct BundleExportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The organisation of the repository to export.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The repository to export.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The layout to write: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub to: BundleDestination,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The options of `bundle import`.
+#[derive(Args, Debug)]
+pub struct BundleImportOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The layout to read: a directory, or `s3://bucket/prefix`.
+    #[arg(long)]
+    pub from: BundleDestination,
+    /// The organisation the new repository goes in.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The name of the new repository.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    /// The name of the bundle in the layout; the newest where none is given.
+    #[arg(long)]
+    pub bundle: Option<String>,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+/// The deployment a bundle command works on.
+#[derive(Args, Debug)]
+pub struct BundleDeploymentOptions {
+    #[command(flatten)]
+    pub(crate) telemetry: TelemetryOptions,
+    #[command(flatten)]
+    pub(crate) database: DatabaseOptions,
+    #[command(flatten)]
+    pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) timeouts: ObjectTimeoutOptions,
+}
+
+/// How an `s3://` layout is reached where that differs from the object store.
+#[derive(Args)]
+pub struct BundleDestinationOptions {
+    /// The URL of the layout's S3-compatible store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ENDPOINT")]
+    pub bundle_s3_endpoint: Option<String>,
+    /// The region of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_REGION")]
+    pub bundle_s3_region: Option<String>,
+    /// The access key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_ACCESS_KEY")]
+    pub bundle_s3_access_key: Option<String>,
+    /// The secret key of the layout's store; the object store's where not given.
+    #[arg(long, env = "CODEHUB_BUNDLE_S3_SECRET_KEY", hide_env_values = true)]
+    pub bundle_s3_secret_key: Option<String>,
+}
+
+/// Where a bundle layout is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BundleDestination {
+    /// A directory of the local filesystem.
+    Directory(PathBuf),
+    /// A prefix of a bucket.
+    Prefix {
+        /// The bucket.
+        bucket: String,
+        /// The prefix, empty for the bucket's root.
+        prefix: String,
+    },
+}
+
+impl FromStr for BundleDestination {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let Some(rest) = text.strip_prefix("s3://") else {
+            return Ok(Self::Directory(PathBuf::from(text)));
+        };
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() {
+            return Err("an s3 destination names a bucket: s3://bucket/prefix");
+        }
+        Ok(Self::Prefix {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        })
+    }
 }
 
 /// Where a serving role listens.
@@ -526,6 +658,26 @@ impl fmt::Debug for ObjectOptions {
             .field("s3_secret_key", &REDACTED)
             .field("max_object_size", max_object_size)
             .field("grant_expiry_seconds", grant_expiry_seconds)
+            .finish()
+    }
+}
+
+impl fmt::Debug for BundleDestinationOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            bundle_s3_endpoint,
+            bundle_s3_region,
+            bundle_s3_access_key,
+            bundle_s3_secret_key,
+        } = self;
+        f.debug_struct("BundleDestinationOptions")
+            .field("bundle_s3_endpoint", bundle_s3_endpoint)
+            .field("bundle_s3_region", bundle_s3_region)
+            .field("bundle_s3_access_key", bundle_s3_access_key)
+            .field(
+                "bundle_s3_secret_key",
+                &bundle_s3_secret_key.as_ref().map(|_| REDACTED),
+            )
             .finish()
     }
 }
@@ -1112,8 +1264,10 @@ mod tests {
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
                 identity_timeout_seconds: 1,
-                s3_connect_timeout_seconds: 1,
-                s3_timeout_seconds: 1,
+                objects: ObjectTimeoutOptions {
+                    s3_connect_timeout_seconds: 1,
+                    s3_timeout_seconds: 1,
+                },
             },
             timing: TimingOptions {
                 authzen_timeout_seconds: 1,
@@ -1127,7 +1281,11 @@ mod tests {
         let args = ["codehub"].into_iter().chain(args.iter().copied());
         match Cli::try_from_args(args.map(OsString::from)).unwrap().role {
             Role::All(options) => options,
-            other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Worker(_) | Role::Migrate(_)) => {
+            other @ (Role::Api(_)
+            | Role::RunnerApi(_)
+            | Role::Worker(_)
+            | Role::Migrate(_)
+            | Role::Bundle(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -1370,7 +1528,11 @@ mod tests {
             );
             match Cli::try_from_args(line).unwrap().role {
                 Role::Worker(options) => options,
-                other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Migrate(_) | Role::All(_)) => {
+                other @ (Role::Api(_)
+                | Role::RunnerApi(_)
+                | Role::Migrate(_)
+                | Role::All(_)
+                | Role::Bundle(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -1783,5 +1945,21 @@ mod tests {
             administration(|config| config.authorisation.authorisation = Authorisation::Authzen),
             Some(Administration::External)
         );
+    }
+
+    #[test]
+    fn reads_an_s3_destination_as_a_bucket_and_prefix_and_anything_else_as_a_directory() {
+        assert_eq!(
+            "s3://backups/codehub/acme".parse(),
+            Ok(BundleDestination::Prefix {
+                bucket: "backups".to_owned(),
+                prefix: "codehub/acme".to_owned(),
+            })
+        );
+        assert_eq!(
+            "./layout".parse(),
+            Ok(BundleDestination::Directory(PathBuf::from("./layout")))
+        );
+        assert!("s3:///prefix".parse::<BundleDestination>().is_err());
     }
 }

@@ -1,7 +1,7 @@
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::conversion;
 use crate::database::Database;
@@ -23,6 +23,66 @@ impl PostgresRepositoryDirectory {
             pool: database.pool.clone(),
             statements: database.statements,
         }
+    }
+}
+
+impl PostgresRepositoryDirectory {
+    /// Inserts the repository's row and returns its identifier and change sequence.
+    async fn insert(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        hidden: bool,
+    ) -> Result<(i64, i64), DirectoryError> {
+        let inserted = self
+            .statements
+            .query_as::<(i64, i64)>(
+                "insert into repositories (organisation, name, hidden) values ($1, $2, $3) \
+             on conflict (organisation, name) do nothing returning id, change_sequence",
+            )
+            .bind(organisation.as_str())
+            .bind(repository.as_str())
+            .bind(hidden)
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|error| {
+                let no_organisation = error
+                    .as_database_error()
+                    .is_some_and(|error| error.is_foreign_key_violation());
+                if no_organisation {
+                    DirectoryError::OrganisationNotFound(organisation.clone())
+                } else {
+                    backend(error)
+                }
+            })?;
+        inserted.ok_or_else(|| {
+            DirectoryError::RepositoryExists(organisation.clone(), repository.clone())
+        })
+    }
+
+    /// Writes the outbox entry of the repository's creation.
+    async fn announce(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        id: i64,
+        organisation: &str,
+        name: &str,
+        sequence: i64,
+    ) -> Result<(), DirectoryError> {
+        self.statements
+            .query(
+                "insert into directory_outbox (repository, organisation, name, kind, sequence) \
+             values ($1, $2, $3, 'created', $4)",
+            )
+            .bind(id)
+            .bind(organisation)
+            .bind(name)
+            .bind(sequence)
+            .execute(&mut **transaction)
+            .await
+            .map_err(backend)?;
+        Ok(())
     }
 }
 
@@ -61,46 +121,60 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        let inserted = self
-            .statements
-            .query_as::<(i64, i64)>(
-                "insert into repositories (organisation, name) values ($1, $2) \
-             on conflict (organisation, name) do nothing returning id, change_sequence",
-            )
-            .bind(organisation.as_str())
-            .bind(repository.as_str())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|error| {
-                let no_organisation = error
-                    .as_database_error()
-                    .is_some_and(|error| error.is_foreign_key_violation());
-                if no_organisation {
-                    DirectoryError::OrganisationNotFound(organisation.clone())
-                } else {
-                    backend(error)
-                }
-            })?;
-        let Some((id, sequence)) = inserted else {
-            return Err(DirectoryError::RepositoryExists(
-                organisation.clone(),
-                repository.clone(),
-            ));
-        };
-        self.statements
-            .query(
-                "insert into directory_outbox (repository, organisation, name, kind, sequence) \
-             values ($1, $2, $3, 'created', $4)",
-            )
-            .bind(id)
-            .bind(organisation.as_str())
-            .bind(repository.as_str())
-            .bind(sequence)
-            .execute(&mut *transaction)
-            .await
-            .map_err(backend)?;
+        let (id, sequence) = self
+            .insert(&mut transaction, organisation, repository, false)
+            .await?;
+        self.announce(
+            &mut transaction,
+            id,
+            organisation.as_str(),
+            repository.as_str(),
+            sequence,
+        )
+        .await?;
         transaction.commit().await.map_err(backend)?;
         identifier(id)
+    }
+
+    async fn create_hidden_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let (id, _) = self
+            .insert(&mut transaction, organisation, repository, true)
+            .await?;
+        transaction.commit().await.map_err(backend)?;
+        identifier(id)
+    }
+
+    async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        let id = conversion::repository_column(repository).map_err(backend)?;
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let revealed = self
+            .statements
+            .query_as::<(String, String, i64)>(
+                "update repositories set hidden = false where id = $1 and hidden \
+             returning organisation, name, change_sequence",
+            )
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        match revealed {
+            Some((organisation, name, sequence)) => {
+                self.announce(&mut transaction, id, &organisation, &name, sequence)
+                    .await?;
+                transaction.commit().await.map_err(backend)
+            }
+            None => match self.names_of(repository).await? {
+                Some(_) => Ok(()),
+                None => Err(backend(format!(
+                    "no repository has the identifier {repository}"
+                ))),
+            },
+        }
     }
 
     async fn find_repository(
@@ -111,7 +185,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         let found = self
             .statements
             .query_scalar::<i64>(
-                "select id from repositories where organisation = $1 and name = $2",
+                "select id from repositories where organisation = $1 and name = $2 \
+                 and not hidden",
             )
             .bind(organisation.as_str())
             .bind(repository.as_str())

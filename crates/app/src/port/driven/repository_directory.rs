@@ -28,6 +28,31 @@ pub trait RepositoryDirectory: Send + Sync {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError>;
 
+    /// Creates the repository `repository` in `organisation` hidden, and returns its identifier.
+    /// A hidden repository holds its name and is found by no [`find_repository`], and no change
+    /// of it is written to the outbox until [`reveal_repository`] (ADR 0071).
+    ///
+    /// [`find_repository`]: RepositoryDirectory::find_repository
+    /// [`reveal_repository`]: RepositoryDirectory::reveal_repository
+    ///
+    /// # Errors
+    ///
+    /// As [`RepositoryDirectory::create_repository`].
+    async fn create_hidden_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError>;
+
+    /// Makes the hidden `repository` visible and writes its creation to the outbox, in one step.
+    /// A repository that is already visible is left as it is, and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// The directory's [`DirectoryError`]; [`DirectoryError::Backend`] where no repository has
+    /// this identifier.
+    async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError>;
+
     /// The identifier of the repository `organisation`/`repository`.
     ///
     /// # Errors

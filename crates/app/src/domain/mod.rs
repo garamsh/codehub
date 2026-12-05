@@ -1,6 +1,7 @@
 //! The domain ring: pure computation over values, with no I/O and no port.
 
 pub mod address;
+pub mod bundle;
 pub mod changeset;
 pub mod check;
 pub mod credential;

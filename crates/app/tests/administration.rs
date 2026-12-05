@@ -145,6 +145,20 @@ impl RepositoryDirectory for Racing {
         self.inner.create_repository(organisation, repository).await
     }
 
+    async fn create_hidden_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .create_hidden_repository(organisation, repository)
+            .await
+    }
+
+    async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        self.inner.reveal_repository(repository).await
+    }
+
     async fn find_repository(
         &self,
         organisation: &OrganisationName,
