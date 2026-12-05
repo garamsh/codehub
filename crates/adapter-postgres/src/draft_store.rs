@@ -209,20 +209,22 @@ impl DraftStore for PostgresDraftStore {
     ) -> Result<Draft, DraftStoreError> {
         // One statement, so the base and the changes are from one snapshot; a draft with no
         // changes yields its row alone, with null change columns.
-        let rows = self.statements.query_as::<Row>(
-            "select d.id, d.version, d.base, d.description, \
+        let rows = self
+            .statements
+            .query_as::<Row>(
+                "select d.id, d.version, d.base, d.description, \
              floor(extract(epoch from d.recorded_at))::bigint, c.path, c.kind, c.content \
              from drafts d \
              left join draft_changes c on c.draft = d.id \
              where d.repository = $1 and d.issuer = $2 and d.subject = $3 and d.name = $4",
-        )
-        .bind(repository_column(repository)?)
-        .bind(draft.principal.issuer())
-        .bind(draft.principal.subject())
-        .bind(draft.name.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(backend)?;
+            )
+            .bind(repository_column(repository)?)
+            .bind(draft.principal.issuer())
+            .bind(draft.principal.subject())
+            .bind(draft.name.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
         let Some((id, version, base, description, recorded_at, ..)) = rows.first() else {
             return Err(DraftStoreError::NotFound(draft.clone()));
         };

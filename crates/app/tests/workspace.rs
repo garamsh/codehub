@@ -106,3 +106,23 @@ async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft
     workspace::a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_draft::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn discarding_at_the_version_held_closes_the_instance() {
+    workspace::discarding_at_the_version_held_closes_the_instance::<Harness>().await;
+}
+
+#[tokio::test]
+async fn discarding_at_a_stale_version_is_answered_as_moved() {
+    workspace::discarding_at_a_stale_version_is_answered_as_moved::<Harness>().await;
+}
+
+#[tokio::test]
+async fn expiry_closes_a_workspace_once_it_has_been_idle() {
+    workspace::expiry_closes_a_workspace_once_it_has_been_idle::<Harness>().await;
+}
+
+#[tokio::test]
+async fn expiry_spares_a_workspace_recorded_into_during_the_sweep() {
+    workspace::expiry_spares_a_workspace_recorded_into_during_the_sweep::<Harness>().await;
+}

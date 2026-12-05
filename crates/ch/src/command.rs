@@ -12,8 +12,8 @@ use serde::Serialize;
 use crate::api::{Api, transfer};
 use crate::cache::Cache;
 use crate::cli::{
-    Checks, ChecksCommand, Cli, Command, Credentials, Land, Login, MemberCommand, OrgCommand, Put,
-    RepoCommand, Role as CliRole, RunnerCommand,
+    Checks, ChecksCommand, Cli, Command, Credentials, Discard, Land, Login, MemberCommand,
+    OrgCommand, Put, RepoCommand, Role as CliRole, RunnerCommand,
 };
 use crate::failure::Failure;
 use crate::login;
@@ -58,6 +58,7 @@ pub async fn execute(
         Command::Use { repository } => select(context, repository),
         Command::Put(arguments) => put(context, &arguments).await,
         Command::Land(arguments) => land(context, &arguments, json, out).await,
+        Command::Discard(arguments) => discard(context, &arguments).await,
         Command::Find(arguments) => find::find(context, &arguments, json, out).await,
         Command::Edit(arguments) => edit::edit(context, &arguments, json, out).await,
         Command::Open(arguments) => workspace::open(context, &arguments).await,
@@ -285,6 +286,18 @@ async fn land(
         writeln!(out, "{}", landed.changeset)?;
         Ok(())
     }
+}
+
+async fn discard(context: &Context, arguments: &Discard) -> Result<(), Failure> {
+    if let Some(view) = View::find(&std::env::current_dir()?)? {
+        return workspace::discard(context, view).await;
+    }
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let workspace = api.workspace(repository, &arguments.draft).await?;
+    api.discard(repository, &arguments.draft, workspace.version)
+        .await
 }
 
 async fn log(

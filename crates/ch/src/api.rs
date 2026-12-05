@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use reqwest::{Client, Method, RequestBuilder, Response};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -59,7 +59,11 @@ impl<'a> Api<'a> {
     }
 
     async fn send(request: RequestBuilder, operation: Operation) -> Result<Response, Failure> {
-        let response = request.send().await?;
+        Self::accept(request.send().await?, operation).await
+    }
+
+    /// The response where it succeeded, and otherwise the failure its problem means.
+    async fn accept(response: Response, operation: Operation) -> Result<Response, Failure> {
         if response.status().is_success() {
             return Ok(response);
         }
@@ -325,6 +329,45 @@ impl<'a> Api<'a> {
     ) -> Result<Workspace, Failure> {
         let path = draft_path(repository, draft);
         self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// The workspace `draft`; `None` where the server answers that there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn find_workspace(
+        &self,
+        repository: &RepositoryRef,
+        draft: &str,
+    ) -> Result<Option<Workspace>, Failure> {
+        let path = draft_path(repository, draft);
+        let response = self.request(Method::GET, &path).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(
+            Self::accept(response, Operation::Other)
+                .await?
+                .json()
+                .await?,
+        ))
+    }
+
+    /// Closes `draft` without landing it, where it is at `version`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails, as where the workspace moved.
+    pub async fn discard(
+        &self,
+        repository: &RepositoryRef,
+        draft: &str,
+        version: u64,
+    ) -> Result<(), Failure> {
+        let path = draft_path(repository, draft);
+        self.delete_with_query(&path, &[("version", &version.to_string())])
             .await
     }
 

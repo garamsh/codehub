@@ -36,7 +36,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - its changes are recorded path by path or as one snapshot of several paths applied together, and a restore removes a path's change;
   - the server answers what it changes against its base, as statuses and as a line diff;
   - it has a version, 0 when it opens and one more each time its changes are recorded (a snapshot, a `put`, a restore or a write-back), and setting the description does not change it; each opening is an instance, which landing closes, so reopening the name starts a new instance at version 0 (ADR 0051);
-  - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0075). Not implemented.
+  - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0075).
 - **A run executes one command against the caller's workspace on a runner** (ADR 0051):
   - it is a job on the check path that is not blocking, reverts nothing, enters no result cache and does not move `last-green`;
   - its files are the workspace's tree at the version current when it starts, limited to an optional prefix; starting it asks, in one decision, `run` on the repository, `read` on every path sent and on `.codehub/run.toml`, and `read` on the whole repository where a cache ref would be seeded from `main`'s;

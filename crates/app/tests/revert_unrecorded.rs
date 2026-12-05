@@ -102,6 +102,18 @@ impl JobQueue for RecordRefusingQueue {
         self.0.queue(jobs).await
     }
 
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        self.0
+            .open_runs(repository, principal, draft, instance)
+            .await
+    }
+
     async fn resolve(&self, job: JobId, resolution: Resolution) -> Result<bool, JobQueueError> {
         self.0.resolve(job, resolution).await
     }

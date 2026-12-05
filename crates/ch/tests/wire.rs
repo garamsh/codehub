@@ -387,6 +387,8 @@ fn has_the_fields_of_the_workspace_schemas() {
         version: 0,
         base: None,
         description: String::new(),
+        recorded_at: 0,
+        expires_at: None,
         changes: Vec::new(),
     };
     assert_fields(&workspace, &schemas["Workspace"], "Workspace");

@@ -509,11 +509,7 @@ pub(crate) async fn open(
         .await
         .map_err(backend)?
         .into_iter()
-        .map(|(id,)| {
-            unsigned(id, "identifier")
-                .map(RunId::new)
-                .map_err(backend)
-        })
+        .map(|(id,)| unsigned(id, "identifier").map(RunId::new).map_err(backend))
         .collect()
 }
 

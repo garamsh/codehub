@@ -133,7 +133,7 @@ modified docs/hello.txt
 $ ch land -m greet again
 sha256:5dd4239a37630f32050a9903ecd9da567c4a07cce16e839c547b689405c786e1
 $ ch status
-ch: this view is closed, its workspace landed; run `ch open <directory>` to open a new one
+ch: this view is closed, its workspace landed or was discarded; run `ch open <directory>` to open a new one
 ```
 
 The last command exits 2. `ch restore <path>` returns a path to the base's content, and `ch open <directory> --prefix <path>` holds only the files under a path.
