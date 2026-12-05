@@ -113,3 +113,4 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0083-object-retention-and-collection.md` — ADR 0083, objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
 - `adr/0084-ch-object-cache.md` — ADR 0084, `ch` keeps a bounded object cache by address and lays out a view by copying from it
 - `adr/0085-ch-asks-the-server-who-it-is.md` — ADR 0085, `ch` learns the caller's identity from the server and reads no token
+- `adr/0086-ch-is-released-as-an-image.md` — ADR 0086, a release publishes `ch` as the image `codehub/ch`, a static binary on `scratch` that other images copy by digest
