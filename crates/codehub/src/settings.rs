@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use app::domain::deletion::Retention;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -177,6 +178,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -241,6 +244,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -284,6 +289,8 @@ pub struct AllOptions {
     pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
@@ -473,6 +480,15 @@ pub struct OwedChecksOptions {
     /// background: the time a landing has to queue them itself (ADR 0076).
     #[arg(long, env = "CODEHUB_OWED_CHECKS_GRACE_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=3600))]
     pub owed_checks_grace_seconds: u64,
+}
+
+/// How long deleted organisations and repositories are kept.
+#[derive(Args, Debug)]
+pub struct RetentionOptions {
+    /// How long, in seconds, a deleted organisation or repository can be undeleted before its
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
+    #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
+    pub deletion_retention_seconds: u64,
 }
 
 /// How runners claim jobs.
@@ -1086,6 +1102,9 @@ mod tests {
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
             },
+            retention: RetentionOptions {
+                deletion_retention_seconds: 1,
+            },
             runner: RunnerOptions {
                 runner_claim_hold: 1,
                 runner_heartbeat_interval: NonZeroU32::MIN,
@@ -1240,7 +1259,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 63, "{all:?}");
+        assert_eq!(all.len(), 64, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1275,6 +1294,7 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
+        let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1300,6 +1320,7 @@ mod tests {
                 &directory_settings,
                 &creation_wait,
                 &registry_settings,
+                &retention,
                 &backlog,
                 &migration,
                 &owed_checks,

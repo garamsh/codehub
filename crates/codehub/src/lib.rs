@@ -26,6 +26,7 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
+use app::domain::deletion::Retention;
 use app::domain::path::PathError;
 use app::observability::Observed;
 use app::port::driven::authorisation_decision::{AuthorisationDecision, AuthorisationError};
@@ -345,6 +346,8 @@ struct Http<'a> {
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
+    /// How long what is deleted is kept.
+    retention: Retention,
     overload: &'a OverloadOptions,
     timing: &'a TimingOptions,
     /// How long answering a creation waits for its change, in seconds.
@@ -385,6 +388,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 objects: &options.objects,
                 landing: &options.landing,
                 owed_checks: None,
+                retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -405,6 +409,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 objects: &options.objects,
                 landing: &options.landing,
                 owed_checks: None,
+                retention: Retention::default(),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: UNUSED_DELIVERY_WAIT,
@@ -425,6 +430,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 objects: &options.objects,
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
+                retention: Retention::new(options.retention.deletion_retention_seconds),
                 overload: &options.overload,
                 timing: &options.timing,
                 delivery_wait: options.delivery.directory_delivery_wait,
@@ -598,6 +604,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         objects: object_options,
         landing,
         owed_checks,
+        retention,
         overload,
         timing,
         delivery_wait,
@@ -672,6 +679,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         identity,
 
         administration,
+        retention,
         max_upload_size: object_options.max_object_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),

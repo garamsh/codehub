@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use app::domain::address::Address;
 use app::domain::check::CheckKey;
@@ -82,7 +82,40 @@ impl Jobs {
 /// A job queue in memory; it numbers jobs from 1 in the order they were queued.
 #[derive(Default)]
 pub struct MemoryJobQueue {
-    jobs: Mutex<Jobs>,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+/// Cancels the work of a [`MemoryJobQueue`]'s repositories, for the directory that deletes them.
+pub(crate) struct Cancellation {
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+impl Cancellation {
+    /// Cancels the unfinished jobs and runs of `repositories`. A run being reported cannot be
+    /// cancelled.
+    pub(crate) fn cancel(&self, repositories: &[RepositoryId]) {
+        let mut held = lock(&self.jobs);
+        for job in held.held.values_mut() {
+            if repositories.contains(&job.repository) && !job.state.is_finished() {
+                job.state = JobState::Cancelled;
+            }
+        }
+        for run in held.runs.values_mut() {
+            if repositories.contains(&run.request.repository)
+                && matches!(run.state, RunState::Queued | RunState::Running { .. })
+            {
+                run.state = RunState::Cancelled;
+            }
+        }
+    }
+}
+
+impl MemoryJobQueue {
+    pub(crate) fn cancellation(&self) -> Cancellation {
+        Cancellation {
+            jobs: Arc::clone(&self.jobs),
+        }
+    }
 }
 
 fn held_by(run: &Run, runners: &[RegistrationId]) -> bool {
