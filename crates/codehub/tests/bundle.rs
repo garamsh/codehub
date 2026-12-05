@@ -135,7 +135,11 @@ async fn an_imported_repository_has_the_refs_and_content_of_the_exported_one() {
     let imported = deployment.import(&store, "copy").await.unwrap();
 
     for reference in [Ref::Main, Ref::LastGreen] {
-        let head = deployment.log.read_ref(source, reference).await.unwrap();
+        let head = deployment
+            .log
+            .read_ref(source, reference.clone())
+            .await
+            .unwrap();
         let copied = deployment.log.read_ref(imported, reference).await.unwrap();
         assert_eq!(copied, head);
         let changeset = deployment.log.get(imported, copied.unwrap()).await.unwrap();
