@@ -777,7 +777,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 6);
+    assert_eq!(deletes, 9);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -789,6 +789,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::RUNNER_ROUTES)
         .chain(adapter_http::HEALTH_ROUTES)
         .chain(adapter_http::METRICS_ROUTES)
+        .chain(adapter_http::JWKS_ROUTES)
         .flat_map(|(path, methods)| {
             methods
                 .iter()
@@ -814,6 +815,10 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         if uri == "/metrics" {
             // Its body is text, not JSON: the scrape test below reads it.
             assert_eq!(scrape("/metrics").await.0, StatusCode::OK);
+            continue;
+        }
+        if uri == "/.well-known/jwks.json" {
+            // Its router holds a signer, not the API: the JWKS tests read it.
             continue;
         }
         let probe = uri == "/healthz" || uri == "/readyz";

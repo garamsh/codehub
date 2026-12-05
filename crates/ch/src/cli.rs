@@ -651,6 +651,19 @@ mod tests {
     }
 
     #[test]
+    fn takes_the_release_grant_as_a_flag_for_the_whole_repository() {
+        let cli = parse(&["member", "add", "bob", "--release"]).unwrap();
+        let Command::Member {
+            command: MemberCommand::Add { release, run, .. },
+        } = cli.command
+        else {
+            panic!("not member add");
+        };
+        assert!(release && !run);
+        assert!(parse(&["member", "add", "bob", "--release", "src"]).is_err());
+    }
+
+    #[test]
     fn takes_repeated_labels_and_one_repository_to_register_a_runner() {
         let cli = parse(&[
             "runner", "register", "r1", "--issuer", "http://i", "--label", "a", "--label", "b",

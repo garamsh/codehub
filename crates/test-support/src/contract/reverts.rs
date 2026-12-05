@@ -122,6 +122,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
             definitions: harness.definitions().clone(),
+            owed: harness.owed().clone(),
         },
         LandingAttempts::default(),
     ));

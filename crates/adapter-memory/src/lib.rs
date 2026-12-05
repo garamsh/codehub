@@ -2,6 +2,7 @@
 //! substitute them for the real technologies.
 
 mod authorisation_decision;
+mod bundle_store;
 mod cache_refs;
 mod changeset_log;
 mod check_definitions;
@@ -13,6 +14,7 @@ mod identity_verification;
 mod job_queue;
 mod membership;
 mod object_store;
+mod owed_checks;
 mod rate_allowance;
 mod registry_token_issuance;
 mod release_refs;
@@ -22,6 +24,7 @@ mod runner_registry;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use authorisation_decision::MemoryAuthorisationDecision;
+pub use bundle_store::MemoryBundleStore;
 pub use cache_refs::MemoryCacheRefs;
 pub use changeset_log::MemoryChangesetLog;
 pub use check_definitions::MemoryCheckDefinitions;
@@ -33,6 +36,7 @@ pub use identity_verification::MemoryIdentityVerification;
 pub use job_queue::MemoryJobQueue;
 pub use membership::MemoryMembership;
 pub use object_store::MemoryObjectStore;
+pub use owed_checks::MemoryOwedChecks;
 pub use rate_allowance::MemoryRateAllowance;
 pub use registry_token_issuance::{IssuedRecord, MemoryRegistryTokenIssuance};
 pub use release_refs::MemoryReleaseRefs;

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use app::domain::deletion::Deletion;
@@ -21,6 +21,8 @@ pub(crate) struct Entry {
 pub(crate) struct Directory {
     organisations: BTreeMap<OrganisationName, BTreeMap<RepositoryName, RepositoryId>>,
     repositories: u64,
+    /// The repositories created hidden and not yet revealed.
+    hidden: BTreeSet<RepositoryId>,
     /// The entries not yet deleted, in the order written.
     pub(crate) outbox: Vec<Entry>,
     /// The sequence of the last change written for each repository.
@@ -144,6 +146,72 @@ impl MemoryRepositoryDirectory {
     }
 }
 
+impl Directory {
+    /// Refuses a deleted organisation.
+    fn require_live(&self, organisation: &OrganisationName) -> Result<(), DirectoryError> {
+        match self.deleted_organisations.get(organisation) {
+            Some(&deleted_at) => Err(DirectoryError::OrganisationDeleted {
+                organisation: organisation.clone(),
+                deleted_at,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds `repository` to `organisation` under the next identifier, writing no outbox entry.
+    fn add(
+        &mut self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.require_live(organisation)?;
+        if let Some(tombstone) = self
+            .holder(organisation, repository)
+            .and_then(|held| self.deleted_repositories.get(&held))
+        {
+            return Err(DirectoryError::RepositoryDeleted {
+                organisation: organisation.clone(),
+                repository: repository.clone(),
+                deleted_at: tombstone.deleted_at,
+            });
+        }
+        let id = RepositoryId::new(self.repositories.saturating_add(1));
+        let repositories = self
+            .organisations
+            .get_mut(organisation)
+            .ok_or_else(|| DirectoryError::OrganisationNotFound(organisation.clone()))?;
+        if repositories.contains_key(repository) {
+            return Err(DirectoryError::RepositoryExists(
+                organisation.clone(),
+                repository.clone(),
+            ));
+        }
+        repositories.insert(repository.clone(), id);
+        self.repositories = self.repositories.saturating_add(1);
+        self.sequences.insert(id, 1);
+        Ok(id)
+    }
+
+    /// Writes the outbox entry of the creation of `repository`.
+    fn announce(
+        &mut self,
+        organisation: OrganisationName,
+        name: RepositoryName,
+        repository: RepositoryId,
+    ) {
+        self.outbox.push(Entry {
+            change: RepositoryChange {
+                organisation,
+                name,
+                repository,
+                kind: ChangeKind::Created,
+                sequence: 1,
+            },
+            lease_expires_at: i64::MIN,
+        });
+    }
+}
+
 #[async_trait::async_trait]
 impl RepositoryDirectory for MemoryRepositoryDirectory {
     async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
@@ -169,47 +237,33 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut directory = lock(&self.directory);
-        let id = RepositoryId::new(directory.repositories.saturating_add(1));
-        if let Some(&deleted_at) = directory.deleted_organisations.get(organisation) {
-            return Err(DirectoryError::OrganisationDeleted {
-                organisation: organisation.clone(),
-                deleted_at,
-            });
-        }
-        if let Some(tombstone) = directory
-            .holder(organisation, repository)
-            .and_then(|held| directory.deleted_repositories.get(&held))
-        {
-            return Err(DirectoryError::RepositoryDeleted {
-                organisation: organisation.clone(),
-                repository: repository.clone(),
-                deleted_at: tombstone.deleted_at,
-            });
-        }
-        let repositories = directory
-            .organisations
-            .get_mut(organisation)
-            .ok_or_else(|| DirectoryError::OrganisationNotFound(organisation.clone()))?;
-        if repositories.contains_key(repository) {
-            return Err(DirectoryError::RepositoryExists(
-                organisation.clone(),
-                repository.clone(),
-            ));
-        }
-        repositories.insert(repository.clone(), id);
-        directory.repositories = directory.repositories.saturating_add(1);
-        directory.sequences.insert(id, 1);
-        directory.outbox.push(Entry {
-            change: RepositoryChange {
-                organisation: organisation.clone(),
-                name: repository.clone(),
-                repository: id,
-                kind: ChangeKind::Created,
-                sequence: 1,
-            },
-            lease_expires_at: i64::MIN,
-        });
+        let id = directory.add(organisation, repository)?;
+        directory.announce(organisation.clone(), repository.clone(), id);
         Ok(id)
+    }
+
+    async fn create_hidden_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        let id = directory.add(organisation, repository)?;
+        directory.hidden.insert(id);
+        Ok(id)
+    }
+
+    async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        let mut directory = lock(&self.directory);
+        let (organisation, name) = directory.place_of(repository).ok_or_else(|| {
+            DirectoryError::Backend(format!("no repository has the identifier {repository}"))
+        })?;
+        if directory.hidden.contains(&repository) {
+            directory.require_live(&organisation)?;
+            directory.hidden.remove(&repository);
+            directory.announce(organisation, name, repository);
+        }
+        Ok(())
     }
 
     async fn find_repository(
@@ -220,7 +274,9 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         let directory = lock(&self.directory);
         directory
             .holder(organisation, repository)
-            .filter(|id| !directory.deleted_repositories.contains_key(id))
+            .filter(|id| {
+                !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
+            })
             .ok_or_else(|| {
                 DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
             })
@@ -254,7 +310,9 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         let mut directory = lock(&self.directory);
         let id = directory
             .holder(organisation, repository)
-            .filter(|id| !directory.deleted_repositories.contains_key(id))
+            .filter(|id| {
+                !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
+            })
             .ok_or_else(|| {
                 DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
             })?;
@@ -295,7 +353,9 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
             .ok_or_else(|| DirectoryError::OrganisationNotFound(name.clone()))?
             .values()
             .copied()
-            .filter(|id| !directory.deleted_repositories.contains_key(id))
+            .filter(|id| {
+                !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
+            })
             .collect();
         live.sort_unstable();
         directory
