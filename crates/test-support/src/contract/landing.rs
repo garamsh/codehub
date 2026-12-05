@@ -15,6 +15,7 @@ use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::merge::FileConflict;
 use app::domain::name::DraftName;
+use app::domain::path::Path;
 use app::domain::principal::{Caller, Principal};
 use app::domain::repository::RepositoryId;
 use app::port::driven::authorisation_decision::{
@@ -230,6 +231,22 @@ impl ChangesetLog for RivalsLandFirst {
         self.inner
             .compare_and_swap(repository, name, expected, new)
             .await
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.inner.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.inner.folder_refs(repository).await
     }
 }
 
@@ -541,6 +558,22 @@ impl ChangesetLog for CountsLandingsInFlight {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         swapped
     }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.inner.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.inner.folder_refs(repository).await
+    }
 }
 
 /// Lands the draft of each of `landings` at once through one source control, and returns the most
@@ -758,6 +791,22 @@ impl ChangesetLog for CountsReads {
         self.inner
             .compare_and_swap(repository, name, expected, new)
             .await
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.inner.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.inner.folder_refs(repository).await
     }
 }
 

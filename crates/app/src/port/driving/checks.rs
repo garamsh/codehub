@@ -35,12 +35,12 @@ pub trait Checks: Send + Sync {
         now: i64,
     ) -> Result<Vec<Job>, ChecksError>;
 
-    /// The changeset the ref `name` points at, `main` or `last-green`; `None` before it is first
-    /// set.
+    /// The changeset the ref `name` points at; `None` where it is not set.
     ///
     /// # Errors
     ///
-    /// [`ChecksError::Access`] where `repository` does not exist or `caller` holds no read on it.
+    /// [`ChecksError::Access`] where `repository` does not exist or `caller` holds no read on it,
+    /// or, for a folder's `last-green`, no `read` on that folder.
     async fn reference(
         &self,
         caller: &Caller,

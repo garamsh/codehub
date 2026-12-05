@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
+use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 
@@ -87,11 +88,42 @@ impl ChangesetLog for MemoryChangesetLog {
         new: Address,
     ) -> Result<(), ChangesetLogError> {
         let mut refs = lock(&self.refs);
-        let current = refs.get(&(repository, name)).copied();
+        let key = (repository, name);
+        let current = refs.get(&key).copied();
         if current != expected {
             return Err(ChangesetLogError::RefMoved { current });
         }
-        refs.insert((repository, name), new);
+        refs.insert(key, new);
         Ok(())
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        let mut refs = lock(&self.refs);
+        let key = (repository, name);
+        let current = refs.get(&key).copied();
+        if current != Some(expected) {
+            return Err(ChangesetLogError::RefMoved { current });
+        }
+        refs.remove(&key);
+        Ok(())
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        Ok(lock(&self.refs)
+            .iter()
+            .filter(|((of, _), _)| *of == repository)
+            .filter_map(|((_, name), target)| match name {
+                Ref::FolderLastGreen(folder) => Some((folder.clone(), *target)),
+                Ref::Main | Ref::LastGreen => None,
+            })
+            .collect())
     }
 }
