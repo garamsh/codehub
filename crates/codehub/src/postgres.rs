@@ -126,7 +126,11 @@ mod tests {
             .map(Into::into);
         match Cli::try_from_args(line).unwrap().role {
             Role::Migrate(options) => options,
-            other @ (Role::Api(_) | Role::RunnerApi(_) | Role::Worker(_) | Role::All(_)) => {
+            other @ (Role::Api(_)
+            | Role::RunnerApi(_)
+            | Role::Worker(_)
+            | Role::All(_)
+            | Role::Bundle(_)) => {
                 panic!("not the migrate role: {other:?}")
             }
         }

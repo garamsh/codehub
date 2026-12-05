@@ -29,6 +29,8 @@ test: services
 # `services-down` removes. Name them in TEST_ARGS to run only them, as `make e2e TEST_ARGS=registry_`.
 # The one shell line is make's missing "always run" step: a trap that removes them on any exit.
 e2e: export CODEHUB_REGISTRY_E2E_DIR := $(CURDIR)/target/registry-e2e
+e2e: export CODEHUB_E2E_COMPOSE := $(CURDIR)/compose.yaml
+e2e: export CODEHUB_E2E_COMPOSE_ENV := $(CURDIR)/dev/test.env
 e2e: build services
 	trap 'docker compose --env-file dev/test.env --profile registry rm --stop --force --volumes registry registry-bucket; rm -rf "$$CODEHUB_REGISTRY_E2E_DIR"' EXIT INT TERM; \
 	rm -rf "$$CODEHUB_REGISTRY_E2E_DIR" && mkdir -p "$$CODEHUB_REGISTRY_E2E_DIR" && cargo run --locked -p e2e --example garam_keys -- "$$CODEHUB_REGISTRY_E2E_DIR" && \

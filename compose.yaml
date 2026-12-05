@@ -40,6 +40,10 @@ name: codehub
 # set by `make e2e`, defaulting to `.` so the file validates without it). Its token realm
 # is the codehub the test starts on CODEHUB_TEST_REGISTRY_REALM_PORT.
 #
+# The service oras is the profile `oci-tool`: a command-line OCI tool, not codehub's, that
+# e2e/tests/bundle.rs runs once per command (`docker compose run`) over a layout codehub exported
+# (`make e2e`). It serves nothing and none starts it with the services.
+#
 # Images are pinned by digest (tag kept for the reader). Mover: Dependabot's
 # docker-compose updates (.github/dependabot.yml), merged by the PM. The s3 image
 # is Chainguard's MinIO build, the only maintained image that pulls: its tag is
@@ -204,6 +208,12 @@ services:
       interval: 1s
       timeout: 3s
       retries: 60
+
+  # The profile `oci-tool`: see the top of this file.
+  oras:
+    image: ghcr.io/oras-project/oras:v1.3.0@sha256:6ce045ce069a89934d6666b8b49f9c4c0145201bd6de6dbe2aee267814c55468
+    network_mode: none
+    profiles: [oci-tool]
 
   # The profile `pg-modes` starts here: a primary, a hot standby that follows it, and PgBouncer
   # in front of the primary, for `make test-pg-modes` (ADR 0054). The primary commits only once the

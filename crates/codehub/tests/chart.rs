@@ -59,7 +59,8 @@ fn pod<'a>(objects: &'a [Value], kind: &str, name: &str) -> &'a Value {
     &object(objects, kind, name)["spec"]["template"]["spec"]
 }
 
-/// The `(path prefix, backend Service, port)` of each rule of the HTTPRoute `name`.
+/// The `(path, backend Service, port)` of each rule of the HTTPRoute `name`: a prefix, or an exact
+/// path where it is `/.well-known/jwks.json`, the one path routed exactly.
 #[cfg(test)]
 fn backends(objects: &[Value], name: &str) -> Vec<(String, String, u64)> {
     let rules = object(objects, "HTTPRoute", name)["spec"]["rules"]
@@ -69,7 +70,12 @@ fn backends(objects: &[Value], name: &str) -> Vec<(String, String, u64)> {
         .iter()
         .map(|rule| {
             let path = &rule["matches"][0]["path"];
-            assert_eq!(path["type"], "PathPrefix");
+            let kind = if path["value"] == JWKS {
+                "Exact"
+            } else {
+                "PathPrefix"
+            };
+            assert_eq!(path["type"], kind, "{path:?}");
             let backend = &rule["backendRefs"][0];
             (
                 path["value"].as_str().unwrap().to_owned(),
@@ -88,6 +94,10 @@ fn service_port(objects: &[Value], name: &str) -> u64 {
         .unwrap()
 }
 
+/// The public keys' path, the one public path outside `/v1/` and `/v2/` (ADR 0068).
+#[cfg(test)]
+const JWKS: &str = "/.well-known/jwks.json";
+
 #[test]
 fn routes_each_public_path_to_its_backend_on_the_port_of_its_service() {
     let objects = render(&[]);
@@ -100,6 +110,11 @@ fn routes_each_public_path_to_its_backend_on_the_port_of_its_service() {
                 "/v1/runner/".to_owned(),
                 "codehub-runner-api".to_owned(),
                 service_port(&objects, "codehub-runner-api")
+            ),
+            (
+                JWKS.to_owned(),
+                "codehub-api".to_owned(),
+                service_port(&objects, "codehub-api")
             ),
             (
                 "/v1/".to_owned(),
@@ -118,26 +133,34 @@ fn routes_each_public_path_to_its_backend_on_the_port_of_its_service() {
     );
 }
 
-/// The path prefixes the routes of a render match, those of `Ingress` rules and of `HTTPRoute`
-/// rules alike.
+/// The paths the routes of a render match, those of `Ingress` rules and of `HTTPRoute` rules
+/// alike, each with whether it is a prefix rather than an exact path.
 #[cfg(test)]
-fn routed_prefixes(objects: &[Value]) -> Vec<String> {
+fn routed_paths(objects: &[Value]) -> Vec<(bool, String)> {
     let mut prefixes = Vec::new();
     for object in objects {
         match object["kind"].as_str() {
             Some("HTTPRoute") => {
                 for rule in object["spec"]["rules"].as_sequence().unwrap() {
                     for m in rule["matches"].as_sequence().unwrap() {
-                        assert_eq!(m["path"]["type"], "PathPrefix", "{m:?}");
-                        prefixes.push(m["path"]["value"].as_str().unwrap().to_owned());
+                        let prefix = match m["path"]["type"].as_str() {
+                            Some("PathPrefix") => true,
+                            Some("Exact") => false,
+                            other => panic!("{other:?}: {m:?}"),
+                        };
+                        prefixes.push((prefix, m["path"]["value"].as_str().unwrap().to_owned()));
                     }
                 }
             }
             Some("Ingress") => {
                 for rule in object["spec"]["rules"].as_sequence().unwrap() {
                     for path in rule["http"]["paths"].as_sequence().unwrap() {
-                        assert_eq!(path["pathType"], "Prefix", "{path:?}");
-                        prefixes.push(path["path"].as_str().unwrap().to_owned());
+                        let prefix = match path["pathType"].as_str() {
+                            Some("Prefix") => true,
+                            Some("Exact") => false,
+                            other => panic!("{other:?}: {path:?}"),
+                        };
+                        prefixes.push((prefix, path["path"].as_str().unwrap().to_owned()));
                     }
                 }
             }
@@ -156,12 +179,33 @@ fn routes_nothing_that_reaches_the_unauthenticated_paths_of_the_server() {
         "ingress.host=a.example",
     ];
     for (what, extra) in [("httpRoute", &[][..]), ("ingress", &ingress[..])] {
-        let prefixes = routed_prefixes(&render(extra));
+        let routed = routed_paths(&render(extra));
         // The control: the render has routes, and the public ones are among them.
-        assert!(prefixes.iter().any(|p| p == "/v1/"), "{what}: {prefixes:?}");
-        for path in ["/metrics", "/healthz", "/readyz"] {
-            // A prefix of a path covers it, `/` and `/m` included.
-            let covering: Vec<_> = prefixes.iter().filter(|p| path.starts_with(*p)).collect();
+        assert!(
+            routed.contains(&(true, "/v1/".to_owned())),
+            "{what}: {routed:?}"
+        );
+        assert!(
+            routed.contains(&(false, JWKS.to_owned())),
+            "{what}: {routed:?}"
+        );
+        for path in [
+            "/metrics",
+            "/healthz",
+            "/readyz",
+            "/.well-known/openid-configuration",
+        ] {
+            // A prefix of a path covers it, `/` and `/m` included; an exact path covers itself.
+            let covering: Vec<_> = routed
+                .iter()
+                .filter(|(prefix, routed)| {
+                    if *prefix {
+                        path.starts_with(routed.as_str())
+                    } else {
+                        path == routed
+                    }
+                })
+                .collect();
             assert!(covering.is_empty(), "{what} routes {path} by {covering:?}");
         }
     }
@@ -281,6 +325,101 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
         ),
     ] {
         let refusal = helm(&["--set-json", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+/// The values that sign the AuthZEN assertions in OpenBao Transit rather than with a key file.
+#[cfg(test)]
+const TRANSIT: [&str; 12] = [
+    "--set",
+    "authzen.keySecret.name=",
+    "--set",
+    "authzen.signer=transit",
+    "--set",
+    "authzen.transitKey=codehub-authzen",
+    "--set",
+    "transit.addr=https://openbao.openbao:8200",
+    "--set",
+    "transit.role=codehub-transit",
+    "--set",
+    "transit.caSecret.name=openbao-ca",
+];
+
+#[test]
+fn signs_in_transit_under_the_service_account_with_no_key_mounted() {
+    let objects = render(&TRANSIT);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    for (setting, value) in [
+        ("CODEHUB_AUTHZEN_SIGNER", "transit"),
+        ("CODEHUB_AUTHZEN_TRANSIT_KEY", "codehub-authzen"),
+        ("CODEHUB_TRANSIT_ADDR", "https://openbao.openbao:8200"),
+        ("CODEHUB_TRANSIT_MOUNT", "transit"),
+        ("CODEHUB_TRANSIT_AUTH_PATH", "kubernetes"),
+        ("CODEHUB_TRANSIT_ROLE", "codehub-transit"),
+        ("CODEHUB_TRANSIT_CA_FILE", "/etc/codehub/transit-ca/ca.crt"),
+    ] {
+        assert_eq!(config[setting], value, "{setting}: {config:?}");
+    }
+    assert!(
+        config.get("CODEHUB_AUTHZEN_KEY_FILE").is_none(),
+        "{config:?}"
+    );
+    let account = object(&objects, "ServiceAccount", "codehub-api");
+    assert_eq!(account["automountServiceAccountToken"], false);
+
+    for role in ["api", "runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(pod["serviceAccountName"], "codehub-api", "{role}");
+        assert_eq!(pod["automountServiceAccountToken"], true, "{role}");
+        let mounted: Vec<_> = mounts(pod).into_iter().map(|(name, _, _)| name).collect();
+        assert!(
+            mounted.contains(&"transit-ca".to_owned()),
+            "{role}: {mounted:?}"
+        );
+        assert!(
+            !mounted.contains(&"authzen-key".to_owned()),
+            "{role}: {mounted:?}"
+        );
+    }
+}
+
+#[test]
+fn mounts_no_service_account_token_where_a_key_file_signs() {
+    let objects = render(&[]);
+    // The control: the same roles run under the ServiceAccount.
+    assert!(object(&objects, "ServiceAccount", "codehub-api").is_mapping());
+    for role in ["api", "runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(pod["serviceAccountName"], "codehub-api", "{role}");
+        assert_eq!(pod["automountServiceAccountToken"], false, "{role}");
+        assert!(
+            mounts(pod).iter().all(|(name, _, _)| name != "transit-ca"),
+            "{role}"
+        );
+    }
+}
+
+#[test]
+fn refuses_a_transit_signer_beside_a_key_or_without_its_settings() {
+    // The control: the Transit values render.
+    assert!(helm(&TRANSIT).is_ok());
+    for (set, what) in [
+        (
+            "authzen.keySecret.name=codehub-authzen-key",
+            "authzen.keySecret goes with authzen.signer=file, not transit",
+        ),
+        ("authzen.transitKey=", "authzen.transitKey is required"),
+        ("transit.addr=", "transit.addr is required"),
+        ("transit.role=", "transit.role is required"),
+        (
+            "authzen.signer=vault",
+            "authzen.signer is file or transit, not vault",
+        ),
+    ] {
+        let mut args = TRANSIT.to_vec();
+        args.extend(["--set", set]);
+        let refusal = helm(&args).unwrap_err();
         assert!(refusal.contains(what), "{set}: {refusal}");
     }
 }

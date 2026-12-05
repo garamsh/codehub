@@ -2,6 +2,8 @@
 
 pub mod authorisation_decision;
 pub mod backlog;
+pub mod bundle_format;
+pub mod bundle_store;
 pub mod cache_refs;
 pub mod changeset_log;
 pub mod check_definitions;

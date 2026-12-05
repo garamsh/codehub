@@ -32,6 +32,7 @@ use app::domain::path::PathError;
 use app::observability::Observed;
 use app::port::driven::authorisation_decision::{AuthorisationDecision, AuthorisationError};
 use app::port::driven::backlog::Backlog;
+use app::port::driven::bundle_store::BundleStoreError;
 use app::port::driven::directory_changes::DirectoryChanges;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::object_store::ObjectStoreError;
@@ -39,14 +40,18 @@ use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
+use app::use_case::export_bundle::ExportError;
+use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::owed_checks_relay::OwedChecksRelay;
 use app::use_case::post_land_checks::PostLandChecksAdapters;
 use app::use_case::relay::DirectoryRelay;
+use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod bundle;
 mod database_timing;
 mod overload;
 mod postgres;
@@ -61,14 +66,16 @@ use readiness::Probe;
 pub use registry::{RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, Cli, DatabaseOptions, DeliveryOptions,
-    DirectoryChangesMode, DirectoryOptions, ExpiryOptions, Identity, IdentityOptions,
-    LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, OwedChecksOptions, Role,
-    RunnerApiOptions, RunnerOptions, WorkerOptions,
+    AuthzenClientOptions, AuthzenProfile, BundleCommand, BundleDeploymentOptions,
+    BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
+    BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
+    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
+    ObjectOptions, OwedChecksOptions, Role, RunnerApiOptions, RunnerOptions, SignerKind,
+    TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, IdentityMode, Serving, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER,
-    select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
+    UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -103,6 +110,8 @@ pub enum Error {
     },
     /// The AuthZEN client could not be built from its settings.
     Client(InvalidClient),
+    /// The signer of the AuthZEN client's assertions could not be built; carries a description.
+    Signer(String),
     /// The check definitions reader could not be built.
     Definitions(PathError),
     /// The garam directory adapter could not be built; carries a description.
@@ -120,8 +129,15 @@ pub enum Error {
     Registry(RegistryError),
     /// The listening address could not be bound.
     Bind(SocketAddr, std::io::Error),
-    /// Signal handlers could not be installed, the address read or the server run.
+    /// Signal handlers could not be installed, the address read, the server run or a command's
+    /// result written.
     Serve(std::io::Error),
+    /// The bundle's destination could not be configured.
+    BundleStore(BundleStoreError),
+    /// The repository could not be exported.
+    Export(ExportError),
+    /// The bundle could not be imported.
+    Import(ImportError),
 }
 
 impl fmt::Display for Error {
@@ -161,6 +177,11 @@ impl fmt::Display for Error {
                 "the AuthZEN client settings (CODEHUB_AUTHZEN_CLIENT_ID, \
                  CODEHUB_AUTHZEN_KEY_FILE) are invalid: {error}"
             ),
+            Self::Signer(description) => write!(
+                f,
+                "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
+                 CODEHUB_TRANSIT_*) are invalid: {description}"
+            ),
             Self::Definitions(error) => {
                 write!(f, "configuring the check definitions failed: {error}")
             }
@@ -178,6 +199,15 @@ impl fmt::Display for Error {
             Self::Registry(error) => error.fmt(f),
             Self::Bind(address, error) => write!(f, "binding {address} failed: {error}"),
             Self::Serve(error) => write!(f, "serving failed: {error}"),
+            Self::BundleStore(error) => {
+                write!(
+                    f,
+                    "configuring the bundle's destination failed: {}",
+                    error.0
+                )
+            }
+            Self::Export(error) => write!(f, "the export failed: {error}"),
+            Self::Import(error) => write!(f, "the import failed: {error}"),
         }
     }
 }
@@ -265,16 +295,63 @@ type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
+///
+/// Returns the signer of its assertions beside it, none where it authenticates by a secret, so
+/// that the role publishing the signer's keys shares it.
 fn token_client(
     token_endpoint: &str,
     audience: Option<String>,
-    authentication: Authentication,
+    authentication: ClientAuthentication,
     ca: Option<&PinnedCa>,
     timeout: Duration,
-) -> Result<Arc<TokenClient>, Error> {
-    TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
+) -> Result<(Arc<TokenClient>, Option<Arc<dyn Signer>>), Error> {
+    let (authentication, signer) = match authentication {
+        ClientAuthentication::Secret {
+            client_id,
+            client_secret,
+        } => (
+            Authentication::ClientSecret {
+                client_id,
+                client_secret,
+            },
+            None,
+        ),
+        ClientAuthentication::Assertion {
+            client_id_template,
+            issuer,
+            signer,
+        } => {
+            let signer = signer_of(signer, timeout)?;
+            (
+                Authentication::PrivateKeyJwt {
+                    client_id_template,
+                    signer: Arc::clone(&signer),
+                    issuer,
+                },
+                Some(signer),
+            )
+        }
+    };
+    let tokens = TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
         .map(Arc::new)
-        .map_err(Error::Client)
+        .map_err(Error::Client)?;
+    Ok((tokens, signer))
+}
+
+/// Builds the signer `mode` selects (ADR 0068).
+fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
+    match mode {
+        SignerMode::File { pem, kid } => FileSigner::new(&pem, kid.as_deref())
+            .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
+            .map_err(|error| Error::Signer(error.to_string())),
+        SignerMode::Transit { settings, ca, key } => {
+            let http = oauth_client::http_client(ca.as_ref(), timeout).map_err(Error::Signer)?;
+            Ok(Arc::new(TransitSigner::new(
+                Transit::new(http, settings),
+                key,
+            )))
+        }
+    }
 }
 
 /// Builds the garam directory changes over `tokens`.
@@ -289,14 +366,15 @@ fn garam_changes(
         .map_err(Error::DirectoryChanges)
 }
 
-/// Builds the AuthZEN decision point's adapter and where the directory changes go.
+/// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
+/// the signer of the token client's assertions where it has one.
 fn authzen(
     mode: AuthzenMode<'_>,
     audience: Option<String>,
     evaluations: bool,
     timeout: Duration,
-) -> Result<Selected, Error> {
-    let tokens = token_client(
+) -> Result<(Selected, Option<Arc<dyn Signer>>), Error> {
+    let (tokens, signer) = token_client(
         mode.token_endpoint,
         audience,
         mode.authentication,
@@ -320,7 +398,10 @@ fn authzen(
         None => Arc::new(()),
         Some(url) => garam_changes(url, tokens, mode.policy_ca.as_ref(), timeout)?,
     };
-    Ok((Arc::new(Observed::new("decision_point", decider)), changes))
+    Ok((
+        (Arc::new(Observed::new("decision_point", decider)), changes),
+        signer,
+    ))
 }
 
 /// Which routes a serving process answers.
@@ -381,6 +462,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
     match role {
         Role::Migrate(options) => migrate(&options.database, &options.migration).await,
         Role::Worker(options) => work(&options, telemetry).await,
+        Role::Bundle(options) => bundle::run(&options).await,
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
@@ -492,7 +574,7 @@ fn object_store(
         &options.s3_access_key,
         &options.s3_secret_key,
         options.max_object_size,
-        timeouts.timeouts(),
+        timeouts.object_timeouts(),
     )
     .map(|store| store.with_expiry(Duration::from_secs(options.grant_expiry_seconds)))
     .map_err(Error::ObjectStore)
@@ -552,7 +634,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let changes: Arc<dyn DirectoryChanges> = match delivery {
         None => Arc::new(()),
         Some(delivery) => {
-            let tokens = token_client(
+            let (tokens, _) = token_client(
                 delivery.token_endpoint,
                 options.authzen.authzen_audience.clone(),
                 delivery.authentication,
@@ -659,23 +741,27 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
     );
     let rate_allowance = Arc::new(PostgresRateAllowance::new(&database));
-    let (authorisation, changes): Selected = match selection.authorisation {
-        AuthorisationMode::Postgres => (
-            Arc::new(Observed::new(
-                "decision_point",
-                PostgresAuthorisationDecision::new(&database),
-            )),
-            Arc::new(()),
-        ),
-        AuthorisationMode::Authzen(mode) => authzen(
-            mode,
-            serving.client.authzen_audience.clone(),
-            serving.authorisation.authzen_evaluations,
-            timing.authzen_timeout(),
-        )?,
-    };
+    let ((authorisation, changes), signer): (Selected, Option<Arc<dyn Signer>>) =
+        match selection.authorisation {
+            AuthorisationMode::Postgres => (
+                (
+                    Arc::new(Observed::new(
+                        "decision_point",
+                        PostgresAuthorisationDecision::new(&database),
+                    )),
+                    Arc::new(()),
+                ),
+                None,
+            ),
+            AuthorisationMode::Authzen(mode) => authzen(
+                mode,
+                serving.client.authzen_audience.clone(),
+                serving.authorisation.authzen_evaluations,
+                timing.authzen_timeout(),
+            )?,
+        };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || object_store(object_options, &overload.object_store);
+    let store = || object_store(object_options, &overload.objects);
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
@@ -752,6 +838,14 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             background.extend(expiry);
             (adapter_http::router(state), background)
         }
+    };
+    // The roles that serve the user API publish the keys garam verifies the AuthZEN client's
+    // assertions with (ADR 0068).
+    let router = match signer {
+        Some(signer) if routes != Routes::RunnerApi => {
+            router.merge(adapter_http::jwks_router(signer))
+        }
+        _ => router,
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(listen, router, background, timing.shutdown_deadline()).await
