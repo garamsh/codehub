@@ -224,7 +224,9 @@ async fn a_role_lists_only_its_own_options_in_its_help() {
 
     let worker = help("worker");
     assert!(worker.contains("--directory-changes"), "{worker}");
-    assert!(!worker.contains("--s3-bucket"), "{worker}");
+    assert!(worker.contains("--s3-bucket"), "{worker}");
+    assert!(worker.contains("--owed-checks-grace-seconds"), "{worker}");
+    assert!(!worker.contains("--oidc-issuer"), "{worker}");
 
     let migrate = help("migrate");
     assert!(migrate.contains("--postgres-url"), "{migrate}");

@@ -52,6 +52,7 @@ use app::port::driven::draft_store::DraftStore;
 use app::port::driven::job_queue::JobQueue;
 use app::port::driven::membership::Membership;
 use app::port::driven::object_store::ObjectStore;
+use app::port::driven::owed_checks::OwedChecks;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::authentication::Authentication;
@@ -78,6 +79,8 @@ pub const MAX_UPLOAD_SIZE: u64 = 1024;
 pub trait Deployment: Sized + Send + Sync {
     /// The changeset log.
     type Log: ChangesetLog + 'static;
+    /// The owed checks.
+    type Owed: OwedChecks + 'static;
     /// The derived data.
     type Derived: DerivedData + 'static;
     /// The draft store.
@@ -110,6 +113,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn objects(&self) -> &Arc<MemoryObjectStore>;
     /// The changeset log.
     fn log(&self) -> &Arc<Self::Log>;
+    /// The owed checks, over the entries the log's swaps of `main` write.
+    fn owed(&self) -> &Arc<Self::Owed>;
     /// The derived data.
     fn derived(&self) -> &Arc<Self::Derived>;
     /// The draft store.
@@ -152,6 +157,7 @@ pub trait Deployment: Sized + Send + Sync {
         Assembly {
             objects: self.objects().clone(),
             log: self.log().clone(),
+            owed: self.owed().clone(),
             derived: self.derived().clone(),
             drafts: self.drafts().clone(),
             directory: self.directory().clone(),

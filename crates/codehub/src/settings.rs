@@ -197,7 +197,7 @@ pub enum Role {
     Api(ApiOptions),
     /// Serve `/v1/runner/`: claim, heartbeat, result and uploads.
     RunnerApi(RunnerApiOptions),
-    /// Run the background work: deliver the directory outbox.
+    /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),
     /// Apply the database migrations and exit.
     Migrate(MigrateOptions),
@@ -285,6 +285,14 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
+    pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) object_timeouts: ObjectTimeoutOptions,
+    #[command(flatten)]
+    pub(crate) landing: LandingOptions,
+    #[command(flatten)]
+    pub(crate) owed_checks: OwedChecksOptions,
+    #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
@@ -332,6 +340,8 @@ pub struct AllOptions {
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
+    #[command(flatten)]
+    pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
@@ -680,6 +690,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// When the background work queues the checks a landing still owes.
+#[derive(Args, Debug)]
+pub struct OwedChecksOptions {
+    /// How old an owed-checks entry is, in seconds, before its checks are queued in the
+    /// background: the time a landing has to queue them itself (ADR 0076).
+    #[arg(long, env = "CODEHUB_OWED_CHECKS_GRACE_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=3600))]
+    pub owed_checks_grace_seconds: u64,
 }
 
 /// How long deleted organisations and repositories are kept.
@@ -1412,6 +1431,9 @@ mod tests {
                     "postgres://migrator:migrate-secret-value@direct.example/db".to_owned(),
                 ),
             },
+            owed_checks: OwedChecksOptions {
+                owed_checks_grace_seconds: 1,
+            },
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,
             },
@@ -1589,7 +1611,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 62, "{all:?}");
+        assert_eq!(all.len(), 63, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1599,15 +1621,6 @@ mod tests {
                 .collect();
             assert_eq!(taken, expected, "{role}");
         };
-        let object_settings = [
-            "s3-endpoint",
-            "s3-region",
-            "s3-bucket",
-            "s3-access-key",
-            "s3-secret-key",
-            "max-object-size",
-            "grant-expiry-seconds",
-        ];
         let identity_settings = [
             "identity",
             "oidc-issuer",
@@ -1633,7 +1646,6 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let landing = ["landing-attempts"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
@@ -1646,13 +1658,15 @@ mod tests {
             "request-timeout-seconds",
             "max-in-flight",
             "identity-timeout-seconds",
-            "s3-connect-timeout-seconds",
-            "s3-timeout-seconds",
         ];
+        let owed_checks = ["owed-checks-grace-seconds"];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
-        without("api", &concat(&[&runner_settings, &backlog, &migration]));
+        without(
+            "api",
+            &concat(&[&runner_settings, &backlog, &migration, &owed_checks]),
+        );
         without(
             "runner-api",
             &concat(&[
@@ -1663,18 +1677,17 @@ mod tests {
                 &retention,
                 &backlog,
                 &migration,
+                &owed_checks,
             ]),
         );
         without(
             "worker",
             &concat(&[
-                &object_settings,
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
                 &creation_wait,
                 &registry_settings,
-                &landing,
                 &overload_settings,
                 &replica,
                 &migration,
@@ -1715,10 +1728,11 @@ mod tests {
                 "--oidc-issuer=http://issuer.example",
                 "--oidc-audience=audience",
             ];
-            if role != "worker" && role != "migrate" {
+            if role != "migrate" {
                 words.extend(
                     required
                         .into_iter()
+                        .filter(|word| role != "worker" || word.starts_with("--s3-"))
                         .filter(|word| word.split('=').next() != option.split('=').next()),
                 );
             }
@@ -1730,10 +1744,10 @@ mod tests {
         );
         assert!(controls("worker", "--listen=127.0.0.1:1"));
         assert_eq!(
-            refused("worker", "--s3-bucket=bucket"),
+            refused("worker", "--oidc-audience=audience"),
             Some(clap::error::ErrorKind::UnknownArgument)
         );
-        assert!(controls("api", "--s3-bucket=bucket"));
+        assert!(controls("api", "--oidc-audience=audience"));
         assert_eq!(
             refused("api", "--runner-lease=9"),
             Some(clap::error::ErrorKind::UnknownArgument)
@@ -1775,7 +1789,15 @@ mod tests {
         let parse = |words: &[&str]| {
             let line = command_line(
                 &[
-                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    &[
+                        "worker",
+                        "--postgres-url=postgres://db.example/codehub",
+                        "--s3-endpoint=http://objects.example:9000",
+                        "--s3-region=eu-test-1",
+                        "--s3-bucket=bucket",
+                        "--s3-access-key=access",
+                        "--s3-secret-key=secret",
+                    ][..],
                     words,
                 ]
                 .concat(),
@@ -1797,7 +1819,7 @@ mod tests {
                 .err()
                 .map(|error| error.to_string())
         };
-        // Delivering nowhere needs no setting at all.
+        // Delivering nowhere needs no setting of its own.
         assert_eq!(refusal(&[]), None);
         assert_eq!(
             refusal(&["--directory-changes=garam"]).as_deref(),
