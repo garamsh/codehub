@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
-    Access, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant, History,
+    Access, Blame, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant, History,
     Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run, RunFiles, Runner,
     Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, Upload, Workspace,
 };
@@ -572,7 +572,8 @@ impl<'a> Api<'a> {
             .await
     }
 
-    /// The versions of the file at `path`.
+    /// The versions of the file at `path`, following only each version's first previous version
+    /// where `first_parent` is set.
     ///
     /// # Errors
     ///
@@ -581,8 +582,39 @@ impl<'a> Api<'a> {
         &self,
         repository: &RepositoryRef,
         path: &str,
+        first_parent: bool,
     ) -> Result<History, Failure> {
-        let path = format!("{}/history/{}", repo_path(repository), encode_path(path));
+        let query = if first_parent {
+            "?first_parent=true"
+        } else {
+            ""
+        };
+        let path = format!(
+            "{}/history/{}{query}",
+            repo_path(repository),
+            encode_path(path)
+        );
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Which changeset introduced each line of the file at `path` as of the changeset `at`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn blame(
+        &self,
+        repository: &RepositoryRef,
+        at: &str,
+        path: &str,
+    ) -> Result<Blame, Failure> {
+        let path = format!(
+            "{}/changesets/{}/blame/{}",
+            repo_path(repository),
+            encode(at),
+            encode_path(path)
+        );
         self.call(Method::GET, &path, None::<&()>, Operation::Other)
             .await
     }

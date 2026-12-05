@@ -58,6 +58,35 @@ async fn prints_the_first_line_of_the_landing_message_in_the_log() {
 }
 
 #[tokio::test]
+async fn blames_each_line_on_the_landing_that_introduced_it() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    put(&ada, "default", "a.txt", "one\n").await;
+    let first = ada.ok(&["land", "-m", "first"]).await.trim().to_owned();
+    put(&ada, "default", "a.txt", "one\ntwo\n").await;
+    let second = ada.ok(&["land", "-m", "second"]).await.trim().to_owned();
+
+    let blame: Value =
+        serde_json::from_str(&ada.ok(&["blame", "a.txt", "--json"]).await).unwrap();
+    let changesets: Vec<&Value> = blame["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| &line["changeset"])
+        .collect();
+    assert_eq!(changesets, [&json!(first), &json!(second)]);
+    let text = ada.ok(&["blame", "a.txt", "--at", &first]).await;
+    assert!(text.starts_with(&format!("1 {first} ")), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    // A history with no merge lists the same either way.
+    assert_eq!(
+        ada.ok(&["log", "a.txt", "--first-parent"]).await,
+        ada.ok(&["log", "a.txt"]).await
+    );
+}
+
+#[tokio::test]
 async fn stages_a_deletion_and_reads_nothing_after_it_lands() {
     let server = serve().await;
     let ada = server.user("ada");

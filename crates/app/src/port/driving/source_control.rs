@@ -214,7 +214,22 @@ pub trait SourceControl: Send + Sync {
         repository: RepositoryId,
         at: Option<Address>,
         path: &Path,
+        walk: Walk,
     ) -> Result<Vec<Version>, SourceControlError>;
+
+    /// Which version introduced each line of the file at `path` as of the changeset `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not read `path`, and
+    /// [`SourceControlError::Blame`], naming why there is no blame.
+    async fn blame(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        at: Address,
+        path: &Path,
+    ) -> Result<FileBlame, SourceControlError>;
 }
 
 /// Why source control did not do what it was asked.
@@ -230,6 +245,8 @@ pub enum SourceControlError {
     ReadFile(ReadFileError),
     /// The history could not be read.
     History(HistoryError),
+    /// The blame could not be read.
+    Blame(BlameError),
     /// The workspace could not be read or changed.
     Workspace(WorkspaceError),
     /// The files could not be listed.
@@ -244,6 +261,7 @@ impl fmt::Display for SourceControlError {
             Self::Land(error) => write!(f, "landing failed: {error}"),
             Self::ReadFile(error) => write!(f, "reading failed: {error}"),
             Self::History(error) => write!(f, "history failed: {error}"),
+            Self::Blame(error) => write!(f, "blame failed: {error}"),
             Self::Workspace(error) => write!(f, "workspace failed: {error}"),
             Self::ListFiles(error) => write!(f, "listing failed: {error}"),
         }
@@ -258,6 +276,7 @@ impl std::error::Error for SourceControlError {
             Self::Land(error) => Some(error),
             Self::ReadFile(error) => Some(error),
             Self::History(error) => Some(error),
+            Self::Blame(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::ListFiles(error) => Some(error),
         }
@@ -288,6 +307,12 @@ impl From<ReadFileError> for SourceControlError {
     }
 }
 
+impl From<BlameError> for SourceControlError {
+    fn from(error: BlameError) -> Self {
+        Self::Blame(error)
+    }
+}
+
 impl From<HistoryError> for SourceControlError {
     fn from(error: HistoryError) -> Self {
         Self::History(error)
@@ -312,6 +337,35 @@ pub struct Landing {
     /// Why.
     pub message: String,
     /// When, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
+}
+
+/// Which previous versions a history follows (ADR 0081).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Walk {
+    /// Every entry of every version's previous list.
+    Every,
+    /// The first entry of each version's previous list only.
+    FirstPrevious,
+}
+
+/// A file's blame.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FileBlame {
+    /// The file is text: where each of its lines came from, in line order.
+    Lines(Vec<BlameLine>),
+    /// The file is not text, and has no blame.
+    Binary,
+}
+
+/// The changeset that introduced a line.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlameLine {
+    /// The changeset.
+    pub changeset: Address,
+    /// Its author.
+    pub author: String,
+    /// Its timestamp, in seconds since 1970-01-01T00:00:00Z.
     pub timestamp: i64,
 }
 
@@ -715,6 +769,59 @@ impl From<ObjectStoreError> for ListFilesError {
 }
 
 impl From<DerivedDataError> for ListFilesError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+/// Why a blame could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BlameError {
+    /// The changeset holds no file at the path.
+    NotFound(Path),
+    /// The versions of the path could not be derived.
+    History(HistoryError),
+    /// The object store failed.
+    Objects(ObjectStoreError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for BlameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(path) => write!(f, "the changeset holds no file {path}"),
+            Self::History(error) => write!(f, "{error}"),
+            Self::Objects(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for BlameError {}
+
+impl From<HistoryError> for BlameError {
+    fn from(error: HistoryError) -> Self {
+        Self::History(error)
+    }
+}
+
+impl From<ObjectStoreError> for BlameError {
+    fn from(error: ObjectStoreError) -> Self {
+        Self::Objects(error)
+    }
+}
+
+impl From<ChangesetLogError> for BlameError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+impl From<DerivedDataError> for BlameError {
     fn from(error: DerivedDataError) -> Self {
         Self::Derived(error)
     }
