@@ -24,6 +24,8 @@ use crate::wire::{
     ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
+mod edit;
+mod find;
 mod run;
 mod workspace;
 
@@ -54,6 +56,8 @@ pub async fn execute(
         Command::Use { repository } => select(context, repository),
         Command::Put(arguments) => put(context, &arguments).await,
         Command::Land(arguments) => land(context, &arguments, json, out).await,
+        Command::Find(arguments) => find::find(context, &arguments, json, out).await,
+        Command::Edit(arguments) => edit::edit(context, &arguments, json, out).await,
         Command::Open(arguments) => workspace::open(context, &arguments).await,
         Command::Status => workspace::status(context, json, out).await,
         Command::Diff { path } => workspace::diff(context, path.as_deref(), json, out).await,
