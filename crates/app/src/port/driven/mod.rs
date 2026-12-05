@@ -15,5 +15,6 @@ pub mod membership;
 pub mod object_store;
 pub mod rate_allowance;
 pub mod registry_token_issuance;
+pub mod release_refs;
 pub mod repository_directory;
 pub mod runner_registry;

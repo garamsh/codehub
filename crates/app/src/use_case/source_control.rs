@@ -16,6 +16,7 @@ use crate::domain::draft::{Draft, DraftId, Edit};
 use crate::domain::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
+use crate::domain::release::{ReleaseName, ReleaseRef};
 use crate::domain::repository::RepositoryId;
 use crate::observability;
 use crate::port::driven::authorisation_decision::{Action, AuthorisationDecision, Resource};
@@ -26,12 +27,14 @@ use crate::port::driven::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::{Grant, ObjectStore};
+use crate::port::driven::release_refs::ReleaseRefs;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
     DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    SourceControl, SourceControlError, Version, Walk, Workspace, WorkspaceError,
+    Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk,
+    Workspace, WorkspaceError,
 };
 use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
 use crate::use_case::blame::file_blame;
@@ -42,6 +45,7 @@ use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::landing_gates::LandingGates;
 use crate::use_case::list_files::files_under;
 use crate::use_case::read_file::read_file;
+use crate::use_case::release_refs::Releasing;
 use crate::use_case::upload::request_upload;
 use crate::use_case::workspace::{changed, diffs, record_now, require_uploaded, workspace};
 
@@ -59,6 +63,8 @@ pub struct SourceControlAdapters {
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Holds the runs, which a discard cancels.
     pub queue: Arc<dyn JobQueue>,
+    /// Holds the release refs.
+    pub releases: Arc<dyn ReleaseRefs>,
     /// Finds a repository's organisation.
     pub directory: Arc<dyn RepositoryDirectory>,
     /// Says what callers may do.
@@ -144,6 +150,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     drafts: Arc<dyn DraftStore>,
     cache_refs: Arc<dyn CacheRefs>,
     queue: Arc<dyn JobQueue>,
+    releases: Arc<dyn ReleaseRefs>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     max_upload_size: u64,
@@ -168,6 +175,7 @@ impl SourceControlService {
             drafts,
             cache_refs,
             queue,
+            releases,
             directory,
             authorisation,
         } = adapters;
@@ -178,6 +186,7 @@ impl SourceControlService {
             drafts,
             cache_refs,
             queue,
+            releases,
             directory,
             authorisation,
             max_upload_size,
@@ -217,6 +226,7 @@ impl<P> SourceControlService<P> {
             drafts,
             cache_refs,
             queue,
+            releases,
             directory,
             authorisation,
             max_upload_size,
@@ -232,6 +242,7 @@ impl<P> SourceControlService<P> {
             drafts,
             cache_refs,
             queue,
+            releases,
             directory,
             authorisation,
             max_upload_size,
@@ -278,6 +289,34 @@ impl<P> SourceControlService<P> {
             [path],
         )
         .await
+    }
+
+    /// Requires that `caller` may `release` on `repository`, which it may read.
+    async fn require_release(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::Release,
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await
+    }
+
+    fn releasing(&self) -> Releasing<'_> {
+        Releasing {
+            log: &*self.log,
+            derived: &*self.derived,
+            releases: &*self.releases,
+        }
     }
 }
 
@@ -763,5 +802,43 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             path,
         )
         .await?)
+    }
+
+    async fn refs(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<Refs, SourceControlError> {
+        self.names(caller, repository).await?;
+        let main = self.log.read_ref(repository, Ref::Main).await;
+        let last_green = self.log.read_ref(repository, Ref::LastGreen).await;
+        let releases = self.releases.list(repository).await;
+        Ok(Refs {
+            main: main.map_err(ReleaseError::from)?,
+            last_green: last_green.map_err(ReleaseError::from)?,
+            releases: releases.map_err(ReleaseError::from)?,
+        })
+    }
+
+    async fn put_release_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ReleaseName,
+        change: ReleaseChange,
+    ) -> Result<ReleaseRef, SourceControlError> {
+        self.require_release(caller, repository).await?;
+        Ok(self.releasing().put(repository, name, change).await?)
+    }
+
+    async fn delete_release_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ReleaseName,
+        expected: Address,
+    ) -> Result<(), SourceControlError> {
+        self.require_release(caller, repository).await?;
+        Ok(self.releasing().delete(repository, name, expected).await?)
     }
 }

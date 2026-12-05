@@ -17,6 +17,7 @@ use crate::port::driven::job_queue::JobQueue;
 use crate::port::driven::membership::Membership;
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::registry_token_issuance::RegistryTokenIssuance;
+use crate::port::driven::release_refs::ReleaseRefs;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
 use crate::use_case::administration::Administration;
@@ -51,6 +52,8 @@ pub struct Assembly {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Keeps members and their grants.
     pub membership: Arc<dyn Membership>,
+    /// Holds the release refs.
+    pub releases: Arc<dyn ReleaseRefs>,
     /// Holds the jobs.
     pub queue: Arc<dyn JobQueue>,
     /// Holds the cache refs.
@@ -145,6 +148,7 @@ impl Assembly {
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
                 queue: Arc::clone(&self.queue),
+                releases: Arc::clone(&self.releases),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
             },

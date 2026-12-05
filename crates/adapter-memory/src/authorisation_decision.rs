@@ -63,17 +63,10 @@ const fn covers(held: Access, asked: Action) -> bool {
             Access::Read,
             Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
         )
-        | (
-            Access::Write,
-            Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
+        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush | Action::Release)
         | (
             Access::Run,
-            Action::Read
-            | Action::Write
-            | Action::ImagePull
-            | Action::ImagePush
-            | Action::Release,
+            Action::Read | Action::Write | Action::ImagePull | Action::ImagePush | Action::Release,
         )
         | (
             Access::ImagePull,
@@ -85,11 +78,7 @@ const fn covers(held: Access, asked: Action) -> bool {
         )
         | (
             Access::Release,
-            Action::Read
-            | Action::Write
-            | Action::Run
-            | Action::ImagePull
-            | Action::ImagePush,
+            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush,
         ) => false,
     }
 }
@@ -132,12 +121,11 @@ fn permits(member: &Member, action: Action, resource: &Resource) -> bool {
             !matches!(
                 action,
                 Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
-            )
-                && member.grants.iter().any(|grant| {
-                    grant.repository == *repository
-                        && covers(grant.access, action)
-                        && grant.prefix.covers(path)
-                })
+            ) && member.grants.iter().any(|grant| {
+                grant.repository == *repository
+                    && covers(grant.access, action)
+                    && grant.prefix.covers(path)
+            })
         }
     }
 }

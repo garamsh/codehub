@@ -15,6 +15,7 @@ mod membership;
 mod object_store;
 mod rate_allowance;
 mod registry_token_issuance;
+mod release_refs;
 mod repository_directory;
 mod runner_registry;
 
@@ -34,6 +35,7 @@ pub use membership::MemoryMembership;
 pub use object_store::MemoryObjectStore;
 pub use rate_allowance::MemoryRateAllowance;
 pub use registry_token_issuance::{IssuedRecord, MemoryRegistryTokenIssuance};
+pub use release_refs::MemoryReleaseRefs;
 pub use repository_directory::MemoryRepositoryDirectory;
 pub use runner_registry::MemoryRunnerRegistry;
 

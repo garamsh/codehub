@@ -9,7 +9,7 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresMembership, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresMembership, PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::check::CheckDefinition;
@@ -50,6 +50,8 @@ pub struct Harness {
     pub queue: Arc<PostgresJobQueue>,
     /// The cache refs.
     pub cache_refs: Arc<PostgresCacheRefs>,
+    /// The release refs.
+    pub releases: Arc<PostgresReleaseRefs>,
     /// The check definitions, read from TOML.
     pub definitions: Arc<TomlCheckDefinitions>,
     /// The directory changes reported: none.
@@ -89,6 +91,7 @@ impl Harness {
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
+            releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
             changes: Arc::new(()),
             delivery: Arc::new(()),
@@ -115,6 +118,7 @@ impl Deployment for Harness {
     type Registry = PostgresRunnerRegistry;
     type Queue = PostgresJobQueue;
     type CacheRefs = PostgresCacheRefs;
+    type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
 
     async fn start() -> Self {
@@ -175,6 +179,10 @@ impl Deployment for Harness {
 
     fn cache_refs(&self) -> &Arc<PostgresCacheRefs> {
         &self.cache_refs
+    }
+
+    fn releases(&self) -> &Arc<PostgresReleaseRefs> {
+        &self.releases
     }
 
     fn definitions(&self) -> &Arc<TomlCheckDefinitions> {

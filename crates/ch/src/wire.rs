@@ -854,3 +854,35 @@ pub struct RunFiles {
     /// The files, in path order.
     pub files: Vec<RunFile>,
 }
+
+/// A ref in a listing of them.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListedRef {
+    /// `main`, `last-green` or `release/<name>`.
+    pub name: String,
+    /// The changeset's address.
+    pub changeset: String,
+    /// The folder a release ref names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The refs the caller may read.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RefList {
+    /// The refs that are set.
+    pub refs: Vec<ListedRef>,
+}
+
+/// The creation of a release ref, or, with `expected`, a move of one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PutReleaseRef {
+    /// The changeset the ref is to point at.
+    pub target: String,
+    /// Where the ref is expected to point; absent to create it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// The folder of a ref being created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}

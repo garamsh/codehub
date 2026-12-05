@@ -251,6 +251,25 @@ pub enum Command {
     /// Show the check results of a changeset of the selected repository, and `last-green`; or, with
     /// `plan`, what landing a draft would do about each check.
     Checks(Checks),
+    /// Create or move the release ref `release/<name>` of the selected repository, or delete it.
+    Release(Release),
+    /// List the refs of the selected repository: name, changeset and, where it names one, folder.
+    Refs,
+}
+
+/// Arguments of `release`.
+#[derive(Debug, Args)]
+pub struct Release {
+    /// The name after `release/`; may hold `/`.
+    pub name: String,
+    /// The changeset to point at; `last-green` where absent.
+    pub changeset: Option<String>,
+    /// When creating the ref, bound it by this folder's last-green.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    /// Delete the ref.
+    #[arg(long, conflicts_with_all = ["changeset", "folder"])]
+    pub delete: bool,
 }
 
 /// Arguments of `checks`.

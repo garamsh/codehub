@@ -64,17 +64,10 @@ const fn covers(held: Access, asked: Action) -> bool {
             Access::Read,
             Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
         )
-        | (
-            Access::Write,
-            Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
+        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush | Action::Release)
         | (
             Access::Run,
-            Action::Read
-            | Action::Write
-            | Action::ImagePull
-            | Action::ImagePush
-            | Action::Release,
+            Action::Read | Action::Write | Action::ImagePull | Action::ImagePush | Action::Release,
         )
         | (
             Access::ImagePull,
@@ -86,11 +79,7 @@ const fn covers(held: Access, asked: Action) -> bool {
         )
         | (
             Access::Release,
-            Action::Read
-            | Action::Write
-            | Action::Run
-            | Action::ImagePull
-            | Action::ImagePush,
+            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush,
         ) => false,
     }
 }
@@ -130,10 +119,9 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
             !matches!(
                 action,
                 Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
-            )
-                && grants
-                    .iter()
-                    .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
+            ) && grants
+                .iter()
+                .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
         }
     }
 }

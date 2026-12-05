@@ -600,6 +600,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
                 drafts: harness.drafts.clone(),
                 cache_refs: harness.cache_refs.clone(),
                 queue: harness.queue.clone(),
+                releases: harness.releases.clone(),
                 directory: harness.directory.clone(),
                 authorisation: recording.clone(),
             },

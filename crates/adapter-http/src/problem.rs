@@ -24,6 +24,7 @@ use app::port::driving::source_control::HistoryError;
 use app::port::driving::source_control::LandError;
 use app::port::driving::source_control::ListFilesError;
 use app::port::driving::source_control::ReadFileError;
+use app::port::driving::source_control::ReleaseError;
 use app::port::driving::source_control::SourceControlError;
 use app::port::driving::source_control::UploadError;
 use app::port::driving::source_control::WorkspaceError;
@@ -481,6 +482,22 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
             SourceControlError::Discard(_) => Self::internal(),
+            SourceControlError::Release(error) => error.into(),
+        }
+    }
+}
+
+impl From<ReleaseError> for Problem {
+    fn from(error: ReleaseError) -> Self {
+        match error {
+            ReleaseError::Moved { .. }
+            | ReleaseError::Backward { .. }
+            | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
+            ReleaseError::Missing(_) => Self::not_found(error.to_string()),
+            ReleaseError::NoFolderLastGreen => Self::bad_request(error.to_string()),
+            ReleaseError::Log(error) => error.into(),
+            ReleaseError::Derived(error) => error.into(),
+            ReleaseError::Refs(_) => Self::internal(),
         }
     }
 }

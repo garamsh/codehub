@@ -107,10 +107,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_overlong_name_is_refused() {
-        assert_eq!(
-            "".parse::<ReleaseName>(),
-            Err(ReleaseNameError::Length(0))
-        );
+        assert_eq!("".parse::<ReleaseName>(), Err(ReleaseNameError::Length(0)));
         assert_eq!(
             "a".repeat(101).parse::<ReleaseName>(),
             Err(ReleaseNameError::Length(101))

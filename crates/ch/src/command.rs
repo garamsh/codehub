@@ -26,6 +26,7 @@ use crate::wire::{
 
 mod edit;
 mod find;
+mod release;
 mod run;
 mod workspace;
 
@@ -92,6 +93,8 @@ pub async fn execute(
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
         Command::Fetch(arguments) => run::fetch(context, &arguments).await,
         Command::Checks(arguments) => checks(context, &arguments, json, out).await,
+        Command::Release(arguments) => release::release(context, &arguments, json, out).await,
+        Command::Refs => release::refs(context, json, out).await,
     }
 }
 
