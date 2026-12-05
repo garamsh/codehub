@@ -12,6 +12,7 @@ pub mod file;
 pub mod file_version;
 pub mod image;
 pub mod job;
+pub mod job_token;
 pub mod merge;
 pub mod name;
 pub mod path;

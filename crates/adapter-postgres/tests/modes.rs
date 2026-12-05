@@ -14,6 +14,7 @@ use adapter_postgres::{
 };
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::Label;
 use app::domain::repository::RepositoryId;
 use app::domain::runner::{NewRegistration, Registration};
@@ -287,13 +288,24 @@ async fn a_claim_with_nothing_waiting_opens_no_transaction_and_locks_no_row() {
     proxy.arm(Fault::Request(b"BEGIN"));
     assert!(
         queue
-            .claim(std::slice::from_ref(&runner), 0, 30)
+            .claim(
+                std::slice::from_ref(&runner),
+                0,
+                30,
+                JobTokenHash::new([0; 32])
+            )
             .await
             .unwrap()
             .is_none()
     );
     assert!(!proxy.spent(), "a job claim began a transaction");
     proxy.arm(Fault::Request(b"with next as"));
-    assert!(queue.claim_run(&[runner], 0, 30).await.unwrap().is_none());
+    assert!(
+        queue
+            .claim_run(&[runner], 0, 30, JobTokenHash::new([0; 32]))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(!proxy.spent(), "a run claim took a row to lock");
 }
