@@ -2,7 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use app::domain::name::OrganisationName;
 use app::domain::repository::RepositoryId;
-use app::port::driven::directory_purge::{Condemned, DirectoryPurge, DirectoryPurgeError};
+use app::port::driven::directory_purge::{
+    Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+};
 
 use crate::lock;
 use crate::repository_directory::Directory;
@@ -19,11 +21,11 @@ impl MemoryDirectoryPurge {
     }
 }
 
-/// A repository whose purge is due: when its claim lapses, when it was deleted, and what a claim
-/// of it covers.
+/// A repository whose purge is due: when its claim lapses, since when it has been due, and what a
+/// claim of it covers.
 struct Due {
     lease: Option<i64>,
-    deleted_at: i64,
+    since: i64,
     repository: RepositoryId,
     organisation: OrganisationName,
     condemned: Condemned,
@@ -32,22 +34,36 @@ struct Due {
 
 impl Directory {
     /// The repositories whose purge is due, whether or not a claim holds them.
-    fn due_repositories(&self, deleted_before: i64) -> impl Iterator<Item = Due> + '_ {
+    fn due_repositories(&self, due: DueBefore) -> impl Iterator<Item = Due> + '_ {
         self.organisations
             .iter()
             .flat_map(move |(organisation, repositories)| {
+                let gone = self
+                    .deleted_organisations
+                    .get(organisation)
+                    .copied()
+                    .filter(|at| *at <= due.deletion);
                 repositories.iter().filter_map(move |(name, &repository)| {
-                    let tombstone = self.deleted_repositories.get(&repository);
-                    let (deleted_at, ends_undeletion) = match tombstone {
-                        Some(tombstone) => (tombstone.deleted_at, tombstone.with_organisation),
-                        None if self.hidden.contains(&repository) => {
-                            (*self.deleted_organisations.get(organisation)?, true)
-                        }
-                        None => return None,
-                    };
-                    (deleted_at <= deleted_before).then(|| Due {
+                    let (since, ends_undeletion) =
+                        match self.deleted_repositories.get(&repository) {
+                            Some(tombstone) if tombstone.deleted_at <= due.deletion => {
+                                (tombstone.deleted_at, tombstone.with_organisation)
+                            }
+                            None if self.hidden.contains(&repository) => match gone {
+                                Some(at) => (at, true),
+                                None => {
+                                    let progressed = *self.import_progress.get(&repository)?;
+                                    if progressed > due.import_progress {
+                                        return None;
+                                    }
+                                    (progressed, false)
+                                }
+                            },
+                            Some(_) | None => return None,
+                        };
+                    Some(Due {
                         lease: self.repository_leases.get(&repository).copied(),
-                        deleted_at,
+                        since,
                         repository,
                         organisation: organisation.clone(),
                         condemned: Condemned::Repository {
@@ -61,19 +77,23 @@ impl Directory {
             })
     }
 
-    fn claim_repository(&mut self, deleted_before: i64, now: i64, lease: i64) -> Option<Condemned> {
-        let due = self
-            .due_repositories(deleted_before)
-            .filter(|due| due.lease.is_none_or(|until| until <= now))
-            .min_by_key(|due| (due.lease, due.deleted_at, due.repository))?;
-        if due.ends_undeletion && self.deleted_organisations.contains_key(&due.organisation) {
+    fn claim_repository(&mut self, due: DueBefore, now: i64, lease: i64) -> Option<Condemned> {
+        let claimed = self
+            .due_repositories(due)
+            .filter(|found| found.lease.is_none_or(|until| until <= now))
+            .min_by_key(|found| (found.lease, found.since, found.repository))?;
+        if claimed.ends_undeletion
+            && self
+                .deleted_organisations
+                .contains_key(&claimed.organisation)
+        {
             self.organisation_leases
-                .entry(due.organisation)
+                .entry(claimed.organisation)
                 .or_insert(now);
         }
         self.repository_leases
-            .insert(due.repository, now.saturating_add(lease));
-        Some(due.condemned)
+            .insert(claimed.repository, now.saturating_add(lease));
+        Some(claimed.condemned)
     }
 
     fn claim_organisation(
@@ -109,13 +129,13 @@ impl Directory {
 impl DirectoryPurge for MemoryDirectoryPurge {
     async fn claim(
         &self,
-        deleted_before: i64,
+        due: DueBefore,
         now: i64,
         lease: i64,
     ) -> Result<Option<Condemned>, DirectoryPurgeError> {
         let mut directory = lock(&self.directory);
-        let claimed = directory.claim_repository(deleted_before, now, lease);
-        Ok(claimed.or_else(|| directory.claim_organisation(deleted_before, now, lease)))
+        let claimed = directory.claim_repository(due, now, lease);
+        Ok(claimed.or_else(|| directory.claim_organisation(due.deletion, now, lease)))
     }
 
     async fn renew(&self, condemned: &Condemned, until: i64) -> Result<(), DirectoryPurgeError> {
@@ -141,15 +161,16 @@ impl DirectoryPurge for MemoryDirectoryPurge {
 
     async fn remove_repository(&self, repository: RepositoryId) -> Result<(), DirectoryPurgeError> {
         let mut directory = lock(&self.directory);
-        let due = directory
-            .due_repositories(i64::MAX)
-            .any(|due| due.repository == repository);
-        if due {
+        let removable = directory.deleted_repositories.contains_key(&repository)
+            || (directory.hidden.contains(&repository)
+                && directory.repository_leases.contains_key(&repository));
+        if removable {
             for held in directory.organisations.values_mut() {
                 held.retain(|_, id| *id != repository);
             }
             directory.deleted_repositories.remove(&repository);
             directory.hidden.remove(&repository);
+            directory.import_progress.remove(&repository);
             directory.repository_leases.remove(&repository);
         }
         Ok(())

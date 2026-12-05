@@ -1,6 +1,8 @@
 use app::domain::name::OrganisationName;
 use app::domain::repository::RepositoryId;
-use app::port::driven::directory_purge::{Condemned, DirectoryPurge, DirectoryPurgeError};
+use app::port::driven::directory_purge::{
+    Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+};
 use sqlx::PgPool;
 
 use crate::conversion;
@@ -23,7 +25,7 @@ macro_rules! batch {
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
 /// have been delivered yet.
-const REMOVALS: [&str; 18] = [
+const REMOVALS: [&str; 19] = [
     batch!("revert_reservations"),
     batch!("jobs"),
     batch!("runs"),
@@ -33,6 +35,7 @@ const REMOVALS: [&str; 18] = [
     batch!("workspace_cache_refs"),
     batch!("drafts"),
     batch!("folder_refs"),
+    batch!("owed_checks"),
     batch!("refs"),
     batch!("tree_roots"),
     batch!("trees"),
@@ -61,11 +64,11 @@ impl PostgresDirectoryPurge {
         }
     }
 
-    /// Claims one repository that is due. A hidden repository is due with its organisation, and
-    /// has no deletion time of its own.
+    /// Claims one repository that is due. A hidden repository has no deletion time of its own: it
+    /// is due with its organisation, or once its import is abandoned.
     async fn claim_repository(
         &self,
-        deleted_before: i64,
+        due: DueBefore,
         now: i64,
         lease: i64,
     ) -> Result<Option<Condemned>, DirectoryPurgeError> {
@@ -73,17 +76,19 @@ impl PostgresDirectoryPurge {
         let found = self
             .statements
             .query_as::<(i64, String, String, bool)>(
-                "select r.id, r.organisation, r.name, \
-                     r.deleted_with_organisation or r.deleted_at is null \
+                "select r.id, r.organisation, r.name, r.deleted_with_organisation \
+                     or (r.hidden and coalesce(o.deleted_at <= $1, false)) \
                  from repositories r join organisations o on o.name = r.organisation \
-                 where (r.deleted_at <= $1 or (r.hidden and o.deleted_at <= $1)) \
+                 where (r.deleted_at <= $1 \
+                         or (r.hidden and (o.deleted_at <= $1 or r.import_progressed_at <= $3))) \
                      and coalesce(r.purge_lease_expires_at, $2) <= $2 \
                  order by r.purge_lease_expires_at asc nulls first, \
-                     coalesce(r.deleted_at, o.deleted_at), r.id \
+                     coalesce(r.deleted_at, r.import_progressed_at), r.id \
                  limit 1",
             )
-            .bind(deleted_before)
+            .bind(due.deletion)
             .bind(now)
+            .bind(due.import_progress)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -104,20 +109,22 @@ impl PostgresDirectoryPurge {
                 .await
                 .map_err(backend)?;
         }
-        // Asked again: an undeletion or another claim may have committed since the select.
+        // Asked again: an undeletion, an import's progress or another claim may have committed
+        // since the select.
         let claimed = self
             .statements
             .query(
                 "update repositories r set purge_lease_expires_at = $3 \
                  where r.id = $4 and coalesce(r.purge_lease_expires_at, $2) <= $2 \
-                     and (r.deleted_at <= $1 or (r.hidden and exists (select 1 \
-                         from organisations o \
-                         where o.name = r.organisation and o.deleted_at <= $1)))",
+                     and (r.deleted_at <= $1 or (r.hidden and (r.import_progressed_at <= $5 \
+                         or exists (select 1 from organisations o \
+                             where o.name = r.organisation and o.deleted_at <= $1))))",
             )
-            .bind(deleted_before)
+            .bind(due.deletion)
             .bind(now)
             .bind(now.saturating_add(lease))
             .bind(id)
+            .bind(due.import_progress)
             .execute(&mut *transaction)
             .await
             .map_err(backend)?
@@ -172,13 +179,13 @@ fn backend(error: impl ToString) -> DirectoryPurgeError {
 impl DirectoryPurge for PostgresDirectoryPurge {
     async fn claim(
         &self,
-        deleted_before: i64,
+        due: DueBefore,
         now: i64,
         lease: i64,
     ) -> Result<Option<Condemned>, DirectoryPurgeError> {
-        match self.claim_repository(deleted_before, now, lease).await? {
+        match self.claim_repository(due, now, lease).await? {
             Some(condemned) => Ok(Some(condemned)),
-            None => self.claim_organisation(deleted_before, now, lease).await,
+            None => self.claim_organisation(due.deletion, now, lease).await,
         }
     }
 
@@ -228,9 +235,8 @@ impl DirectoryPurge for PostgresDirectoryPurge {
     async fn remove_repository(&self, repository: RepositoryId) -> Result<(), DirectoryPurgeError> {
         self.statements
             .query(
-                "delete from repositories r where r.id = $1 and (r.deleted_at is not null \
-                     or (r.hidden and exists (select 1 from organisations o \
-                         where o.name = r.organisation and o.deleted_at is not null)))",
+                "delete from repositories where id = $1 and (deleted_at is not null \
+                     or (hidden and purge_lease_expires_at is not null))",
             )
             .bind(conversion::repository_column(repository).map_err(backend)?)
             .execute(&self.pool)

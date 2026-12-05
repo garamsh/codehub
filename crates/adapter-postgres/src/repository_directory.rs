@@ -259,6 +259,25 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         identifier(id)
     }
 
+    async fn record_import_progress(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        let recorded = self
+            .statements
+            .query(
+                "update repositories set \
+                 import_progressed_at = extract(epoch from clock_timestamp())::bigint \
+                 where id = $1 and hidden and purge_lease_expires_at is null",
+            )
+            .bind(conversion::repository_column(repository).map_err(backend)?)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?
+            .rows_affected();
+        if recorded == 0 {
+            return Err(backend(format!("repository {repository} takes no import")));
+        }
+        Ok(())
+    }
+
     async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
         let id = conversion::repository_column(repository).map_err(backend)?;
         let mut transaction = self.pool.begin().await.map_err(backend)?;
@@ -271,7 +290,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
-        if let Some(organisation) = hidden_in {
+        if let Some(organisation) = &hidden_in {
             let organisation = organisation.parse().map_err(backend)?;
             self.require_live(&mut transaction, &organisation).await?;
         }
@@ -279,6 +298,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_as::<(String, String, i64)>(
                 "update repositories set hidden = false where id = $1 and hidden \
+             and purge_lease_expires_at is null \
              returning organisation, name, change_sequence",
             )
             .bind(id)
@@ -291,6 +311,9 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
                     .await?;
                 transaction.commit().await.map_err(backend)
             }
+            None if hidden_in.is_some() => Err(backend(format!(
+                "repository {repository} was not revealed: it is being purged"
+            ))),
             None => match self.names_of(repository).await? {
                 Some(_) => Ok(()),
                 None => Err(backend(format!(
@@ -363,7 +386,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .query_scalar::<i64>(
                 "select r.id from repositories r \
                  join organisations o on o.name = r.organisation and o.deleted_at is null \
-                 where r.organisation = $1 and r.name = $2 and r.deleted_at is not null",
+                 where r.organisation = $1 and r.name = $2 and r.deleted_at is not null \
+                     and r.purge_lease_expires_at is null",
             )
             .bind(organisation.as_str())
             .bind(repository.as_str())
@@ -440,6 +464,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
                          deleted_by_subject = null, deleted_with_organisation = false, \
                          change_sequence = change_sequence + 1 \
                      where organisation = $1 and name = $2 and deleted_at is not null \
+                         and purge_lease_expires_at is null \
                      returning id, organisation, name, change_sequence) \
                  insert into directory_outbox (repository, organisation, name, kind, sequence) \
                  select id, organisation, name, 'created', change_sequence from back \
@@ -513,7 +538,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query(
                 "update organisations set deleted_at = null, deleted_by_issuer = null, \
-                 deleted_by_subject = null where name = $1 and deleted_at is not null",
+                 deleted_by_subject = null where name = $1 and deleted_at is not null \
+                 and purge_lease_expires_at is null",
             )
             .bind(name.as_str())
             .execute(&mut *transaction)

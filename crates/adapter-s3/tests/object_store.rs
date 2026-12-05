@@ -1,5 +1,5 @@
 //! The S3 object store against the MinIO the checks run (`dev/test.env`). Every test uses
-//! repository ids no other test uses, and deletes nothing.
+//! repository ids no other test uses, and removes only what it stored.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -333,4 +333,25 @@ async fn fails_a_transfer_that_goes_idle_for_longer_than_the_timeout() {
         short_store().get(repository, blob).await,
         Err(ObjectStoreError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn removes_a_repositorys_objects_and_no_other() {
+    let store = store(MAX_UPLOAD_SIZE);
+    let (removed, kept) = (fresh_repository(), fresh_repository());
+    let bytes = b"stored in two repositories";
+    let address = Address::of(bytes);
+    for repository in [removed, kept] {
+        let grant = store
+            .upload_grant(repository, address, bytes.len() as u64)
+            .await
+            .unwrap();
+        assert_eq!(upload(&grant, bytes).await, StatusCode::OK);
+    }
+
+    assert_eq!(store.remove_batch(removed).await.unwrap(), 1);
+    assert_eq!(store.remove_batch(removed).await.unwrap(), 0);
+
+    assert!(!store.exists(removed, address).await.unwrap());
+    assert!(store.exists(kept, address).await.unwrap());
 }

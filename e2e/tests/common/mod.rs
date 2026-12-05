@@ -144,6 +144,24 @@ impl Server {
                     "CODEHUB_REGISTRY_SERVICE",
                     env("CODEHUB_TEST_REGISTRY_SERVICE"),
                 ),
+                ("CODEHUB_REGISTRY_URL", env("CODEHUB_TEST_REGISTRY_URL")),
+                (
+                    "CODEHUB_REGISTRY_S3_ENDPOINT",
+                    env("CODEHUB_TEST_S3_ENDPOINT"),
+                ),
+                ("CODEHUB_REGISTRY_S3_REGION", env("CODEHUB_TEST_S3_REGION")),
+                (
+                    "CODEHUB_REGISTRY_S3_BUCKET",
+                    env("CODEHUB_TEST_REGISTRY_BUCKET"),
+                ),
+                (
+                    "CODEHUB_REGISTRY_S3_ACCESS_KEY",
+                    env("CODEHUB_TEST_S3_ACCESS_KEY"),
+                ),
+                (
+                    "CODEHUB_REGISTRY_S3_SECRET_KEY",
+                    env("CODEHUB_TEST_S3_SECRET_KEY"),
+                ),
                 (
                     "CODEHUB_REGISTRY_KEY_FILE",
                     keys.join("registry.pem").display().to_string(),

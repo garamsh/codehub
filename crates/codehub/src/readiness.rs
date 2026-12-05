@@ -136,6 +136,10 @@ mod tests {
             Ok(RepositoryId::new(1))
         }
 
+        async fn record_import_progress(&self, _: RepositoryId) -> Result<(), DirectoryError> {
+            Ok(())
+        }
+
         async fn reveal_repository(&self, _: RepositoryId) -> Result<(), DirectoryError> {
             Ok(())
         }

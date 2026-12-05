@@ -6,3 +6,13 @@
 set local lock_timeout = '5s';
 alter table repositories add column purge_lease_expires_at bigint;
 alter table organisations add column purge_lease_expires_at bigint;
+
+-- When the import writing a hidden repository last made progress (ADR 0071); one that records
+-- none for long enough is purged as abandoned. The default, set apart from the column so that no
+-- row is rewritten, dates a repository an earlier version creates; hidden rows already there are
+-- dated now.
+alter table repositories add column import_progressed_at bigint;
+alter table repositories alter column import_progressed_at
+    set default extract(epoch from clock_timestamp())::bigint;
+update repositories set import_progressed_at = extract(epoch from clock_timestamp())::bigint
+    where hidden;

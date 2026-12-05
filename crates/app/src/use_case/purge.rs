@@ -1,4 +1,5 @@
-//! The purge: removes each deletion past its retention (ADR 0072, ADR 0073).
+//! The purge: removes each deletion past its retention (ADR 0072, ADR 0073), and each import
+//! abandoned before it revealed its repository (ADR 0071).
 //!
 //! One repository at a time, under a lease: its images, its objects, its rows, and last the row
 //! that holds its name. An organisation's own rows go after its last repository. Each step is safe
@@ -11,7 +12,7 @@ use crate::domain::deletion::Retention;
 use crate::domain::image::ImageAction;
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::repository::RepositoryId;
-use crate::port::driven::directory_purge::{Condemned, DirectoryPurge};
+use crate::port::driven::directory_purge::{Condemned, DirectoryPurge, DueBefore};
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
 use crate::port::driven::repository_images::RepositoryImages;
@@ -60,6 +61,8 @@ pub struct Purger<E> {
     pub images: Option<Images>,
     /// How long a deletion can be undeleted.
     pub retention: Retention,
+    /// How long an import can record no progress before it is abandoned.
+    pub abandoned_import: Duration,
     /// The time, a way to wait, and the log.
     pub environment: Arc<E>,
 }
@@ -90,10 +93,11 @@ where
     /// Claims one due deletion and removes it.
     pub async fn pass(&self) -> Purged {
         let now = self.environment.now();
-        let claimed = self
-            .directory
-            .claim(self.retention.due_before(now), now, seconds(LEASE))
-            .await;
+        let due = DueBefore {
+            deletion: self.retention.due_before(now),
+            import_progress: now.saturating_sub(seconds(self.abandoned_import)),
+        };
+        let claimed = self.directory.claim(due, now, seconds(LEASE)).await;
         let condemned = match claimed {
             Ok(Some(condemned)) => condemned,
             Ok(None) => return Purged::Idle,

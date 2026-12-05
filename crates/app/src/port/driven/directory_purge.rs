@@ -38,27 +38,36 @@ impl fmt::Display for Condemned {
     }
 }
 
-/// Claims and removes deletions. Once something has been claimed it can no longer be undeleted,
+/// What a claim may take: what was done long enough ago, as of the claim.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DueBefore {
+    /// The latest time of a deletion that is due.
+    pub deletion: i64,
+    /// The latest time of the last progress of an import that is abandoned.
+    pub import_progress: i64,
+}
+
+/// Claims and removes deletions and abandoned imports. Once something has been claimed it can no longer be undeleted,
 /// whether or not its purge then finishes; claiming a repository deleted with its organisation,
 /// or a hidden one in it, ends the organisation's undeletion too.
 ///
-/// A repository still hidden by its import (ADR 0071) is due once its organisation's deletion is:
-/// it can no longer be revealed, and the organisation cannot go while it holds it. A hidden
-/// repository in a live organisation is not claimed, since nothing tells an abandoned import from
-/// a running one.
+/// A repository still hidden by its import (ADR 0071) is due once its organisation's deletion is,
+/// since it can no longer be revealed, or once its import has recorded no progress since
+/// [`DueBefore::import_progress`]. A claim ends the import: it can record no further progress and
+/// its repository is not revealed.
 #[async_trait::async_trait]
 pub trait DirectoryPurge: Send + Sync {
-    /// Claims until `now + lease` one repository deleted at or before `deleted_before`, or hidden
-    /// in an organisation deleted at or before it, that no claim holds at `now`, or, where there
-    /// is none, one such organisation with no repository left. One never claimed goes first, so a purge that keeps failing holds no other back.
-    /// Times are seconds since 1970-01-01T00:00:00Z.
+    /// Claims until `now + lease` one repository that is `due` and that no claim holds at `now`,
+    /// or, where there is none, one organisation whose deletion is due and that holds no
+    /// repository. One never claimed goes first, so a purge that keeps failing holds no other
+    /// back. Times are seconds since 1970-01-01T00:00:00Z.
     ///
     /// # Errors
     ///
     /// [`DirectoryPurgeError::Backend`] where the directory did not answer.
     async fn claim(
         &self,
-        deleted_before: i64,
+        due: DueBefore,
         now: i64,
         lease: i64,
     ) -> Result<Option<Condemned>, DirectoryPurgeError>;
@@ -78,8 +87,8 @@ pub trait DirectoryPurge: Send + Sync {
     /// [`DirectoryPurgeError::Backend`] where the rows could not be removed.
     async fn remove_rows(&self, repository: RepositoryId) -> Result<u64, DirectoryPurgeError>;
 
-    /// Removes the own row of a deleted repository, or of a hidden one in a deleted organisation,
-    /// which frees its name. Any other repository, and one already removed, are left as they are.
+    /// Removes the own row of a deleted repository, or of a hidden one that was claimed, which
+    /// frees its name. Any other repository, and one already removed, are left as they are.
     ///
     /// # Errors
     ///

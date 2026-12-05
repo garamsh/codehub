@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
@@ -24,6 +25,8 @@ pub(crate) struct Directory {
     repositories: u64,
     /// The repositories created hidden and not yet revealed.
     pub(crate) hidden: BTreeSet<RepositoryId>,
+    /// When the import of each hidden repository last made progress.
+    pub(crate) import_progress: BTreeMap<RepositoryId, i64>,
     /// The entries not yet deleted, in the order written.
     pub(crate) outbox: Vec<Entry>,
     /// The sequence of the last change written for each repository.
@@ -107,6 +110,15 @@ impl Directory {
                 DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
             })
     }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// A repository directory in memory; it numbers repositories from 1 in creation order, and writes
@@ -262,7 +274,21 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         let mut directory = lock(&self.directory);
         let id = directory.add(organisation, repository)?;
         directory.hidden.insert(id);
+        directory.import_progress.insert(id, now());
         Ok(id)
+    }
+
+    async fn record_import_progress(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        let mut directory = lock(&self.directory);
+        if !directory.hidden.contains(&repository)
+            || directory.repository_leases.contains_key(&repository)
+        {
+            return Err(DirectoryError::Backend(format!(
+                "repository {repository} takes no import"
+            )));
+        }
+        directory.import_progress.insert(repository, now());
+        Ok(())
     }
 
     async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
@@ -271,6 +297,11 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
             DirectoryError::Backend(format!("no repository has the identifier {repository}"))
         })?;
         if directory.hidden.contains(&repository) {
+            if directory.repository_leases.contains_key(&repository) {
+                return Err(DirectoryError::Backend(format!(
+                    "repository {repository} is being purged"
+                )));
+            }
             directory.require_live(&organisation)?;
             directory.hidden.remove(&repository);
             directory.announce(organisation, name, repository);
