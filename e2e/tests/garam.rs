@@ -87,6 +87,44 @@ async fn garam_refuses_a_key_it_does_not_hold_and_the_request_allows_nothing() {
 }
 
 #[tokio::test]
+async fn garam_signed_bot_token_reads_and_lands_through_ch_from_its_environment() {
+    const BOT: &str = "grn:acme/iam/bot/declaration-1";
+    const PLACE: &str = "grn:acme/iam/project/site";
+    let garam = Garam::running();
+    let database = TestDatabase::new().await;
+    // The pinned policy service knows no bot, so the built-in grants decide here; the `grn`
+    // subject codehub sends for a bot is the AuthZEN adapter's own test.
+    let server = garam.server_with_built_in_grants(&database);
+    let bot = TokenUser::with_token(&server, "bot", &garam.bot_token(BOT, PLACE, -600));
+    let ok = async |arguments: &[&str]| {
+        let run = bot.ch_from_environment(arguments).await;
+        assert_eq!(run.code, Some(0), "ch {arguments:?}: {}", run.stderr);
+        run.out()
+    };
+
+    // The control for the renewal: the expired token in the file is refused.
+    let expired = bot.ch_from_environment(&["org", "create", "acme"]).await;
+    assert_eq!(expired.code, Some(3), "{}", expired.stderr);
+    bot.renew(&garam.bot_token(BOT, PLACE, 3600));
+
+    ok(&["org", "create", "acme"]).await;
+    ok(&["repo", "create", "acme/app"]).await;
+    ok(&["use", "acme/app"]).await;
+    let file = bot.home().join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    ok(&[
+        "put",
+        "docs/a.txt",
+        file.to_str().unwrap(),
+        "--draft",
+        "work",
+    ])
+    .await;
+    ok(&["land", "-m", "a", "--draft", "work"]).await;
+    assert_eq!(ok(&["read", "docs/a.txt"]).await, "a\n");
+}
+
+#[tokio::test]
 async fn garam_allows_an_owner_to_create_a_repository() {
     let garam = Garam::running();
     let person = garam.person().await;
