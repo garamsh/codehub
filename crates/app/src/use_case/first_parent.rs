@@ -8,7 +8,7 @@ use crate::domain::repository::RepositoryId;
 use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError};
 
 /// Whether `candidate` is a strict first-parent descendant of `current`.
-async fn descends(
+pub(crate) async fn descends(
     log: &dyn ChangesetLog,
     repository: RepositoryId,
     candidate: Address,

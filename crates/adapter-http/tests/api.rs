@@ -1242,6 +1242,45 @@ async fn serves_last_green_once_the_blocking_checks_pass() {
 }
 
 #[tokio::test]
+async fn serves_a_folder_last_green_once_its_checks_pass() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.stage(
+        &ada,
+        "acme",
+        "d",
+        "src/.codehub/checks.toml",
+        &api.checks_file(&[("lint", &["linux"])]),
+    )
+    .await;
+    let landed = api.land(&ada, "acme", "d").await;
+    assert_eq!(landed.status, StatusCode::OK, "{}", landed.body);
+    let uri = "/v1/orgs/acme/repos/app/refs/last-green/src";
+
+    let unset = api.get(uri, &ada).await;
+    assert_eq!(unset.status, StatusCode::NOT_FOUND);
+
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let id = claim(&api, &runner).await.body["id"].as_u64().unwrap();
+    let reported = api
+        .post(
+            &format!("/v1/runner/jobs/{id}/result"),
+            &runner,
+            json!({"status": "passed", "output_tail": "ok\n"}),
+        )
+        .await;
+    assert_eq!(reported.status, StatusCode::NO_CONTENT);
+
+    let set = api.get(uri, &ada).await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    assert_eq!(
+        set.body,
+        json!({"name": "last-green/src", "changeset": landed.body["changeset"]})
+    );
+}
+
+#[tokio::test]
 async fn serves_main_once_a_changeset_has_landed() {
     let api = Api::new();
     let ada = api.token("ada");

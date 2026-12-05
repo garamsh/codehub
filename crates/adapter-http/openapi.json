@@ -3589,6 +3589,107 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/refs/last-green/{path}": {
+      "get": {
+        "summary": "Read a folder's `last-green`; it takes `read` on the folder.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "A folder path: components separated by `/`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The changeset the ref points at.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not read the path; the body names it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, the ref is unknown, or it is not set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/registry/token": {
       "get": {
         "summary": "A token the image registry accepts, carrying what the caller may do on the repositories its scopes name (ADR 0053). The Docker registry token authentication: the registry's 401 names this endpoint as its realm, and the client follows it. The credential is a bearer token or Basic credentials whose password is the token; the user name is ignored. Answers 404 where the server issues no registry tokens. Any other method answers 405 with `Allow: GET`.",
@@ -4482,10 +4583,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "enum": [
-              "main",
-              "last-green"
-            ]
+            "description": "`main`, `last-green` or `last-green/<folder>`."
           },
           "changeset": {
             "$ref": "#/components/schemas/Address"
