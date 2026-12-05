@@ -53,7 +53,7 @@ A run-once option, or an entrypoint exit code in the status, is asked of naru's 
 
 **`check-executor`** (ADR 0047) on this driver creates the Machine with a long-lived entrypoint, runs the check's command by one exec, which bounds it at 600 seconds, its default timeout, prints the exit code and output the exec returns, and deletes the Machine.
 
-**Caches.** Cache trees come through the job API (ADR 0049). A working-cache volume attached to the Machine, in place of downloaded trees, is executor caches' (#330), bound to mvmd's disk clones (garamsh/mvmd#833).
+**Caches.** Cache trees come through the job API (ADR 0049). A working-cache volume attached to the Machine, in place of downloaded trees, is executor caches' (#330), which builds on Machine volumes: a volume has a name, a size and a mount path, is kept across a stop, a start and a move, and can be seeded with `fromSnapshot`. naru's lead confirmed on 2026-12-05 that these are available now; garamsh/mvmd#833 (disk clones) is not needed for them.
 
 ## Consequences
 
