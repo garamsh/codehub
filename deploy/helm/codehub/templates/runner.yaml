@@ -20,6 +20,7 @@ spec:
         {{- include "codehub.labels" . | nindent 8 }}
         app.kubernetes.io/component: runner
     spec:
+      terminationGracePeriodSeconds: {{ add $r.drainTimeoutSeconds 60 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -52,6 +53,10 @@ spec:
               value: CODEHUB_RUNNER_CLIENT_SECRET
             - name: CODEHUB_RUNNER_WORK_DIR
               value: /work
+            - name: CODEHUB_RUNNER_MAX_JOBS
+              value: {{ $r.maxJobs | quote }}
+            - name: CODEHUB_RUNNER_DRAIN_TIMEOUT
+              value: {{ $r.drainTimeoutSeconds | quote }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_RUNNER_CLIENT_SECRET" "secret" $r.clientSecretSecret "what" "runner.clientSecretSecret") | nindent 12 }}
             {{- with $r.extraEnv }}
             {{- toYaml . | nindent 12 }}

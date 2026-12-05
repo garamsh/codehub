@@ -242,6 +242,8 @@ pub enum Heartbeat {
     Continue,
     /// Stop the job, and say why when reporting.
     Stop(StopReason),
+    /// The job has already ended on the server: remove its environment and report nothing.
+    Ended,
 }
 
 /// How a job ended.
@@ -303,7 +305,7 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
-/// The claim, heartbeat and report conversation with a server.
+/// The claim, heartbeat, report and release conversation with a server.
 #[async_trait]
 pub trait JobSource: Send + Sync {
     /// Waits for the server to hand out a job; `None` where it held the request and had none.
@@ -329,6 +331,21 @@ pub trait JobSource: Send + Sync {
     ///
     /// A [`SourceError`] where the conversation failed.
     async fn report(&self, job: JobId, report: &Report) -> Result<(), SourceError>;
+
+    /// Gives `job` back without an end, so that the server hands it out again.
+    ///
+    /// # Errors
+    ///
+    /// A [`SourceError`] where the conversation failed; [`SourceError::NotHeld`] where the
+    /// server no longer holds the job for this runner.
+    async fn release(&self, job: JobId) -> Result<(), SourceError>;
+
+    /// Which of `jobs` some runner still holds.
+    ///
+    /// # Errors
+    ///
+    /// A [`SourceError`] where the conversation failed.
+    async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError>;
 }
 
 #[cfg(test)]

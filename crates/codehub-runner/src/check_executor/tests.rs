@@ -6,8 +6,9 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use crate::executor::{Environment, Isolation, Task};
 use crate::host::HostExecutor;
-use crate::job_source::Produced;
+use crate::job_source::{JobId, Produced};
 use crate::run_job::Description;
 
 use super::*;
@@ -39,15 +40,30 @@ impl Recording {
 
 #[async_trait]
 impl Executor for Recording {
-    async fn run(&self, job: &Job, _stop: Stop) -> Result<Execution, ExecutorError> {
+    fn isolation(&self) -> Isolation {
+        Isolation::None
+    }
+
+    async fn start(&self, job: &Job) -> Result<Box<dyn Environment>, ExecutorError> {
         self.jobs.lock().unwrap().push(job.clone());
-        Ok(Execution {
-            end: self.end,
-            output: String::new(),
-            produced: Produced::default(),
-            objects: None,
-            run: None,
-        })
+        let end = self.end;
+        Ok(Task::spawn(move |_| async move {
+            Ok(Execution {
+                end,
+                output: String::new(),
+                produced: Produced::default(),
+                objects: None,
+                run: None,
+            })
+        }))
+    }
+
+    async fn remove(&self, _: JobId) -> Result<(), ExecutorError> {
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<JobId>, ExecutorError> {
+        Ok(Vec::new())
     }
 }
 

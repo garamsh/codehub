@@ -18,10 +18,12 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::unix::pipe;
 use tokio::process::Command;
 
-use crate::executor::{End, Execution, Executor, ExecutorError, ObjectCounts, Stop};
+use crate::executor::{
+    End, Environment, Execution, Executor, ExecutorError, Isolation, ObjectCounts, Stop, Task,
+};
 use crate::job_source::{
-    Address, Change, Job, JobFile, Produced, ProducedFile, RelativePath, RunOutcome, RunWork,
-    Stream,
+    Address, Change, Job, JobFile, JobId, Produced, ProducedFile, RelativePath, RunOutcome,
+    RunWork, Stream,
 };
 
 /// How much of a command's output a report carries.
@@ -98,6 +100,7 @@ impl Tail {
 }
 
 /// Runs jobs as processes of this machine.
+#[derive(Clone)]
 pub struct HostExecutor {
     work_dir: PathBuf,
     cache: Arc<ObjectCache>,
@@ -757,9 +760,9 @@ impl HostExecutor {
     }
 }
 
-#[async_trait]
-impl Executor for HostExecutor {
-    async fn run(&self, job: &Job, stop: Stop) -> Result<Execution, ExecutorError> {
+impl HostExecutor {
+    /// Runs the job to its end, and logs and attaches the objects it took.
+    async fn run_logged(&self, job: &Job, stop: Stop) -> Result<Execution, ExecutorError> {
         let (result, counts) = self.run_counted(job, stop).await;
         eprintln!(
             "job {}: {} objects downloaded, {} taken from the object cache",
@@ -769,6 +772,30 @@ impl Executor for HostExecutor {
             objects: Some(counts),
             ..execution
         })
+    }
+}
+
+/// The environment of a host job is a task of the runner that removes the job's directory itself,
+/// so there is nothing for [`remove`](Executor::remove) to do and nothing a restart could list.
+#[async_trait]
+impl Executor for HostExecutor {
+    fn isolation(&self) -> Isolation {
+        Isolation::None
+    }
+
+    async fn start(&self, job: &Job) -> Result<Box<dyn Environment>, ExecutorError> {
+        let (executor, job) = (self.clone(), job.clone());
+        Ok(Task::spawn(move |stop| async move {
+            executor.run_logged(&job, stop).await
+        }))
+    }
+
+    async fn remove(&self, _job: JobId) -> Result<(), ExecutorError> {
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<JobId>, ExecutorError> {
+        Ok(Vec::new())
     }
 }
 

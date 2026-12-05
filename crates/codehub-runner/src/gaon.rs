@@ -4,6 +4,7 @@
 pub mod api;
 pub mod results;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,10 +15,12 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::config::JobUser;
-use crate::executor::{End, Execution, Executor, ExecutorError, Stop};
+use crate::executor::{
+    End, Environment, Execution, Executor, ExecutorError, Isolation, Stop, Task,
+};
 use crate::gaon::api::{Api, ApiError, Kind, Listed};
 use crate::gaon::results::{Expectation, Results};
-use crate::job_source::{Job, Produced};
+use crate::job_source::{Job, JobId, Produced};
 use crate::run_job::Description;
 
 /// The key of the description in its Secret.
@@ -41,8 +44,9 @@ const API_VERSION: &str = "compute.gaon.garam.sh/v1alpha1";
 const SECRET_BYTES: usize = 32;
 
 /// Runs jobs in MicroVMs on gaon.
+#[derive(Clone)]
 pub struct GaonExecutor {
-    api: Api,
+    api: Arc<Api>,
     image: String,
     user: JobUser,
     result_url: String,
@@ -73,7 +77,7 @@ impl GaonExecutor {
     #[must_use]
     pub fn new(api: Api, image: String, user: JobUser, result_url: &str, results: Results) -> Self {
         Self {
-            api,
+            api: Arc::new(api),
             image,
             user,
             result_url: result_url.trim_end_matches('/').to_owned(),
@@ -236,9 +240,9 @@ impl GaonExecutor {
     }
 }
 
-#[async_trait]
-impl Executor for GaonExecutor {
-    async fn run(&self, job: &Job, mut stop: Stop) -> Result<Execution, ExecutorError> {
+impl GaonExecutor {
+    /// Runs the job in a MicroVM of its own, and removes it.
+    async fn run_in_microvm(&self, job: &Job, mut stop: Stop) -> Result<Execution, ExecutorError> {
         let id = job.id.value();
         let name = format!("codehub-job-{id}");
         let secret = new_secret()?;
@@ -258,6 +262,30 @@ impl Executor for GaonExecutor {
             .await;
         self.cleanup(&name).await;
         outcome
+    }
+}
+
+/// A MicroVM's task removes its own objects, and [`GaonExecutor::clean`] what an earlier runner
+/// left, so there is nothing to remove or sweep here.
+#[async_trait]
+impl Executor for GaonExecutor {
+    fn isolation(&self) -> Isolation {
+        Isolation::Vm
+    }
+
+    async fn start(&self, job: &Job) -> Result<Box<dyn Environment>, ExecutorError> {
+        let (executor, job) = (self.clone(), job.clone());
+        Ok(Task::spawn(move |stop| async move {
+            executor.run_in_microvm(&job, stop).await
+        }))
+    }
+
+    async fn remove(&self, _job: JobId) -> Result<(), ExecutorError> {
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<JobId>, ExecutorError> {
+        Ok(Vec::new())
     }
 }
 
