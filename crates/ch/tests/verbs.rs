@@ -67,8 +67,7 @@ async fn blames_each_line_on_the_landing_that_introduced_it() {
     put(&ada, "default", "a.txt", "one\ntwo\n").await;
     let second = ada.ok(&["land", "-m", "second"]).await.trim().to_owned();
 
-    let blame: Value =
-        serde_json::from_str(&ada.ok(&["blame", "a.txt", "--json"]).await).unwrap();
+    let blame: Value = serde_json::from_str(&ada.ok(&["blame", "a.txt", "--json"]).await).unwrap();
     let changesets: Vec<&Value> = blame["lines"]
         .as_array()
         .unwrap()

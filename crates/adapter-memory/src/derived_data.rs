@@ -104,7 +104,9 @@ impl DerivedData for MemoryDerivedData {
         node: Address,
         blame: Blame,
     ) -> Result<(), DerivedDataError> {
-        lock(&self.blames).entry((repository, node)).or_insert(blame);
+        lock(&self.blames)
+            .entry((repository, node))
+            .or_insert(blame);
         Ok(())
     }
 

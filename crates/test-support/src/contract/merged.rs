@@ -32,11 +32,7 @@ pub(crate) async fn append<H: Deployment>(
         message: author.to_owned(),
         changes,
     };
-    repo.harness
-        .log()
-        .append(repo.id, changeset)
-        .await
-        .unwrap()
+    repo.harness.log().append(repo.id, changeset).await.unwrap()
 }
 
 /// The changesets of a two-parent merge of the file `f`.
@@ -56,15 +52,15 @@ pub(crate) async fn merged<H: Deployment>(
 ) -> Merged {
     let base = append(repo, &[], "base", 10, &[("f", "a\nb\nc\n")]).await;
     let left = append(repo, &[base], "left", left_timestamp, &[("f", "A\nb\nc\n")]).await;
-    let right = append(repo, &[base], "right", right_timestamp, &[("f", "a\nb\nC\n")]).await;
-    let merge = append(
+    let right = append(
         repo,
-        &[left, right],
-        "merge",
-        40,
-        &[("f", "A\nb\nC\nm\n")],
+        &[base],
+        "right",
+        right_timestamp,
+        &[("f", "a\nb\nC\n")],
     )
     .await;
+    let merge = append(repo, &[left, right], "merge", 40, &[("f", "A\nb\nC\nm\n")]).await;
     Merged {
         base,
         left,

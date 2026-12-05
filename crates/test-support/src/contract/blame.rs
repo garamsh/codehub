@@ -23,11 +23,7 @@ pub async fn a_blame_of_a_linear_history_names_each_lines_changeset<H: Deploymen
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let mut landed = Vec::new();
-    for (message, content) in [
-        ("1", "a\nb\nc\n"),
-        ("2", "a\nB\nc\n"),
-        ("3", "z\na\nB\n"),
-    ] {
+    for (message, content) in [("1", "a\nb\nc\n"), ("2", "a\nB\nc\n"), ("3", "z\na\nB\n")] {
         let draft = draft(message);
         repo.stage(&ada, &draft, &[("f", content)]).await;
         landed.push(repo.land(&ada, &draft, message).await.unwrap());

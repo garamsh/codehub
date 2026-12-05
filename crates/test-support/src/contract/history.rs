@@ -29,7 +29,13 @@ pub async fn a_path_history_query_returns_its_version_chain_newest_first<H: Depl
 
     let a = harness
         .source_control()
-        .history(&ada, repo.id, Some(main), &"a".parse().unwrap(), Walk::Every)
+        .history(
+            &ada,
+            repo.id,
+            Some(main),
+            &"a".parse().unwrap(),
+            Walk::Every,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -43,7 +49,13 @@ pub async fn a_path_history_query_returns_its_version_chain_newest_first<H: Depl
 
     let b = harness
         .source_control()
-        .history(&ada, repo.id, Some(main), &"b".parse().unwrap(), Walk::Every)
+        .history(
+            &ada,
+            repo.id,
+            Some(main),
+            &"b".parse().unwrap(),
+            Walk::Every,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -62,7 +74,9 @@ pub async fn a_history_query_without_a_changeset_reads_at_main<H: Deployment>() 
 
     // Before anything lands there is no `main`, and so no version.
     assert_eq!(
-        source_control.history(&ada, repo.id, None, &path, Walk::Every).await,
+        source_control
+            .history(&ada, repo.id, None, &path, Walk::Every)
+            .await,
         Ok(Vec::new())
     );
 

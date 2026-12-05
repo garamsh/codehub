@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ch::wire::{
-    Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History, Kind,
-    Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role, Runner,
-    StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History,
+    Kind, Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role,
+    Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;

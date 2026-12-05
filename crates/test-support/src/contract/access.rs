@@ -394,7 +394,9 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
         Some(not_found(repo.id))
     );
     assert_eq!(
-        source_control.history(&eve, repo.id, None, &path, Walk::Every).await,
+        source_control
+            .history(&eve, repo.id, None, &path, Walk::Every)
+            .await,
         Err(not_found(repo.id))
     );
     // Nothing else tells it from a repository that does not exist.
@@ -403,7 +405,9 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
         Some(not_found(missing))
     );
     assert_eq!(
-        source_control.history(&ada, missing, None, &path, Walk::Every).await,
+        source_control
+            .history(&ada, missing, None, &path, Walk::Every)
+            .await,
         Err(not_found(missing))
     );
     assert_eq!(
@@ -453,7 +457,9 @@ pub async fn a_removed_member_loses_access<H: Deployment>() {
         )))
     );
     assert_eq!(
-        source_control.history(&bob, repo.id, None, &path, Walk::Every).await,
+        source_control
+            .history(&bob, repo.id, None, &path, Walk::Every)
+            .await,
         Err(SourceControlError::Access(AccessError::RepositoryNotFound(
             repo.id
         )))
@@ -467,7 +473,9 @@ pub async fn a_removed_member_loses_access<H: Deployment>() {
     );
     admin.add(&bob, Role::Member).await;
     assert_eq!(
-        source_control.history(&bob, repo.id, None, &path, Walk::Every).await,
+        source_control
+            .history(&bob, repo.id, None, &path, Walk::Every)
+            .await,
         Err(SourceControlError::Access(AccessError::RepositoryNotFound(
             repo.id
         )))

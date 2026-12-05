@@ -9,9 +9,10 @@ use serde::de::DeserializeOwned;
 use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
-    Access, Blame, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant, History,
-    Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run, RunFiles, Runner,
-    Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, Upload, Workspace,
+    Access, Blame, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant,
+    History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run, RunFiles,
+    Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, Upload,
+    Workspace,
 };
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
