@@ -1,4 +1,4 @@
-//! `find` and `edit` (ADR 0058), run as the built `ch` against the HTTP API served in process.
+//! `find` and `edit` (ADR 0062), run as the built `ch` against the HTTP API served in process.
 
 #[cfg(test)]
 pub mod common;

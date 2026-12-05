@@ -1,4 +1,4 @@
-//! `find`: the paths of the repository's `main` (ADR 0058).
+//! `find`: the paths of the repository's `main` (ADR 0062).
 
 use std::io::Write;
 use std::path::Path;

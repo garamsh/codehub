@@ -1,4 +1,4 @@
-//! `edit`: replaces exact text in one file of a draft, for a caller without a view (ADR 0058).
+//! `edit`: replaces exact text in one file of a draft, for a caller without a view (ADR 0062).
 
 use std::io::Write;
 

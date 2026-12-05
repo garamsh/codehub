@@ -1,4 +1,4 @@
-# ADR 0058: `ch find` lists the paths of `main`, and `ch edit` replaces exact text in a draft's file
+# ADR 0062: `ch find` lists the paths of `main`, and `ch edit` replaces exact text in a draft's file
 
 > Status: accepted
 > Date: 2026-12-05
@@ -26,7 +26,7 @@ Alternatives not taken:
 
 - An agent changes a file it has not materialised with `find`, `read`, `edit` and `land`.
 - `find` receives the whole listing under the prefix and filters it in `ch`, and is refused where the caller may not read every file under the prefix.
-- `edit` is a read, a replacement and a stage. A change another command records to the same path between them is overwritten.
+- `edit` is a read, a replacement and a stage. A change another command records to the same path between them is silently overwritten. No route lets a stage carry a precondition: staging takes a kind and a content address, a snapshot takes its changes, and the server records either at whatever version the draft then holds. Re-reading in `ch` before the stage would narrow the window without closing it. A conditional stage is a new server operation, filed as issue #369.
 - An `edit` that is refused may still have opened the draft, which fixes its base.
 
 ## Signs the decision was wrong
