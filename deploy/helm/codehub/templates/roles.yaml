@@ -89,6 +89,9 @@ spec:
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_READ_URL" "secret" $.Values.postgres.readUrlSecret "what" "postgres.readUrlSecret") | nindent 12 }}
             {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_S3_SECRET_KEY" "secret" $.Values.s3.secretKeySecret "what" "s3.secretKeySecret") | nindent 12 }}
+            {{- if and $.Values.registry.enabled (eq $role.command "worker") }}
+            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_REGISTRY_S3_SECRET_KEY" "secret" $.Values.registry.storage.secretKeySecret "what" "registry.storage.secretKeySecret") | nindent 12 }}
+            {{- end }}
             {{- range $.Values.secretEnv }}
             {{- include "codehub.secretEnv" (dict "name" .name "secret" (dict "name" .secretName "key" .key) "what" (printf "secretEnv %s" .name)) | nindent 12 }}
             {{- end }}
@@ -98,7 +101,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if and $.Values.registry.enabled (eq $role.command "api") }}
+            {{- if and $.Values.registry.enabled (ne $role.command "runner-api") }}
             - name: registry-key
               mountPath: /etc/codehub/registry
               readOnly: true
@@ -142,7 +145,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- if and $.Values.registry.enabled (eq $role.command "api") }}
+        {{- if and $.Values.registry.enabled (ne $role.command "runner-api") }}
         - name: registry-key
           secret:
             secretName: {{ required "registry.keySecret.name is required" $.Values.registry.keySecret.name }}

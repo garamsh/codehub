@@ -23,7 +23,7 @@ use oauth_client::PinnedCa;
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
-use crate::{Error, RegistryOptions};
+use crate::{Error, ImageRemovalOptions, RegistryOptions};
 
 /// The default of `--runner-claim-hold`, in seconds.
 const DEFAULT_CLAIM_HOLD: u64 = 30;
@@ -301,6 +301,12 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
+    pub(crate) purge: PurgeOptions,
+    #[command(flatten)]
+    pub(crate) registry: RegistryOptions,
+    #[command(flatten)]
+    pub(crate) image_removal: ImageRemovalOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -352,6 +358,10 @@ pub struct AllOptions {
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
+    #[command(flatten)]
+    pub(crate) purge: PurgeOptions,
+    #[command(flatten)]
+    pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
@@ -708,6 +718,26 @@ pub struct RetentionOptions {
     /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
     #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
     pub deletion_retention_seconds: u64,
+}
+
+/// What the purge takes beside what is deleted.
+#[derive(Args, Debug)]
+pub struct PurgeOptions {
+    /// The days an import may record no progress before the repository it left hidden is purged.
+    #[arg(
+        long,
+        env = "CODEHUB_ABANDONED_IMPORT_DAYS",
+        default_value_t = 7,
+        value_parser = clap::value_parser!(u32).range(1..=36500)
+    )]
+    pub abandoned_import_days: u32,
+}
+
+impl PurgeOptions {
+    /// How long an import can record no progress before it is abandoned.
+    pub(crate) fn abandoned_import(&self) -> Duration {
+        Duration::from_secs(u64::from(self.abandoned_import_days) * SECONDS_PER_DAY)
+    }
 }
 
 /// How runners claim jobs.
@@ -1504,6 +1534,10 @@ mod tests {
                 directory_delivery_wait: 2,
             },
             registry: RegistryOptions::default(),
+            purge: PurgeOptions {
+                abandoned_import_days: 7,
+            },
+            image_removal: ImageRemovalOptions::default(),
             overload: OverloadOptions {
                 rate_limit_per_second: NonZeroU32::MIN,
                 rate_limit_burst: NonZeroU32::MIN,
@@ -1611,7 +1645,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 63, "{all:?}");
+        assert_eq!(all.len(), 70, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1646,6 +1680,15 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
+        let purge = [
+            "abandoned-import-days",
+            "registry-url",
+            "registry-s3-endpoint",
+            "registry-s3-region",
+            "registry-s3-bucket",
+            "registry-s3-access-key",
+            "registry-s3-secret-key",
+        ];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
@@ -1665,7 +1708,7 @@ mod tests {
         };
         without(
             "api",
-            &concat(&[&runner_settings, &backlog, &migration, &owed_checks]),
+            &concat(&[&runner_settings, &backlog, &migration, &owed_checks, &purge]),
         );
         without(
             "runner-api",
@@ -1673,6 +1716,7 @@ mod tests {
                 &directory_settings,
                 &creation_wait,
                 &registry_settings,
+                &purge,
                 &expiry,
                 &retention,
                 &backlog,
@@ -1687,7 +1731,6 @@ mod tests {
                 &decision_settings,
                 &runner_settings,
                 &creation_wait,
-                &registry_settings,
                 &overload_settings,
                 &replica,
                 &migration,

@@ -10,6 +10,7 @@ async-trait.workspace = true
 base64.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 rusty-s3.workspace = true
+s3-prefix = { path = "../s3-prefix" }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

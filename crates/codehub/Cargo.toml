@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 adapter-authzen = { path = "../adapter-authzen" }
+adapter-distribution = { path = "../adapter-distribution" }
 adapter-filesystem = { path = "../adapter-filesystem" }
 adapter-garam-directory = { path = "../adapter-garam-directory" }
 adapter-http = { path = "../adapter-http" }

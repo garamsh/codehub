@@ -104,9 +104,9 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `postgres.migrateUrlSecret` | `url` | A direct URL of the primary, which holds the advisory lock the migrations take. | PostgreSQL URL | `migrate` | no; `postgres.urlSecret` where it names none |
 | `postgres.readUrlSecret` | `url` | The URL of a read replica. | PostgreSQL URL | `api`, `runner-api` | no; reads go to the primary where it names none |
 | `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker` | yes |
-| `registry.storage.secretKeySecret` | `secret-key` | The secret key the registry stores images with. | string | registry | where `registry.enabled` |
+| `registry.storage.secretKeySecret` | `secret-key` | The secret key the registry stores images with, and the purge removes them with. | string | registry, `worker` | where `registry.enabled` |
 | `registry.httpSecret` | `http-secret` | The `http.secret` the registry's replicas share. | random string | registry | where `registry.enabled` |
-| `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api` | where `registry.enabled` |
+| `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api`, `worker` | where `registry.enabled` |
 | `registry.keySecret` (`jwksKey`) | `jwks.json` | The JWKS of that key's public half, whose `kid` is `registry.keyId`. | JSON (RFC 7517) | registry | where `registry.enabled`; the same Secret as `pemKey` |
 | `authzen.keySecret` | `key.pem` | The private key that signs the `private-key-jwt` assertions (ADR 0042); mounted at `/etc/codehub/authzen/key.pem`, named by `CODEHUB_AUTHZEN_KEY_FILE`. | PEM PKCS#8, RSA or P-256 | `api`, `runner-api`, `worker` | where `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` is `private-key-jwt`; nothing is mounted where it names none |
 | `transit.caSecret` | `ca.crt` | The certificate authorities OpenBao's certificate must chain to (ADR 0068); mounted at `/etc/codehub/transit-ca/ca.crt`, named by `CODEHUB_TRANSIT_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; read only where `authzen.signer` is `transit`, and OpenBao is trusted through the system roots where it names none |
@@ -208,10 +208,17 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--directory-garam-url` | `CODEHUB_DIRECTORY_GARAM_URL` | no | api, worker, all | The base URL of garam's policy service, which the entity changes are sent to; required with `garam`. |
 | `--workspace-idle-days` | `CODEHUB_WORKSPACE_IDLE_DAYS` | no | api, worker, all | Days, at most 36500, a workspace may go with nothing recorded into it before it is closed without landing, 30 by default; `0` never closes one. `worker` and `all` close them; `api` answers when a workspace expires, so give `api` and `worker` the same value (ADR 0075). |
 | `--directory-delivery-wait` | `CODEHUB_DIRECTORY_DELIVERY_WAIT` | no | api, all | Seconds, at most 3600, creating a repository waits for its change to reach the receiver, 2 by default; the creation is answered either way, and an undelivered change is retried. |
-| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, all | The `iss` of the tokens the registry's token endpoint issues, which the registry's `auth.token.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
-| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |
-| `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
-| `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, all | The `kid` of the key, which the registry's JWKS names it by. |
+| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, worker, all | The `iss` of the tokens the registry's token endpoint issues, which the registry's `auth.token.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
+| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |
+| `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, worker, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
+| `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
+| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of the registry's HTTP API, which the purge deletes manifests through (ADR 0073). The `worker` and `all` take the four token settings above and the six removal settings, `registry-url` and the five `registry-s3`, all together or none; anything else stops them. |
+| `--registry-s3-endpoint` | `CODEHUB_REGISTRY_S3_ENDPOINT` | no | worker, all | The S3-compatible store the registry keeps its data in, addressed by path; the purge removes a repository's directories from it. The registry's `rootdirectory` is unset. |
+| `--registry-s3-region` | `CODEHUB_REGISTRY_S3_REGION` | no | worker, all | That store's region. |
+| `--registry-s3-bucket` | `CODEHUB_REGISTRY_S3_BUCKET` | no | worker, all | The registry's bucket. |
+| `--registry-s3-access-key` | `CODEHUB_REGISTRY_S3_ACCESS_KEY` | yes | worker, all | That store's access key. |
+| `--registry-s3-secret-key` | `CODEHUB_REGISTRY_S3_SECRET_KEY` | yes | worker, all | That store's secret key. |
+| `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
 
 ## Runner options
 

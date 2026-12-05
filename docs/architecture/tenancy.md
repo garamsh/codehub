@@ -31,18 +31,22 @@ How the system is divided into organisations and repositories, and how a reposit
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
 - **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix; `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
 - **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
+- **A hidden repository that will not be revealed is purged**: with its organisation, or once its import is abandoned, having recorded no progress for `CODEHUB_ABANDONED_IMPORT_DAYS`, 7 by default. An import records progress when it creates the repository and before each layer, which is how it holds the repository; a purge that has claimed it refuses further progress and its reveal. A single layer that takes longer than the setting therefore ends its import.
 
 ### Deletion
 
 - **Deleting a repository or an organisation leaves a tombstone** in one transaction with its outbox entries: it answers as unknown, its jobs and runs are cancelled, and its name stays held (ADR 0072).
 - **It is undone within the retention**, 7 days by default, by an undelete, which is written to the outbox as a creation (ADR 0072).
-- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `<repository id>/`, its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073).
+- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `<repository id>/`, its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). Rows of backups, which are not keyed to the repository's row, are kept.
 - **An organisation is deleted only by an explicit call decided as `DeleteOrganisation`**, never on inference (ADR 0067). **Its deletion covers its repositories**, each reported before the organisation's own; its undeletion restores those deleted with it; its members, grants and runners go after its last repository is purged (ADR 0072).
 - **Bundles outlive a purge** until their retention, and restore a purged repository under a new id without its images (ADR 0071, ADR 0072).
 
 ### Mapping onto the hexagon
 
-- **Repository directory** — create, look up, delete and undelete organisations and repositories, and list those due for a purge, writing each repository change to the outbox in the same transaction (ADR 0044, ADR 0072). Its storage is the metadata database, which is PostgreSQL (ADR 0013, `source-control.md` §Current decisions).
+- **Repository directory** — create, look up, delete and undelete organisations and repositories, writing each repository change to the outbox in the same transaction (ADR 0044, ADR 0072). Its storage is the metadata database, which is PostgreSQL (ADR 0013, `source-control.md` §Current decisions).
+- **Directory purge** — claim under a lease what is due, a deletion past its retention or an abandoned import, and remove its rows; a claimed deletion can no longer be undeleted. Adapter: PostgreSQL.
+- **Object store** — removes a repository's objects a bounded number at a time.
+- **Repository images** — list the registry's names under a repository, delete their manifests and remove what the registry stores for them. Adapter: `crates/adapter-distribution`, which shares `crates/s3-prefix` with the object store's adapter.
 - **Bundle store** — write and read the blobs and `index.json` of an OCI image layout at a destination chosen by the operator. Adapters: a filesystem directory and a prefix of an S3-compatible bucket (ADR 0071).
 - **Bundle format** — encode and decode the layout's layers, config, manifest and index. Adapter: `crates/adapter-oci`.
 - **Export and import** are the use cases over these two ports. Import creates the repository through the repository directory's hidden creation and makes it visible with its outbox entry in one transaction. `bundle backup`, the schedule and retention are not built.

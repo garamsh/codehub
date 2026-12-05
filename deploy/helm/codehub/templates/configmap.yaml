@@ -18,6 +18,12 @@ data:
   CODEHUB_REGISTRY_SERVICE: {{ .Values.registry.tokenService | quote }}
   CODEHUB_REGISTRY_KEY_FILE: /etc/codehub/registry/signing.pem
   CODEHUB_REGISTRY_KEY_ID: {{ required "registry.keyId is required" .Values.registry.keyId | quote }}
+  # Where the worker's purge removes images from (ADR 0073).
+  CODEHUB_REGISTRY_URL: {{ printf "http://%s-registry:%v" (include "codehub.fullname" .) .Values.registry.service.port | quote }}
+  CODEHUB_REGISTRY_S3_ENDPOINT: {{ required "registry.storage.endpoint is required" .Values.registry.storage.endpoint | quote }}
+  CODEHUB_REGISTRY_S3_REGION: {{ required "registry.storage.region is required" .Values.registry.storage.region | quote }}
+  CODEHUB_REGISTRY_S3_BUCKET: {{ required "registry.storage.bucket is required" .Values.registry.storage.bucket | quote }}
+  CODEHUB_REGISTRY_S3_ACCESS_KEY: {{ required "registry.storage.accessKey is required" .Values.registry.storage.accessKey | quote }}
   {{- end }}
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem

@@ -221,6 +221,18 @@ impl ObjectStore for S3ObjectStore {
         }
     }
 
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        s3_prefix::remove_batch(
+            &self.client,
+            &self.bucket,
+            &self.credentials,
+            &format!("{repository}/"),
+            self.expiry,
+        )
+        .await
+        .map_err(backend)
+    }
+
     async fn exists(
         &self,
         repository: RepositoryId,
