@@ -17,7 +17,8 @@ use app::domain::name::{OrganisationName, RepositoryName};
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use oauth_client::{Authentication, PinnedCa};
+use jwt_signer::TransitSettings;
+use oauth_client::PinnedCa;
 
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
@@ -92,6 +93,43 @@ pub enum AuthzenClientAuthentication {
     ClientSecret,
     /// A signed assertion (`private_key_jwt`), one client and token per organisation.
     PrivateKeyJwt,
+}
+
+/// Where a key that signs is held (ADR 0068).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum SignerKind {
+    /// A PEM PKCS#8 key in a file.
+    File,
+    /// A key in OpenBao Transit, which never leaves it.
+    Transit,
+}
+
+/// The ServiceAccount token a pod's Kubernetes mounts by default.
+const SERVICE_ACCOUNT_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+/// Where OpenBao Transit is and how codehub logs in to it, shared by every key held there
+/// (ADR 0068); read only where a key's signer is `transit`.
+#[derive(Args, Debug)]
+pub struct TransitOptions {
+    /// OpenBao's base URL, such as `https://openbao.openbao:8200`.
+    #[arg(long, env = "CODEHUB_TRANSIT_ADDR")]
+    pub transit_addr: Option<String>,
+    /// The path the Transit secrets engine is mounted at.
+    #[arg(long, env = "CODEHUB_TRANSIT_MOUNT", default_value = "transit")]
+    pub transit_mount: String,
+    /// The path OpenBao's Kubernetes auth method is mounted at.
+    #[arg(long, env = "CODEHUB_TRANSIT_AUTH_PATH", default_value = "kubernetes")]
+    pub transit_auth_path: String,
+    /// The Kubernetes auth role codehub logs in as.
+    #[arg(long, env = "CODEHUB_TRANSIT_ROLE")]
+    pub transit_role: Option<String>,
+    /// The pod's ServiceAccount token, which codehub logs in with; read again at each login.
+    #[arg(long, env = "CODEHUB_TRANSIT_TOKEN_FILE", default_value = SERVICE_ACCOUNT_TOKEN)]
+    pub transit_token_file: PathBuf,
+    /// The path of a PEM file of one or several certificates; where given, OpenBao's certificate
+    /// must chain to one of them and the system roots are not trusted for it (ADR 0059).
+    #[arg(long, env = "CODEHUB_TRANSIT_CA_FILE")]
+    pub transit_ca_file: Option<PathBuf>,
 }
 
 /// Where repository and organisation changes are delivered (ADR 0044).
@@ -574,11 +612,19 @@ pub struct AuthzenClientOptions {
     /// assertion of one client per organisation (`private-key-jwt`).
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::ClientSecret)]
     pub authzen_client_authentication: AuthzenClientAuthentication,
+    /// Where the key that signs the assertions is held: a file (`file`) or OpenBao Transit
+    /// (`transit`, which needs `--authzen-client-authentication private-key-jwt`).
+    #[arg(long, env = "CODEHUB_AUTHZEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
+    pub authzen_signer: SignerKind,
     /// The path of the PEM PKCS#8 private key that signs the assertions; required with
-    /// `--authzen-client-authentication private-key-jwt`. The key is read from the file, never
-    /// from a setting's value.
+    /// `--authzen-client-authentication private-key-jwt` and `--authzen-signer file`. The key is
+    /// read from the file, never from a setting's value.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_FILE")]
     pub authzen_key_file: Option<PathBuf>,
+    /// The name of the Transit key that signs the assertions; required with
+    /// `--authzen-signer transit`.
+    #[arg(long, env = "CODEHUB_AUTHZEN_TRANSIT_KEY")]
+    pub authzen_transit_key: Option<String>,
     /// The path of a PEM file of one or several certificates; where given, the token endpoint's
     /// certificate must chain to one of them and the system roots are not trusted for it (ADR
     /// 0059). Read at start; a rotated file needs a restart.
@@ -589,7 +635,8 @@ pub struct AuthzenClientOptions {
     /// are not trusted for them (ADR 0059). Read at start; a rotated file needs a restart.
     #[arg(long, env = "CODEHUB_AUTHZEN_CA_FILE")]
     pub authzen_ca_file: Option<PathBuf>,
-    /// The `kid` header of the assertions, such as the key's RFC 7638 thumbprint; optional.
+    /// The `kid` of the key file, where a name other than its RFC 7638 thumbprint is already
+    /// registered; optional, and refused with `--authzen-signer transit`.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_ID")]
     pub authzen_key_id: Option<String>,
     /// The issuer identifier of the token endpoint's authorization server, the assertions'
@@ -599,6 +646,9 @@ pub struct AuthzenClientOptions {
     /// Sent as the token request's `audience` parameter where given.
     #[arg(long, env = "CODEHUB_AUTHZEN_AUDIENCE")]
     pub authzen_audience: Option<String>,
+    /// OpenBao Transit, where `--authzen-signer transit`.
+    #[command(flatten)]
+    pub transit: TransitOptions,
 }
 
 /// When an idle workspace expires (ADR 0075).
@@ -779,12 +829,15 @@ impl fmt::Debug for AuthzenClientOptions {
             authzen_client_secret,
             authzen_profile,
             authzen_client_authentication,
+            authzen_signer,
             authzen_key_file,
+            authzen_transit_key,
             authzen_token_ca_file,
             authzen_ca_file,
             authzen_key_id,
             authzen_issuer,
             authzen_audience,
+            transit,
         } = self;
         f.debug_struct("AuthzenClientOptions")
             .field("authzen_token_endpoint", authzen_token_endpoint)
@@ -798,12 +851,15 @@ impl fmt::Debug for AuthzenClientOptions {
                 "authzen_client_authentication",
                 authzen_client_authentication,
             )
+            .field("authzen_signer", authzen_signer)
             .field("authzen_key_file", authzen_key_file)
+            .field("authzen_transit_key", authzen_transit_key)
             .field("authzen_token_ca_file", authzen_token_ca_file)
             .field("authzen_ca_file", authzen_ca_file)
             .field("authzen_key_id", authzen_key_id)
             .field("authzen_issuer", authzen_issuer)
             .field("authzen_audience", authzen_audience)
+            .field("transit", transit)
             .finish()
     }
 }
@@ -846,7 +902,7 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) url: &'a str,
     pub(crate) token_endpoint: &'a str,
     /// How the token client authenticates, the key file already read.
-    pub(crate) authentication: Authentication,
+    pub(crate) authentication: ClientAuthentication,
     /// The only authorities the token endpoint is trusted through, none for the system roots.
     pub(crate) token_ca: Option<PinnedCa>,
     /// The only authorities the decision point and garam's policy service are trusted through,
@@ -858,11 +914,39 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) garam_url: Option<&'a str>,
 }
 
+/// How the token client authenticates, as selected; the composition site builds the signer.
+pub(crate) enum ClientAuthentication {
+    /// HTTP Basic, with a client id and secret that serve every organisation.
+    Secret {
+        client_id: String,
+        client_secret: String,
+    },
+    /// A signed assertion, one client per organisation (`private_key_jwt`).
+    Assertion {
+        client_id_template: String,
+        issuer: String,
+        signer: SignerMode,
+    },
+}
+
+/// The signer selected for a key, with what it needs.
+pub(crate) enum SignerMode {
+    /// A PEM key, read from its file, named by `kid` where given and else by its thumbprint.
+    File { pem: Vec<u8>, kid: Option<String> },
+    /// A key in OpenBao Transit.
+    Transit {
+        settings: TransitSettings,
+        /// The only authorities OpenBao is trusted through, none for the system roots.
+        ca: Option<PinnedCa>,
+        key: String,
+    },
+}
+
 /// Delivering changes to garam, for the role that delivers and decides nothing.
 pub(crate) struct GaramDelivery<'a> {
     pub(crate) token_endpoint: &'a str,
     /// How the token client authenticates, the key file already read.
-    pub(crate) authentication: Authentication,
+    pub(crate) authentication: ClientAuthentication,
     /// The only authorities the token endpoint is trusted through, none for the system roots.
     pub(crate) token_ca: Option<PinnedCa>,
     /// The only authorities garam's policy service is trusted through, none for the system roots.
@@ -1039,7 +1123,7 @@ fn select_identity(options: &IdentityOptions) -> Result<IdentityMode<'_>, Error>
 const CLIENT_ID_SETTING: &str = "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)";
 
 /// The token endpoint and how the token client authenticates to it, the key file read.
-fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication), Error> {
+fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentication), Error> {
     let token_endpoint = require(
         &client.authzen_token_endpoint,
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
@@ -1052,7 +1136,13 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                      CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
                 ));
             }
-            Authentication::ClientSecret {
+            if client.authzen_signer == SignerKind::Transit {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_SIGNER=transit needs \
+                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
+                ));
+            }
+            ClientAuthentication::Secret {
                 client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
                 client_secret: require(
                     &client.authzen_client_secret,
@@ -1062,6 +1152,10 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
             }
         }
         AuthzenClientAuthentication::PrivateKeyJwt => {
+            let issuer = require(
+                &client.authzen_issuer,
+                "--authzen-issuer (CODEHUB_AUTHZEN_ISSUER)",
+            )?;
             let client_id_template = match client.authzen_profile {
                 AuthzenProfile::Grn => client
                     .authzen_client_id
@@ -1069,27 +1163,79 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, Authentication)
                     .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
                 AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
             };
+            ClientAuthentication::Assertion {
+                client_id_template: client_id_template.to_owned(),
+                issuer: issuer.to_owned(),
+                signer: select_authzen_signer(client)?,
+            }
+        }
+    };
+    Ok((token_endpoint, authentication))
+}
+
+/// The signer of the AuthZEN client's assertions: its key file read, or its Transit key named.
+fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Error> {
+    match client.authzen_signer {
+        SignerKind::File => {
             let key_file = client
                 .authzen_key_file
                 .as_ref()
                 .ok_or(Error::MissingSetting(
                     "--authzen-key-file (CODEHUB_AUTHZEN_KEY_FILE)",
                 ))?;
-            let issuer = require(
-                &client.authzen_issuer,
-                "--authzen-issuer (CODEHUB_AUTHZEN_ISSUER)",
-            )?;
-            let key_pem =
+            let pem =
                 std::fs::read(key_file).map_err(|error| Error::KeyFile(key_file.clone(), error))?;
-            Authentication::PrivateKeyJwt {
-                client_id_template: client_id_template.to_owned(),
-                key_pem,
-                key_id: client.authzen_key_id.clone(),
-                issuer: issuer.to_owned(),
-            }
+            Ok(SignerMode::File {
+                pem,
+                kid: client.authzen_key_id.clone(),
+            })
         }
+        SignerKind::Transit => {
+            // A Transit key is named by its thumbprint alone, and no file holds it (ADR 0068).
+            if client.authzen_key_id.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_KEY_ID names a key file; \
+                     CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
+                ));
+            }
+            if client.authzen_key_file.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_AUTHZEN_KEY_FILE goes with CODEHUB_AUTHZEN_SIGNER=file, \
+                     not transit",
+                ));
+            }
+            let key = require(
+                &client.authzen_transit_key,
+                "--authzen-transit-key (CODEHUB_AUTHZEN_TRANSIT_KEY)",
+            )?;
+            select_transit(&client.transit, key)
+        }
+    }
+}
+
+/// The Transit signer of `key`, with the settings every Transit key shares.
+fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+    let settings = TransitSettings {
+        address: require(
+            &transit.transit_addr,
+            "--transit-addr (CODEHUB_TRANSIT_ADDR)",
+        )?
+        .to_owned(),
+        mount: transit.transit_mount.clone(),
+        auth_path: transit.transit_auth_path.clone(),
+        role: require(
+            &transit.transit_role,
+            "--transit-role (CODEHUB_TRANSIT_ROLE)",
+        )?
+        .to_owned(),
+        token_file: transit.transit_token_file.clone(),
     };
-    Ok((token_endpoint, authentication))
+    let ca = read_ca(transit.transit_ca_file.as_ref(), "CODEHUB_TRANSIT_CA_FILE")?;
+    Ok(SignerMode::Transit {
+        settings,
+        ca,
+        key: key.to_owned(),
+    })
 }
 
 /// The authorities in the PEM file a CA setting names, none where it is unset.
@@ -1311,12 +1457,22 @@ mod tests {
                 authzen_client_secret: Some("authzen-secret-value".to_owned()),
                 authzen_profile: AuthzenProfile::Plain,
                 authzen_client_authentication: AuthzenClientAuthentication::ClientSecret,
+                authzen_signer: SignerKind::File,
                 authzen_key_file: Some(PathBuf::from("/keys/authzen-key-visible.pem")),
+                authzen_transit_key: None,
                 authzen_token_ca_file: None,
                 authzen_ca_file: None,
                 authzen_key_id: Some("authzen-kid-visible".to_owned()),
                 authzen_issuer: Some("http://garam.example".to_owned()),
                 authzen_audience: Some("authzen-audience-visible".to_owned()),
+                transit: TransitOptions {
+                    transit_addr: Some("https://openbao.example:8200".to_owned()),
+                    transit_mount: "transit".to_owned(),
+                    transit_auth_path: "kubernetes".to_owned(),
+                    transit_role: Some("codehub-transit".to_owned()),
+                    transit_token_file: PathBuf::from(SERVICE_ACCOUNT_TOKEN),
+                    transit_ca_file: None,
+                },
             },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
@@ -1751,6 +1907,91 @@ mod tests {
         config.directory.directory_changes = DirectoryChangesMode::Garam;
     }
 
+    /// Settings of the `grn` profile whose assertions a Transit key signs.
+    fn transit(config: &mut AllOptions) {
+        grn(config);
+        config.authzen.authzen_key_file = None;
+        config.authzen.authzen_signer = SignerKind::Transit;
+        config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
+        config.authzen.transit.transit_addr = Some("https://openbao.openbao:8200".to_owned());
+        config.authzen.transit.transit_role = Some("codehub-transit".to_owned());
+    }
+
+    #[test]
+    fn names_the_setting_a_transit_signer_lacks() {
+        // The control: the complete Transit settings are accepted, and name no key file.
+        assert_eq!(refusal(transit), None);
+        let cases: [(&str, Change, &str); 3] = [
+            (
+                "transit key",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_transit_key = None;
+                },
+                "--authzen-transit-key (CODEHUB_AUTHZEN_TRANSIT_KEY)",
+            ),
+            (
+                "transit address",
+                |config| {
+                    transit(config);
+                    config.authzen.transit.transit_addr = None;
+                },
+                "--transit-addr (CODEHUB_TRANSIT_ADDR)",
+            ),
+            (
+                "transit role",
+                |config| {
+                    transit(config);
+                    config.authzen.transit.transit_role = None;
+                },
+                "--transit-role (CODEHUB_TRANSIT_ROLE)",
+            ),
+        ];
+        for (case, change, setting) in cases {
+            let message = refusal(change).unwrap_or_default();
+            assert!(message.contains(setting), "{case}: {message}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_transit_signer_beside_a_key_file_or_a_client_secret() {
+        assert_eq!(refusal(transit), None);
+        let cases: [(&str, Change, &str); 3] = [
+            (
+                "a key file",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_key_file = Some(key_file());
+                },
+                "CODEHUB_AUTHZEN_KEY_FILE goes with CODEHUB_AUTHZEN_SIGNER=file, not transit",
+            ),
+            (
+                "a key id",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_key_id = Some("k1".to_owned());
+                },
+                "CODEHUB_AUTHZEN_KEY_ID names a key file; \
+                 CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
+            ),
+            (
+                "a client secret",
+                |config| {
+                    transit(config);
+                    config.authzen.authzen_profile = AuthzenProfile::Plain;
+                    config.directory.directory_changes = DirectoryChangesMode::None;
+                    config.authzen.authzen_client_authentication =
+                        AuthzenClientAuthentication::ClientSecret;
+                },
+                "CODEHUB_AUTHZEN_SIGNER=transit needs \
+                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
+            ),
+        ];
+        for (case, change, expected) in cases {
+            assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
     /// A readable file in the temporary directory, written once so that parallel tests read it
     /// whole.
     fn key_file() -> PathBuf {
@@ -1962,7 +2203,7 @@ mod tests {
             assert!(
                 matches!(
                     mode.authentication,
-                    Authentication::PrivateKeyJwt { ref client_id_template, .. }
+                    ClientAuthentication::Assertion { ref client_id_template, .. }
                         if client_id_template == expected
                 ),
                 "{set:?}"
@@ -1983,7 +2224,10 @@ mod tests {
         };
         assert!(matches!(
             mode.authentication,
-            Authentication::PrivateKeyJwt { ref key_pem, .. } if key_pem == b"key-bytes"
+            ClientAuthentication::Assertion {
+                signer: SignerMode::File { ref pem, .. },
+                ..
+            } if pem == b"key-bytes"
         ));
 
         let missing = std::env::temp_dir().join("codehub-no-such-key-file.pem");

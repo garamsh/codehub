@@ -55,6 +55,41 @@
         }
       }
     },
+    "/.well-known/jwks.json": {
+      "get": {
+        "summary": "The public keys codehub's AuthZEN client signs its assertions with, as a JWK Set (RFC 7517): at most two, each named by its RFC 7638 thumbprint. Needs no token; it is outside /v1, served by the api and all roles where the client authenticates by private_key_jwt, and may be cached for the max-age of its Cache-Control (ADR 0068).",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JwkSet"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/readyz": {
       "get": {
         "summary": "Readiness: PostgreSQL and the object store each answer within 2 seconds. Needs no token.",
@@ -6955,6 +6990,67 @@
               "type": "string"
             },
             "description": "Sent or `add` paths that hold anything other than a regular file, as `RunResult.refused` says."
+          }
+        }
+      },
+      "JwkSet": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "required": [
+                "kty",
+                "kid",
+                "alg",
+                "use"
+              ],
+              "properties": {
+                "kty": {
+                  "type": "string",
+                  "enum": [
+                    "RSA",
+                    "EC"
+                  ]
+                },
+                "kid": {
+                  "type": "string"
+                },
+                "alg": {
+                  "type": "string",
+                  "enum": [
+                    "RS256",
+                    "ES256"
+                  ]
+                },
+                "use": {
+                  "type": "string",
+                  "enum": [
+                    "sig"
+                  ]
+                },
+                "n": {
+                  "type": "string"
+                },
+                "e": {
+                  "type": "string"
+                },
+                "crv": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "string"
+                },
+                "y": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
