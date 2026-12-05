@@ -6,6 +6,7 @@ use app::domain::changeset::Change;
 use app::domain::draft::Instance;
 use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, StopReason};
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::DraftName;
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
@@ -503,6 +504,7 @@ pub(crate) async fn claim(
     registrations: &[Registration],
     now: i64,
     lease: i64,
+    token: JobTokenHash,
 ) -> Result<Option<Run>, JobQueueError> {
     let ids = registrations
         .iter()
@@ -546,7 +548,7 @@ pub(crate) async fn claim(
              for update of u skip locked) \
          update runs set state = 'running', runner = next.registration, \
              lease_expires_at = $2 + $3, deadline = $2 + runs.timeout_seconds, \
-             updated_at = now() \
+             updated_at = now(), token_hash = $4, reported_by_job = false \
          from next where runs.id = next.run \
          returning ",
             columns!()
@@ -554,6 +556,7 @@ pub(crate) async fn claim(
         .bind(ids)
         .bind(now)
         .bind(lease)
+        .bind(token.bytes().as_slice())
         .fetch_optional(pool)
         .await
         .map_err(backend)?
@@ -592,6 +595,7 @@ pub(crate) async fn heartbeat(
         statements
             .query_scalar::<String>(
                 "select case when state = 'running' and deadline <= $3 then 'timed_out' \
+             when state in ('reporting', 'finished') and reported_by_job then 'ended' \
              else state end from runs where id = $1 and runner = any($2)",
             )
             .bind(number_of)
@@ -604,6 +608,7 @@ pub(crate) async fn heartbeat(
     transaction.commit().await.map_err(backend)?;
     match (extended, stopped.as_deref()) {
         (1, _) => Ok(Heartbeat::Continue),
+        (_, Some("ended")) => Ok(Heartbeat::Ended),
         (_, Some("reporting")) => Ok(Heartbeat::Continue),
         (_, Some("cancelled")) => Ok(Heartbeat::Stop(StopReason::Cancelled)),
         (_, Some("timed_out")) => Ok(Heartbeat::Stop(StopReason::TimedOut)),
@@ -642,18 +647,21 @@ pub(crate) async fn begin_report(
     held: &[RegistrationId],
     now: i64,
     lease: i64,
+    token: Option<Vec<u8>>,
 ) -> Result<Run, JobQueueError> {
     let row = statements
         .query_as::<RunRow>(concat!(
             "update runs set state = 'reporting', lease_expires_at = null, deadline = $3 + $4, \
-         updated_at = now() \
-         where id = $1 and state = 'running' and runner = any($2) returning ",
+         updated_at = now(), reported_by_job = $5::bytea is not null \
+         where id = $1 and state = 'running' and runner = any($2) \
+         and ($5::bytea is null or token_hash = $5) returning ",
             columns!()
         ))
         .bind(number(id.value(), "run")?)
         .bind(runners(held)?)
         .bind(now)
         .bind(lease)
+        .bind(token)
         .fetch_optional(pool)
         .await
         .map_err(backend)?

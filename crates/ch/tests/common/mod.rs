@@ -131,6 +131,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs()),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         registry_token: None,

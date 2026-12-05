@@ -4,13 +4,14 @@ use app::domain::draft::Instance;
 use app::domain::job::{
     Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason,
 };
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
 use app::domain::runner::{Registration, RegistrationId};
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 use sqlx::{FromRow, PgConnection, PgPool};
 
 use crate::conversion;
@@ -146,6 +147,14 @@ fn numbers(runners: &[RegistrationId]) -> Result<Vec<i64>, JobQueueError> {
         .iter()
         .map(|runner| conversion::number_column(runner.value(), "registration").map_err(backend))
         .collect()
+}
+
+/// The token hash a report is bound to; `None` for a runner's.
+fn token_column(reporter: Reporter) -> Option<Vec<u8>> {
+    match reporter {
+        Reporter::Runner => None,
+        Reporter::Job(token) => Some(token.bytes().to_vec()),
+    }
 }
 
 async fn insert(
@@ -332,6 +341,7 @@ impl JobQueue for PostgresJobQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
         let ids = registrations
             .iter()
@@ -379,7 +389,7 @@ impl JobQueue for PostgresJobQueue {
                  for update of j skip locked) \
              update jobs set state = 'running', runner = next.registration, \
                  lease_expires_at = $2 + $3, deadline = $2 + jobs.timeout_seconds, \
-                 updated_at = now() \
+                 updated_at = now(), token_hash = $4, reported_by_job = false \
              from next where jobs.id = next.job \
              returning ",
                 job_columns!()
@@ -387,6 +397,7 @@ impl JobQueue for PostgresJobQueue {
             .bind(ids)
             .bind(now)
             .bind(lease)
+            .bind(token.bytes().as_slice())
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -424,6 +435,7 @@ impl JobQueue for PostgresJobQueue {
             self.statements
                 .query_scalar::<String>(
                     "select case when state = 'running' and deadline <= $3 then 'timed_out' \
+                 when state in ('passed', 'failed') and reported_by_job then 'ended' \
                  else state end from jobs where id = $1 and runner = any($2)",
                 )
                 .bind(id)
@@ -436,6 +448,7 @@ impl JobQueue for PostgresJobQueue {
         transaction.commit().await.map_err(backend)?;
         match (extended, stopped.as_deref()) {
             (1, _) => Ok(Heartbeat::Continue),
+            (_, Some("ended")) => Ok(Heartbeat::Ended),
             (_, Some("cancelled")) => Ok(Heartbeat::Stop(StopReason::Cancelled)),
             (_, Some("timed_out")) => Ok(Heartbeat::Stop(StopReason::TimedOut)),
             _ => Err(JobQueueError::NotFound(job)),
@@ -464,12 +477,15 @@ impl JobQueue for PostgresJobQueue {
         runners: &[RegistrationId],
         result: JobResult,
         output_tree: Address,
+        reporter: Reporter,
     ) -> Result<Job, JobQueueError> {
         self.statements
             .query_as::<JobRow>(concat!(
                 "update jobs set state = $3, exit_code = $4, output = $5, output_tree = $6, \
-             lease_expires_at = null, deadline = null, updated_at = now() \
+             lease_expires_at = null, deadline = null, updated_at = now(), \
+             reported_by_job = $7::bytea is not null \
              where id = $1 and state = 'running' and runner = any($2) \
+             and ($7::bytea is null or token_hash = $7) \
              returning ",
                 job_columns!()
             ))
@@ -479,6 +495,7 @@ impl JobQueue for PostgresJobQueue {
             .bind(result.exit_code)
             .bind(result.output)
             .bind(output_tree.digest().as_slice())
+            .bind(token_column(reporter))
             .fetch_optional(&self.pool)
             .await
             .map_err(backend)?
@@ -618,8 +635,17 @@ impl JobQueue for PostgresJobQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
-        runs::claim(&self.pool, self.statements, registrations, now, lease).await
+        runs::claim(
+            &self.pool,
+            self.statements,
+            registrations,
+            now,
+            lease,
+            token,
+        )
+        .await
     }
 
     async fn heartbeat_run(
@@ -642,8 +668,10 @@ impl JobQueue for PostgresJobQueue {
         runners: &[RegistrationId],
         now: i64,
         lease: i64,
+        reporter: Reporter,
     ) -> Result<Run, JobQueueError> {
-        runs::begin_report(&self.pool, self.statements, run, runners, now, lease).await
+        let token = token_column(reporter);
+        runs::begin_report(&self.pool, self.statements, run, runners, now, lease, token).await
     }
 
     async fn complete_run(
@@ -653,6 +681,99 @@ impl JobQueue for PostgresJobQueue {
         result: RunResult,
     ) -> Result<Run, JobQueueError> {
         runs::complete(&self.pool, self.statements, run, runners, result).await
+    }
+
+    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
+        let id = number(job)?;
+        let found = retry::idempotent(|| async {
+            self.statements
+                .query_as::<(bool, i64, Vec<u8>)>(
+                    "select false, runner, token_hash from jobs \
+                     where id = $1 and state = 'running' and lease_expires_at > $2 \
+                     and deadline > $2 and token_hash is not null \
+                     union all \
+                     select true, runner, token_hash from runs \
+                     where id = $1 and state = 'running' and lease_expires_at > $2 \
+                     and deadline > $2 and token_hash is not null",
+                )
+                .bind(id)
+                .bind(now)
+                .fetch_optional(&self.pool)
+                .await
+        })
+        .await
+        .map_err(backend)?;
+        found
+            .map(|(run, runner, hash)| {
+                Ok(TokenClaim {
+                    kind: if run { JobKind::Run } else { JobKind::Check },
+                    runner: conversion::registration(runner).map_err(backend)?,
+                    token: JobTokenHash::new(hash.try_into().map_err(|_| {
+                        backend("a stored job token hash is not 32 bytes".to_owned())
+                    })?),
+                })
+            })
+            .transpose()
+    }
+
+    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
+        let id = number(job)?;
+        let runners = numbers(runners)?;
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let mut released = 0;
+        for statement in [
+            "update jobs set state = 'queued', runner = null, lease_expires_at = null, \
+             deadline = null, updated_at = now() \
+             where id = $1 and state = 'running' and runner = any($2)",
+            "update runs set state = 'queued', runner = null, lease_expires_at = null, \
+             deadline = null, updated_at = now() \
+             where id = $1 and state = 'running' and runner = any($2)",
+        ] {
+            released += self
+                .statements
+                .query(statement)
+                .bind(id)
+                .bind(&runners)
+                .execute(&mut *transaction)
+                .await
+                .map_err(backend)?
+                .rows_affected();
+        }
+        transaction.commit().await.map_err(backend)?;
+        if released == 0 {
+            return Err(JobQueueError::NotFound(job));
+        }
+        Ok(())
+    }
+
+    async fn held_among(
+        &self,
+        jobs: &[JobId],
+        organisations: &[OrganisationName],
+    ) -> Result<Vec<JobId>, JobQueueError> {
+        // A number no column can hold names no job.
+        let ids: Vec<i64> = jobs
+            .iter()
+            .filter_map(|job| i64::try_from(job.value()).ok())
+            .collect();
+        let organisations: Vec<&str> = organisations.iter().map(OrganisationName::as_str).collect();
+        self.statements
+            .query_scalar::<i64>(
+                "select id from jobs \
+                 where id = any($1) and organisation = any($2) and state = 'running' \
+                 union all \
+                 select id from runs \
+                 where id = any($1) and organisation = any($2) \
+                 and state in ('running', 'reporting')",
+            )
+            .bind(ids)
+            .bind(organisations)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .into_iter()
+            .map(|id| conversion::job(id).map_err(backend))
+            .collect()
     }
 
     async fn expire_runs(&self, now: i64) -> Result<(), JobQueueError> {

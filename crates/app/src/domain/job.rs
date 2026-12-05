@@ -249,6 +249,17 @@ fn under(folder: &Prefix, path: &Path) -> Prefix {
     Prefix::new(components)
 }
 
+/// How the command of a job ended, as the job's own agent reports it (ADR 0077).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    /// It exited with this code.
+    Exited(i32),
+    /// This signal ended it.
+    Signalled(u8),
+    /// It never started.
+    NotStarted,
+}
+
 /// Why a runner should stop a job it still holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StopReason {
@@ -265,6 +276,9 @@ pub enum Heartbeat {
     Continue,
     /// Stop: the job is over.
     Stop(StopReason),
+    /// The job's own agent has reported it: the runner removes its environment and reports
+    /// nothing.
+    Ended,
 }
 
 /// Where the checks a check needs stand among the jobs of a changeset.
