@@ -30,10 +30,11 @@ use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
-    DiscardError, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    SourceControl, SourceControlError, Version, Workspace, WorkspaceError,
+    DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
+    SourceControl, SourceControlError, Version, Walk, Workspace, WorkspaceError,
 };
 use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
+use crate::use_case::blame::file_blame;
 use crate::use_case::close::{CloseError, close};
 use crate::use_case::history::history;
 use crate::use_case::land::land;
@@ -737,9 +738,30 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         repository: RepositoryId,
         at: Option<Address>,
         path: &Path,
+        walk: Walk,
     ) -> Result<Vec<Version>, SourceControlError> {
         self.require_path(caller, repository, Access::Read, path)
             .await?;
-        Ok(history(&*self.log, &*self.derived, repository, at, path).await?)
+        Ok(history(&*self.log, &*self.derived, repository, at, path, walk).await?)
+    }
+
+    async fn blame(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        at: Address,
+        path: &Path,
+    ) -> Result<FileBlame, SourceControlError> {
+        self.require_path(caller, repository, Access::Read, path)
+            .await?;
+        Ok(file_blame(
+            &*self.objects,
+            &*self.log,
+            &*self.derived,
+            repository,
+            at,
+            path,
+        )
+        .await?)
     }
 }

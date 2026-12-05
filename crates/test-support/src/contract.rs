@@ -8,12 +8,17 @@
 )]
 
 pub mod access;
+pub mod blame;
 pub mod cache_refs;
 pub mod checks;
+pub mod deletion;
 pub mod history;
+pub mod job_api;
 pub mod landing;
+mod merged;
 pub mod object_store;
 pub mod outbox;
+mod recorded_derived;
 pub mod registry_token;
 pub mod reverts;
 pub mod runner_deployment;
@@ -29,6 +34,7 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::credential::Credential;
+use app::domain::deletion::Retention;
 use app::domain::file::{File, FileKind};
 use app::domain::name::{DraftName, OrganisationName, RepositoryName};
 use app::domain::path::Path;
@@ -131,8 +137,8 @@ pub trait Deployment: Sized + Send + Sync {
     /// The check definitions.
     fn definitions(&self) -> &Arc<Self::Definitions>;
 
-    /// Writes the entry of a further change to `repository`, as the repository directory does for
-    /// a deletion once repositories can be deleted, and returns it.
+    /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
+    /// it.
     fn write_change(
         &self,
         repository: RepositoryId,
@@ -159,6 +165,7 @@ pub trait Deployment: Sized + Send + Sync {
             delivery: self.delivery().clone(),
             identity: self.identity().clone(),
             administration: Administration::BuiltIn,
+            retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
             attempts: LandingAttempts::default(),
             lease: LEASE,

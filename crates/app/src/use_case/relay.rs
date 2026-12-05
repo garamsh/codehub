@@ -30,7 +30,7 @@ pub const IDLE_WAIT: Duration = Duration::from_secs(1);
 /// 40 s, and the claim is 60 s so that no other holder claims the entries meanwhile.
 pub const LEASE: Duration = Duration::from_secs(60);
 
-/// What the creation of a repository asks once it has committed.
+/// What a repository's creation, deletion or undeletion asks once it has committed.
 #[async_trait::async_trait]
 pub trait Delivery: Send + Sync {
     /// Delivers the entries of `repository`, returning when that is done or given up on. Where

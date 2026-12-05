@@ -11,6 +11,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use app::domain::deletion::Retention;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -186,6 +187,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
@@ -246,6 +249,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) expiry: ExpiryOptions,
     #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -287,6 +292,8 @@ pub struct AllOptions {
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
@@ -491,6 +498,15 @@ pub struct LandingOptions {
     /// they are spent the landing is answered as moved (ADR 0036).
     #[arg(long, env = "CODEHUB_LANDING_ATTEMPTS", default_value_t = LandingAttempts::DEFAULT)]
     pub landing_attempts: NonZeroU32,
+}
+
+/// How long deleted organisations and repositories are kept.
+#[derive(Args, Debug)]
+pub struct RetentionOptions {
+    /// How long, in seconds, a deleted organisation or repository can be undeleted before its
+    /// purge is due; a purge is never due sooner than 300 seconds after a deletion (ADR 0072).
+    #[arg(long, env = "CODEHUB_DELETION_RETENTION_SECONDS", default_value_t = Retention::DEFAULT_SECONDS)]
+    pub deletion_retention_seconds: u64,
 }
 
 /// How runners claim jobs.
@@ -1104,6 +1120,9 @@ mod tests {
             expiry: ExpiryOptions {
                 workspace_idle_days: 30,
             },
+            retention: RetentionOptions {
+                deletion_retention_seconds: 1,
+            },
             runner: RunnerOptions {
                 runner_claim_hold: 1,
                 runner_heartbeat_interval: NonZeroU32::MIN,
@@ -1302,6 +1321,7 @@ mod tests {
         ];
         let landing = ["landing-attempts"];
         let expiry = ["workspace-idle-days"];
+        let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
@@ -1326,6 +1346,7 @@ mod tests {
                 &creation_wait,
                 &registry_settings,
                 &expiry,
+                &retention,
                 &backlog,
                 &migration,
             ]),

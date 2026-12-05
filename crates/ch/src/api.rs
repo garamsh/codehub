@@ -9,9 +9,10 @@ use serde::de::DeserializeOwned;
 use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
-    Access, Checks, Created, CreatedRepository, Description, Diff, File, Files, Grant, History,
-    Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run, RunFiles, Runner,
-    Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, Upload, Workspace,
+    Access, Blame, Checks, Created, CreatedRepository, Deleted, Description, Diff, File, Files,
+    Grant, History, Landed, Landing, Member, NewName, NewRunner, Plan, Principal, Ref, Run,
+    RunFiles, Runner, Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod,
+    Upload, Workspace,
 };
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
@@ -162,6 +163,53 @@ impl<'a> Api<'a> {
         };
         let path = format!("orgs/{}/repos", encode(&repository.organisation));
         self.call(Method::POST, &path, Some(&body), Operation::Other)
+            .await
+    }
+
+    /// Deletes an organisation and its repositories.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn delete_organisation(&self, name: &str) -> Result<Deleted, Failure> {
+        let path = format!("orgs/{}", encode(name));
+        self.call(Method::DELETE, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Undeletes an organisation.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn undelete_organisation(&self, name: &str) -> Result<Created, Failure> {
+        let path = format!("orgs/{}/undelete", encode(name));
+        self.call(Method::POST, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Deletes a repository.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn delete_repository(&self, repository: &RepositoryRef) -> Result<Deleted, Failure> {
+        let path = repo_path(repository);
+        self.call(Method::DELETE, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Undeletes a repository.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn undelete_repository(
+        &self,
+        repository: &RepositoryRef,
+    ) -> Result<CreatedRepository, Failure> {
+        let path = format!("{}/undelete", repo_path(repository));
+        self.call(Method::POST, &path, None::<&()>, Operation::Other)
             .await
     }
 
@@ -625,7 +673,8 @@ impl<'a> Api<'a> {
             .await
     }
 
-    /// The versions of the file at `path`.
+    /// The versions of the file at `path`, following only each version's first previous version
+    /// where `first_parent` is set.
     ///
     /// # Errors
     ///
@@ -634,8 +683,39 @@ impl<'a> Api<'a> {
         &self,
         repository: &RepositoryRef,
         path: &str,
+        first_parent: bool,
     ) -> Result<History, Failure> {
-        let path = format!("{}/history/{}", repo_path(repository), encode_path(path));
+        let query = if first_parent {
+            "?first_parent=true"
+        } else {
+            ""
+        };
+        let path = format!(
+            "{}/history/{}{query}",
+            repo_path(repository),
+            encode_path(path)
+        );
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// Which changeset introduced each line of the file at `path` as of the changeset `at`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn blame(
+        &self,
+        repository: &RepositoryRef,
+        at: &str,
+        path: &str,
+    ) -> Result<Blame, Failure> {
+        let path = format!(
+            "{}/changesets/{}/blame/{}",
+            repo_path(repository),
+            encode(at),
+            encode_path(path)
+        );
         self.call(Method::GET, &path, None::<&()>, Operation::Other)
             .await
     }

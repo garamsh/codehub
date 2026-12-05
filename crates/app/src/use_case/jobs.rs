@@ -9,13 +9,14 @@ use crate::domain::changeset::Change;
 use crate::domain::encoding::DecodeError;
 use crate::domain::file::File;
 use crate::domain::job::{
-    Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile, empty_output_tree,
-    output_tail,
+    End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
+    empty_output_tree, output_tail,
 };
+use crate::domain::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::path::{Path, PathError, Prefix};
 use crate::domain::principal::{Caller, Principal};
 use crate::domain::repository::RepositoryId;
-use crate::domain::run::{RunId, RunReport};
+use crate::domain::run::{RunId, RunOutcome, RunReport};
 use crate::domain::runner::{Registration, RegistrationId};
 use crate::domain::tree::{Tree, derive};
 use crate::port::driven::authorisation_decision::AuthorisationDecision;
@@ -23,10 +24,11 @@ use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::changeset_log::ChangesetLog;
 use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::draft_store::DraftStore;
-use crate::port::driven::job_queue::{JobQueue, JobQueueError};
+use crate::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
+use crate::port::driving::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
 };
@@ -209,6 +211,72 @@ pub(crate) async fn claimed_file(
 }
 
 impl JobsService {
+    /// Grants uploads of those of `files` that `repository`'s store lacks.
+    async fn grants(
+        &self,
+        repository: RepositoryId,
+        files: Vec<Upload>,
+    ) -> Result<Vec<UploadGrant>, JobsError> {
+        let mut grants = Vec::new();
+        for file in files {
+            if !self.objects.exists(repository, file.address).await? {
+                grants.push(UploadGrant {
+                    address: file.address,
+                    grant: self
+                        .objects
+                        .upload_grant(repository, file.address, file.size)
+                        .await?,
+                });
+            }
+        }
+        Ok(grants)
+    }
+
+    /// Ends `held`, a running check's job, with `result` and the files it left.
+    async fn end(
+        &self,
+        held: Job,
+        runners: &[RegistrationId],
+        result: JobResult,
+        produced: Produced,
+        reporter: Reporter,
+        now: i64,
+    ) -> Result<(), JobsError> {
+        let result = JobResult {
+            output: output_tail(&result.output),
+            ..result
+        };
+        let passed = result.outcome == Outcome::Passed;
+        let output_tree = if passed {
+            let outputs = covered(&produced.outputs, &held.output_prefixes());
+            store_tree(&*self.objects, held.repository, outputs).await?
+        } else {
+            empty_output_tree()
+        };
+        let ended = self
+            .queue
+            .complete(held.id, runners, result, output_tree, reporter)
+            .await?;
+        if passed {
+            let caches = covered(&produced.caches, &held.cache_prefixes());
+            self.advance_caches(&ended, &caches).await?;
+        }
+        Ok(self.checks.settle(&ended, now).await?)
+    }
+
+    /// The claim of `job` that `token` speaks for at `now`.
+    async fn authorised(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<TokenClaim, JobsError> {
+        match self.queue.token_claim(job, now).await? {
+            Some(claim) if claim.token.matches(&token.hash()) => Ok(claim),
+            Some(_) | None => Err(JobsError::TokenRefused),
+        }
+    }
+
     /// The files `job` is granted, by path from the repository root.
     async fn granted(&self, job: &Job) -> Result<BTreeMap<Path, File>, JobsError> {
         let mut granted = BTreeMap::new();
@@ -305,6 +373,13 @@ impl JobsService {
     }
 }
 
+/// A new job token.
+fn job_token() -> Result<JobToken, JobsError> {
+    let mut bytes = [0; JOB_TOKEN_BYTES];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| JobsError::Entropy)?;
+    Ok(JobToken::from_random(bytes))
+}
+
 fn ids(registrations: &[Registration]) -> Vec<RegistrationId> {
     registrations
         .iter()
@@ -317,17 +392,24 @@ impl Jobs for JobsService {
     async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError> {
         let registrations = self.registrations(caller.principal()).await?;
         self.expire(now).await?;
-        let Some(job) = self.queue.claim(&registrations, now, self.lease).await? else {
+        let token = job_token()?;
+        let Some(job) = self
+            .queue
+            .claim(&registrations, now, self.lease, token.hash())
+            .await?
+        else {
             return Ok(None);
         };
         let files = self.files(&job).await?;
-        Ok(Some(Claimed { job, files }))
+        Ok(Some(Claimed { job, token, files }))
     }
 
     async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError> {
         let registrations = self.registrations(caller.principal()).await?;
         self.expire(now).await?;
-        self.runs.claim(&registrations, now, self.lease).await
+        self.runs
+            .claim(&registrations, job_token()?, now, self.lease)
+            .await
     }
 
     async fn heartbeat(
@@ -365,19 +447,7 @@ impl Jobs for JobsService {
             Err(JobQueueError::NotFound(_)) => self.queue.running(job, &runners).await?.repository,
             Err(error) => return Err(error.into()),
         };
-        let mut grants = Vec::new();
-        for file in files {
-            if !self.objects.exists(repository, file.address).await? {
-                grants.push(UploadGrant {
-                    address: file.address,
-                    grant: self
-                        .objects
-                        .upload_grant(repository, file.address, file.size)
-                        .await?,
-                });
-            }
-        }
-        Ok(grants)
+        self.grants(repository, files).await
     }
 
     async fn report(
@@ -403,33 +473,36 @@ impl Jobs for JobsService {
             }
             held => held?,
         };
-        let mut result = JobResult {
-            output: output_tail(&result.output),
-            ..result
-        };
+        let mut result = result;
         if result.outcome == Outcome::Passed && !self.stored(held.repository, &produced).await? {
             result.outcome = Outcome::Failed;
             result.output.extend_from_slice(
                 b"\ncodehub: a file the check left was not uploaded, so the check failed\n",
             );
-            result.output = output_tail(&result.output);
         }
-        let passed = result.outcome == Outcome::Passed;
-        let output_tree = if passed {
-            let outputs = covered(&produced.outputs, &held.output_prefixes());
-            store_tree(&*self.objects, held.repository, outputs).await?
-        } else {
-            empty_output_tree()
-        };
-        let ended = self
-            .queue
-            .complete(job, &ids(&registrations), result, output_tree)
-            .await?;
-        if passed {
-            let caches = covered(&produced.caches, &held.cache_prefixes());
-            self.advance_caches(&ended, &caches).await?;
-        }
-        Ok(self.checks.settle(&ended, now).await?)
+        self.end(held, &runners, result, produced, Reporter::Runner, now)
+            .await
+    }
+
+    async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
+        let registrations = self.registrations(caller.principal()).await?;
+        self.expire(now).await?;
+        Ok(self.queue.release(job, &ids(&registrations)).await?)
+    }
+
+    async fn held(
+        &self,
+        caller: &Caller,
+        jobs: Vec<JobId>,
+        now: i64,
+    ) -> Result<Vec<JobId>, JobsError> {
+        let registrations = self.registrations(caller.principal()).await?;
+        self.expire(now).await?;
+        let organisations: Vec<_> = registrations
+            .into_iter()
+            .map(|registration| registration.registered.organisation)
+            .collect();
+        Ok(self.queue.held_among(&jobs, &organisations).await?)
     }
 
     async fn report_run(
@@ -452,5 +525,150 @@ impl Jobs for JobsService {
         self.runs
             .report(&runners, held, report, now, self.lease)
             .await
+    }
+}
+
+#[async_trait::async_trait]
+impl JobApi for JobsService {
+    async fn describe(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Description, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let runners = [claim.runner];
+        match claim.kind {
+            JobKind::Check => {
+                let job = self.queue.running(job, &runners).await?;
+                let files = self.files(&job).await?;
+                Ok(Description::Check {
+                    job: Box::new(job),
+                    files,
+                })
+            }
+            JobKind::Run => {
+                let run = self.queue.run(RunId::new(job.value())).await?;
+                let (files, caches) = self.runs.files(&run).await?;
+                Ok(Description::Run {
+                    run: Box::new(run),
+                    files,
+                    caches,
+                })
+            }
+        }
+    }
+
+    async fn grant_uploads(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        files: Vec<Upload>,
+        now: i64,
+    ) -> Result<Vec<UploadGrant>, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let repository = match claim.kind {
+            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Run => {
+                self.queue
+                    .run(RunId::new(job.value()))
+                    .await?
+                    .request
+                    .repository
+            }
+        };
+        self.grants(repository, files).await
+    }
+
+    async fn report_job(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        report: AgentReport,
+        now: i64,
+    ) -> Result<(), JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let runners = [claim.runner];
+        let reporter = Reporter::Job(claim.token);
+        match (claim.kind, report) {
+            (
+                JobKind::Check,
+                AgentReport::Check {
+                    end,
+                    output,
+                    produced,
+                },
+            ) => {
+                let held = self.queue.running(job, &runners).await?;
+                if !self.stored(held.repository, &produced).await? {
+                    return Err(JobsError::Unstored);
+                }
+                let result = check_result(end, output);
+                match self
+                    .end(held, &runners, result, produced, reporter, now)
+                    .await
+                {
+                    // Another report, a cancellation or a release came first.
+                    Err(JobsError::Queue(JobQueueError::NotFound(_))) => {
+                        Err(JobsError::TokenRefused)
+                    }
+                    ended => ended,
+                }
+            }
+            (
+                JobKind::Run,
+                AgentReport::Run {
+                    end,
+                    stdout,
+                    stderr,
+                    objects,
+                    produced,
+                    changes,
+                    refused,
+                },
+            ) => {
+                let held = self.queue.run(RunId::new(job.value())).await?;
+                let (outcome, exit_code) = run_end(end);
+                let report = RunReport {
+                    outcome,
+                    exit_code,
+                    stdout,
+                    stderr,
+                    objects,
+                    outputs: produced.outputs,
+                    caches: produced.caches,
+                    changes,
+                    refused,
+                };
+                self.runs
+                    .report_by_job(&runners, held, report, reporter, now, self.lease)
+                    .await
+            }
+            (JobKind::Check, AgentReport::Run { .. })
+            | (JobKind::Run, AgentReport::Check { .. }) => Err(JobsError::WrongKind(job)),
+        }
+    }
+}
+
+/// What a check's job ended as: passed where its command exited with 0.
+fn check_result(end: End, output: Vec<u8>) -> JobResult {
+    let (outcome, exit_code) = match end {
+        End::Exited(0) => (Outcome::Passed, Some(0)),
+        End::Exited(code) => (Outcome::Failed, Some(code)),
+        End::Signalled(_) | End::NotStarted => (Outcome::Failed, None),
+    };
+    JobResult {
+        outcome,
+        exit_code,
+        output,
+    }
+}
+
+/// How a run's command ended: one a signal ended exited with 128 plus its number (ADR 0051).
+fn run_end(end: End) -> (RunOutcome, Option<i32>) {
+    match end {
+        End::Exited(code) => (RunOutcome::Exited, Some(code)),
+        End::Signalled(signal) => (RunOutcome::Exited, Some(128 + i32::from(signal))),
+        End::NotStarted => (RunOutcome::ExecutorFailed, None),
     }
 }

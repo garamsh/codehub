@@ -20,7 +20,7 @@ use crate::login;
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
-    Access, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
+    Access, Blame, Check, Grant, Kind, Member, NewRunner, Plan, PlanOutcome, PlanReason, Principal,
     ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
@@ -66,14 +66,27 @@ pub async fn execute(
         Command::Diff { path } => workspace::diff(context, path.as_deref(), json, out).await,
         Command::Describe { message } => workspace::describe(context, &message).await,
         Command::Restore { path } => workspace::restore(context, &path).await,
-        Command::Log { path } => log(context, &path, json, out).await,
+        Command::Log { path, first_parent } => log(context, &path, first_parent, json, out).await,
+        Command::Blame { path, at } => blame(context, &path, at, json, out).await,
         Command::Read { path } => read(context, &path, json, out).await,
         Command::Org {
             command: OrgCommand::Create { organisation },
         } => create_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Delete { organisation },
+        } => delete_organisation(context, &organisation, json, out).await,
+        Command::Org {
+            command: OrgCommand::Undelete { organisation },
+        } => undelete_organisation(context, &organisation, json, out).await,
         Command::Repo {
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Delete { repository },
+        } => delete_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::Undelete { repository },
+        } => undelete_repository(context, &repository, json, out).await,
         Command::Member { command } => member(context, command).await,
         Command::Runner { command } => runner(context, command, json, out).await,
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
@@ -303,13 +316,14 @@ async fn discard(context: &Context, arguments: &Discard) -> Result<(), Failure> 
 async fn log(
     context: &Context,
     path: &str,
+    first_parent: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     let session = Session::open(context).await?;
     let history = session
         .api(context)
-        .history(session.repository()?, path)
+        .history(session.repository()?, path, first_parent)
         .await?;
     if json {
         return print_json(out, &history.versions);
@@ -317,6 +331,41 @@ async fn log(
     for version in &history.versions {
         let subject = version.message.lines().next().unwrap_or_default();
         writeln!(out, "{} {} {subject}", version.changeset, version.content)?;
+    }
+    Ok(())
+}
+
+/// Prints one line per line of the file: its number, and the changeset, timestamp and author that
+/// introduced it. A file that is not text prints that it is binary.
+async fn blame(
+    context: &Context,
+    path: &str,
+    at: Option<String>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let at = match at {
+        Some(at) => at,
+        None => api.reference(repository, "main").await?.changeset,
+    };
+    let blame = api.blame(repository, &at, path).await?;
+    if json {
+        return print_json(out, &blame);
+    }
+    match blame {
+        Blame::Lines { lines } => {
+            for (number, line) in (1_u64..).zip(&lines) {
+                writeln!(
+                    out,
+                    "{number} {} {} {}",
+                    line.changeset, line.timestamp, line.author
+                )?;
+            }
+        }
+        Blame::Binary => writeln!(out, "{path}: binary file")?,
     }
     Ok(())
 }
@@ -405,6 +454,88 @@ async fn create_repository(
             out,
             "created repository {}/{}",
             repository.organisation, created.name
+        )?;
+        Ok(())
+    }
+}
+
+async fn delete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session
+        .api(context)
+        .delete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted organisation {organisation}; purge due {}",
+            deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_organisation(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session
+        .api(context)
+        .undelete_organisation(organisation)
+        .await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(out, "undeleted organisation {}", undeleted.name)?;
+        Ok(())
+    }
+}
+
+async fn delete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let deleted = session.api(context).delete_repository(repository).await?;
+    if json {
+        print_json(out, &deleted)
+    } else {
+        writeln!(
+            out,
+            "deleted repository {}/{}; purge due {}",
+            repository.organisation, repository.repository, deleted.purge_at
+        )?;
+        Ok(())
+    }
+}
+
+async fn undelete_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let undeleted = session.api(context).undelete_repository(repository).await?;
+    if json {
+        print_json(out, &undeleted)
+    } else {
+        writeln!(
+            out,
+            "undeleted repository {}/{}",
+            repository.organisation, undeleted.name
         )?;
         Ok(())
     }

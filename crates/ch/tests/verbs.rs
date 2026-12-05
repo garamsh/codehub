@@ -58,6 +58,34 @@ async fn prints_the_first_line_of_the_landing_message_in_the_log() {
 }
 
 #[tokio::test]
+async fn blames_each_line_on_the_landing_that_introduced_it() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    put(&ada, "default", "a.txt", "one\n").await;
+    let first = ada.ok(&["land", "-m", "first"]).await.trim().to_owned();
+    put(&ada, "default", "a.txt", "one\ntwo\n").await;
+    let second = ada.ok(&["land", "-m", "second"]).await.trim().to_owned();
+
+    let blame: Value = serde_json::from_str(&ada.ok(&["blame", "a.txt", "--json"]).await).unwrap();
+    let changesets: Vec<&Value> = blame["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| &line["changeset"])
+        .collect();
+    assert_eq!(changesets, [&json!(first), &json!(second)]);
+    let text = ada.ok(&["blame", "a.txt", "--at", &first]).await;
+    assert!(text.starts_with(&format!("1 {first} ")), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    // A history with no merge lists the same either way.
+    assert_eq!(
+        ada.ok(&["log", "a.txt", "--first-parent"]).await,
+        ada.ok(&["log", "a.txt"]).await
+    );
+}
+
+#[tokio::test]
 async fn stages_a_deletion_and_reads_nothing_after_it_lands() {
     let server = serve().await;
     let ada = server.user("ada");
@@ -250,6 +278,32 @@ async fn exits_3_without_a_token_and_when_the_server_refuses_it() {
     // The control: a credential the server knows makes the same request succeed.
     let ada = server.user("ada");
     ada.ok(&["org", "create", &unique("org")]).await;
+}
+
+#[tokio::test]
+async fn deletes_and_undeletes_a_repository_and_an_organisation() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let org = unique("org");
+    let repo = format!("{org}/app");
+    ada.ok(&["org", "create", &org]).await;
+    ada.ok(&["repo", "create", &repo]).await;
+
+    let deleted: Value =
+        serde_json::from_str(&ada.ok(&["repo", "delete", &repo, "--json"]).await).unwrap();
+    assert!(deleted["purge_at"].is_string(), "{deleted}");
+    let gone = ada.ch(&["repo", "delete", &repo]).await;
+    assert_eq!(gone.code, Some(5), "{}", gone.stderr);
+    let held = ada.ch(&["repo", "create", &repo]).await;
+    assert_eq!(held.code, Some(1), "{}", held.stderr);
+    assert!(held.stderr.contains("purge"), "{}", held.stderr);
+    ada.ok(&["repo", "undelete", &repo]).await;
+
+    ada.ok(&["org", "delete", &org]).await;
+    let held = ada.ch(&["org", "create", &org]).await;
+    assert_eq!(held.code, Some(1), "{}", held.stderr);
+    ada.ok(&["org", "undelete", &org]).await;
+    ada.ok(&["repo", "delete", &repo]).await;
 }
 
 #[tokio::test]

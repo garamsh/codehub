@@ -13,6 +13,7 @@ use app::domain::draft::{DraftId, Instance};
 use app::domain::job::{
     Heartbeat, Job, JobId, JobResult, NewJob, Outcome, Resolution, empty_output_tree,
 };
+use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
 use app::domain::principal::Principal;
@@ -24,7 +25,7 @@ use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::check_definitions::CheckDefinitions;
 use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::jobs::Jobs;
 use app::port::driving::revert::{QueueChecksError, RevertError};
@@ -82,8 +83,9 @@ impl JobQueue for RefusingQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
-        self.0.claim(registrations, now, lease).await
+        self.0.claim(registrations, now, lease, token).await
     }
 
     async fn heartbeat(
@@ -106,8 +108,11 @@ impl JobQueue for RefusingQueue {
         runners: &[RegistrationId],
         result: JobResult,
         output_tree: Address,
+        reporter: Reporter,
     ) -> Result<Job, JobQueueError> {
-        self.0.complete(job, runners, result, output_tree).await
+        self.0
+            .complete(job, runners, result, output_tree, reporter)
+            .await
     }
 
     async fn cancel(
@@ -163,8 +168,9 @@ impl JobQueue for RefusingQueue {
         registrations: &[Registration],
         now: i64,
         lease: i64,
+        token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
-        self.0.claim_run(registrations, now, lease).await
+        self.0.claim_run(registrations, now, lease, token).await
     }
 
     async fn heartbeat_run(
@@ -187,8 +193,27 @@ impl JobQueue for RefusingQueue {
         runners: &[RegistrationId],
         now: i64,
         lease: i64,
+        reporter: Reporter,
     ) -> Result<Run, JobQueueError> {
-        self.0.begin_report(run, runners, now, lease).await
+        self.0
+            .begin_report(run, runners, now, lease, reporter)
+            .await
+    }
+
+    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
+        self.0.token_claim(job, now).await
+    }
+
+    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
+        self.0.release(job, runners).await
+    }
+
+    async fn held_among(
+        &self,
+        jobs: &[JobId],
+        organisations: &[OrganisationName],
+    ) -> Result<Vec<JobId>, JobQueueError> {
+        self.0.held_among(jobs, organisations).await
     }
 
     async fn complete_run(
@@ -375,6 +400,7 @@ async fn settling_a_failed_blocking_job_reverts_its_changeset() {
             &held.runners,
             result(Outcome::Failed),
             empty_output_tree(),
+            Reporter::Runner,
         )
         .await
         .unwrap();
@@ -413,6 +439,7 @@ async fn settling_the_last_passing_blocking_job_moves_last_green() {
             &held.runners,
             result(Outcome::Passed),
             empty_output_tree(),
+            Reporter::Runner,
         )
         .await
         .unwrap();
@@ -463,6 +490,7 @@ async fn a_revert_whose_checks_cannot_be_queued_has_landed_and_names_the_queue()
             &held.runners,
             result(Outcome::Failed),
             empty_output_tree(),
+            Reporter::Runner,
         )
         .await
         .unwrap();

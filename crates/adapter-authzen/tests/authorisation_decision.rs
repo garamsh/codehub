@@ -522,6 +522,8 @@ async fn names_every_action_on_the_wire() {
         Action::Run,
         Action::ImagePull,
         Action::ImagePush,
+        Action::DeleteOrganisation,
+        Action::DeleteRepository,
     ] {
         adapter
             .decide(&subject, action, &org("acme"))
@@ -549,7 +551,9 @@ async fn names_every_action_on_the_wire() {
             "write",
             "run",
             "image_pull",
-            "image_push"
+            "image_push",
+            "delete_organisation",
+            "delete_repository"
         ]
     );
 }
@@ -1974,6 +1978,8 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
         (Action::Run, docs),
         (Action::ImagePull, repository("acme", "app")),
         (Action::ImagePush, repository("acme", "app")),
+        (Action::DeleteRepository, repository("acme", "app")),
+        (Action::DeleteOrganisation, org("acme")),
     ];
 
     for (action, resource) in &cases {
@@ -2018,6 +2024,8 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
             request("codehub:repo.run", &repository, None),
             request("codehub:repo.image_pull", &repository, None),
             request("codehub:repo.image_push", &repository, None),
+            request("codehub:repo.delete", &repository, None),
+            request("codehub:org.delete", &organisation, None),
         ]
     );
     assert_eq!(fixture.idp.rejections(), Vec::<String>::new());
