@@ -69,9 +69,9 @@ pub(crate) async fn readable_repository(
     }
 }
 
-/// Requires that `subject` holds `access` on every one of `paths` in `repository`, and names all
-/// that it does not, asking the decision port once.
-pub(crate) async fn require_paths<'p>(
+/// Each of `paths` in `repository` with whether `subject` holds `access` on it, asking the
+/// decision port once.
+async fn decide_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
     subject: &Principal,
     organisation: &OrganisationName,
@@ -79,7 +79,7 @@ pub(crate) async fn require_paths<'p>(
     repository: RepositoryId,
     access: Access,
     paths: impl IntoIterator<Item = &'p Path>,
-) -> Result<(), AccessError> {
+) -> Result<Vec<(&'p Path, Decision)>, AuthorisationError> {
     let paths: Vec<&Path> = paths.into_iter().collect();
     let resources: Vec<Resource> = paths
         .iter()
@@ -98,15 +98,36 @@ pub(crate) async fn require_paths<'p>(
             "{} decisions for {} resources",
             decisions.len(),
             paths.len()
-        ))
-        .into());
+        )));
     }
-    let denied: BTreeSet<Path> = paths
-        .into_iter()
-        .zip(decisions)
-        .filter(|(_, decision)| *decision == Decision::Deny)
-        .map(|(path, _)| path.clone())
-        .collect();
+    Ok(paths.into_iter().zip(decisions).collect())
+}
+
+/// Requires that `subject` holds `access` on every one of `paths` in `repository`, and names all
+/// that it does not, asking the decision port once.
+pub(crate) async fn require_paths<'p>(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Principal,
+    organisation: &OrganisationName,
+    name: &RepositoryName,
+    repository: RepositoryId,
+    access: Access,
+    paths: impl IntoIterator<Item = &'p Path>,
+) -> Result<(), AccessError> {
+    let denied: BTreeSet<Path> = decide_paths(
+        authorisation,
+        subject,
+        organisation,
+        name,
+        repository,
+        access,
+        paths,
+    )
+    .await?
+    .into_iter()
+    .filter(|(_, decision)| *decision == Decision::Deny)
+    .map(|(path, _)| path.clone())
+    .collect();
     if denied.is_empty() {
         Ok(())
     } else {
@@ -115,4 +136,31 @@ pub(crate) async fn require_paths<'p>(
             paths: denied,
         })
     }
+}
+
+/// Those of `paths` in `repository` on which `subject` holds `access`, asking the decision port
+/// once. A denial leaves its path out; a decision that fails is an error (ADR 0064).
+pub(crate) async fn allowed_paths<'p>(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Principal,
+    organisation: &OrganisationName,
+    name: &RepositoryName,
+    repository: RepositoryId,
+    access: Access,
+    paths: impl IntoIterator<Item = &'p Path>,
+) -> Result<BTreeSet<Path>, AccessError> {
+    Ok(decide_paths(
+        authorisation,
+        subject,
+        organisation,
+        name,
+        repository,
+        access,
+        paths,
+    )
+    .await?
+    .into_iter()
+    .filter(|(_, decision)| *decision == Decision::Allow)
+    .map(|(path, _)| path.clone())
+    .collect())
 }

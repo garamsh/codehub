@@ -4,6 +4,7 @@
 pub mod common;
 
 use app::domain::address::Address;
+use app::port::driven::membership::Access;
 use common::{User, put, repository, serve, unique};
 use serde_json::{Value, json};
 
@@ -123,4 +124,20 @@ async fn refuses_edit_inside_a_view_with_exit_2() {
     let output = command.spawn().unwrap().wait_with_output().await.unwrap();
     assert_eq!(output.status.code(), Some(2));
     std::fs::remove_dir_all(&view).unwrap();
+}
+
+#[tokio::test]
+async fn finds_only_the_paths_the_caller_may_read() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let org = repository(&ada).await;
+    land(&ada, &[("secret/b", "b\n"), ("src/a", "a\n")]).await;
+    let bob = server.user("bob");
+    server.grant("ada", &org, "bob", "src", Access::Read).await;
+    bob.ok(&["use", &format!("{org}/app")]).await;
+
+    assert_eq!(bob.ok(&["find"]).await, "src/a\n");
+    assert_eq!(bob.ok(&["find", "b"]).await, "");
+    // Control: a caller who may read it finds it.
+    assert_eq!(ada.ok(&["find", "b"]).await, "secret/b\n");
 }

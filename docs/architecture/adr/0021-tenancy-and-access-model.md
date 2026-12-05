@@ -41,3 +41,7 @@ Alternatives not taken:
 - Per-request grant evaluation in PostgreSQL shows in landing latency at the target of hundreds of concurrent agents.
 - Two roles do not cover who administers a repository, and a third role or repository-level admins are asked for repeatedly.
 - The outside service needs codehub to know its mapping, which reverses the dependency.
+
+## Errata
+
+- 2026-12-05: "Token exchange for agents (ADR 0006) is unchanged and not yet implemented" no longer describes work left to codehub. ADR 0027 superseded the agent parts of this record, and with garam the exchange is garam's bot token exchange (garam ADR-0189, RFC 8693), whose token for codehub's audience codehub verifies like any other (`docs/architecture/access.md`).
