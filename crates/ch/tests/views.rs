@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use app::port::driven::membership::Access;
 use common::{Run, User, put, repository, serve, unique};
 
 /// How long one run of `ch` may take.
@@ -522,4 +523,25 @@ async fn plans_the_view_after_sending_its_edits() {
         ok_at(&ada, view.path(), &["checks", "plan"]).await,
         "unit blocking run (inputs changed)\n  inputs: **\n"
     );
+}
+
+#[tokio::test]
+async fn lands_a_view_of_the_readable_files_without_deleting_the_rest() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let org = repository(&ada).await;
+    base(&ada, &[("src/a", "a\n"), ("secret/b", "b\n")]).await;
+    let bob = server.user("bob");
+    server.grant("ada", &org, "bob", "src", Access::Write).await;
+    bob.ok(&["use", &format!("{org}/app")]).await;
+
+    let view = Scratch::new();
+    open(&bob, &view).await;
+    assert_eq!(read(&view, "src/a"), "a\n");
+    assert!(!view.join("secret").exists());
+    // A deletion of `secret/b` would be listed here, and `bob` could not write it.
+    assert_eq!(ok_at(&bob, view.path(), &["status"]).await, "");
+    ok_at(&bob, view.path(), &["land", "-m", "nothing"]).await;
+
+    assert_eq!(ada.ok(&["read", "secret/b"]).await, "b\n");
 }
