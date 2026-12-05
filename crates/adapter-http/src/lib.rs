@@ -157,7 +157,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
-        put(workspace::open), get(workspace::read);
+        put(workspace::open), get(workspace::read), delete(workspace::discard);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/description" => put(workspace::describe);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot" => post(workspace::snapshot);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/changes/{*path}" =>
@@ -173,6 +173,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/checks" => get(checks::list);
     "/v1/orgs/{org}/repos/{repo}/jobs/{id}/cancel" => post(checks::cancel);
     "/v1/orgs/{org}/repos/{repo}/refs/{name}" => get(checks::reference);
+    "/v1/orgs/{org}/repos/{repo}/refs/last-green/{*path}" => get(checks::folder_reference);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs" => post(runs::start);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs/latest" => get(runs::latest);

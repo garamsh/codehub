@@ -173,6 +173,8 @@ pub enum Command {
     Put(Put),
     /// Land a draft, or the workspace of the view the working directory is in.
     Land(Land),
+    /// Close a draft without landing it, or the workspace of the view the working directory is in.
+    Discard(Discard),
     /// List the paths of the repository's `main`, one per line.
     Find(Find),
     /// Replace exact text in one file of a draft.
@@ -384,6 +386,14 @@ pub struct Land {
     #[arg(short, long)]
     pub message: Option<String>,
     /// The draft to land; in a view the view's draft is landed.
+    #[arg(long, default_value = "default")]
+    pub draft: String,
+}
+
+/// Arguments of `discard`.
+#[derive(Debug, Args)]
+pub struct Discard {
+    /// The draft to discard; in a view the view's draft is discarded.
     #[arg(long, default_value = "default")]
     pub draft: String,
 }

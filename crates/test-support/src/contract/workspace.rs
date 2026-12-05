@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
+use crate::contract::{IDLE, sweep};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::diff::{ContentDiff, KindChange};
@@ -20,7 +21,7 @@ use app::port::driven::authorisation_decision::{
 };
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::derived_data::DerivedDataError;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError};
+use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
@@ -582,6 +583,7 @@ fn deciding_by<H: Deployment>(
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
+            queue: harness.queue().clone(),
             directory: harness.directory().clone(),
             authorisation,
         },
@@ -1138,6 +1140,217 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterFirstGet<D> {
             .remove(repository, draft, instance, expected)
             .await
     }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        self.inner.idle(before).await
+    }
+}
+
+/// A draft store that records `edits` into `draft` right after listing the idle drafts, as a
+/// writer that commits between a sweep's read and its close does.
+struct RecordsAfterIdle<D> {
+    inner: Arc<D>,
+    draft: DraftId,
+    edits: BTreeMap<Path, Edit>,
+}
+
+#[async_trait::async_trait]
+impl<D: DraftStore + 'static> DraftStore for RecordsAfterIdle<D> {
+    async fn open(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        base: Option<Address>,
+    ) -> Result<Draft, DraftStoreError> {
+        self.inner.open(repository, draft, base).await
+    }
+
+    async fn describe(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        description: String,
+    ) -> Result<(), DraftStoreError> {
+        self.inner.describe(repository, draft, description).await
+    }
+
+    async fn record(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        instance: Instance,
+        expected: u64,
+        edits: BTreeMap<Path, Edit>,
+    ) -> Result<(), DraftStoreError> {
+        self.inner
+            .record(repository, draft, instance, expected, edits)
+            .await
+    }
+
+    async fn get(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+    ) -> Result<Draft, DraftStoreError> {
+        self.inner.get(repository, draft).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        draft: &DraftId,
+        instance: Instance,
+        expected: u64,
+    ) -> Result<(), DraftStoreError> {
+        self.inner
+            .remove(repository, draft, instance, expected)
+            .await
+    }
+
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
+        let found = self.inner.idle(before).await?;
+        for idle in &found {
+            if idle.draft == self.draft {
+                self.inner
+                    .record(
+                        idle.repository,
+                        &idle.draft,
+                        idle.instance,
+                        idle.version,
+                        self.edits.clone(),
+                    )
+                    .await?;
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Discarding at the version held closes the instance, and opening the name again starts a new
+/// one at version 0.
+pub async fn discarding_at_the_version_held_closes_the_instance<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let first = open(&repo, &ada, "w").await.instance;
+    snapshot(&repo, &ada, "w", vec![("a", regular(&repo, "a\n").await)])
+        .await
+        .unwrap();
+
+    harness
+        .source_control()
+        .discard(&ada, repo.id, &draft("w"), 1)
+        .await
+        .unwrap();
+
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_err()
+    );
+    let reopened = open(&repo, &ada, "w").await;
+    assert_eq!((reopened.version, reopened.instance == first), (0, false));
+    assert!(reopened.changes.is_empty());
+}
+
+/// Discarding at another version than the one held is answered as moved, and keeps the workspace.
+pub async fn discarding_at_a_stale_version_is_answered_as_moved<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    snapshot(&repo, &ada, "w", vec![("a", regular(&repo, "a\n").await)])
+        .await
+        .unwrap();
+    let held = workspace(&repo, &ada, "w").await;
+
+    let discarded = harness
+        .source_control()
+        .discard(&ada, repo.id, &draft("w"), 0)
+        .await;
+
+    assert_eq!(
+        discarded,
+        Err(SourceControlError::Workspace(WorkspaceError::Drafts(
+            DraftStoreError::Moved { current: 1 }
+        )))
+    );
+    let after = workspace(&repo, &ada, "w").await;
+    assert_eq!((after.instance, after.version), (held.instance, 1));
+}
+
+/// A sweep closes a workspace only once nothing has been recorded into it for the idle time.
+pub async fn expiry_closes_a_workspace_once_it_has_been_idle<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    let recorded = workspace(&repo, &ada, "w").await.recorded_at;
+    let idle = i64::try_from(IDLE.as_secs()).unwrap();
+    let mut expiring = harness.assembly();
+    expiring.idle_expiry = Some(IDLE);
+    let read = expiring
+        .source_control()
+        .workspace(&ada, repo.id, &draft("w"))
+        .await
+        .unwrap();
+    assert_eq!(read.expires_at, Some(recorded + idle));
+    // Control: a deployment that expires nothing answers no expiry.
+    assert_eq!(workspace(&repo, &ada, "w").await.expires_at, None);
+
+    sweep(&harness, harness.drafts().clone(), recorded + idle - 1).await;
+    // Control: not idle long enough yet.
+    open(&repo, &ada, "w").await;
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_ok()
+    );
+
+    sweep(&harness, harness.drafts().clone(), recorded + idle + 1).await;
+
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("w"))
+            .await
+            .is_err()
+    );
+}
+
+/// A workspace recorded into between a sweep's read and its close stays.
+pub async fn expiry_spares_a_workspace_recorded_into_during_the_sweep<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "w").await;
+    open(&repo, &ada, "other").await;
+    let recorded = workspace(&repo, &ada, "other").await.recorded_at;
+    let drafts = Arc::new(RecordsAfterIdle {
+        inner: harness.drafts().clone(),
+        draft: DraftId {
+            principal: ada.principal().clone(),
+            name: draft("w"),
+        },
+        edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
+    });
+
+    let idle = i64::try_from(IDLE.as_secs()).unwrap();
+    sweep(&harness, drafts, recorded + idle + 1).await;
+
+    assert_eq!(workspace(&repo, &ada, "w").await.version, 1);
+    // Control: the sweep closed the workspace nothing was recorded into.
+    assert!(
+        harness
+            .source_control()
+            .workspace(&ada, repo.id, &draft("other"))
+            .await
+            .is_err()
+    );
 }
 
 /// The paths of the files of `changeset`, in path order.
@@ -1182,6 +1395,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
                 fired: AtomicBool::new(false),
             }),
             cache_refs: assembly.cache_refs,
+            queue: assembly.queue,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
         },

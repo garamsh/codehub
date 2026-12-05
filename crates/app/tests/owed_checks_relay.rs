@@ -12,10 +12,10 @@ use app::port::driven::check_definitions::CheckDefinitions;
 use app::port::driven::job_queue::JobQueue;
 use app::port::driven::owed_checks::OwedCheck;
 use app::port::driving::source_control::{Landing, SourceControl};
+use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::owed_checks_relay::{OwedChecksRelay, Pass};
 use app::use_case::post_land_checks::PostLandChecks;
-use app::use_case::relay::RelayEnvironment;
 use common::Harness;
 use test_support::contract::runner_deployment::{
     RunnerDeployment, check, definitions, land_checks, text,
@@ -28,7 +28,7 @@ const GRACE: Duration = Duration::from_secs(60);
 /// A process whose clock is `ahead` seconds past the system's, which the entries are written by.
 struct Ahead(i64);
 
-impl RelayEnvironment for Ahead {
+impl BackgroundEnvironment for Ahead {
     fn now(&self) -> i64 {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         i64::try_from(since.as_secs()).unwrap() + self.0

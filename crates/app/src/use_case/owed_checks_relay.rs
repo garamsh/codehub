@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::port::driven::owed_checks::OwedChecks;
+use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
-use crate::use_case::relay::{IDLE_WAIT, RelayEnvironment};
+use crate::use_case::relay::IDLE_WAIT;
 
 /// How long a claim on an entry lasts, and so how long a failed entry waits to be tried again.
 pub const LEASE: Duration = Duration::from_secs(60);
@@ -43,7 +44,7 @@ fn seconds(duration: Duration) -> i64 {
 
 impl<E> OwedChecksRelay<E>
 where
-    E: RelayEnvironment + Send + Sync,
+    E: BackgroundEnvironment + Send + Sync,
 {
     /// A relay that queues, through post-land checks over `adapters` and `attempts`, the entries
     /// written `grace` ago or earlier.

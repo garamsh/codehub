@@ -805,6 +805,24 @@ impl JobQueue for PostgresJobQueue {
         .await
     }
 
+    async fn open_runs(
+        &self,
+        repository: RepositoryId,
+        principal: &Principal,
+        draft: &DraftName,
+        instance: Instance,
+    ) -> Result<Vec<RunId>, JobQueueError> {
+        runs::open(
+            &self.pool,
+            self.statements,
+            repository,
+            principal,
+            draft,
+            instance,
+        )
+        .await
+    }
+
     async fn expire(&self, now: i64) -> Result<Vec<Job>, JobQueueError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         let timed_out = expire_at(self.statements, &mut transaction, now).await?;

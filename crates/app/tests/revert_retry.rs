@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub mod common;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,6 +12,7 @@ use adapter_memory::MemoryChangesetLog;
 use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::job::{JobResult, Outcome, Produced};
+use app::domain::path::Path;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
@@ -96,6 +98,22 @@ impl ChangesetLog for LosingLog {
         self.inner
             .compare_and_swap(repository, name, expected, new)
             .await
+    }
+
+    async fn delete_ref(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Address,
+    ) -> Result<(), ChangesetLogError> {
+        self.inner.delete_ref(repository, name, expected).await
+    }
+
+    async fn folder_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
+        self.inner.folder_refs(repository).await
     }
 }
 

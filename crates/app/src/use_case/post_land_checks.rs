@@ -26,7 +26,7 @@ use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{LandError, Landing};
 use crate::use_case::land::land;
 use crate::use_case::landing_attempts::LandingAttempts;
-use crate::use_case::last_green::{advance, blocking_checks_passed};
+use crate::use_case::last_green::move_refs;
 use crate::use_case::read_file::file_at;
 use crate::use_case::source_control::{AfterLanding, AfterLandingError};
 use crate::use_case::tree_checks::{
@@ -188,7 +188,7 @@ pub struct PostLandChecksAdapters {
     pub objects: Arc<dyn ObjectStore>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
-    /// Stores changesets and `last-green`.
+    /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
     pub directory: Arc<dyn RepositoryDirectory>,
@@ -320,8 +320,8 @@ impl PostLandChecks {
     }
 
     /// Settles every waiting check of `changeset` in `repository` whose needs have ended, and
-    /// repeats while that settles more, then moves `last-green` to `changeset` where every blocking
-    /// check has passed.
+    /// repeats while that settles more, then moves `last-green`, and each folder's `last-green`, to
+    /// `changeset` where the checks that hold it back have passed.
     ///
     /// A check whose needs have all passed is keyed: where its key passed in the repository it is
     /// recorded as passed from the cache, with the output tree of the run that passed; otherwise it
@@ -357,15 +357,15 @@ impl PostLandChecks {
                 settled |= adapters.queue.resolve(job.id, resolution).await?;
             }
             if !settled {
-                if blocking_checks_passed(&jobs) {
-                    advance::<ProgressError>(
-                        &*adapters.log,
-                        &*adapters.derived,
-                        repository,
-                        changeset,
-                    )
-                    .await?;
-                }
+                move_refs::<ProgressError>(
+                    &*adapters.log,
+                    &*adapters.derived,
+                    &*adapters.queue,
+                    repository,
+                    changeset,
+                    &jobs,
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -549,6 +549,7 @@ impl PostLandChecks {
             version: 0,
             base: Some(job.changeset),
             description: String::new(),
+            recorded_at: timestamp,
             changes: undo,
         };
         let landing = Landing { message, timestamp };

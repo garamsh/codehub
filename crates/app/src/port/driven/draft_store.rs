@@ -9,7 +9,23 @@ use crate::domain::draft::{Draft, DraftId, Edit, Instance};
 use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
 
+/// A draft not recorded into for a while, as [`DraftStore::idle`] finds it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct IdleDraft {
+    /// The repository holding the draft.
+    pub repository: RepositoryId,
+    /// What it is held under.
+    pub draft: DraftId,
+    /// The opening of the draft found.
+    pub instance: Instance,
+    /// The version it held when found.
+    pub version: u64,
+}
+
 /// Holds each repository's drafts, each under its [`DraftId`].
+///
+/// The store stamps each draft's `recorded_at` with its own time when the draft is created, and
+/// again whenever it is recorded into or described.
 #[async_trait::async_trait]
 pub trait DraftStore: Send + Sync {
     /// The draft held under `draft`, created with `base` as its base and no changes where none is
@@ -80,6 +96,14 @@ pub trait DraftStore: Send + Sync {
         instance: Instance,
         expected: u64,
     ) -> Result<(), DraftStoreError>;
+
+    /// Every draft of every repository whose `recorded_at` is earlier than `before`, in seconds
+    /// since 1970-01-01T00:00:00Z.
+    ///
+    /// # Errors
+    ///
+    /// [`DraftStoreError::Backend`] where the store fails.
+    async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError>;
 }
 
 /// Why the draft store refused or did not answer.
