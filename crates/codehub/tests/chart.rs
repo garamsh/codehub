@@ -288,7 +288,6 @@ fn sets_every_setting_the_grn_profile_with_private_key_jwt_requires() {
     for setting in [
         "CODEHUB_AUTHZEN_URL",
         "CODEHUB_AUTHZEN_TOKEN_ENDPOINT",
-        "CODEHUB_AUTHZEN_CLIENT_ID",
         "CODEHUB_AUTHZEN_ISSUER",
         "CODEHUB_AUTHZEN_KEY_ID",
         "CODEHUB_AUTHZEN_KEY_FILE",
@@ -301,10 +300,9 @@ fn sets_every_setting_the_grn_profile_with_private_key_jwt_requires() {
             "{setting} is not set: {config:?}"
         );
     }
+    // ADR 0070: under the grn profile the client id defaults in codehub, so the chart leaves it out.
     assert!(
-        config["CODEHUB_AUTHZEN_CLIENT_ID"]
-            .as_str()
-            .is_some_and(|id| id.contains("{organisation}")),
+        config.get("CODEHUB_AUTHZEN_CLIENT_ID").is_none(),
         "{config:?}"
     );
 }
