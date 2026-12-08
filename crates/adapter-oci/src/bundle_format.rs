@@ -89,9 +89,9 @@ fn descriptor(media_type: &str, blob: Blob) -> Result<Descriptor, BundleFormatEr
 
 /// The blob `descriptor` describes, refusing any media type but `expected`.
 fn blob(descriptor: &Descriptor, expected: &str) -> Result<Blob, BundleFormatError> {
-    known(&descriptor.media_type().to_string(), expected)?;
+    known(descriptor.media_type().as_ref(), expected)?;
     Ok(Blob {
-        digest: Address::from_str(&descriptor.digest().to_string()).map_err(invalid)?,
+        digest: Address::from_str(descriptor.digest().as_ref()).map_err(invalid)?,
         size: descriptor.size(),
     })
 }
@@ -260,7 +260,7 @@ impl BundleFormat for OciBundleFormat {
         };
         // A name names one manifest: a second export within the second replaces the first.
         manifests.retain(|held| ref_name(held) != Some(&name));
-        let mut added = descriptor(&MediaType::ImageManifest.to_string(), manifest)?;
+        let mut added = descriptor(MediaType::ImageManifest.as_ref(), manifest)?;
         added.set_artifact_type(Some(MediaType::from(ARTIFACT_TYPE)));
         added.set_annotations(Some(HashMap::from([(REF_NAME.to_owned(), name)])));
         manifests.push(added);
@@ -283,7 +283,7 @@ impl BundleFormat for OciBundleFormat {
             None => index.manifests().last(),
         };
         found
-            .map(|found| blob(found, &MediaType::ImageManifest.to_string()))
+            .map(|found| blob(found, MediaType::ImageManifest.as_ref()))
             .transpose()
     }
 }

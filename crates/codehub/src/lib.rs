@@ -292,6 +292,9 @@ fn verifier(
 /// The adapters the authorisation mode selects: the decision point, and where directory changes go.
 type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 
+/// The token client and the signer of its assertions, none where it authenticates by a secret.
+type TokenClientAndSigner = (Arc<TokenClient>, Option<Arc<dyn Signer>>);
+
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
@@ -304,7 +307,7 @@ fn token_client(
     authentication: ClientAuthentication,
     ca: Option<&PinnedCa>,
     timeout: Duration,
-) -> Result<(Arc<TokenClient>, Option<Arc<dyn Signer>>), Error> {
+) -> Result<TokenClientAndSigner, Error> {
     let (authentication, signer) = match authentication {
         ClientAuthentication::Secret {
             client_id,
@@ -754,7 +757,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 None,
             ),
             AuthorisationMode::Authzen(mode) => authzen(
-                mode,
+                *mode,
                 serving.client.authzen_audience.clone(),
                 serving.authorisation.authzen_evaluations,
                 timing.authzen_timeout(),

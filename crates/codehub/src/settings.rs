@@ -913,7 +913,7 @@ pub(crate) enum AuthorisationMode<'a> {
     /// Grants kept in PostgreSQL; repository changes go nowhere.
     Postgres,
     /// An AuthZEN decision point.
-    Authzen(AuthzenMode<'a>),
+    Authzen(Box<AuthzenMode<'a>>),
 }
 
 /// The AuthZEN decision point and the changes that share its token client.
@@ -1019,7 +1019,7 @@ impl<'a> Serving<'a> {
                 (AuthorisationMode::Postgres, Administration::BuiltIn)
             }
             Authorisation::Authzen => (
-                AuthorisationMode::Authzen(self.select_authzen()?),
+                AuthorisationMode::Authzen(Box::new(self.select_authzen()?)),
                 Administration::External,
             ),
         };
