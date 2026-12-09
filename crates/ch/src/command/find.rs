@@ -37,6 +37,9 @@ impl Pattern {
             return Err(refused("is empty, or starts with `!` or `#`"));
         }
         let mut builder = GitignoreBuilder::new("");
+        // `ignore` 0.4.35 reads an unclosed `[` as a literal by default; such a pattern silently
+        // matches no path, so refuse it instead.
+        builder.allow_unclosed_class(false);
         builder
             .add_line(None, text)
             .map_err(|error| refused(&error.to_string()))?;

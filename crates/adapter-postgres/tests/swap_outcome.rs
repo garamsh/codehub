@@ -80,7 +80,7 @@ async fn a_swap_that_committed_before_the_connection_failed_is_answered_as_won()
     let (proxy, log) = through_a_proxy(&harness).await;
     let (repository, first, second) = main_at_first_of_two(&harness, &log).await;
 
-    proxy.arm(Fault::Reply(b"UPDATE 1\0"));
+    proxy.arm(Fault::Reply(b"INSERT 0 1\0"));
     let swapped = log
         .compare_and_swap(repository, Ref::Main, Some(first), second)
         .await;
@@ -180,7 +180,7 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
         MAX_UPLOAD_SIZE,
     );
 
-    proxy.arm(Fault::Reply(b"UPDATE 1\0"));
+    proxy.arm(Fault::Reply(b"INSERT 0 1\0"));
     let landing = Landing {
         message: "late".to_owned(),
         timestamp: 0,
@@ -202,7 +202,7 @@ async fn a_won_swap_followed_by_another_move_of_main_is_answered_as_won() {
         .await
         .unwrap();
 
-    proxy.arm(Fault::HeldReply(b"UPDATE 1\0"));
+    proxy.arm(Fault::HeldReply(b"INSERT 0 1\0"));
     let swap = tokio::spawn({
         let log = log.clone();
         async move {

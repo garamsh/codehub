@@ -12,6 +12,13 @@ use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::port::driven::derived_data::{DerivedData, DerivedDataError};
 use crate::use_case::first_parent::advance_forward;
 
+/// The driven ports a cache ref advance is made over.
+pub(crate) struct AdvancePorts<'a> {
+    pub refs: &'a dyn CacheRefs,
+    pub log: &'a dyn ChangesetLog,
+    pub derived: &'a dyn DerivedData,
+}
+
 /// Points the cache ref of `path`, which is relative to `folder`, in `repository` at `tree`, as
 /// left by `changeset`, unless it records `changeset` or a descendant of it, following first
 /// parents. Where the ref moves between the read and the compare-and-swap, decides again over
@@ -21,9 +28,7 @@ use crate::use_case::first_parent::advance_forward;
 ///
 /// The failure of the cache refs, of the changeset log or of derived data.
 pub(crate) async fn advance<E>(
-    refs: &dyn CacheRefs,
-    log: &dyn ChangesetLog,
-    derived: &dyn DerivedData,
+    ports: AdvancePorts<'_>,
     repository: RepositoryId,
     folder: &Prefix,
     path: &Path,
@@ -33,6 +38,7 @@ pub(crate) async fn advance<E>(
 where
     E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
 {
+    let AdvancePorts { refs, log, derived } = ports;
     advance_forward(
         log,
         derived,

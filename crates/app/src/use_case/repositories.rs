@@ -152,7 +152,7 @@ impl RepositoriesService {
         if may(Action::Read).await.map_err(AccessError::from)? {
             Err(AccessError::Denied(Action::DeleteRepository).into())
         } else {
-            Err(DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into())
+            Err(AccessError::RepositoryNotFound(id).into())
         }
     }
 

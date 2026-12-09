@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
+#[cfg(test)]
 pub mod common;
 
 #[cfg(test)]

@@ -82,7 +82,12 @@ pub async fn expiry_spares_a_workspace_with_a_run_in_progress<H: RunnerDeploymen
     let kept = workspace(&harness, &repo, &ada).await;
     let idle = i64::try_from(IDLE.as_secs()).unwrap();
 
-    sweep(&harness, harness.drafts().clone(), i64::MAX - idle).await;
+    sweep(
+        &harness,
+        harness.drafts().clone(),
+        kept.recorded_at + idle + 1,
+    )
+    .await;
 
     assert_eq!(workspace(&harness, &repo, &ada).await, kept);
     // Control: the sweep closed the workspace without a run.
