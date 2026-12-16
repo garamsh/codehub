@@ -28,7 +28,7 @@ jobs:
       # Mover: Dependabot's github-actions updates (.github/dependabot.yml) for the action; the
       # .github/ owner in CODEOWNERS (@sauce-git) for the cargo-mutants version, which the action
       # checks against the checksum it records. nextest is installed at its latest, as in ci.yml.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest,cargo-mutants@27.1.0
       # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM. The
