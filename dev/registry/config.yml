@@ -3,7 +3,7 @@
 # codehub signs (ADR 0053). Written down here is what does not change between runs. compose.yaml
 # sets, as REGISTRY_* variables, what the check environment names: the bucket, the store's address
 # and credentials, and the token realm, service, issuer and JWKS file. The JWKS is not committed: the
-# e2e example garam_keys writes it with the signing key for each run.
+# e2e harness e2e-stack writes it with the signing key for each run.
 version: 0.1
 log:
   level: info
