@@ -37,5 +37,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
+      # Temporary, for #315: the same checks at main, on a copy of the restored cache, with cargo's
+      # fingerprint log, then this branch's, so each step's rebuilds and their reasons are on record.
+      - name: Run checks at main with the fingerprint log
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+          CARGO_TERM_VERBOSE: "true"
+        run: |
+          git fetch --depth=1 origin main
+          git worktree add ../before FETCH_HEAD
+          mkdir -p target && cp -a target ../before-target
+          cd ../before
+          CARGO_TARGET_DIR=$(realpath ../before-target) make ci
+          make services-down
       - name: Run checks
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+          CARGO_TERM_VERBOSE: "true"
         run: make ci
