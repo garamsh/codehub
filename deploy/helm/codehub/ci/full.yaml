@@ -4,7 +4,7 @@ postgres:
   readUrlSecret: {name: pg-read, key: url}
   statementCache: 50
 s3:
-  endpoint: http://minio:9000
+  endpoint: http://rustfs:9000
   region: us-east-1
   bucket: codehub
   accessKey: access
@@ -32,7 +32,7 @@ registry:
   enabled: true
   keyId: key-1
   realm: https://codehub.example.com/v1/registry/token
-  storage: {endpoint: http://minio:9000, region: us-east-1, bucket: registry, accessKey: access, secretKeySecret: {name: s3, key: secret-key}}
+  storage: {endpoint: http://rustfs:9000, region: us-east-1, bucket: registry, accessKey: access, secretKeySecret: {name: s3, key: secret-key}}
   httpSecret: {name: registry-http, key: http-secret}
   keySecret: {name: registry-key}
   autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}

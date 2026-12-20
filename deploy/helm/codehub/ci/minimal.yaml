@@ -1,7 +1,7 @@
 postgres:
   urlSecret: {name: pg, key: url}
 s3:
-  endpoint: http://minio:9000
+  endpoint: http://rustfs:9000
   region: us-east-1
   bucket: codehub
   accessKey: access
