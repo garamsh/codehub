@@ -44,11 +44,13 @@ Alternatives not taken:
 - **host** starts the job agent as a process on the runner's host under the same contract, so every job reports through the job API; it states `none`;
 - **kubernetes** runs each job as an agent-sandbox `Sandbox` in the pool's job namespace, with the RuntimeClass the operator configures, and states the level that runtime's capabilities meet. What ADR 0078 laid on the job's Pod and namespace carries over to the Sandbox's Pod: no service-account token, a non-root user with every capability dropped and the `RuntimeDefault` seccomp profile, requests equal to limits, the namespace's `restricted` Pod Security level, a deny-by-default `NetworkPolicy` and a `ResourceQuota`, and a runner `Role` in that namespace alone with no exec, attach or log access.
 
+**Drivers stay built into the runner, with no plugin protocol**, on the Sandbox basis and not on the one ADR 0077 gave. ADR 0077 refused an out-of-process driver protocol because the Kubernetes API and naru's Machine API were the versioned backends, each with more than one implementation. The backends are now the host and the Kubernetes agent-sandbox `Sandbox`, with the RuntimeClass the operator configures chosen by sandbox-capabilities; the naru Machine API is gone. The `Sandbox` is the versioned interface, and any isolation a runtime gives reaches it through the RuntimeClass, so a new isolation level needs a RuntimeClass and not a driver of a new kind. The host driver is a process start and has no interface to put a protocol on. A socket API each driver served would have one implementation per driver and add a process to every deployment, so the driver port stays a Rust trait inside `codehub-runner` (issue #447, decision 9).
+
 **The job agent is a crate and a binary of its own** (issue #446, bundle H), sharing only `api-spec` with the server.
 
 **What this supersedes:**
 
-- ADR 0077's `executor/v1`, its rationale that drivers are built in because the Kubernetes API and naru's Machine API are the versioned backends, and its host driver that runs the job in the runner's process. Its job token, the job API's operations and the runner's part in a job stand; the job API's path is #447 item 2's.
+- ADR 0077's `executor/v1`, its rationale that drivers are built in because the Kubernetes API and naru's Machine API are the versioned backends (restated on the Sandbox basis above), and its host driver that runs the job in the runner's process. Its job token, the job API's operations and the runner's part in a job stand; the job API's path is #447 item 2's.
 - ADR 0078 in full: the bare Pod is replaced by a `Sandbox`; the restrictions above carry over.
 - ADR 0079 in full: the naru Machine driver is removed, with its settings and `machine-register`.
 
