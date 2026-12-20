@@ -1,6 +1,6 @@
 # Interfaces
 
-The ways clients reach the system, which are the `ch` CLI and the HTTP API behind it, and what each may and may not do.
+The ways clients reach the system, which are the `ch` CLI and the HTTP API behind it, what each may and may not do, and the events the system tells others.
 
 ## Current decisions
 
@@ -37,6 +37,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
 - **The server binary is `codehub`**, bound to `127.0.0.1` unless configured otherwise (ADR 0024). It runs as one role named by a subcommand: `api` (`/v1` except `/v1/runner/` and `/v1/job/`, the registry token endpoint `/v1/registry/token` among them), `runner-api` (`/v1/runner/` and `/v1/job/`), `worker` (the directory outbox and the owed checks), `migrate` (applies the migrations and exits), `bundle export` and `bundle import` (an operator's command that runs once and exits, ADR 0071) or `all`, which is also what no subcommand means; each role takes only its own options, and the roles share only PostgreSQL and the object store (ADR 0052).
 - **`ch` takes its token from a file path or an environment variable naming it, and may exchange it by RFC 8693** at a configured token endpoint for a configured audience; the exchanged token is held in memory only. With a source `ch` reads the token on every invocation, does no login, and neither reads nor writes a token in its state file; `--server` (`CH_SERVER`) overrides the stored server. Device-grant login stays for standalone mode (ADR 0031).
 - **`ch` authenticates at the token endpoint of its exchange as a client, by HTTP Basic, where given a client identifier and secret.** Both are optional and go together. Keycloak, the first issuer the exchange ran against, refuses an exchange from an unauthenticated caller, so a subject token alone is not enough there; an issuer that wants none is served by giving none.
+- **Events are CloudEvents 1.0 in structured content mode** (ADR 0099), typed `codehub.<resource>.<action>.v1`. An event says what happened and where, carries no content and is no command; a receiver reads the rest through the API with its own permissions. The first release fixes one, `codehub.release.created.v1`, when a release ref is created, naming the organisation, the repository, the release ref and its changeset. Other events, and JUnit and SARIF results, are issue #435's. Not implemented.
 - **Credentials are not decided here.** What the server accepts is in `access.md`; interfaces carry what it defines.
 
 ## Rationale
@@ -51,12 +52,14 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
 - Why an agent works in a disposable view snapshotted by each `ch` command, with no staging, and the alternatives not taken: ADR 0048.
 - Why `ch run` waits rather than streams, and why it has exit codes of its own: ADR 0051.
 - Release refs and `ch release`: ADR 0074. Discarding a workspace: ADR 0075. History through merges and blame: ADR 0081. The per-user object cache over none, one per repository and hard links into a view: ADR 0084.
+- Events as structured CloudEvents with a versioned type and the release event first, over a format of codehub's own, binary mode and the whole catalogue now: ADR 0099.
 - The M2 verbs, local state and output format, and the alternatives not taken: ADR 0025. The API's version, description and status codes: ADR 0024. The documents in `crates/api-spec` and the job API's own prefix and version: ADR 0090. Why DELETE carries no body: ADR 0032.
 
 ## Open questions
 
 Each is settled in an ADR when the project takes a side (`docs/architecture/README.md` rule 4).
 
+- **How an event is delivered, and its `source`** (ADR 0099, raised on issue #447). Options: HTTP POST to endpoints the operator configures, under the CloudEvents HTTP binding, from an outbox written in the release's transaction as repository changes are (ADR 0044); a feed a receiver polls; both. Recommendation: the outbox and configured endpoints, delivered at least once, with `source` the repository as `/<org>/<repo>` under the server's URL.
 - **Further verbs of `ch`** beyond those in M2 (ADR 0025) and those ADRs 0048, 0049, 0051 and 0062 add. Options: a fixed small set; a small set plus an alias or plugin mechanism. Recommendation: a fixed small set.
 - **Searching file content.** `find` matches paths only (ADR 0062). Options: a search the server answers; keep to opening a view and searching it with the caller's own tools. Recommendation: the view, until agents without one are seen to need content search.
 - **A lazy view.** A view materialises every file of its base (ADR 0048). Options: keep materialising; a lazy filesystem view, FUSE-like, fetching files on first read behind the same verbs. Recommendation: the lazy view once materialising a view is measured to dominate an agent's time on a real repository.
