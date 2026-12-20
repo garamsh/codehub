@@ -3,14 +3,14 @@
 > How a Rust workspace is laid out and where each kind of code belongs:
 > toolchain, crates, naming, errors, comments, tests, commands.
 >
-> Checked against rustc and cargo 1.99.1, clippy 0.1.99 and rustfmt
-> 1.10.0, edition 2024. A claim below that names no version holds for
+> Checked against rustc and cargo 1.100.1, clippy 0.1.100 and rustfmt
+> 1.11.0, edition 2024. A claim below that names no version holds for
 > these.
 
 ## Toolchain and workspace
 
 - `rust-toolchain.toml` at the repository root pins the toolchain:
-  `[toolchain]` with `channel` an exact release (`"1.99.1"`),
+  `[toolchain]` with `channel` an exact release (`"1.100.1"`),
   `profile = "minimal"` and `components = ["rustfmt", "clippy"]`.
   `channel` accepts `stable`, `beta`, `nightly`, a release number or a
   dated nightly; only a release number or a dated one stays put.
@@ -101,7 +101,7 @@ takes, how a caller holds a port, and which packages name the runtime.
   builds a different `Arc<dyn Port>`, and no enum forwards a port's
   methods to stand in for it. A trait whose methods are a native
   `async fn` or return `impl Trait` is not dyn compatible in Rust
-  1.99.1 (The Rust Reference, Traits, Dyn compatibility), which is why
+  1.100.1 (The Rust Reference, Traits, Dyn compatibility), which is why
   the attribute is used rather than the native form.
 - **An internal seam that is not a port** may stay a generic type
   parameter while its implementation is fixed where it is built. One

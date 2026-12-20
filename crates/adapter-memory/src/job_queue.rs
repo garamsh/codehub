@@ -560,7 +560,15 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     check.runner.map(|runner| (JobKind::Check, runner))
                 }
-                _ => None,
+                JobState::Waiting
+                | JobState::Queued
+                | JobState::Running { .. }
+                | JobState::Passed
+                | JobState::Failed
+                | JobState::TimedOut
+                | JobState::Cancelled
+                | JobState::Skipped
+                | JobState::Cached => None,
             },
             (None, Some(run)) => match run.state {
                 RunState::Running {
@@ -569,7 +577,12 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     run.runner.map(|runner| (JobKind::Run, runner))
                 }
-                _ => None,
+                RunState::Queued
+                | RunState::Running { .. }
+                | RunState::Reporting { .. }
+                | RunState::Cancelled
+                | RunState::TimedOut
+                | RunState::Finished => None,
             },
             (None, None) => None,
         };

@@ -913,7 +913,7 @@ pub(crate) enum AuthorisationMode<'a> {
     /// Grants kept in PostgreSQL; repository changes go nowhere.
     Postgres,
     /// An AuthZEN decision point.
-    Authzen(AuthzenMode<'a>),
+    Authzen(Box<AuthzenMode<'a>>),
 }
 
 /// The AuthZEN decision point and the changes that share its token client.
@@ -1019,7 +1019,7 @@ impl<'a> Serving<'a> {
                 (AuthorisationMode::Postgres, Administration::BuiltIn)
             }
             Authorisation::Authzen => (
-                AuthorisationMode::Authzen(self.select_authzen()?),
+                AuthorisationMode::Authzen(Box::new(self.select_authzen()?)),
                 Administration::External,
             ),
         };
@@ -1611,7 +1611,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 63, "{all:?}");
+        assert_eq!(all.len(), 74, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1654,6 +1654,7 @@ mod tests {
         let overload_settings = [
             "rate-limit-per-second",
             "rate-limit-burst",
+            "rate-limit-scope",
             "max-body-size",
             "request-timeout-seconds",
             "max-in-flight",
@@ -1765,7 +1766,15 @@ mod tests {
         let idle = |words: &[&str]| {
             let line = command_line(
                 &[
-                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    &[
+                        "worker",
+                        "--postgres-url=postgres://db.example/codehub",
+                        "--s3-endpoint=http://objects.example:9000",
+                        "--s3-region=eu-test-1",
+                        "--s3-bucket=bucket",
+                        "--s3-access-key=access",
+                        "--s3-secret-key=secret",
+                    ][..],
                     words,
                 ]
                 .concat(),
@@ -1933,6 +1942,7 @@ mod tests {
     fn transit(config: &mut AllOptions) {
         grn(config);
         config.authzen.authzen_key_file = None;
+        config.authzen.authzen_key_id = None;
         config.authzen.authzen_signer = SignerKind::Transit;
         config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
         config.authzen.transit.transit_addr = Some("https://openbao.openbao:8200".to_owned());
