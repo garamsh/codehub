@@ -211,7 +211,7 @@ services:
 
   # The profile `oci-tool`: see the top of this file.
   oras:
-    image: ghcr.io/oras-project/oras:v1.3.0@sha256:6ce045ce069a89934d6666b8b49f9c4c0145201bd6de6dbe2aee267814c55468
+    image: ghcr.io/oras-project/oras:v1.5.0@sha256:c5ae490bc6a3a095a6400107134433414bce6bf7f95610eaff1b82d8c935d4d4
     network_mode: none
     profiles: [oci-tool]
 
