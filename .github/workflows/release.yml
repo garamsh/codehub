@@ -1,8 +1,8 @@
 name: release
 
-# A `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` tag publishes codehub/server and codehub/runner and
-# the Helm chart codehub/charts/codehub, each tagged with the version without its `v`, and no other
-# tag does. A tag with a suffix makes a
+# A `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` tag publishes codehub/server, codehub/runner,
+# codehub/ch and the Helm chart codehub/charts/codehub, each tagged with the version without its
+# `v`, and no other tag does. A tag with a suffix makes a
 # pre-release that is not marked latest. The
 # push role's trust policy admits only the subject refs/tags/v* of this repository, so no other
 # trigger gets a credential. Action pins take the form ci.yml states.
@@ -16,8 +16,8 @@ permissions: read-all
 # release tag could publish nothing.
 
 env:
-  # The role that pushes codehub/server, codehub/runner and codehub/charts/codehub to ECR: trusts
-  # refs/tags/v* of this repository, audience sts.amazonaws.com.
+  # The role that pushes codehub/server, codehub/runner, codehub/ch and codehub/charts/codehub to
+  # ECR: trusts refs/tags/v* of this repository, audience sts.amazonaws.com.
   AWS_ROLE: arn:aws:iam::486152169996:role/github-actions-codehub-push
   AWS_REGION: ap-northeast-2
 
@@ -35,6 +35,7 @@ jobs:
       registry: ${{ steps.ecr.outputs.registry }}
       server-digest: ${{ steps.push.outputs.server-digest }}
       runner-digest: ${{ steps.push.outputs.runner-digest }}
+      ch-digest: ${{ steps.push.outputs.ch-digest }}
     steps:
       - name: Record runner image
         run: echo "ImageOS=$ImageOS ImageVersion=$ImageVersion" >> "$GITHUB_STEP_SUMMARY"
@@ -69,8 +70,8 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Both images are built into the runner's image store before either is pushed, so a failed
-      # build publishes nothing. A push that fails between the two leaves only the server
+      # Every image is built into the runner's image store before any is pushed, so a failed
+      # build publishes nothing. A push that fails partway leaves the images pushed before it
       # published; the repositories are tag-immutable, so a re-run cannot repair it and the
       # repair is the next version.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -101,16 +102,32 @@ jobs:
             IMAGE_VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.ecr.outputs.registry }}/codehub/runner:${{ steps.version.outputs.version }}
 
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/ch.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          push: false
+          load: true
+          build-args: |
+            IMAGE_REVISION=${{ steps.revision.outputs.revision }}
+            IMAGE_VERSION=${{ steps.version.outputs.version }}
+          tags: ${{ steps.ecr.outputs.registry }}/codehub/ch:${{ steps.version.outputs.version }}
+
       # The digest is the one the registry stores, read back after the push.
       - id: push
         env:
           SERVER: ${{ steps.ecr.outputs.registry }}/codehub/server:${{ steps.version.outputs.version }}
           RUNNER: ${{ steps.ecr.outputs.registry }}/codehub/runner:${{ steps.version.outputs.version }}
+          CH: ${{ steps.ecr.outputs.registry }}/codehub/ch:${{ steps.version.outputs.version }}
         run: |
-          docker image inspect "$SERVER" "$RUNNER" > /dev/null
+          docker image inspect "$SERVER" "$RUNNER" "$CH" > /dev/null
           docker push "$SERVER"
           docker push "$RUNNER"
-          for pair in "server=$SERVER" "runner=$RUNNER"; do
+          docker push "$CH"
+          for pair in "server=$SERVER" "runner=$RUNNER" "ch=$CH"; do
             digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${pair#*=}")
             echo "${pair%%=*}-digest=$digest" >> "$GITHUB_OUTPUT"
             echo "${pair#*=}@$digest" >> "$GITHUB_STEP_SUMMARY"
@@ -187,6 +204,9 @@ jobs:
 
             ${{ needs.images.outputs.registry }}/codehub/runner:${{ needs.images.outputs.version }}
             ${{ needs.images.outputs.runner-digest }}
+
+            ${{ needs.images.outputs.registry }}/codehub/ch:${{ needs.images.outputs.version }}
+            ${{ needs.images.outputs.ch-digest }}
 
             ${{ needs.chart.outputs.chart }}
             ${{ needs.chart.outputs.digest }}

@@ -113,6 +113,7 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0083-object-retention-and-collection.md` — ADR 0083, objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
 - `adr/0084-ch-object-cache.md` — ADR 0084, `ch` keeps a bounded object cache by address and lays out a view by copying from it
 - `adr/0085-ch-asks-the-server-who-it-is.md` — ADR 0085, `ch` learns the caller's identity from the server and reads no token; the answer of only `issuer` and `subject` superseded by ADR 0091
+- `adr/0086-ch-is-released-as-an-image.md` — ADR 0086, a release publishes `ch` as the image `codehub/ch`, a static binary on `scratch` that other images copy by digest
 - `adr/0087-a-token-is-decided-for-its-subject-and-act-is-ignored.md` — ADR 0087, a token is decided for its issuer and `sub`; `act` is neither required nor sent, and a token without `cnf` is accepted
 - `adr/0088-one-bucket-with-a-top-level-namespace-per-format.md` — ADR 0088, one bucket holds every stored format under a fixed top-level namespace (`objects/`, `oci/`, `npm/`, `bundles/`), and an object's key is `objects/<repository id>/<sha256 hex>`; supersedes ADR 0023's key
 - `adr/0089-checks-toml-states-format-version-1.md` — ADR 0089, `.codehub/checks.toml` states `version = 1` at its top; a file without it or with another value is refused as an invalid check file
