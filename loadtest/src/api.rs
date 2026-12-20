@@ -326,7 +326,7 @@ impl Session<'_> {
             return None;
         }
         let body: serde_json::Value = answer.json().await.ok()?;
-        body["id"].as_str().map(str::to_owned)
+        body.get("id")?.as_str().map(str::to_owned)
     }
 
     /// Sends `body` as the JSON of a request of `method` to `url` below the API root, for the
