@@ -147,14 +147,14 @@ migrate:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 256Mi}
 
-# Routes /v1/runner/ to runner-api and every other path to api. Off where the cluster has its own routing.
+# Routes /v1/runner/ and /v1/job/ to runner-api and every other path to api. Off where the cluster has its own routing.
 ingress:
   enabled: false
   className: ""
-  # The runner routes (/v1/runner/) need the controller to pass bodies up to 64 MiB (ADR 0055): a
-  # result or an upload list over the controller's limit is refused before the server sees it and
-  # the job is lost at its lease. Set the controller's body limit to at least that; for
-  # ingress-nginx, nginx.ingress.kubernetes.io/proxy-body-size: 64m. ci/full.yaml sets it.
+  # The runner and job routes (/v1/runner/, /v1/job/) need the controller to pass bodies up to
+  # 64 MiB (ADR 0055): a result or an upload list over the controller's limit is refused before the
+  # server sees it and the job is lost at its lease. Set the controller's body limit to at least
+  # that; for ingress-nginx, nginx.ingress.kubernetes.io/proxy-body-size: 64m. ci/full.yaml sets it.
   annotations: {}
   host: ""
   tls: []

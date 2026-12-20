@@ -694,8 +694,12 @@ async fn answers_a_backend_failure_with_500_and_no_internals() {
 
 #[cfg(test)]
 fn committed_document() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_str(api_spec::OPENAPI).unwrap()
+}
+
+#[cfg(test)]
+fn job_document() -> Value {
+    serde_json::from_str(api_spec::JOB_OPENAPI).unwrap()
 }
 
 #[tokio::test]
@@ -723,10 +727,15 @@ async fn serves_the_committed_openapi_document() {
     assert_eq!(served.body["openapi"], "3.1.0");
 }
 
-/// The method and path template of each operation the document describes.
+/// The method and path template of each operation the codehub document describes.
 #[cfg(test)]
 fn documented() -> BTreeSet<(String, String)> {
-    let document = committed_document();
+    operations(&committed_document())
+}
+
+/// The method and path template of each operation `document` describes.
+#[cfg(test)]
+fn operations(document: &Value) -> BTreeSet<(String, String)> {
     let mut operations = BTreeSet::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for method in item.as_object().unwrap().keys() {
@@ -839,6 +848,37 @@ async fn documents_every_route_and_routes_every_documented_operation() {
     let unknown = api.send(Method::GET, "/v1/nothing", None, None).await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
     assert_eq!(unknown.content_type, PROBLEM);
+}
+
+#[tokio::test]
+async fn documents_the_job_routes_under_v1_job_in_the_job_document_alone() {
+    let routed: BTreeSet<(String, String)> = adapter_http::JOB_ROUTES
+        .iter()
+        .flat_map(|(path, methods)| {
+            methods
+                .iter()
+                .map(|method| ((*method).to_owned(), (*path).to_owned()))
+        })
+        .collect();
+    let described = operations(&job_document());
+    assert_eq!(routed, described);
+    assert!(routed.is_disjoint(&documented()), "{routed:?}");
+    assert!(routed.iter().all(|(_, path)| path.starts_with("/v1/job/")));
+    assert_eq!(job_document()["info"]["title"], "codehub job API");
+
+    // Each is routed: the handler asks for the job token.
+    let api = Api::new();
+    for (method, template) in &described {
+        let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+        let uri = template.replace("{id}", "1");
+        let reply = api.send(method.clone(), &uri, None, None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    // The control: the job API is no longer under the runner API.
+    for uri in ["/v1/runner/job/1", "/v1/runner/job/1/uploads"] {
+        let before = api.send(Method::GET, uri, None, None).await;
+        assert_eq!(before.status, StatusCode::NOT_FOUND, "{uri}");
+    }
 }
 
 /// A scrape that renders a fixed text.
@@ -1967,7 +2007,7 @@ async fn refuses_an_exit_code_that_does_not_fit_the_outcome() {
 /// The three calls of the job API for `job`, made with `token`, each with a body it accepts.
 #[cfg(test)]
 async fn job_api_statuses(api: &Api, job: u64, token: &str) -> [StatusCode; 3] {
-    let base = format!("/v1/runner/job/{job}");
+    let base = format!("/v1/job/{job}");
     [
         api.get(&base, token).await.status,
         api.post(&format!("{base}/uploads"), token, json!({"files": []}))
@@ -2007,7 +2047,7 @@ async fn serves_a_job_to_its_token_until_the_first_report() {
     let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
     let (id, token) = claim_with_token(&api, &runner).await;
     assert_eq!(token.len(), 64);
-    let base = format!("/v1/runner/job/{id}");
+    let base = format!("/v1/job/{id}");
 
     let described = api.get(&base, &token).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
@@ -2067,7 +2107,7 @@ async fn refuses_the_job_api_to_every_other_token_and_the_job_token_elsewhere() 
     assert_eq!(elsewhere.status, StatusCode::UNAUTHORIZED);
 
     // The control: the job's own token is served.
-    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
@@ -2078,7 +2118,7 @@ async fn refuses_the_token_of_a_cancelled_job() {
     landed_with_a_check(&api, &ada).await;
     let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
     let (id, token) = claim_with_token(&api, &runner).await;
-    let base = format!("/v1/runner/job/{id}");
+    let base = format!("/v1/job/{id}");
     assert_eq!(api.get(&base, &token).await.status, StatusCode::OK);
 
     let cancel = format!("/v1/orgs/acme/repos/app/jobs/{id}/cancel");
@@ -2115,7 +2155,7 @@ async fn releases_a_held_job_and_refuses_its_token() {
     assert_eq!(again, id);
     assert_ne!(fresh, token);
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
-    let described = api.get(&format!("/v1/runner/job/{id}"), &fresh).await;
+    let described = api.get(&format!("/v1/job/{id}"), &fresh).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
@@ -2135,9 +2175,9 @@ async fn takes_a_runs_report_from_its_agent_and_answers_ended() {
         .await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.body);
     let (id, token) = claim_with_token(&api, &runner).await;
-    let result = format!("/v1/runner/job/{id}/result");
+    let result = format!("/v1/job/{id}/result");
 
-    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
     assert_eq!(described.body["kind"], "run", "{}", described.body);
     assert_eq!(described.body["env"]["CODEHUB_DRAFT"], "work");
 

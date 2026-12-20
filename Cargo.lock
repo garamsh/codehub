@@ -51,6 +51,7 @@ name = "adapter-http"
 version = "0.0.0"
 dependencies = [
  "adapter-memory",
+ "api-spec",
  "app",
  "async-trait",
  "aws-lc-rs",
@@ -207,6 +208,13 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "api-spec"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "app"
@@ -469,6 +477,7 @@ dependencies = [
  "adapter-memory",
  "adapter-oidc",
  "adapter-s3",
+ "api-spec",
  "app",
  "axum",
  "base64 0.23.1",
@@ -609,6 +618,7 @@ dependencies = [
 name = "codehub-runner"
 version = "0.0.0"
 dependencies = [
+ "api-spec",
  "async-trait",
  "axum",
  "base64 0.23.1",

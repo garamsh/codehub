@@ -410,9 +410,9 @@ fn authzen(
 /// Which routes a serving process answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routes {
-    /// `/v1` except `/v1/runner/`.
+    /// `/v1` except `/v1/runner/` and `/v1/job/`.
     Api,
-    /// `/v1/runner/`.
+    /// `/v1/runner/` and `/v1/job/`.
     RunnerApi,
     /// Every route, after migrating, with the directory outbox relayed in the same process.
     All,
