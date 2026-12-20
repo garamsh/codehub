@@ -115,7 +115,7 @@
         "summary": "The principal the bearer token identifies.",
         "responses": {
           "200": {
-            "description": "The caller's issuer and subject, as the server verified them.",
+            "description": "The caller's principal id, and the issuer and subject of the identity the server verified the token as.",
             "content": {
               "application/json": {
                 "schema": {
@@ -745,6 +745,16 @@
               }
             }
           },
+          "404": {
+            "description": "No principal has the id named.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The server failed; the body names no internals.",
             "content": {
@@ -775,21 +785,15 @@
             }
           },
           {
-            "name": "issuer",
+            "name": "principal",
             "in": "query",
             "required": true,
-            "description": "The principal's issuer URL.",
+            "description": "The principal's id.",
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "subject",
-            "in": "query",
-            "required": true,
-            "description": "The principal's subject at that issuer.",
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
             }
           }
         ],
@@ -971,21 +975,15 @@
             }
           },
           {
-            "name": "issuer",
+            "name": "principal",
             "in": "query",
             "required": true,
-            "description": "The principal's issuer URL.",
+            "description": "The principal's id.",
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "subject",
-            "in": "query",
-            "required": true,
-            "description": "The principal's subject at that issuer.",
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
             }
           },
           {
@@ -3281,7 +3279,7 @@
             }
           },
           "404": {
-            "description": "The organisation or the named repository does not exist.",
+            "description": "The organisation, the named repository or the principal named does not exist.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4704,37 +4702,42 @@
       "Principal": {
         "type": "object",
         "required": [
+          "id",
           "issuer",
           "subject"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+          },
           "issuer": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^\\S+$"
+            "pattern": "^\\S+$",
+            "description": "The issuer of the identity the token was verified as."
           },
           "subject": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "The subject of the identity the token was verified as."
           }
         }
       },
       "Member": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "role"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "role": {
             "type": "string",
@@ -4748,20 +4751,16 @@
       "Grant": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "prefix",
           "access"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "prefix": {
             "type": "string",
@@ -4995,19 +4994,15 @@
       "NewRunner": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "labels"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "labels": {
             "type": "array",
@@ -5028,8 +5023,7 @@
           "id",
           "organisation",
           "repository_id",
-          "issuer",
-          "subject",
+          "principal",
           "labels"
         ],
         "properties": {
@@ -5047,11 +5041,11 @@
             ],
             "minimum": 0
           },
-          "issuer": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
+          "principal": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "labels": {
             "type": "array",

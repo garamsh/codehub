@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use app::domain::address::Address;
 use app::domain::name::{OrganisationName, RepositoryName};
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::DirectoryError;
 use app::port::driving::repositories::{Repositories, RepositoriesError};
@@ -162,7 +163,7 @@ async fn add_member(api: &Api, admin: &str, org: &str, name: &str, role: &str) -
     api.put(
         &format!("/v1/orgs/{org}/members"),
         admin,
-        json!({"issuer": "https://id.test", "subject": name, "role": role}),
+        json!({"principal": api.principal_id(name).await, "role": role}),
     )
     .await
     .status
@@ -177,7 +178,8 @@ async fn delete(api: &Api, token: &str, uri: &str) -> Reply {
 async fn grant(api: &Api, method: Method, admin: &str, name: &str, prefix: &str) -> StatusCode {
     let path = "/v1/orgs/acme/repos/app/grants";
     if method == Method::DELETE {
-        let query = format!("issuer=https://id.test&subject={name}&prefix={prefix}&access=write");
+        let id = api.principal_id(name).await;
+        let query = format!("principal={id}&prefix={prefix}&access=write");
         return delete(api, admin, &format!("{path}?{query}")).await.status;
     }
     api.send(
@@ -185,8 +187,7 @@ async fn grant(api: &Api, method: Method, admin: &str, name: &str, prefix: &str)
         path,
         Some(admin),
         Some(json!({
-            "issuer": "https://id.test",
-            "subject": name,
+            "principal": api.principal_id(name).await,
             "prefix": prefix,
             "access": "write",
         })),
@@ -209,8 +210,7 @@ async fn refuses_a_run_grant_with_a_prefix_and_gives_one_for_the_whole_repositor
                 "/v1/orgs/acme/repos/app/grants",
                 Some(ada),
                 Some(json!({
-                    "issuer": "https://id.test",
-                    "subject": "bob",
+                    "principal": api.principal_id("bob").await,
                     "prefix": prefix,
                     "access": "run",
                 })),
@@ -240,8 +240,7 @@ async fn refuses_an_image_grant_with_a_prefix_and_gives_one_for_the_whole_reposi
                 "/v1/orgs/acme/repos/app/grants",
                 Some(ada),
                 Some(json!({
-                    "issuer": "https://id.test",
-                    "subject": "bob",
+                    "principal": api.principal_id("bob").await,
                     "prefix": prefix,
                     "access": access,
                 })),
@@ -448,7 +447,7 @@ async fn answers_the_identity_of_a_repository_it_creates_and_none_for_an_organis
 }
 
 #[tokio::test]
-async fn adds_and_removes_members_named_by_issuer_and_subject() {
+async fn adds_and_removes_members_named_by_principal_id() {
     let api = Api::new();
     let ada = api.token("ada");
     let bob = api.token("bob");
@@ -473,7 +472,8 @@ async fn adds_and_removes_members_named_by_issuer_and_subject() {
     let remove = |name: &'static str| {
         let (api, ada) = (&api, &ada);
         async move {
-            let uri = format!("/v1/orgs/acme/members?issuer=https://id.test&subject={name}");
+            let id = api.principal_id(name).await;
+            let uri = format!("/v1/orgs/acme/members?principal={id}");
             delete(api, ada, &uri).await
         }
     };
@@ -490,15 +490,17 @@ async fn rejects_a_removal_with_a_missing_or_malformed_query_parameter() {
     api.repository(&ada, "acme").await;
     add_member(&api, &ada, "acme", "bob", "member").await;
     let grants = "/v1/orgs/acme/repos/app/grants";
+    let bob = api.principal_id("bob").await;
     for uri in [
         "/v1/orgs/acme/members".to_owned(),
-        "/v1/orgs/acme/members?issuer=https://id.test".to_owned(),
-        "/v1/orgs/acme/members?subject=bob".to_owned(),
-        "/v1/orgs/acme/members?issuer=&subject=bob".to_owned(),
+        "/v1/orgs/acme/members?principal=".to_owned(),
+        "/v1/orgs/acme/members?principal=bob".to_owned(),
+        // A UUID of version 4 is no principal id.
+        "/v1/orgs/acme/members?principal=01234567-89ab-4def-8123-456789abcdef".to_owned(),
         grants.to_owned(),
-        format!("{grants}?issuer=https://id.test&subject=bob&prefix="),
-        format!("{grants}?issuer=https://id.test&subject=bob&access=write"),
-        format!("{grants}?issuer=https://id.test&subject=bob&prefix=&access=owner"),
+        format!("{grants}?principal={bob}&prefix="),
+        format!("{grants}?principal={bob}&access=write"),
+        format!("{grants}?principal={bob}&prefix=&access=owner"),
     ] {
         let reply = delete(&api, &ada, &uri).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
@@ -506,14 +508,14 @@ async fn rejects_a_removal_with_a_missing_or_malformed_query_parameter() {
     }
 
     // The control: the complete queries are served.
-    let grant = format!("{grants}?issuer=https://id.test&subject=bob&prefix=&access=write");
+    let grant = format!("{grants}?principal={bob}&prefix=&access=write");
     assert_eq!(
         delete(&api, &ada, &grant).await.status,
         StatusCode::NO_CONTENT
     );
-    let member = "/v1/orgs/acme/members?issuer=https://id.test&subject=bob";
+    let member = format!("/v1/orgs/acme/members?principal={bob}");
     assert_eq!(
-        delete(&api, &ada, member).await.status,
+        delete(&api, &ada, &member).await.status,
         StatusCode::NO_CONTENT
     );
 }
@@ -529,17 +531,18 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
     let api = Api::new();
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
+    let bob = api.principal_id("bob").await;
     let grant =
-        json!({"issuer": "https://id.test", "subject": "bob", "prefix": "", "access": "write"});
+        json!({"principal": api.principal_id("bob").await, "prefix": "", "access": "write"});
     let operations = [
         (
             Method::PUT,
             "/v1/orgs/acme/members".to_owned(),
-            Some(json!({"issuer": "https://id.test", "subject": "bob", "role": "member"})),
+            Some(json!({"principal": api.principal_id("bob").await, "role": "member"})),
         ),
         (
             Method::DELETE,
-            "/v1/orgs/acme/members?issuer=https://id.test&subject=bob".to_owned(),
+            format!("/v1/orgs/acme/members?principal={bob}"),
             None,
         ),
         (
@@ -549,8 +552,7 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
         ),
         (
             Method::DELETE,
-            "/v1/orgs/acme/repos/app/grants?issuer=https://id.test&subject=bob&prefix=&access=write"
-                .to_owned(),
+            format!("/v1/orgs/acme/repos/app/grants?principal={bob}&prefix=&access=write"),
             None,
         ),
     ];
@@ -708,10 +710,14 @@ async fn answers_the_principal_its_token_identifies() {
     let token = api.token("ada");
     let reply = api.get("/v1/principal", &token).await;
     assert_eq!(reply.status, StatusCode::OK);
+    let id = reply.body["id"].as_str().unwrap().to_owned();
+    assert!(id.parse::<PrincipalId>().is_ok(), "{id}");
     assert_eq!(
         reply.body,
-        json!({"issuer": "https://id.test", "subject": "ada"})
+        json!({"id": id, "issuer": "https://id.test", "subject": "ada"})
     );
+    // The same identity is the same principal on every call.
+    assert_eq!(api.get("/v1/principal", &token).await.body["id"], id);
 
     // The control: a token the server does not know names no one.
     let refused = api.get("/v1/principal", "unknown").await;
@@ -998,7 +1004,7 @@ async fn register_runner(api: &Api, ada: &str, name: &str, labels: &[&str]) -> S
         .post(
             "/v1/orgs/acme/runners",
             ada,
-            json!({"issuer": "https://id.test", "subject": name, "labels": labels}),
+            json!({"principal": api.principal_id(name).await, "labels": labels}),
         )
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
@@ -1054,7 +1060,7 @@ async fn registers_lists_and_removes_a_runner() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r1", "labels": ["linux"], "repository": "app"}),
+            json!({"principal": api.principal_id("r1").await, "labels": ["linux"], "repository": "app"}),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED);
@@ -1067,7 +1073,10 @@ async fn registers_lists_and_removes_a_runner() {
     assert_eq!(listed.status, StatusCode::OK);
     assert_eq!(listed.body["runners"].as_array().unwrap().len(), 1);
     assert_eq!(listed.body["runners"][0]["id"], id);
-    assert_eq!(listed.body["runners"][0]["subject"], "r1");
+    assert_eq!(
+        listed.body["runners"][0]["principal"],
+        api.principal_id("r1").await
+    );
 
     // Only an admin administers runners.
     let denied = api.get("/v1/orgs/acme/runners", &bob).await;
@@ -1077,7 +1086,7 @@ async fn registers_lists_and_removes_a_runner() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r2", "labels": [], "repository": "nope"}),
+            json!({"principal": api.principal_id("r2").await, "labels": [], "repository": "nope"}),
         )
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -1749,8 +1758,7 @@ async fn grant_access(api: &Api, admin: &str, name: &str, access: &str) -> Statu
         "/v1/orgs/acme/repos/app/grants",
         Some(admin),
         Some(json!({
-            "issuer": "https://id.test",
-            "subject": name,
+            "principal": api.principal_id(name).await,
             "prefix": "",
             "access": access,
         })),

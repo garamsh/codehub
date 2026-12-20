@@ -15,7 +15,7 @@ use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::address::Address;
 use app::domain::check::{CheckDefinition, Command, Timeout};
 use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::domain::revert::Revert;
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::identity_verification::IdentityVerification;
@@ -194,9 +194,27 @@ impl Server {
         let token = format!("opaque-{name}");
         self.stores.identity.register(
             &token.parse().unwrap(),
-            Principal::new(Self::ISSUER, name).unwrap(),
+            Identity::new(Self::ISSUER, name).unwrap(),
         );
         token
+    }
+
+    /// The id of the principal `name`, which authenticating with its credential gives it where it
+    /// has none, as `ch login` prints it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` is not a valid subject.
+    pub async fn principal_id(&self, name: &str) -> String {
+        self.stores
+            .assembly()
+            .authentication()
+            .authenticate(&self.token(name).parse().unwrap())
+            .await
+            .unwrap()
+            .principal()
+            .id()
+            .to_string()
     }
 
     /// Makes `name` a member of `<org>/app`'s organisation, by `admin`, with `access` on the
@@ -213,17 +231,23 @@ impl Server {
             .await
             .unwrap();
         let organisation: OrganisationName = org.parse().unwrap();
-        let member = Principal::new(Self::ISSUER, name).unwrap();
+        let member = assembly
+            .authentication()
+            .authenticate(&self.token(name).parse().unwrap())
+            .await
+            .unwrap()
+            .principal()
+            .id();
         let members = assembly.members();
         members
-            .add_member(&caller, &organisation, &member, Role::Member)
+            .add_member(&caller, &organisation, member, Role::Member)
             .await
             .unwrap();
         members
             .add_grant(
                 &caller,
                 &organisation,
-                &member,
+                member,
                 &"app".parse().unwrap(),
                 prefix.parse::<app::domain::path::Path>().unwrap().into(),
                 access,
@@ -477,7 +501,7 @@ impl Server {
     /// Panics when the registration fails.
     pub async fn register_runner(&self, admin: &User, name: &str) -> String {
         admin
-            .ok(&["runner", "register", name, "--issuer", Self::ISSUER])
+            .ok(&["runner", "register", &self.principal_id(name).await])
             .await;
         self.token(name)
     }

@@ -23,8 +23,8 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory,
+    PostgresRateAllowance, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::deletion::Retention;
@@ -788,7 +788,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         changes,
         delivery: relay.clone(),
         identity,
-
+        principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
         administration,
         retention,
         max_upload_size: object_options.max_object_size,

@@ -57,7 +57,12 @@ async fn logs_in_with_an_opaque_access_token() {
         .await;
 
     let printed: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(printed, json!({"issuer": Server::ISSUER, "subject": "ada"}));
+    // The id is the one the server gives ada's identity on every call.
+    let id = server.principal_id("ada").await;
+    assert_eq!(
+        printed,
+        json!({"id": id, "issuer": Server::ISSUER, "subject": "ada"})
+    );
     let state = std::fs::read_to_string(ada.state_file()).unwrap();
     let state: Value = serde_json::from_str(&state).unwrap();
     assert_eq!(state["token"], "opaque-ada");

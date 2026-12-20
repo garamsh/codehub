@@ -160,7 +160,7 @@ impl RegistryToken for RegistryTokenService {
         let issued = self
             .issuance
             .issue(
-                caller.principal().subject(),
+                caller.principal().identity().subject(),
                 &self.service,
                 &entries,
                 issued_at,

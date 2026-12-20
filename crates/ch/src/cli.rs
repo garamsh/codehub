@@ -296,11 +296,8 @@ pub enum ChecksCommand {
 pub enum RunnerCommand {
     /// Register a principal as a runner of the organisation, and print the registration's id.
     Register {
-        /// The runner's subject.
-        subject: String,
-        /// The runner's issuer.
-        #[arg(long)]
-        issuer: String,
+        /// The runner's principal id, which `ch login` prints for the runner's own identity.
+        principal: String,
         /// A label the runner offers; a job runs only on a runner offering all of its labels.
         #[arg(long = "label")]
         labels: Vec<String>,
@@ -308,7 +305,7 @@ pub enum RunnerCommand {
         #[arg(long = "repo")]
         repository: Option<String>,
     },
-    /// List the organisation's runners: id, scope, issuer, subject and labels.
+    /// List the organisation's runners: id, scope, principal id and labels.
     List,
     /// Remove a registration.
     Remove {
@@ -501,11 +498,8 @@ pub enum Role {
 pub enum MemberCommand {
     /// Make a principal a member of the organisation, and grant it access to the repository.
     Add {
-        /// The member's subject.
-        subject: String,
-        /// The member's issuer; defaults to your own.
-        #[arg(long)]
-        issuer: Option<String>,
+        /// The member's principal id, which `ch login` prints for the member's own identity.
+        principal: String,
         /// The role in the organisation.
         #[arg(long, value_enum, default_value = "member")]
         role: Role,
@@ -530,11 +524,8 @@ pub enum MemberCommand {
     },
     /// Remove a member, or only the grants named.
     Remove {
-        /// The member's subject.
-        subject: String,
-        /// The member's issuer; defaults to your own.
-        #[arg(long)]
-        issuer: Option<String>,
+        /// The member's principal id.
+        principal: String,
         /// A read grant to remove.
         #[arg(long)]
         read: Vec<String>,
@@ -630,8 +621,15 @@ mod tests {
     #[test]
     fn takes_repeated_labels_and_one_repository_to_register_a_runner() {
         let cli = parse(&[
-            "runner", "register", "r1", "--issuer", "http://i", "--label", "a", "--label", "b",
-            "--repo", "app",
+            "runner",
+            "register",
+            "0195f0d0-0000-7000-8000-000000000001",
+            "--label",
+            "a",
+            "--label",
+            "b",
+            "--repo",
+            "app",
         ])
         .unwrap();
         let Command::Runner {
@@ -644,7 +642,7 @@ mod tests {
         };
         assert_eq!(labels, ["a", "b"]);
         assert_eq!(repository.as_deref(), Some("app"));
-        assert!(parse(&["runner", "register", "r1"]).is_err());
+        assert!(parse(&["runner", "register"]).is_err());
     }
 
     #[test]

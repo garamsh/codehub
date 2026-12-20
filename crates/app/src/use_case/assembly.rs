@@ -17,6 +17,7 @@ use crate::port::driven::job_queue::JobQueue;
 use crate::port::driven::membership::Membership;
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::owed_checks::OwedChecks;
+use crate::port::driven::principal_directory::PrincipalDirectory;
 use crate::port::driven::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
@@ -68,6 +69,8 @@ pub struct Assembly {
     pub delivery: Arc<dyn Delivery>,
     /// Verifies credentials.
     pub identity: Arc<dyn IdentityVerification>,
+    /// Keeps the principals and the identities linked to each.
+    pub principals: Arc<dyn PrincipalDirectory>,
     /// Whether members are kept here or in an external directory.
     pub administration: Administration,
     /// How long what is deleted is kept before its purge is due.
@@ -89,7 +92,7 @@ pub type ShippedSourceControl = SourceControlService<Arc<PostLandChecks>>;
 impl Assembly {
     /// The authentication port.
     pub fn authentication(&self) -> AuthenticationService {
-        AuthenticationService::new(Arc::clone(&self.identity))
+        AuthenticationService::new(Arc::clone(&self.identity), Arc::clone(&self.principals))
     }
 
     /// The repositories port.
@@ -114,6 +117,7 @@ impl Assembly {
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
                 membership: Arc::clone(&self.membership),
+                principals: Arc::clone(&self.principals),
             },
             self.administration,
         )
@@ -185,6 +189,7 @@ impl Assembly {
             registry: Arc::clone(&self.registry),
             directory: Arc::clone(&self.directory),
             authorisation: Arc::clone(&self.authorisation),
+            principals: Arc::clone(&self.principals),
         })
     }
 
@@ -201,6 +206,7 @@ impl Assembly {
                 drafts: Arc::clone(&self.drafts),
                 authorisation: Arc::clone(&self.authorisation),
                 directory: Arc::clone(&self.directory),
+                principals: Arc::clone(&self.principals),
             },
             self.post_land_checks(),
             self.lease,

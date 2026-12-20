@@ -5,7 +5,6 @@ pub mod common;
 
 use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 use common::Harness;
@@ -83,7 +82,7 @@ async fn a_deletion_does_not_reach_a_hidden_repository_which_a_deleted_organisat
         .unwrap();
     let deletion = Deletion {
         at: 1_000,
-        by: Principal::new("https://id", "ada").unwrap(),
+        by: ada.principal().id(),
     };
 
     assert_eq!(

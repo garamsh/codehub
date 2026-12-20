@@ -2,10 +2,11 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::port::driven::rate_allowance::{BucketShape, RateAllowance, RateAllowanceError, Share};
 use sqlx::PgPool;
 
+use crate::conversion;
 use crate::database::Database;
 use crate::retry;
 use crate::statements::Statements;
@@ -18,17 +19,17 @@ const TAKE_TIMEOUT: Duration = Duration::from_millis(250);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// One statement, so that two replicas taking at once cannot be given the same token: the update
-/// reads the row it locks. `$3` is the tokens gained a second, `$4` the most a bucket holds and
-/// `$5` the tokens wanted; the database's clock times the bucket, not a replica's.
+/// reads the row it locks. `$2` is the tokens gained a second, `$3` the most a bucket holds and
+/// `$4` the tokens wanted; the database's clock times the bucket, not a replica's.
 const TAKE: &str = "\
-    insert into rate_allowance as held (issuer, subject, full_at, granted) \
-    values ($1, $2, now() + make_interval(secs => least($5, $4) / $3), least($5, $4)::bigint) \
-    on conflict (issuer, subject) do update set \
-        granted = greatest(least($5, floor($4 - \
-            greatest(extract(epoch from held.full_at - now())::float8, 0) * $3)), 0)::bigint, \
+    insert into rate_allowance as held (principal, full_at, granted) \
+    values ($1::uuid, now() + make_interval(secs => least($4, $3) / $2), least($4, $3)::bigint) \
+    on conflict (principal) do update set \
+        granted = greatest(least($4, floor($3 - \
+            greatest(extract(epoch from held.full_at - now())::float8, 0) * $2)), 0)::bigint, \
         full_at = greatest(held.full_at, now()) + make_interval(secs => \
-            greatest(least($5, floor($4 - \
-            greatest(extract(epoch from held.full_at - now())::float8, 0) * $3)), 0) / $3) \
+            greatest(least($4, floor($3 - \
+            greatest(extract(epoch from held.full_at - now())::float8, 0) * $2)), 0) / $2) \
     returning granted, extract(epoch from full_at - now())::float8";
 
 /// The rate allowance kept in the database the replicas share.
@@ -61,7 +62,7 @@ impl PostgresRateAllowance {
 
     async fn run(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
         shape: BucketShape,
         wanted: NonZeroU32,
     ) -> Result<(i64, f64), sqlx::Error> {
@@ -72,8 +73,7 @@ impl PostgresRateAllowance {
         retry::definite(|| {
             self.statements
                 .query_as::<(i64, f64)>(TAKE)
-                .bind(principal.issuer())
-                .bind(principal.subject())
+                .bind(conversion::principal_column(principal))
                 .bind(f64::from(shape.per_second.get()))
                 .bind(f64::from(shape.burst.get()))
                 .bind(f64::from(wanted.get()))
@@ -91,7 +91,7 @@ fn backend(error: impl ToString) -> RateAllowanceError {
 impl RateAllowance for PostgresRateAllowance {
     async fn take(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
         shape: BucketShape,
         wanted: NonZeroU32,
     ) -> Result<Share, RateAllowanceError> {
@@ -114,16 +114,24 @@ impl RateAllowance for PostgresRateAllowance {
 
 #[cfg(test)]
 mod tests {
+    use app::domain::principal::Identity;
+    use app::port::driven::principal_directory::PrincipalDirectory;
     use test_support::TestDatabase;
 
     use super::*;
+    use crate::principal_directory::PostgresPrincipalDirectory;
 
     fn number(value: u32) -> NonZeroU32 {
         NonZeroU32::new(value).unwrap()
     }
 
-    fn principal(subject: &str) -> Principal {
-        Principal::new("https://id.example", subject).unwrap()
+    /// The principal of the identity `subject`, kept in `database` with the id `seed` draws.
+    async fn principal(database: &Database, subject: &str, seed: u8) -> PrincipalId {
+        let identity = Identity::new("https://id.example", subject).unwrap();
+        PostgresPrincipalDirectory::new(database)
+            .resolve(&identity, PrincipalId::new_v7(1, [seed; 10]))
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -137,11 +145,12 @@ mod tests {
             per_second: number(1),
             burst: number(5),
         };
-        let ada = principal("ada");
+        let ada = principal(&database, "ada", 1).await;
+        let bob = principal(&database, "bob", 2).await;
 
-        let a = first.take(&ada, shape, number(3)).await.unwrap();
-        let b = second.take(&ada, shape, number(3)).await.unwrap();
-        let c = first.take(&ada, shape, number(3)).await.unwrap();
+        let a = first.take(ada, shape, number(3)).await.unwrap();
+        let b = second.take(ada, shape, number(3)).await.unwrap();
+        let c = first.take(ada, shape, number(3)).await.unwrap();
 
         assert_eq!(a, Share::Granted(number(3)));
         assert_eq!(b, Share::Granted(number(2)));
@@ -154,10 +163,7 @@ mod tests {
         );
         // Another principal has a bucket of its own.
         assert_eq!(
-            second
-                .take(&principal("bob"), shape, number(3))
-                .await
-                .unwrap(),
+            second.take(bob, shape, number(3)).await.unwrap(),
             Share::Granted(number(3))
         );
     }

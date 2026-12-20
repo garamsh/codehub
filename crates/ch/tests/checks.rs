@@ -21,6 +21,7 @@ const QUICK: [&str; 4] = ["--poll-interval-ms", "50", "--timeout", "2"];
 /// the organisation, the changeset and the runner's token.
 #[cfg(test)]
 async fn landed(server: &Server, ada: &User, checks: &[(&str, bool)]) -> (String, String, String) {
+    let runner_id = server.principal_id("runner").await;
     let org = repository(ada).await;
     put(ada, "default", "a.txt", "one\n").await;
     if !checks.is_empty() {
@@ -33,8 +34,7 @@ async fn landed(server: &Server, ada: &User, checks: &[(&str, bool)]) -> (String
         .await;
     }
     let changeset = ada.ok(&["land", "-m", "one"]).await.trim().to_owned();
-    ada.ok(&["runner", "register", "runner", "--issuer", Server::ISSUER])
-        .await;
+    ada.ok(&["runner", "register", &runner_id]).await;
     (org, changeset, server.token("runner"))
 }
 
@@ -148,6 +148,7 @@ async fn prints_the_checks_as_json() {
 #[tokio::test]
 async fn exits_5_for_a_repository_the_caller_may_not_see() {
     let server = serve().await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     let bob = server.user("bob");
     let (org, changeset, _) = landed(&server, &ada, &[]).await;
@@ -157,7 +158,7 @@ async fn exits_5_for_a_repository_the_caller_may_not_see() {
     assert_eq!(hidden.code, Some(5), "{}", hidden.stderr);
     assert!(hidden.stdout.is_empty());
     // The control: a member who may read it sees the same changeset.
-    ada.ok(&["member", "add", "bob", "--read", ""]).await;
+    ada.ok(&["member", "add", &bob_id, "--read", ""]).await;
     bob.ok(&["checks", &changeset]).await;
 }
 
@@ -265,6 +266,7 @@ fn definition(name: &str, needs: Option<(&str, &str)>) -> CheckDefinition {
 /// passed, so each key has a passed run.
 #[cfg(test)]
 async fn three_folders(server: &Server, ada: &User) {
+    let runner_id = server.principal_id("runner").await;
     repository(ada).await;
     for (folder, file, check) in [
         ("a", "a-checks", definition("build", None)),
@@ -282,8 +284,7 @@ async fn three_folders(server: &Server, ada: &User) {
         put(ada, "default", &format!("{folder}/{folder}.txt"), "one\n").await;
     }
     ada.ok(&["land", "-m", "base"]).await;
-    ada.ok(&["runner", "register", "runner", "--issuer", Server::ISSUER])
-        .await;
+    ada.ok(&["runner", "register", &runner_id]).await;
     let runner = server.token("runner");
     for _ in 0..3 {
         server.finish_job(&runner, "passed", Some(0)).await;

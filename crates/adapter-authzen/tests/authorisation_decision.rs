@@ -11,7 +11,7 @@ use std::time::Duration;
 use adapter_authzen::{AuthzenAuthorisationDecision, Profile};
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::path::{Component, Path};
-use app::domain::principal::Principal;
+use app::domain::principal::{Identity, Principal, PrincipalId};
 use app::domain::repository::RepositoryId;
 use app::port::driven::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -64,10 +64,20 @@ fn path(organisation_name: &str, name: &str, path: &str) -> Resource {
     }
 }
 
+/// A principal known by the identity `subject` of `issuer`. Its id is fixed: the adapter sends the
+/// identity and never the id.
+#[cfg(test)]
+fn principal_of(issuer: &str, subject: &str) -> Principal {
+    Principal::new(
+        PrincipalId::new_v7(1, [0; 10]),
+        Identity::new(issuer, subject).unwrap(),
+    )
+}
+
 /// The principal `subject` of the test identity provider.
 #[cfg(test)]
 fn principal(subject: &str) -> Principal {
-    Principal::new(&env("CODEHUB_TEST_KEYCLOAK_ISSUER"), subject).unwrap()
+    principal_of(&env("CODEHUB_TEST_KEYCLOAK_ISSUER"), subject)
 }
 
 #[cfg(test)]
@@ -241,7 +251,7 @@ async fn decides_a_path_by_whole_components_of_the_granted_prefix() {
 #[tokio::test]
 async fn decides_for_the_principal_of_its_issuer_and_subject_together() {
     let adapter = real_adapter().await;
-    let elsewhere = Principal::new("https://elsewhere.example", alice().subject()).unwrap();
+    let elsewhere = principal_of("https://elsewhere.example", alice().identity().subject());
 
     assert_eq!(
         decide(&adapter, &alice(), Action::Read, &repository("acme", "app")).await,
@@ -442,7 +452,7 @@ async fn stub_with(expires_in: u64, evaluation: Reply) -> Stub {
 async fn sends_the_mapped_request_for_each_resource_kind() {
     let stub = stub_with(3600, decision_reply(true)).await;
     let adapter = stub.adapter();
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     for (action, resource) in [
         (Action::CreateOrganisation, org("acme")),
@@ -511,7 +521,7 @@ async fn sends_the_mapped_request_for_each_resource_kind() {
 async fn names_every_action_on_the_wire() {
     let stub = stub_with(3600, decision_reply(true)).await;
     let adapter = stub.adapter();
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     for action in [
         Action::CreateOrganisation,
@@ -562,7 +572,7 @@ async fn names_every_action_on_the_wire() {
 async fn reads_the_decision_member_as_allow_or_deny() {
     let allow = stub_with(3600, decision_reply(true)).await;
     let deny = stub_with(3600, decision_reply(false)).await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     assert_eq!(
         allow
@@ -582,7 +592,7 @@ async fn reads_the_decision_member_as_allow_or_deny() {
 #[tokio::test]
 async fn obtains_its_token_by_client_credentials_and_presents_it_as_a_bearer() {
     let stub = stub_with(3600, decision_reply(true)).await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     stub.adapter()
         .decide(&subject, Action::Read, &repository("acme", "app"))
@@ -646,7 +656,7 @@ async fn trusts_only_the_authority_pinned_for_the_decision_point() {
         )
         .unwrap();
         async move {
-            let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+            let subject = principal_of("https://issuer.example", "user-1");
             adapter
                 .decide(&subject, Action::Read, &repository("acme", "app"))
                 .await
@@ -672,7 +682,7 @@ async fn form_urlencodes_the_client_credentials_before_basic_encoding_them() {
         Duration::from_secs(10),
     )
     .unwrap();
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     adapter
         .decide(&subject, Action::Read, &repository("acme", "app"))
@@ -693,7 +703,7 @@ async fn keeps_its_token_until_it_is_near_its_expiry() {
     let long_lived = stub_with(3600, decision_reply(true)).await;
     // Valid for less than the renewal margin, so every decision renews it.
     let short_lived = stub_with(2, decision_reply(true)).await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
     let resource = repository("acme", "app");
 
     for stub in [&long_lived, &short_lived] {
@@ -731,7 +741,7 @@ async fn obtains_another_token_and_asks_again_after_a_401() {
         }
     })
     .await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     let decided = stub
         .adapter()
@@ -746,7 +756,7 @@ async fn obtains_another_token_and_asks_again_after_a_401() {
 #[tokio::test]
 async fn fails_where_the_decision_point_keeps_refusing_the_bearer_token() {
     let stub = stub_with(3600, ("401 Unauthorized", "{}".to_owned())).await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     let decided = stub
         .adapter()
@@ -763,7 +773,7 @@ async fn fails_where_the_decision_point_keeps_refusing_the_bearer_token() {
 
 #[tokio::test]
 async fn fails_on_an_answer_that_is_not_a_decision() {
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
     let answers = [
         (
             "500 Internal Server Error",
@@ -790,7 +800,7 @@ async fn fails_on_an_answer_that_is_not_a_decision() {
 
 #[tokio::test]
 async fn fails_where_the_token_endpoint_issues_no_usable_token() {
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
     let answers = [
         (
             "401 Unauthorized",
@@ -827,7 +837,7 @@ async fn fails_where_the_token_endpoint_issues_no_usable_token() {
 #[tokio::test]
 async fn names_no_secret_in_a_failure() {
     let stub = stub_with(3600, ("500 Internal Server Error", "{}".to_owned())).await;
-    let subject = Principal::new("https://issuer.example", "user-1").unwrap();
+    let subject = principal_of("https://issuer.example", "user-1");
 
     let Err(AuthorisationError::Backend(text)) = stub
         .adapter()
@@ -912,7 +922,7 @@ fn three_paths() -> Vec<Resource> {
 
 #[cfg(test)]
 fn user() -> Principal {
-    Principal::new("https://issuer.example", "user-1").unwrap()
+    principal_of("https://issuer.example", "user-1")
 }
 
 #[cfg(test)]
@@ -2052,7 +2062,7 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
 async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
     const BOT: &str = "grn:acme/iam/bot/declaration-1";
     let fixture = fixture(&ec_key(), Options::default()).await;
-    let bot = Principal::new("https://issuer.example", BOT).unwrap();
+    let bot = principal_of("https://issuer.example", BOT);
     let cases = [
         (Action::CreateOrganisation, org("acme")),
         (Action::CreateRepository, org("acme")),

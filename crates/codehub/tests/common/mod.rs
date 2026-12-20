@@ -193,6 +193,17 @@ impl Client {
         (status, body)
     }
 
+    /// The id of the principal the client's token identifies, as `GET /v1/principal` answers it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server does not answer it.
+    pub async fn principal_id(&self) -> String {
+        let (status, body) = self.send(Method::GET, "/v1/principal", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_str().unwrap().to_owned()
+    }
+
     /// Creates the organisation `org` holding the repository `repo`.
     ///
     /// # Panics

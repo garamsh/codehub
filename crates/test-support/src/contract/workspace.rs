@@ -715,7 +715,7 @@ pub async fn a_missing_workspace_is_not_found_by_every_operation_that_needs_one<
     let name = draft("nope");
     let not_found = || {
         SourceControlError::Workspace(WorkspaceError::Drafts(DraftStoreError::NotFound(DraftId {
-            principal: ada.principal().clone(),
+            principal: ada.principal().id(),
             name: name.clone(),
         })))
     };
@@ -944,7 +944,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();
@@ -1007,7 +1007,7 @@ pub async fn a_record_into_a_closed_instance_is_refused_though_the_version_match
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();
@@ -1333,7 +1333,7 @@ pub async fn expiry_spares_a_workspace_recorded_into_during_the_sweep<H: Deploym
     let drafts = Arc::new(RecordsAfterIdle {
         inner: harness.drafts().clone(),
         draft: DraftId {
-            principal: ada.principal().clone(),
+            principal: ada.principal().id(),
             name: draft("w"),
         },
         edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
@@ -1375,7 +1375,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let opened = open(&repo, &ada, "w").await;
@@ -1436,7 +1436,7 @@ pub async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_d
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();

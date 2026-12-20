@@ -201,7 +201,7 @@ impl Repositories for RepositoriesService {
             .await;
         if self.administration == Administration::BuiltIn {
             self.membership
-                .grant_role(name, caller.principal(), Role::Admin)
+                .grant_role(name, caller.principal().id(), Role::Admin)
                 .await?;
         }
         Ok(())
@@ -286,7 +286,7 @@ impl Repositories for RepositoriesService {
             .await?;
         let deletion = Deletion {
             at: now,
-            by: caller.principal().clone(),
+            by: caller.principal().id(),
         };
         let id = self
             .directory
@@ -325,7 +325,7 @@ impl Repositories for RepositoriesService {
         self.require_delete_organisation(caller, name).await?;
         let deletion = Deletion {
             at: now,
-            by: caller.principal().clone(),
+            by: caller.principal().id(),
         };
         let deleted = self.directory.delete_organisation(name, &deletion).await?;
         // The repositories' deletions are reported before the organisation's (ADR 0067).
