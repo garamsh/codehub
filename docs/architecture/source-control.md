@@ -82,6 +82,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - a delta that leaves a path holding a file while another path lies under it is rejected where the delta is applied to a tree, and the landing reports it as a conflict on the path holding the file; the per-path merge does not detect it.
 - **Landings of one repository pass a gate in each server process**, one at a time and in arrival order, after authorisation and the draft read; the gate is held for the landing's attempts at the swap. There is no lock across processes, and an automatic revert does not pass the gate (ADR 0039).
 - **There is no push.** A client uploads objects; the server creates the changeset.
+- **Git is imported from and exported to, read-only** (ADR 0098). A GitHub repository is imported into a new repository, asked as creating it, each commit a changeset with the same parents and tree, each keeping its commit's original hash as metadata. A repository's landed history is served to Git clients over smart HTTP, clone and fetch only, to a caller with `read` on the whole repository. Each changeset maps to one commit by a deterministic function of the changeset and its parents' commits: parents in order, the tree, the author, the message unchanged, the timestamp, a file or executable file as a blob with its mode, and a chunked file as one whole blob. The commits are derived data. Not implemented.
 - **PostgreSQL holds the metadata, the changeset log as a table, and the refs**, each behind a port (ADR 0013).
 - **Blobs are in the S3-compatible object store** (ADR 0013).
 - **The ports leave room for a distributed SQL store later:** they name no PostgreSQL feature (ADR 0013).
@@ -202,9 +203,12 @@ The ports below follow from the decisions, named for the conversation and in the
 - A per-user object cache for `ch` from which views are copied, over no cache, a cache per repository and hard links: ADR 0084.
 - Tenancy that scopes the log to a repository is ADR 0004.
 - Bundle-based export is ADR 0005.
+- Import from GitHub and a read-only Git export through a deterministic mapping, over export only, a two-way bridge and a mapping that varies by export: ADR 0098.
 
 ## Open questions
 
 Each is undecided; the recommendation is not a decision.
 
 - **Removing content from history**, such as a leaked secret, which collection never touches (ADR 0083). No option has been examined.
+- **Git content the changeset format cannot hold** (ADR 0098, raised on issue #434): symbolic links, which format version 1 does not represent; submodules; and the email, committer and time zone of a commit, which a changeset's author and timestamp do not keep. Options: extend the format before operating data, with an entry kind for a symbolic link and the Git identity kept in the author text; keep them in the import metadata only, so the export cannot give them back; refuse or drop them at import. Recommendation: an entry kind for symbolic links now, submodules refused at import, `Name <email>` as the author text of an imported changeset, and the committer and time zone kept only beside the original hash.
+- **The Git interchange's public surface** (ADR 0098, raised on issue #434): the export's route, the refs it exposes and their names (`main`, `last-green`, release refs), how a Git client authenticates, the Git object format, and how an import is asked and reaches a private GitHub repository. Recommendation: the export at `/v1/git/<org>/<repo>.git` on the `api` role, exposing `refs/heads/main` and each release ref as `refs/tags/<name>`, authenticated by HTTP Basic with a codehub token as the password as the registry token endpoint is (ADR 0053), in the SHA-1 object format most Git hosts and clients use; an import asked by an API call that carries a GitHub token used for that import and not kept.
