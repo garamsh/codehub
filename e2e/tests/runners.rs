@@ -222,10 +222,22 @@ impl World {
     }
 }
 
-/// `check` as the definition in `.codehub/checks.toml` that runs `command`, with `extra` lines.
+/// The `[[check]]` table of the check `name` that runs `command`, with `extra` lines.
+#[cfg(test)]
+fn check(name: &str, command: &str, extra: &str) -> String {
+    format!("[[check]]\nname = {name:?}\ncommand = {command:?}\n{extra}\n")
+}
+
+/// A `.codehub/checks.toml` of format version 1 holding the tables `checks`.
+#[cfg(test)]
+fn checks_file(checks: &[String]) -> String {
+    format!("version = 1\n\n{}", checks.concat())
+}
+
+/// A `.codehub/checks.toml` defining the one check `name` that runs `command`, with `extra` lines.
 #[cfg(test)]
 fn definition(name: &str, command: &str, extra: &str) -> String {
-    format!("[[check]]\nname = {name:?}\ncommand = {command:?}\n{extra}\n")
+    checks_file(&[check(name, command, extra)])
 }
 
 /// Lands `files` as one changeset for `user` and returns its identifier.
@@ -362,11 +374,10 @@ async fn a_landing_queues_its_checks() {
     let plain = land(alice, &[("a.txt", "a\n")]).await;
     assert_eq!(checks(alice, &plain).await["checks"], serde_json::json!([]));
 
-    let definitions = [
-        definition("unit", "true", "labels = [\"linux\"]"),
-        definition("lint", "true", "blocking = false"),
-    ]
-    .concat();
+    let definitions = checks_file(&[
+        check("unit", "true", "labels = [\"linux\"]"),
+        check("lint", "true", "blocking = false"),
+    ]);
     let landed = land_checks(alice, &definitions).await;
 
     let listed = checks(alice, &landed).await;
@@ -425,11 +436,7 @@ async fn last_green_moves_when_every_blocking_check_passes() {
     world.register(alice, &bob, &[]).await;
     let base = land(alice, &[("a.txt", "a\n")]).await;
     assert_eq!(checks(alice, &base).await["last_green"], base.as_str());
-    let definitions = [
-        definition("unit", "true", ""),
-        definition("lint", "true", ""),
-    ]
-    .concat();
+    let definitions = checks_file(&[check("unit", "true", ""), check("lint", "true", "")]);
     let landed = land_checks(alice, &definitions).await;
     assert_eq!(checks(alice, &landed).await["last_green"], base.as_str());
 

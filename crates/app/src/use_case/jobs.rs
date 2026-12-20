@@ -32,7 +32,7 @@ use crate::port::driving::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
 };
-use crate::use_case::cache_refs::advance;
+use crate::use_case::cache_refs::{AdvancePorts, advance};
 use crate::use_case::post_land_checks::PostLandChecks;
 use crate::use_case::run_jobs::RunJobs;
 use crate::use_case::tree_checks::{Files, Resolved, resolve, walk_files};
@@ -358,9 +358,11 @@ impl JobsService {
                 .collect();
             let tree = store_tree(&*self.objects, job.repository, files).await?;
             advance::<JobsError>(
-                &*self.cache_refs,
-                &*self.log,
-                &*self.derived,
+                AdvancePorts {
+                    refs: &*self.cache_refs,
+                    log: &*self.log,
+                    derived: &*self.derived,
+                },
                 job.repository,
                 &job.check.folder,
                 path,

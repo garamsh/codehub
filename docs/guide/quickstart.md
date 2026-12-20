@@ -321,10 +321,12 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE"
    ```
 
-3. In the second terminal, land a change with a `.codehub/checks.toml`. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
+3. In the second terminal, land a change with a `.codehub/checks.toml`. It opens with `version = 1`, the format version, which the server requires and refuses any other value of. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
 
    ```console
    $ cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"
@@ -361,6 +363,8 @@ A runner is a principal registered to claim the jobs of an organisation's checks
 
    ```sh
    cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"
@@ -465,7 +469,7 @@ The end-to-end test also sets `CODEHUB_AUTHZEN_TOKEN_CA_FILE` and `CODEHUB_AUTHZ
 $ make e2e-garam
 ```
 
-The target starts garam's stack from the `garam` profile of `compose.yaml` (the server and policy images pinned by digest, two PostgreSQL containers and a Caddy gateway) with keys generated for the run, runs the tests of `e2e/tests/garam.rs` against the built `codehub` and `ch`, and removes the stack, its volumes and the keys at every exit. It needs the images in the local Docker image store (`pull_policy: never`), free host ports 28081 to 28083, and is not part of `make ci`. After the services of `compose.yaml` are healthy and the build is done, its output ends:
+The target starts garam's stack from `compose.garam.yaml` (the server and policy images pinned by digest, two PostgreSQL containers and a Caddy gateway) with keys generated for the run, runs the tests of `e2e/tests/garam.rs` against the built `codehub` and `ch`, and removes the stack, its volumes and the keys at every exit. It needs the images in the local Docker image store (`pull_policy: never`), free host ports 28081 to 28083, and is not part of `make ci`. After the services of `compose.yaml` are healthy and the build is done, its output ends:
 
 ```text
 policy feed started: 0 entities marked

@@ -53,8 +53,8 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 
 | Role | Runs |
 |---|---|
-| `api` | The `/v1` API of users and agents, except `/v1/runner/`. |
-| `runner-api` | The `/v1/runner/` API runners call: claim, heartbeat, result and uploads. |
+| `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
+| `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
 | `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
@@ -74,7 +74,7 @@ codehub bundle export --organisation acme --repository widgets --to /var/backups
 codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
 ```
 
-- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is kept under `bundles/<prefix>` of the bucket, the namespace of bundles beside the object store's `objects/` (ADR 0088). An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
@@ -89,7 +89,7 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`httpRoute.enabled`), both, or neither where the cluster routes by its own means. Each is off by default, and enabling both renders both.
 
 - **Choose `ingress`** where the cluster's entry is an ingress controller, and `httpRoute` where it is a Gateway (ADR 0058). Enable both only while moving from one to the other, on different hosts.
-- **Both split the same way:** `/v1/runner/` goes to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
+- **Both split the same way:** `/v1/runner/` and `/v1/job/` go to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
@@ -272,6 +272,7 @@ What the two services beside codehub must offer. No codehub artefact (server, ch
 An identity provider:
 
 - **Issues access tokens bound to the deployment's one audience**, the configured `CODEHUB_OIDC_AUDIENCE` or `CODEHUB_INTROSPECTION_AUDIENCE` in `aud` (ADR 0028, ADR 0065).
+- **May name an actor.** The caller is the token's `sub`; `act` is ignored and `cnf` is not required, so a garam bot's workspace token needs no setting of its own (ADR 0087).
 - **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
   - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
   - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).
@@ -293,7 +294,7 @@ These are tested or reference implementations, not requirements; any service mee
 | Dex | identity provider, device grant and JWT | `compose.yaml`, `dev/dex/config.yaml`, `deploy/helm/tests/dex.yaml` |
 | Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
 | Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
-| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.yaml`, `e2e/tests/garam.rs` |
+| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
 
@@ -317,4 +318,4 @@ Spans are exported only where the environment names an OTLP endpoint: `OTEL_EXPO
 
 ## How the runner reaches the server
 
-The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).
+The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` and `/v1/job/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's and the job's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).

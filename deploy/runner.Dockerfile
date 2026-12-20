@@ -2,7 +2,7 @@
 #
 # The runtime stage keeps /bin/sh and coreutils, because the host driver runs a job's command
 # under /bin/sh -c. Base images are pinned as in server.Dockerfile, with the same mover.
-FROM rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
+FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

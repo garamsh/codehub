@@ -417,8 +417,8 @@ async fn does_not_start_where_the_private_key_jwt_settings_are_wrong() {
         (
             "a key that is not PEM PKCS#8",
             with_setting(valid, "CODEHUB_AUTHZEN_KEY_FILE", Some(garbage)),
-            "(CODEHUB_AUTHZEN_CLIENT_ID, CODEHUB_AUTHZEN_KEY_FILE) are invalid: the key is not a \
-             PEM PKCS#8 private key",
+            "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
+             CODEHUB_TRANSIT_*) are invalid: the key is not PEM",
         ),
     ];
 

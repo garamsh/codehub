@@ -1,5 +1,5 @@
 //! The request and response bodies of the HTTP API (ADR 0024), declared here and checked against
-//! `crates/adapter-http/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
+//! `crates/api-spec/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
 
 use serde::{Deserialize, Serialize};
 

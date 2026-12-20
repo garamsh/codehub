@@ -7,7 +7,7 @@ name: codehub
 # Every service is healthy, and the bucket exists, when that returns. Host ports sit below the Linux ephemeral
 # range and away from the defaults (5432, 9000, 8080).
 #   postgres  15432
-#   s3        19000   (MinIO)
+#   s3        19000   (RustFS)
 #   dex       18080
 #   keycloak  18081   (second identity provider: introspection, token exchange)
 #   cerbos    18082   (AuthZEN 1.0 decision point, policy in dev/cerbos/policies)
@@ -19,24 +19,13 @@ name: codehub
 #   pg-standby  15441
 #   pgbouncer   15442   (transaction mode, in front of pg-primary)
 #
-# The services after the check services are the profile `garam`: garam as codehub's OIDC issuer
-# and AuthZEN decision point, from garam's published images, for `make e2e-garam`. None starts
-# without the profile. Only the garam-e2e workflow may pull the server and policy images (ECR, OIDC
-# role), so they carry `pull_policy: never`; it pulls them with
-# `docker compose --profile garam pull --policy missing migrate policy-migrate`. The profile runs
-# as its own project (CODEHUB_GARAM_E2E_PROJECT), so taking it down leaves the services above up,
-# and is named by the service that readies it all, gateway. Its addresses are in dev/test.env; the
-# directory of keys (CODEHUB_GARAM_E2E_DIR, made by the e2e example garam_keys) and the host user
-# (CODEHUB_GARAM_E2E_USER) are set by `make e2e-garam` alone; the directory defaults to `.` so the
-# file validates without it, which compose requires of services whose profile is off.
-#
 # The services registry-bucket and registry are the profile `registry`: Distribution v3, the image
 # registry of ADR 0053, in the same project as the services above and starting after them, for the
 # e2e test e2e/tests/registry.rs (`make e2e`). None starts without the profile, and
 # `docker compose --profile registry up --detach --wait --no-recreate registry` adds the two
 # without recreating any other service. The registry stores in the object store above under the
 # bucket CODEHUB_TEST_REGISTRY_BUCKET and trusts the tokens whose public key is in
-# registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (made by the e2e example garam_keys;
+# registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (written by the e2e harness e2e-stack;
 # set by `make e2e`, defaulting to `.` so the file validates without it). Its token realm
 # is the codehub the test starts on CODEHUB_TEST_REGISTRY_REALM_PORT.
 #
@@ -45,54 +34,15 @@ name: codehub
 # (`make e2e`). It serves nothing and none starts it with the services.
 #
 # Images are pinned by digest (tag kept for the reader). Mover: Dependabot's
-# docker-compose updates (.github/dependabot.yml), merged by the PM. The s3 image
-# is Chainguard's MinIO build, the only maintained image that pulls: its tag is
-# only `latest`, older digests stay pullable (checked 2026-11-11). The garam images are the ones
-# recorded for garam 0.8.0 (release v0.8.0 at garamsh/garam 2a4d987842899c43e18bf4904a79a6d346d20b73)
-# in https://github.com/garamsh/codehub/issues/137#issuecomment-6842874033; their mover is the PM,
-# when garam releases. The PostgreSQL image of the profile is the one garam's own stack pins.
+# docker-compose updates (.github/dependabot.yml), merged by the PM. The object store is RustFS,
+# not MinIO, whose paid edition is apart from the community one (garamsh/codehub#447, item 5). Its
+# image is the digest aurora's own RustFS deployment
+# pins (garamsh/aurora 98ceb4db0ee9ba8686de7d4a66ee2e087d87fcea,
+# kubernetes/components/codehub/rustfs.yaml), so the checks run the store codehub is operated on.
+# The curl image that makes its buckets is the digest aurora's RustFS user Job pins
+# (kubernetes/components/rustfs/user.yaml at the same commit), from quay.io.
 #
-# Only the garam services (server and policy) run as the host's user, so the keys they read stay
-# mode 0600 on the host; the PostgreSQL and Caddy containers do not, except the one that writes the
-# issuer's keys beside them.
-x-server: &server
-  image: 486152169996.dkr.ecr.ap-northeast-2.amazonaws.com/garam/server:0.8.0@sha256:898c44f06b6514525fb2c015135aa123bf086388a0b5d7ec37244b0daa7f21c7
-  user: "${CODEHUB_GARAM_E2E_USER:-}"
-  pull_policy: never
-  profiles: [garam]
-
-x-policy: &policy
-  image: 486152169996.dkr.ecr.ap-northeast-2.amazonaws.com/garam/policy:0.8.0@sha256:99e70651587666430e8bc9b7d8a3d459d04927c51a992c313173a816e2856936
-  user: "${CODEHUB_GARAM_E2E_USER:-}"
-  pull_policy: never
-  profiles: [garam]
-
-x-garam-postgres: &garam-postgres
-  image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-  profiles: [garam]
-  healthcheck:
-    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U garam"]
-    interval: 2s
-    timeout: 5s
-    retries: 10
-    start_period: 60s
-
-# garam requires its issuer identifier to be an https URL with the path /api.
-x-issuer: &issuer https://localhost:${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}/api
-
-x-api-environment: &api-environment
-  GARAM_DATABASE_URL: postgres://garam:garam@garam-postgres:5432/garam?sslmode=disable
-  GARAM_HTTP_ADDR: ":8080"
-  GARAM_AUTHZ_ADDR: authz:9090
-  GARAM_COOKIE_SECURE: "false"
-  GARAM_IDENTITY_ISSUER: *issuer
-  GARAM_POLICY_TOKEN_ISSUER: *issuer
-  GARAM_POLICY_SIGNING_KEY_FILE: /keys/signing.pem
-  GARAM_IDENTITY_SERVICE_KEYS_FILE: /keys/service-keys.json
-  GARAM_POLICY_ADDR: policy:8443
-  GARAM_POLICY_CA_FILE: /keys/ca.crt
-  GARAM_MACHINE_TOKEN_URL: https://machine:8443/oauth/token
-
+# garam's own services, for `make e2e-garam`, are in compose.garam.yaml.
 services:
   postgres:
     image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
@@ -107,50 +57,56 @@ services:
       timeout: 3s
       retries: 60
 
+  # RustFS with the settings aurora runs it with (the binary as the entrypoint, one volume, the
+  # console off). It runs as root here, so the data directory needs no owner prepared for it. Its
+  # readiness is s3-init's first request, which curl retries until the store answers.
   s3:
-    image: cgr.dev/chainguard/minio:latest@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
-    command: ["server", "/data", "--address", ":9000"]
+    image: ghcr.io/rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+    entrypoint: ["/usr/bin/rustfs"]
+    user: "0:0"
     environment:
-      MINIO_ROOT_USER: ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}
-      MINIO_ROOT_PASSWORD: ${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
-      MC_HOST_local: http://${CODEHUB_TEST_S3_ACCESS_KEY}:${CODEHUB_TEST_S3_SECRET_KEY}@127.0.0.1:9000
+      RUSTFS_ACCESS_KEY: ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}
+      RUSTFS_SECRET_KEY: ${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      RUSTFS_REGION: ${CODEHUB_TEST_S3_REGION:?set from dev/test.env}
+      RUSTFS_VOLUMES: /data
     ports:
       - "127.0.0.1:19000:9000"
-    # The image carries the MinIO client; `mc ready` asks the server's own readiness endpoint.
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 1s
-      timeout: 3s
-      retries: 60
 
-  # One-shot: creates the bucket once the store is ready, then exits 0. The store has no setting
-  # that creates a bucket, so the image's own client does it.
+  # One-shot: creates the bucket once the store answers, then exits 0. The store has no setting
+  # that creates a bucket, so curl does it, signing the S3 request itself (--aws-sigv4) and retrying
+  # a refused connection or a 503 while the store starts.
   s3-init:
-    image: cgr.dev/chainguard/minio:latest@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
-    entrypoint: ["mc"]
-    command: ["mb", "--ignore-existing", "local/${CODEHUB_TEST_S3_BUCKET:?set from dev/test.env}"]
-    environment:
-      MC_HOST_local: http://${CODEHUB_TEST_S3_ACCESS_KEY}:${CODEHUB_TEST_S3_SECRET_KEY}@s3:9000
+    image: &curl quay.io/curl/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        curl -sf -o /dev/null -I $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
+        || curl -sf -o /dev/null -X PUT $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
+    environment: &s3-environment
+      S3: --aws-sigv4 aws:amz:${CODEHUB_TEST_S3_REGION:?set from dev/test.env}:s3 --user ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}:${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
+      BUCKET_URL: http://s3:9000/${CODEHUB_TEST_S3_BUCKET:?set from dev/test.env}
     depends_on:
       s3:
-        condition: service_healthy
+        condition: service_started
     restart: "no"
 
   # Compose 5.7.0 treats a one-shot container that exited 0 as a failed `up --wait` unless a
   # service depends on it with service_completed_successfully. This service holds that dependency
   # and is healthy once the bucket is readable.
   s3-ready:
-    image: cgr.dev/chainguard/minio:latest@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
-    entrypoint: ["sleep", "infinity"]
-    environment:
-      MC_HOST_local: http://${CODEHUB_TEST_S3_ACCESS_KEY}:${CODEHUB_TEST_S3_SECRET_KEY}@s3:9000
+    image: *curl
+    entrypoint: ["tail", "-f", "/dev/null"]
+    environment: *s3-environment
     depends_on:
       s3-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "mc", "stat", "local/${CODEHUB_TEST_S3_BUCKET}"]
+      test: ["CMD-SHELL", "curl -sf -o /dev/null -I $$S3 $$BUCKET_URL"]
       interval: 1s
-      timeout: 3s
+      timeout: 5s
       retries: 60
 
   dex:
@@ -170,7 +126,7 @@ services:
   # curl, so the healthcheck sends the request over bash's /dev/tcp to the management port's
   # readiness endpoint.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
     command: ["start-dev", "--import-realm"]
     environment:
       KC_HOSTNAME: http://127.0.0.1:18081
@@ -211,7 +167,7 @@ services:
 
   # The profile `oci-tool`: see the top of this file.
   oras:
-    image: ghcr.io/oras-project/oras:v1.3.0@sha256:6ce045ce069a89934d6666b8b49f9c4c0145201bd6de6dbe2aee267814c55468
+    image: ghcr.io/oras-project/oras:v1.5.0@sha256:c5ae490bc6a3a095a6400107134433414bce6bf7f95610eaff1b82d8c935d4d4
     network_mode: none
     profiles: [oci-tool]
 
@@ -282,17 +238,21 @@ services:
       timeout: 3s
       retries: 60
 
-  # One-shot: creates the registry's bucket, a bucket of its own, once the store is ready, then
-  # exits 0. The registry waits for it, which also satisfies the compose rule noted at s3-ready.
+  # One-shot: creates the registry's bucket, a bucket of its own, in the running store, then exits
+  # 0. The registry waits for it, which also satisfies the compose rule noted at s3-ready.
   registry-bucket:
-    image: cgr.dev/chainguard/minio:latest@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
-    entrypoint: ["mc"]
-    command: ["mb", "--ignore-existing", "local/${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}"]
+    image: *curl
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        curl -sf -o /dev/null -I $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
+        || curl -sf -o /dev/null -X PUT $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
     environment:
-      MC_HOST_local: http://${CODEHUB_TEST_S3_ACCESS_KEY}:${CODEHUB_TEST_S3_SECRET_KEY}@s3:9000
+      <<: *s3-environment
+      BUCKET_URL: http://s3:9000/${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}
     depends_on:
       s3:
-        condition: service_healthy
+        condition: service_started
     restart: "no"
     profiles: [registry]
 
@@ -300,7 +260,7 @@ services:
   # advisory of the project, is patched in it). The configuration is dev/registry/config.yml with
   # the settings of this environment as REGISTRY_* variables, which override it.
   registry:
-    image: ghcr.io/distribution/distribution:3.1.3@sha256:5bb10f54a7e9514330ae157e759c05e00f9a214a563fde1c304d51b48af7daf7
+    image: ghcr.io/distribution/distribution:3.1.4@sha256:94008c394651b45f139c049c66cb4cdeb419b58bbc209af22d89165896a3813f
     environment:
       REGISTRY_STORAGE_S3_BUCKET: ${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}
       REGISTRY_STORAGE_S3_REGION: ${CODEHUB_TEST_S3_REGION:?set from dev/test.env}
@@ -325,180 +285,3 @@ services:
       timeout: 3s
       retries: 60
     profiles: [registry]
-
-  # The profile `garam` starts here.
-  garam-postgres:
-    <<: *garam-postgres
-    environment:
-      POSTGRES_USER: garam
-      POSTGRES_PASSWORD: garam
-      POSTGRES_DB: garam
-
-  policy-postgres:
-    <<: *garam-postgres
-    environment:
-      POSTGRES_USER: garam
-      POSTGRES_PASSWORD: garam
-      POSTGRES_DB: policy
-
-  migrate:
-    <<: *server
-    command: ["migrate"]
-    environment:
-      GARAM_DATABASE_URL: postgres://garam:garam@garam-postgres:5432/garam?sslmode=disable
-    depends_on:
-      garam-postgres:
-        condition: service_healthy
-    restart: "no"
-
-  authz:
-    <<: *server
-    command: ["serve", "authz"]
-    environment:
-      GARAM_DATABASE_URL: postgres://garam:garam@garam-postgres:5432/garam?sslmode=disable
-      GARAM_GRPC_ADDR: ":9090"
-      GARAM_METRICS_ADDR: ":9091"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/garam", "probe", "http://127.0.0.1:9091/readyz"]
-      interval: 2s
-      timeout: 5s
-      retries: 10
-
-  api:
-    <<: *server
-    command: ["serve", "api"]
-    environment: *api-environment
-    volumes:
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    depends_on:
-      authz:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/garam", "probe", "http://127.0.0.1:8080/readyz"]
-      interval: 2s
-      timeout: 5s
-      retries: 10
-
-  machine:
-    <<: *server
-    command: ["serve", "machine"]
-    environment:
-      GARAM_DATABASE_URL: postgres://garam:garam@garam-postgres:5432/garam?sslmode=disable
-      GARAM_AUTHZ_ADDR: authz:9090
-      GARAM_MACHINE_ADDR: ":8443"
-      GARAM_MACHINE_HEALTH_ADDR: ":8444"
-      GARAM_MACHINE_TLS_CERT_FILE: /keys/tls.crt
-      GARAM_MACHINE_TLS_KEY_FILE: /keys/tls.key
-      GARAM_MACHINE_SERVER_ROOT_FILE: /keys/ca.crt
-      GARAM_CA_KEY_FILE: /keys/kek.hex
-      GARAM_MACHINE_ISSUER: https://machine:8443
-      GARAM_MACHINE_TOKEN_URL: https://machine:8443/oauth/token
-      GARAM_IDENTITY_ISSUER: *issuer
-      GARAM_POLICY_SIGNING_KEY_FILE: /keys/signing.pem
-      GARAM_IDENTITY_SERVICE_KEYS_FILE: /keys/service-keys.json
-    ports:
-      - "127.0.0.1:${CODEHUB_GARAM_E2E_MACHINE_PORT:-}:8443"
-    volumes:
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    depends_on:
-      authz:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/garam", "probe", "http://127.0.0.1:8444/readyz"]
-      interval: 2s
-      timeout: 5s
-      retries: 10
-
-  policy-migrate:
-    <<: *policy
-    command: ["migrate"]
-    environment:
-      POLICY_DATABASE_URL: postgres://garam:garam@policy-postgres:5432/policy?sslmode=disable
-    depends_on:
-      policy-postgres:
-        condition: service_healthy
-    restart: "no"
-
-  # One-shot: the policy service trusts the keys the running api publishes, so this writes them
-  # beside the other keys once the api is ready, and the policy service starts after it. It asks
-  # the api on its own port, where the gateway would strip the /api the api is served under.
-  issuer-jwks:
-    image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    profiles: [garam]
-    user: "${CODEHUB_GARAM_E2E_USER:-}"
-    entrypoint: ["wget", "-T", "10", "-q", "-O", "/keys/issuer-jwks.json", "http://api:8080/oauth/jwks"]
-    volumes:
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys
-    depends_on:
-      api:
-        condition: service_healthy
-    restart: "no"
-
-  policy:
-    <<: *policy
-    command: ["serve"]
-    environment:
-      POLICY_ADDR: 0.0.0.0:8443
-      POLICY_HEALTH_ADDR: 0.0.0.0:8091
-      POLICY_DATABASE_URL: postgres://garam:garam@policy-postgres:5432/policy?sslmode=disable
-      POLICY_TOKEN_ISSUER: *issuer
-      POLICY_JWKS_FILE: /keys/issuer-jwks.json
-      POLICY_TLS_CERT_FILE: /keys/tls.crt
-      POLICY_TLS_KEY_FILE: /keys/tls.key
-    ports:
-      - "127.0.0.1:${CODEHUB_GARAM_E2E_POLICY_PORT:-}:8443"
-    volumes:
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    depends_on:
-      policy-migrate:
-        condition: service_completed_successfully
-      issuer-jwks:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/policy", "probe", "http://127.0.0.1:8091/readyz"]
-      interval: 2s
-      timeout: 5s
-      retries: 10
-
-  # One-shot, with the api's settings: starts the feed of policy entities once the policy service
-  # is ready.
-  policy-feed:
-    <<: *server
-    command: ["policy-feed", "start"]
-    environment: *api-environment
-    volumes:
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    depends_on:
-      policy:
-        condition: service_healthy
-    restart: "no"
-
-  # garam requires its issuer identifier to be an https URL with the path /api, and codehub
-  # fetches the discovery document and the keys from it, so the api is served there. The route
-  # strips /api as a deployment's gateway does. Every other service of the profile is one it
-  # depends on, directly or through another, so `up --wait gateway` readies the profile. It waits
-  # for policy-feed because compose 5.7.0 treats a one-shot that exited 0 as a failed `up --wait`
-  # unless a service depends on it with service_completed_successfully.
-  gateway:
-    image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    profiles: [garam]
-    volumes:
-      - ./dev/garam/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    environment:
-      CODEHUB_GARAM_E2E_GATEWAY_PORT: ${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}
-    ports:
-      - "127.0.0.1:${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}:${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}"
-    depends_on:
-      machine:
-        condition: service_healthy
-      policy-feed:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1:$${CODEHUB_GARAM_E2E_GATEWAY_PORT}/api/readyz"]
-      interval: 2s
-      timeout: 5s
-      retries: 10

@@ -2048,6 +2048,47 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
     assert_eq!(fixture.stub.requests.lock().unwrap().len(), asked);
 }
 
+#[tokio::test]
+async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
+    const BOT: &str = "grn:acme/iam/bot/declaration-1";
+    let fixture = fixture(&ec_key(), Options::default()).await;
+    let bot = Principal::new("https://issuer.example", BOT).unwrap();
+    let cases = [
+        (Action::CreateOrganisation, org("acme")),
+        (Action::CreateRepository, org("acme")),
+        (Action::AdministerRunners, org("acme")),
+        (Action::Read, repository("acme", "app")),
+        (Action::Write, repository("acme", "app")),
+        (Action::Run, repository("acme", "app")),
+        (Action::ImagePull, repository("acme", "app")),
+        (Action::ImagePush, repository("acme", "app")),
+        (Action::DeleteRepository, repository("acme", "app")),
+        (Action::DeleteOrganisation, org("acme")),
+    ];
+
+    for (action, resource) in &cases {
+        fixture
+            .adapter
+            .decide(&bot, *action, resource)
+            .await
+            .unwrap();
+    }
+
+    let sent = fixture.stub.requests_to("/access/v1/evaluation");
+    assert_eq!(sent.len(), cases.len());
+    for request in &sent {
+        let body = body_of(request);
+        assert_eq!(body["subject"], json!({"type": "grn", "id": BOT}));
+        let keys: HashSet<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, HashSet::from(["subject", "action", "resource"]));
+    }
+}
+
 /// A path whose second component is not valid UTF-8.
 #[cfg(test)]
 fn non_utf8_path(organisation: &str) -> Resource {
