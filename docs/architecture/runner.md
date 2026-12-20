@@ -107,7 +107,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 ## Built
 
 - **The runner API** `/v1/runner/jobs/claim`, `…/{id}/heartbeat`, `…/{id}/result`, `…/{id}/uploads`, `…/{id}/release` and `/v1/runner/jobs/held`, and **the job API** `/v1/job/{id}`, `…/uploads` and `…/result`, served by `runner-api` (`crates/adapter-http/src/lib.rs`, `crates/adapter-http/src/job_api.rs`); the claim issues the job token (`crates/app/src/domain/job_token.rs`), and `crates/api-spec/job.json` describes the job API.
-- **Registration** of a principal by issuer and subject, for the organisation or one repository in it, with labels, and routing by those labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
+- **Registration** of a principal by its id (ADR 0091), for the organisation or one repository in it, with labels, and routing by those labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
 - **The job queue** with the result cache and revert reservations, and **cache refs**, in PostgreSQL and in memory (`crates/adapter-postgres/src/job_queue.rs`, `crates/adapter-postgres/src/cache_refs.rs`); runs go to every runner except one claiming with the `gaon` executor (`crates/adapter-http/src/jobs.rs`).
 - **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--object-cache-size`, `--executor` `host` or `gaon`, a token file or client credentials, and `check-executor`. `run-job --job <file>` is the gaon form of ADR 0046, which posts its end to the runner; `codehub-runner` calls neither the job API nor `release` and `held`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
@@ -116,7 +116,6 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **Pools and runner instances** (ADR 0080): `--name`, `--max-jobs`, `--drain-timeout`, release, drain and sweep in `codehub-runner`, pools on the server; pull requests #416 and #421 are open.
 - **The job agent `job-agent`** and the runner's crates `runner`, `driver-host` and `driver-kubernetes`, with the options and variables of issue #447 items 17 to 19 (ADR 0096); pull request #417 reworks `run-job` toward it.
-- **Registration by the principal's id** (ADR 0091); pull request #454 moves it to built.
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
 - **Chunked files** sent to and left by a job (ADR 0082).
 
