@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::domain::name::{Label, OrganisationName, RepositoryName};
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::domain::runner::{Registration, RegistrationId};
+use crate::port::driven::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::repository_directory::DirectoryError;
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
@@ -21,14 +22,15 @@ pub trait Runners: Send + Sync {
     /// # Errors
     ///
     /// [`RunnersError::Access`] where `caller` may not administer the runners of `organisation`,
-    /// and [`RunnersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where
-    /// `organisation` holds no such repository.
+    /// [`RunnersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where
+    /// `organisation` holds no such repository, and [`RunnersError::Principals`] with
+    /// [`PrincipalDirectoryError::UnknownPrincipal`] where no principal has the id `principal`.
     async fn register(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
         repository: Option<&RepositoryName>,
-        principal: &Principal,
+        principal: PrincipalId,
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError>;
 
@@ -67,6 +69,8 @@ pub enum RunnersError {
     Directory(DirectoryError),
     /// The runner registry refused or failed.
     Registry(RunnerRegistryError),
+    /// The principal directory refused or failed.
+    Principals(PrincipalDirectoryError),
 }
 
 impl fmt::Display for RunnersError {
@@ -75,6 +79,7 @@ impl fmt::Display for RunnersError {
             Self::Access(error) => write!(f, "{error}"),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
+            Self::Principals(error) => write!(f, "{error}"),
         }
     }
 }
@@ -85,6 +90,7 @@ impl std::error::Error for RunnersError {
             Self::Access(error) => Some(error),
             Self::Directory(error) => Some(error),
             Self::Registry(error) => Some(error),
+            Self::Principals(error) => Some(error),
         }
     }
 }
@@ -104,5 +110,11 @@ impl From<DirectoryError> for RunnersError {
 impl From<RunnerRegistryError> for RunnersError {
     fn from(error: RunnerRegistryError) -> Self {
         Self::Registry(error)
+    }
+}
+
+impl From<PrincipalDirectoryError> for RunnersError {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        Self::Principals(error)
     }
 }

@@ -252,7 +252,7 @@ pub async fn runner<H: RunnerDeployment>(
             admin,
             organisation,
             None,
-            &H::principal(name),
+            harness.principal_id(name).await,
             labels(offered),
         )
         .await

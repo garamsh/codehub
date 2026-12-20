@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use adapter_http::{Admission, InFlight, Limits};
 use adapter_memory::MemoryRateAllowance;
 use app::domain::credential::Credential;
-use app::domain::principal::{Caller, Principal};
+use app::domain::principal::{Caller, PrincipalId};
 use app::port::driven::rate_allowance::{BucketShape, RateAllowance, RateAllowanceError, Share};
 use app::port::driving::authentication::{Authentication, AuthenticationError};
 use app::use_case::administration::Administration;
@@ -140,7 +140,7 @@ async fn does_not_rate_limit_a_runner() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r1", "labels": ["linux"]}),
+            json!({"principal": api.principal_id("r1").await, "labels": ["linux"]}),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED);
@@ -201,7 +201,7 @@ async fn reads_a_runner_body_over_the_limit_of_the_user_routes() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r1", "labels": ["linux"]}),
+            json!({"principal": api.principal_id("r1").await, "labels": ["linux"]}),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED);
@@ -255,7 +255,7 @@ async fn leaves_a_held_claim_to_its_own_bound_rather_than_the_request_timeout() 
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r1", "labels": ["linux"]}),
+            json!({"principal": api.principal_id("r1").await, "labels": ["linux"]}),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED);
@@ -358,7 +358,7 @@ struct Unreachable;
 impl RateAllowance for Unreachable {
     async fn take(
         &self,
-        _: &Principal,
+        _: PrincipalId,
         _: BucketShape,
         _: NonZeroU32,
     ) -> Result<Share, RateAllowanceError> {

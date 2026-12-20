@@ -17,8 +17,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::IntoResponse;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Parser;
 use codehub_runner::Config;
 use common::{Client, Server, TestDatabase, token};
@@ -49,12 +47,14 @@ impl World {
         let alice = Client::new(&server.base, Some(token("alice").await));
         alice.create_repository("acme", "app").await;
         let bob_token = token("bob").await;
-        let (issuer, subject) = identity_of(&bob_token);
+        let bob = Client::new(&server.base, Some(bob_token.clone()))
+            .principal_id()
+            .await;
         let (status, _) = alice
             .send(
                 Method::POST,
                 "/v1/orgs/acme/runners",
-                Some(json!({"issuer": issuer, "subject": subject, "labels": []})),
+                Some(json!({"principal": bob, "labels": []})),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
@@ -131,17 +131,6 @@ impl Drop for World {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.dir).ok();
     }
-}
-
-/// The issuer and subject a token carries.
-#[cfg(test)]
-fn identity_of(token: &str) -> (String, String) {
-    let payload = token.split('.').nth(1).unwrap();
-    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
-    (
-        claims["iss"].as_str().unwrap().to_owned(),
-        claims["sub"].as_str().unwrap().to_owned(),
-    )
 }
 
 /// Whether the process is not running: absent, or a zombie waiting to be reaped.

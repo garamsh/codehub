@@ -9,12 +9,6 @@ pub mod common;
 
 use common::{Server, TestDatabase, TokenUser, env};
 
-/// The subject of Keycloak's user `bob`, as the policy names him.
-#[cfg(test)]
-fn bob_subject() -> String {
-    env("CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB")
-}
-
 #[tokio::test]
 async fn ch_works_from_a_token_file_in_introspection_mode() {
     let database = TestDatabase::new().await;
@@ -135,18 +129,14 @@ async fn refuses_member_add_and_remove_in_external_mode_saying_members_are_admin
     let alice = TokenUser::new(&server, "TEST", "alice").await;
     alice.ok(&["repo", "create", "acme/app"]).await;
     alice.ok(&["use", "acme/app"]).await;
-    let issuer = env("CODEHUB_TEST_KEYCLOAK_ISSUER");
-    let bob = bob_subject();
-
-    let add = alice
-        .ch(&[
-            "member", "add", &bob, "--issuer", &issuer, "--write", "docs",
-        ])
+    let bob = TokenUser::new(&server, "TEST", "bob")
+        .await
+        .principal_id()
         .await;
+
+    let add = alice.ch(&["member", "add", &bob, "--write", "docs"]).await;
     let remove = alice
-        .ch(&[
-            "member", "remove", &bob, "--issuer", &issuer, "--write", "docs",
-        ])
+        .ch(&["member", "remove", &bob, "--write", "docs"])
         .await;
 
     for run in [add, remove] {

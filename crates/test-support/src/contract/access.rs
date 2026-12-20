@@ -54,10 +54,11 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
-        .add_member(self.caller, &acme(), member.principal(), role)
+        .add_member(self.caller, &acme(), member.principal().id(), role)
         .await
         .unwrap();
     }
@@ -68,10 +69,11 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
-        .remove_member(self.caller, &acme(), member.principal())
+        .remove_member(self.caller, &acme(), member.principal().id())
         .await
         .unwrap();
     }
@@ -91,13 +93,14 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
         .add_grant(
             self.caller,
             &acme(),
-            member.principal(),
+            member.principal().id(),
             &"app".parse().unwrap(),
             prefix(path),
             access,
@@ -111,13 +114,14 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
         .remove_grant(
             self.caller,
             &acme(),
-            member.principal(),
+            member.principal().id(),
             &"app".parse().unwrap(),
             prefix(path),
             access,
@@ -184,9 +188,9 @@ pub async fn an_invalid_credential_is_rejected<H: Deployment>() {
     // Control: the same credential authenticates once it identifies a principal.
     harness
         .identity()
-        .register(&unknown, H::principal("mallory"));
+        .register(&unknown, H::identity_of("mallory"));
     let caller = authentication.authenticate(&unknown).await.unwrap();
-    assert_eq!(caller.principal(), &H::principal("mallory"));
+    assert_eq!(caller.principal().identity(), &H::identity_of("mallory"));
 }
 
 /// Any caller creates an organisation and becomes its admin.

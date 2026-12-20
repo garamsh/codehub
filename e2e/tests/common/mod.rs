@@ -217,13 +217,40 @@ impl DerefMut for Server {
     }
 }
 
-/// The issuer and subject `ch login --json` prints.
+/// The principal `ch login --json` prints: its id, and the identity the token was verified as.
 #[derive(Deserialize)]
 pub struct Principal {
+    /// The principal's id, which `ch member add` and `ch runner register` name.
+    pub id: String,
     /// The issuer URL.
     pub issuer: String,
     /// The subject at that issuer, which Dex makes opaque.
     pub subject: String,
+}
+
+/// The id of the principal `token` names at the server answering on `base`, as
+/// `GET /v1/principal` answers it.
+///
+/// # Panics
+///
+/// Panics if the server does not answer it.
+pub async fn principal_id(base: &str, token: &str) -> String {
+    let answer = reqwest::Client::builder()
+        .timeout(BOUND)
+        .build()
+        .unwrap()
+        .get(format!("{base}/v1/principal"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        answer.status().is_success(),
+        "GET /v1/principal: {}",
+        answer.status()
+    );
+    let body: serde_json::Value = answer.json().await.unwrap();
+    body["id"].as_str().unwrap().to_owned()
 }
 
 /// One user of `ch`: a configuration directory of its own, and the Dex account it logs in as.
@@ -414,6 +441,15 @@ impl TokenUser {
     /// The file `ch` keeps its state in.
     pub fn state_file(&self) -> PathBuf {
         self.ch.state_file()
+    }
+
+    /// The id of the principal this user's token names.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server does not answer it.
+    pub async fn principal_id(&self) -> String {
+        principal_id(&self.server, &self.token()).await
     }
 
     /// Runs `ch` with the server, the token file and `extra` global arguments, then `arguments`.

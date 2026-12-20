@@ -430,19 +430,20 @@ pub async fn a_folder_last_green_takes_read_on_the_folder<H: RunnerDeployment>()
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
             membership: harness.membership().clone(),
+            principals: harness.principals().clone(),
         },
         Administration::BuiltIn,
     );
     let acme = organisation("acme");
     members
-        .add_member(&ada, &acme, rae.principal(), Role::Member)
+        .add_member(&ada, &acme, rae.principal().id(), Role::Member)
         .await
         .unwrap();
     members
         .add_grant(
             &ada,
             &acme,
-            rae.principal(),
+            rae.principal().id(),
             &"app".parse().unwrap(),
             Prefix::from("a".parse::<Path>().unwrap()),
             Access::Read,
@@ -595,19 +596,20 @@ pub async fn checks_are_visible_to_readers_and_cancelled_by_administrators<H: Ru
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
             membership: harness.membership().clone(),
+            principals: harness.principals().clone(),
         },
         Administration::BuiltIn,
     );
     let acme = organisation("acme");
     members
-        .add_member(&ada, &acme, rae.principal(), Role::Member)
+        .add_member(&ada, &acme, rae.principal().id(), Role::Member)
         .await
         .unwrap();
     members
         .add_grant(
             &ada,
             &acme,
-            rae.principal(),
+            rae.principal().id(),
             &"app".parse().unwrap(),
             Prefix::whole(),
             Access::Read,
@@ -654,7 +656,7 @@ pub async fn a_heartbeat_past_the_deadline_answers_timed_out<H: RunnerDeployment
     let job = harness.jobs().claim(&bot, 0).await.unwrap().unwrap().job.id;
     let held: Vec<_> = harness
         .registry()
-        .of_principal(bot.principal())
+        .of_principal(bot.principal().id())
         .await
         .unwrap()
         .iter()
@@ -1830,6 +1832,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             drafts: harness.drafts().clone(),
             authorisation: harness.authorisation().clone(),
             directory: harness.directory().clone(),
+            principals: harness.principals().clone(),
         },
         checks,
         LEASE,
