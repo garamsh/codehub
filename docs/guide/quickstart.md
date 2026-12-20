@@ -321,10 +321,12 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE"
    ```
 
-3. In the second terminal, land a change with a `.codehub/checks.toml`. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
+3. In the second terminal, land a change with a `.codehub/checks.toml`. It opens with `version = 1`, the format version, which the server requires and refuses any other value of. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
 
    ```console
    $ cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"
@@ -361,6 +363,8 @@ A runner is a principal registered to claim the jobs of an organisation's checks
 
    ```sh
    cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"

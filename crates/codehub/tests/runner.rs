@@ -77,8 +77,9 @@ impl World {
     /// Lands `.codehub/checks.toml` with one check `unit` that runs `command`, allowed `timeout`
     /// seconds; returns the landed changeset.
     async fn land_check(&self, command: &str, timeout: u32) -> String {
-        let definitions =
-            format!("[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n");
+        let definitions = format!(
+            "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n"
+        );
         self.alice
             .land_files(
                 "acme",
@@ -168,7 +169,8 @@ async fn wait_gone(pid: u32) -> bool {
 #[tokio::test]
 async fn a_landing_queues_a_job_that_a_claim_returns() {
     let world = World::new(&[]).await;
-    let definitions = "[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
+    let definitions =
+        "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
     let changeset = world
         .alice
         .land_files(

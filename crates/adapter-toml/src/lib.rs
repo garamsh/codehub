@@ -1,9 +1,12 @@
 //! Reads a folder's check definitions from the TOML file `.codehub/checks.toml` (ADR 0035,
 //! ADR 0049).
 //!
-//! The file lists each check as a `[[check]]` table:
+//! The file states its format version first, `version = 1` and no other (ADR 0089), and then lists
+//! each check as a `[[check]]` table:
 //!
 //! ```toml
+//! version = 1              # required: the only version this reader takes
+//!
 //! [[check]]
 //! name = "unit"            # required: 1 to 63 bytes of a-z, 0-9 and "-"
 //! command = "cargo test"   # required: not blank
@@ -32,6 +35,9 @@ use toml::de::{DeTable, DeValue};
 
 /// Where a repository keeps its check definitions.
 const FILE: &str = ".codehub/checks.toml";
+
+/// The format version of [`FILE`] this reader takes, which the file states as `version`.
+const VERSION: i64 = 1;
 
 /// Where a repository keeps the settings of its workspaces' runs (ADR 0051).
 const RUN_FILE: &str = ".codehub/run.toml";
@@ -135,6 +141,32 @@ impl Reader<'_> {
             .unwrap_or_default()
             .into_iter()
             .collect())
+    }
+
+    /// Refuses a file that does not state `version = 1`: one without `version`, and one stating
+    /// another value, which a later format may give a meaning this reader does not know.
+    fn version(&self, root: &DeTable<'_>) -> Result<(), CheckFileError> {
+        let Some(value) = root.get("version") else {
+            return Err(CheckFileError::Invalid {
+                line: 1,
+                reason: format!("the file states its format version first: version = {VERSION}"),
+            });
+        };
+        let stated = value
+            .get_ref()
+            .as_integer()
+            .and_then(|integer| integer.as_str().parse::<i64>().ok())
+            .ok_or_else(|| self.invalid(&value.span(), "version is a whole number"))?;
+        if stated == VERSION {
+            Ok(())
+        } else {
+            Err(self.invalid(
+                &value.span(),
+                format!(
+                    "version {stated} is not a format this server reads; it reads version {VERSION}"
+                ),
+            ))
+        }
     }
 
     fn check(&self, table: &Spanned<DeValue<'_>>) -> Result<CheckDefinition, CheckFileError> {
@@ -274,10 +306,11 @@ impl CheckDefinitions for TomlCheckDefinitions {
         let root = document.get_ref();
         if let Some((key, _)) = root
             .iter()
-            .find(|(key, _)| key.get_ref().as_ref() != "check")
+            .find(|(key, _)| !matches!(key.get_ref().as_ref(), "version" | "check"))
         {
             return Err(reader.invalid(&key.span(), format!("unknown key {}", key.get_ref())));
         }
+        reader.version(root)?;
         let Some(checks) = root.get("check") else {
             return Ok(Vec::new());
         };
@@ -316,8 +349,11 @@ mod tests {
             .parse(folder, text.as_bytes())
     }
 
+    /// The version line every file opens with, and the blank line after it.
+    const HEAD: &str = "version = 1\n\n";
+
     fn check_with(field: &str) -> String {
-        format!("[[check]]\nname = \"unit\"\ncommand = \"a\"\n{field}\n")
+        format!("{HEAD}[[check]]\nname = \"unit\"\ncommand = \"a\"\n{field}\n")
     }
 
     #[test]
@@ -330,10 +366,10 @@ mod tests {
 
     #[test]
     fn reads_every_field_and_the_defaults() {
-        let checks = parse(
-            "[[check]]\nname = \"unit\"\ncommand = \"cargo test\"\nlabels = [\"linux\", \"gpu\"]\n\
+        let checks = parse(&format!(
+            "{HEAD}[[check]]\nname = \"unit\"\ncommand = \"cargo test\"\nlabels = [\"linux\", \"gpu\"]\n\
              blocking = false\ntimeout = 30\n\n[[check]]\nname = \"lint\"\ncommand = \"make lint\"\n",
-        )
+        ))
         .unwrap();
         assert_eq!(checks.len(), 2);
         let unit = &checks[0];
@@ -350,19 +386,64 @@ mod tests {
 
     #[test]
     fn a_file_with_no_check_defines_none() {
-        assert_eq!(parse("").unwrap(), Vec::new());
+        assert_eq!(parse(HEAD).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn rejects_a_file_that_states_no_version_naming_the_one_it_reads() {
+        for text in ["", "[[check]]\nname = \"unit\"\ncommand = \"a\"\n"] {
+            let error = parse(text).unwrap_err();
+            assert_eq!(
+                error,
+                CheckFileError::Invalid {
+                    line: 1,
+                    reason: "the file states its format version first: version = 1".to_owned(),
+                },
+                "{text}"
+            );
+        }
+        // The control: the same check under the version line is read.
+        let read = parse(&format!(
+            "{HEAD}[[check]]\nname = \"unit\"\ncommand = \"a\"\n"
+        ))
+        .unwrap();
+        assert_eq!(read.len(), 1);
+    }
+
+    #[test]
+    fn rejects_a_version_it_does_not_read_at_its_line() {
+        let check = "[[check]]\nname = \"unit\"\ncommand = \"a\"\n";
+        let error = parse(&format!("# checks\nversion = 2\n\n{check}")).unwrap_err();
+        assert_eq!(
+            error,
+            CheckFileError::Invalid {
+                line: 2,
+                reason: "version 2 is not a format this server reads; it reads version 1"
+                    .to_owned(),
+            }
+        );
+        for stated in ["0", "\"1\"", "1.0", "true"] {
+            let error = parse(&format!("version = {stated}\n\n{check}")).unwrap_err();
+            assert!(
+                matches!(error, CheckFileError::Invalid { line: 1, .. }),
+                "{stated}: {error:?}"
+            );
+            assert!(error.to_string().contains("version"), "{stated}: {error}");
+        }
+        // The control: version 1 with the same check is read.
+        assert_eq!(parse(&format!("version = 1\n\n{check}")).unwrap().len(), 1);
     }
 
     #[test]
     fn rejects_a_duplicate_name_at_the_second_definition() {
-        let error = parse(
-            "[[check]]\nname = \"unit\"\ncommand = \"a\"\n\n[[check]]\nname = \"unit\"\ncommand = \"b\"\n",
-        )
+        let error = parse(&format!(
+            "{HEAD}[[check]]\nname = \"unit\"\ncommand = \"a\"\n\n[[check]]\nname = \"unit\"\ncommand = \"b\"\n",
+        ))
         .unwrap_err();
         assert_eq!(
             error,
             CheckFileError::Duplicate {
-                line: 5,
+                line: 7,
                 name: "unit".parse().unwrap()
             }
         );
@@ -370,9 +451,12 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_command() {
-        let error = parse("[[check]]\nname = \"unit\"\ncommand = \"  \"\n").unwrap_err();
+        let error = parse(&format!(
+            "{HEAD}[[check]]\nname = \"unit\"\ncommand = \"  \"\n"
+        ))
+        .unwrap_err();
         assert!(
-            matches!(error, CheckFileError::Invalid { line: 1, .. }),
+            matches!(error, CheckFileError::Invalid { line: 3, .. }),
             "{error:?}"
         );
         assert!(error.to_string().contains("command"));
@@ -382,11 +466,11 @@ mod tests {
     fn rejects_a_timeout_out_of_range() {
         for seconds in ["0", "86401", "-5"] {
             let error = parse(&format!(
-                "[[check]]\nname = \"unit\"\ncommand = \"a\"\ntimeout = {seconds}\n"
+                "{HEAD}[[check]]\nname = \"unit\"\ncommand = \"a\"\ntimeout = {seconds}\n"
             ))
             .unwrap_err();
             assert!(
-                matches!(error, CheckFileError::Invalid { line: 4, .. }),
+                matches!(error, CheckFileError::Invalid { line: 6, .. }),
                 "{seconds}: {error:?}"
             );
             assert!(error.to_string().contains("timeout"), "{seconds}");
@@ -395,35 +479,45 @@ mod tests {
 
     #[test]
     fn rejects_a_bad_name_label_and_an_unknown_field() {
-        for text in [
-            "[[check]]\nname = \"Unit\"\ncommand = \"a\"\n",
-            "[[check]]\nname = \"unit\"\ncommand = \"a\"\nlabels = [\"Linux\"]\n",
-            "[[check]]\nname = \"unit\"\ncommand = \"a\"\nretries = 3\n",
-            "[[check]]\nname = \"unit\"\n",
-            "[[check]]\nname = \"unit\"\ncommand = \"a\"\nblocking = \"yes\"\n",
-            "stray = 1\n",
+        for (text, field) in [
+            ("[[check]]\nname = \"Unit\"\ncommand = \"a\"\n", "name"),
+            (
+                "[[check]]\nname = \"unit\"\ncommand = \"a\"\nlabels = [\"Linux\"]\n",
+                "labels",
+            ),
+            (
+                "[[check]]\nname = \"unit\"\ncommand = \"a\"\nretries = 3\n",
+                "retries",
+            ),
+            ("[[check]]\nname = \"unit\"\n", "command"),
+            (
+                "[[check]]\nname = \"unit\"\ncommand = \"a\"\nblocking = \"yes\"\n",
+                "blocking",
+            ),
+            ("stray = 1\n", "stray"),
         ] {
-            let error = parse(text).unwrap_err();
+            let error = parse(&format!("{HEAD}{text}")).unwrap_err();
             assert!(
                 matches!(error, CheckFileError::Invalid { .. }),
                 "{text}: {error:?}"
             );
+            assert!(error.to_string().contains(field), "{text}: {error}");
         }
     }
 
     #[test]
     fn rejects_text_that_is_not_toml_naming_the_line() {
-        let error = parse("[[check]]\nname = \n").unwrap_err();
+        let error = parse(&format!("{HEAD}[[check]]\nname = \n")).unwrap_err();
         assert!(
-            matches!(error, CheckFileError::Syntax { line: 2, .. }),
+            matches!(error, CheckFileError::Syntax { line: 4, .. }),
             "{error:?}"
         );
         let error = TomlCheckDefinitions::new()
             .unwrap()
-            .parse(&Prefix::whole(), b"[[check]]\n\xff")
+            .parse(&Prefix::whole(), b"version = 1\n\n[[check]]\n\xff")
             .unwrap_err();
         assert!(
-            matches!(error, CheckFileError::Syntax { line: 2, .. }),
+            matches!(error, CheckFileError::Syntax { line: 4, .. }),
             "{error:?}"
         );
     }
@@ -492,7 +586,7 @@ mod tests {
         ] {
             let error = parse(&check_with(text)).unwrap_err();
             assert!(
-                matches!(error, CheckFileError::Invalid { line: 4, .. }),
+                matches!(error, CheckFileError::Invalid { line: 6, .. }),
                 "{text}: {error:?}"
             );
             assert!(error.to_string().contains(field), "{text}: {error}");
