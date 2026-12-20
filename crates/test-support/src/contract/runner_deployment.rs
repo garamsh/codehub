@@ -139,7 +139,7 @@ impl Spec {
 /// The text of a check definitions file listing `specs`, in TOML.
 #[must_use]
 pub fn text(specs: &[Spec]) -> String {
-    let mut text = String::new();
+    let mut text = String::from("version = 1\n\n");
     for spec in specs {
         let labels: Vec<String> = spec
             .labels

@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 
 const BOUND: Duration = Duration::from_secs(20);
 
-const CHECKS: &str = "[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
+const CHECKS: &str =
+    "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
 
 /// The bodies of the trace exports a collector received.
 type Exports = Arc<Mutex<Vec<Value>>>;

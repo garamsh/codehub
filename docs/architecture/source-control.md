@@ -54,7 +54,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - remove the draft by compare-and-swap at the version the landing read, which closes its instance; a draft recorded into since stays open with that record for the next landing, and the landing is answered as landed;
   - queue the post-land checks; the swap writes an owed-checks entry in its transaction, the landing deletes it once the checks are queued, and the `worker` role queues those of any entry older than a grace (60 s by default), queuing being idempotent by changeset and check name (ADR 0076);
   - revert the landing when a blocking check fails.
-- **Post-land checks are configured in the repository** (ADR 0035, ADR 0049). Any folder's `.codehub/checks.toml` in the landed tree lists checks, each with a name, a command, labels, `blocking` (default true) and a timeout (default 600 s), and optionally:
+- **Post-land checks are configured in the repository** (ADR 0035, ADR 0049). Any folder's `.codehub/checks.toml` in the landed tree states its format version at the top, `version = 1`, which is required, and any other value is refused naming the version the server reads (ADR 0089); it then lists checks, each with a name, a command, labels, `blocking` (default true) and a timeout (default 600 s), and optionally:
   - `inputs`: path patterns, relative to the folder, or to the root when they start with `//`. Without them, the check's input is its folder.
   - `needs`: checks that must pass first.
   - `outputs`: paths the check produces, handed to the checks that need it.
@@ -191,6 +191,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - The trigger for distributed SQL, over moving now, a trigger by agent count and leaving it open: ADR 0040.
 - The object key, checksum verification, no compression and single-part uploads are ADR 0023: per-repository keys because export and deletion are per repository; the `objects/` namespace before them is ADR 0088, so that the other formats in the bucket are listed and removed by a prefix of their own; compression and multipart upload not taken because each forgoes the store's check of the bytes against the address. Facts checked on 2026-11-11 are cited there.
 - Checks in the repository, `last-green` on blocking checks only, and automatic revert as a new changeset: ADR 0035, with the alternatives not taken.
+- The required format version of `.codehub/checks.toml`, over an optional one and over a version in the file's name: ADR 0089.
 - Checks per folder with `inputs`, `needs`, `outputs` and `caches`, and the result cache, over Bazel-style targets, an external CI service, inferred dependencies, a `with` relation, default inputs per language and copy-on-write volumes: ADR 0049.
 - Release refs that move forward through checked changesets on `main` only, under their own action, and a `last-green` per folder beside the repository's, over release branches and a per-folder ref counting only the folder's own checks: ADR 0074.
 - Workspaces that close by discarding or after an idle time, over keeping them until they land and over a fixed lifetime: ADR 0075.
