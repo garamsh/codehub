@@ -25,7 +25,7 @@ name: codehub
 # `docker compose --profile registry up --detach --wait --no-recreate registry` adds the two
 # without recreating any other service. The registry stores in the object store above under the
 # bucket CODEHUB_TEST_REGISTRY_BUCKET and trusts the tokens whose public key is in
-# registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (made by the e2e example garam_keys;
+# registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (written by the e2e harness e2e-stack;
 # set by `make e2e`, defaulting to `.` so the file validates without it). Its token realm
 # is the codehub the test starts on CODEHUB_TEST_REGISTRY_REALM_PORT.
 #

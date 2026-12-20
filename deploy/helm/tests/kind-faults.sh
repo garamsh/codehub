@@ -82,9 +82,9 @@ k create secret generic pg-url-direct --from-file=url="$work/url-direct"
 k create secret generic pg-url-pooler --from-file=url="$work/url-pooler"
 k create secret generic pg-url-restored --from-file=url="$work/url-restored"
 # The registry's signing key (ES256, PKCS#8), its id and the JWKS the registry trusts it by are the
-# check environment's own (the e2e example garam_keys, which `make e2e` uses).
+# check environment's own (the e2e harness e2e-stack, which `make e2e` runs the tests under).
 mkdir "$work/keys"
-(cd "$root" && cargo run --locked -q -p e2e --example garam_keys -- "$work/keys")
+(cd "$root" && cargo run --locked -q -p e2e --bin e2e-stack -- keys "$work/keys")
 registry_kid=$(cat "$work/keys/registry.kid")
 k create secret generic registry-key --from-file=signing.pem="$work/keys/registry.pem" --from-file=jwks.json="$work/keys/registry-jwks.json"
 
