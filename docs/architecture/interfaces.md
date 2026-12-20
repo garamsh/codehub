@@ -84,13 +84,12 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 - **`ch`**: the verbs above (`crates/ch/src/cli.rs`), their exit codes, `ch run`'s included, listed by `ch --help`; views (`crates/ch/src/view.rs`); the object cache (`crates/ch/src/cache.rs`); token sources and the RFC 8693 exchange (`crates/ch/src/token.rs`); the device grant (`crates/ch/src/login.rs`).
 - **`ch` as a release image, `codehub/ch`** (ADR 0086): `deploy/ch.Dockerfile`, pushed by the release workflow `.github/workflows/release.yml` with the server and runner images; `docs/guide/deployment.md` says how another image copies it.
 - **The HTTP API**: the routes of `crates/adapter-http/src/lib.rs`, `/v1/registry/token`, `/healthz`, `/readyz`, `/metrics` and `/.well-known/jwks.json` among them, described by `crates/api-spec/openapi.json` and `crates/api-spec/job.json`.
-- **`GET /v1/principal`** answers `issuer` and `subject` (`crates/adapter-http/src/principal.rs`), and `member add` and `member remove` without `--issuer` ask it for the issuer.
+- **`GET /v1/principal`** answers `id`, `issuer` and `subject` (`crates/adapter-http/src/principal.rs`); the member API, runner registration and the verbs `member` and `runner register` name a principal by its id (ADR 0091).
 - **The server's roles** `api`, `runner-api`, `worker`, `migrate`, `bundle` and `all` (`crates/codehub/src/settings.rs`).
 
 ## Decided, not built
 
 - **`ch refs`, `ch release <name> [<changeset>] [--folder <folder>]` and `ch release --delete <name>`** (ADR 0074); pull request #418 is open.
-- **The principal's id** in `GET /v1/principal`, the member API and runner registration, which `member` and `runner register` then take (ADR 0091); pull request #454 moves it to built.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
 
 ## Rationale

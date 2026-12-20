@@ -58,14 +58,14 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 
 ## Built
 
-- **Identity verification**: an OIDC JWT verified offline (`crates/adapter-oidc`) or RFC 7662 introspection (`crates/adapter-introspection`), one selected by configuration; a principal is named by its issuer and subject (`crates/app/src/domain/principal.rs`).
+- **Identity verification**: an OIDC JWT verified offline (`crates/adapter-oidc`) or RFC 7662 introspection (`crates/adapter-introspection`), one selected by configuration; the identity a token was verified as is resolved on every request to a principal named by an opaque UUIDv7 id (`crates/app/src/domain/principal.rs`, ADR 0091), a new identity getting a new principal that holds no grant. Grants and memberships, runner registrations, workspaces, runs, rate limit buckets and who deleted an organisation or a repository are stored by the id (migration `0028_principal_ids.sql`, which keeps the old issuer and subject columns filled by triggers until issue #455 drops them). The AuthZEN adapter still sends the identity (issue #437).
 - **Authorisation**: grants and memberships in PostgreSQL (`crates/adapter-postgres/src/authorisation_decision.rs`, `crates/adapter-postgres/src/membership.rs`), and AuthZEN in the plain and `grn` profiles with Access Evaluations and per-organisation `private_key_jwt` tokens (`crates/adapter-authzen`, `crates/oauth-client`). The actions are those of `crates/app/src/port/driven/authorisation_decision.rs`: creating an organisation and a repository, administering members and runners, `read`, `write`, `run`, `image_pull`, `image_push` and the two deletions.
 - **Signing**: a key file or an OpenBao Transit key (`crates/jwt-signer`), its public keys at `/.well-known/jwks.json` (`crates/adapter-http/src/jwks.rs`); registry tokens in ES256 (`crates/adapter-registry-jwt`).
 - **Directory changes** to garam through `ApplyEntityChanges` (`crates/adapter-garam-directory`).
 
 ## Decided, not built
 
-- **A principal named by an opaque id with linked identities** (ADR 0091); pull request #454 moves it to built.
+- **The AuthZEN subject's id and an API that links a further identity** (ADR 0091): the principal directory port links an identity, no route exposes it, and what the `grn` profile sends is open on issue #437.
 - **The login module**, the `login` crate, with a bot's owner (ADR 0092).
 - **SPIFFE mTLS** on the four segments (ADR 0093).
 - **A check job's identity token** (ADR 0094).
