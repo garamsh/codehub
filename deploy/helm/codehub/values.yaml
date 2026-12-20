@@ -248,7 +248,7 @@ registry:
     bucket: ""
     accessKey: ""
     secretKeySecret: {name: "", key: secret-key}
-    # MinIO and most other S3-compatible stores address a bucket by path.
+    # RustFS and most other S3-compatible stores address a bucket by path.
     pathStyle: true
   # The Secret holding the shared http.secret.
   httpSecret: {name: "", key: http-secret}

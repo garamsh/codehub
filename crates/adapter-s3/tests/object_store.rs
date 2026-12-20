@@ -1,4 +1,4 @@
-//! The S3 object store against the MinIO the checks run (`dev/test.env`). Every test uses
+//! The S3 object store against the RustFS the checks run (`dev/test.env`). Every test uses
 //! repository ids no other test uses, and deletes nothing.
 
 use std::collections::hash_map::RandomState;
@@ -276,7 +276,7 @@ fn hung_store() -> (S3ObjectStore, std::net::TcpListener) {
     (store, silent)
 }
 
-/// A store at the real MinIO with the same short timeouts.
+/// A store at the real RustFS with the same short timeouts.
 #[cfg(test)]
 fn short_store() -> S3ObjectStore {
     S3ObjectStore::new(

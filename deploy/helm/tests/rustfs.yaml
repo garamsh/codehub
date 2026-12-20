@@ -1,0 +1,95 @@
+# RustFS, one server on a claim of its own, with the image and the settings aurora runs it with
+# (garamsh/aurora 98ceb4db0ee9ba8686de7d4a66ee2e087d87fcea, kubernetes/components/codehub/rustfs.yaml),
+# and a Job that makes the buckets with the AWS CLI image aurora's bucket Job pins. MinIO is not
+# used: its paid edition is apart from the community one (garamsh/codehub#447, item 5). The
+# credentials are the Secret rustfs-credentials, made by the run. The S3 API is on the nodes at
+# 30900.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs
+spec:
+  type: NodePort
+  selector: {app: rustfs}
+  ports:
+    - {name: s3, port: 9000, targetPort: 9000, nodePort: 30900}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rustfs
+spec:
+  serviceName: rustfs
+  replicas: 1
+  selector:
+    matchLabels: {app: rustfs}
+  template:
+    metadata:
+      labels: {app: rustfs}
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsUser: 10001
+      containers:
+        - name: rustfs
+          image: ghcr.io/rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+          command: ["/usr/bin/rustfs"]
+          env:
+            - {name: RUSTFS_ADDRESS, value: ":9000"}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - {name: RUSTFS_OBS_LOG_DIRECTORY, value: ""}
+            - {name: RUSTFS_REGION, value: us-east-1}
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_ACCESS_KEY}}
+            - name: RUSTFS_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}}
+          ports:
+            - {name: s3, containerPort: 9000}
+          readinessProbe:
+            httpGet: {path: /health/ready, port: s3}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: s3}
+            periodSeconds: 10
+          resources:
+            requests: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 4Gi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rustfs-buckets
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: aws
+          image: public.ecr.aws/aws-cli/aws-cli:2.37.12@sha256:ce44b800602264c12298bbf3399055a4cefdb9ed4a098abe564afe26e7071bce
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              for bucket in codehub codehub-backup codehub-restored registry cnpg-backups; do
+                aws s3api head-bucket --bucket "$bucket" 2>/dev/null \
+                  || aws s3api create-bucket --bucket "$bucket"
+              done
+          env:
+            - {name: AWS_ENDPOINT_URL, value: "http://rustfs:9000"}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: HOME, value: /tmp}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}}
