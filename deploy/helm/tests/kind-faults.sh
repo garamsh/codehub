@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fault runs of the codehub chart in a kind cluster (ADR 0057): builds the cluster, installs
 # CloudNativePG, RustFS, Dex and the chart, and runs the five scenarios with the load of
-# crates/loadtest. Each scenario passes where no acknowledged landing is lost and landings succeed
+# loadtest/. Each scenario passes where no acknowledged landing is lost and landings succeed
 # again within its stated time. The steps are straight-line; every wait is a `kubectl wait`.
 #
 # Needs kind, kubectl, helm, docker, openssl, aws, crane and cargo, and the images codehub/server:dev
