@@ -285,7 +285,7 @@ These are tested or reference implementations, not requirements; any service mee
 | Dex | identity provider, device grant and JWT | `compose.yaml`, `dev/dex/config.yaml`, `deploy/helm/tests/dex.yaml` |
 | Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
 | Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
-| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.yaml`, `e2e/tests/garam.rs` |
+| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
 

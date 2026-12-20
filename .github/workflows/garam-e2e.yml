@@ -49,7 +49,7 @@ jobs:
       - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
       - name: Pull garam's images
-        run: docker compose --env-file dev/test.env --profile garam pull --policy missing migrate policy-migrate
+        run: docker compose --env-file dev/test.env -f compose.garam.yaml pull --policy missing migrate policy-migrate
 
       - name: Run the garam end-to-end test
         run: make e2e-garam
