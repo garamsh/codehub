@@ -65,7 +65,7 @@ codehub bundle export --organisation acme --repository widgets --to /var/backups
 codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
 ```
 
-- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is kept under `bundles/<prefix>` of the bucket, the namespace of bundles beside the object store's `objects/` (ADR 0088). An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.

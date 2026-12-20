@@ -39,7 +39,7 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0020-repository-replaces-workspace.md` — ADR 0020, a repository is what ADRs 0004 and 0005 call a workspace
 - `adr/0021-tenancy-and-access-model.md` — ADR 0021, organisations have admins and members, and members hold path-prefix grants; its agent and Token Exchange parts are superseded by ADR 0027, and the path as a resource attribute by ADR 0043 in the `grn` profile
 - `adr/0022-metadata-storage-details.md` — ADR 0022, metadata lives in one shared PostgreSQL schema, migrated forward-only at server start
-- `adr/0023-object-storage-details.md` — ADR 0023, objects are keyed per repository, verified by checksum, and uploaded in one part
+- `adr/0023-object-storage-details.md` — ADR 0023, objects are keyed per repository, verified by checksum, and uploaded in one part; the key's form superseded by ADR 0088
 - `adr/0024-http-api-conventions.md` — ADR 0024, the HTTP API is versioned in the path, described by OpenAPI 3.1 and reports errors as problem details; bearer tokens set aside for `/healthz` and `/readyz` by ADR 0045, and for the registry token endpoint, which also takes Basic, by ADR 0053
 - `adr/0025-cli-m2-verbs-and-state.md` — ADR 0025, the M2 CLI has a fixed set of verbs, keeps three items of local state and speaks plain HTTP; the verb list as the whole surface and the three items as all local state are superseded by ADR 0048 for views
 - `interfaces.md` — the `ch` CLI and the API behind it: what each may do, and what stays server-side
@@ -114,3 +114,4 @@ Current architecture of the system and the decisions behind it. This file is the
 - `adr/0084-ch-object-cache.md` — ADR 0084, `ch` keeps a bounded object cache by address and lays out a view by copying from it
 - `adr/0085-ch-asks-the-server-who-it-is.md` — ADR 0085, `ch` learns the caller's identity from the server and reads no token
 - `adr/0087-a-token-is-decided-for-its-subject-and-act-is-ignored.md` — ADR 0087, a token is decided for its issuer and `sub`; `act` is neither required nor sent, and a token without `cnf` is accepted
+- `adr/0088-one-bucket-with-a-top-level-namespace-per-format.md` — ADR 0088, one bucket holds every stored format under a fixed top-level namespace (`objects/`, `oci/`, `npm/`, `bundles/`), and an object's key is `objects/<repository id>/<sha256 hex>`; supersedes ADR 0023's key

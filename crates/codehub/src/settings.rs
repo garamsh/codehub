@@ -398,7 +398,7 @@ pub struct BundleExportOptions {
     /// The repository to export.
     #[arg(long)]
     pub repository: RepositoryName,
-    /// The layout to write: a directory, or `s3://bucket/prefix`.
+    /// The layout to write: a directory, or `s3://bucket/prefix`, kept under `bundles/<prefix>`.
     #[arg(long)]
     pub to: BundleDestination,
     #[command(flatten)]
@@ -410,7 +410,7 @@ pub struct BundleExportOptions {
 pub struct BundleImportOptions {
     #[command(flatten)]
     pub(crate) deployment: BundleDeploymentOptions,
-    /// The layout to read: a directory, or `s3://bucket/prefix`.
+    /// The layout to read: a directory, or `s3://bucket/prefix`, kept under `bundles/<prefix>`.
     #[arg(long)]
     pub from: BundleDestination,
     /// The organisation the new repository goes in.
