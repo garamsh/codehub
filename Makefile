@@ -162,7 +162,7 @@ ci-compile:
 # every package that depends on them. A change to a workspace-wide file runs every test. The e2e
 # package (left out by the default nextest profile) and the doc tests are left to `ci`.
 CHANGED_FILES := $(shell { git diff --name-only origin/main; git ls-files --others --exclude-standard; } | sort -u)
-CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n 's|^crates/\([^/]*\)/.*|\1|p' | sort -u)
+CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n -e 's|^crates/\([^/]*\)/.*|\1|p' -e 's|^\(loadtest\)/.*|\1|p' | sort -u)
 CHANGED_WIDE := $(filter Cargo.toml Cargo.lock clippy.toml rust-toolchain.toml Makefile .config/% dev/test.env,$(CHANGED_FILES))
 EMPTY :=
 SPACE := $(EMPTY) $(EMPTY)

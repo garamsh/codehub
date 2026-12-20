@@ -84,7 +84,7 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **PostgreSQL holds the metadata, the changeset log as a table, and the refs**, each behind a port (ADR 0013).
 - **Blobs are in the S3-compatible object store** (ADR 0013).
 - **The ports leave room for a distributed SQL store later:** they name no PostgreSQL feature (ADR 0013).
-- **The move to a distributed SQL store is proposed only when the PostgreSQL primary is measured as the bottleneck**, after the largest machine, an external pooler and log partitioning, and reproduced with `crates/loadtest` (ADR 0040).
+- **The move to a distributed SQL store is proposed only when the PostgreSQL primary is measured as the bottleneck**, after the largest machine, an external pooler and log partitioning, and reproduced with the load harness `loadtest/` (ADR 0040).
 
 ### Object encoding
 
