@@ -45,21 +45,20 @@ e2e: build services
 	docker compose --env-file dev/test.env --profile registry up --detach --wait --wait-timeout 90 --no-recreate registry && \
 	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_)' $(TEST_ARGS)
 
-# The e2e tests whose names contain garam_ run against garam's published images, the garam profile
-# of compose.yaml, which the garam-e2e workflow alone may pull, so `e2e` skips them and this target
-# runs them: it generates throwaway keys, brings the profile up with `up --wait` as a project of
-# its own, runs them, and removes the project, its volumes and the keys at every exit. Needs the
+# The e2e tests whose names contain garam_ run against garam's published images, compose.garam.yaml,
+# which the garam-e2e workflow alone may pull, so `e2e` skips them and this target runs them: it
+# generates throwaway keys, brings the stack up with `up --wait` as a project of its own, runs them, and removes the project, its volumes and the keys at every exit. Needs the
 # images in the local Docker image store; it is not part of `ci`.
 # The one shell line is make's missing "always run" step: a trap that removes the stack on any exit,
 # the test's failure and an interrupt included.
 e2e-garam: export CODEHUB_GARAM_E2E_DIR := $(CURDIR)/target/garam-e2e
 e2e-garam: export CODEHUB_GARAM_E2E_CA := $(CURDIR)/target/garam-e2e/ca.crt
-e2e-garam: export CODEHUB_GARAM_E2E_COMPOSE := $(CURDIR)/compose.yaml
+e2e-garam: export CODEHUB_GARAM_E2E_COMPOSE := $(CURDIR)/compose.garam.yaml
 e2e-garam: export CODEHUB_GARAM_E2E_USER := $(shell id -u):$(shell id -g)
 e2e-garam: build services
-	trap 'docker compose --env-file dev/test.env -p $(CODEHUB_GARAM_E2E_PROJECT) --profile garam down --volumes --remove-orphans; rm -rf "$$CODEHUB_GARAM_E2E_DIR"' EXIT INT TERM; \
+	trap 'docker compose --env-file dev/test.env -f compose.garam.yaml -p $(CODEHUB_GARAM_E2E_PROJECT) down --volumes --remove-orphans; rm -rf "$$CODEHUB_GARAM_E2E_DIR"' EXIT INT TERM; \
 	rm -rf "$$CODEHUB_GARAM_E2E_DIR" && mkdir -p "$$CODEHUB_GARAM_E2E_DIR" && "$(BIN)/examples/garam_keys" "$$CODEHUB_GARAM_E2E_DIR" && \
-	docker compose --env-file dev/test.env -p $(CODEHUB_GARAM_E2E_PROJECT) --profile garam up --detach --wait --wait-timeout 180 gateway && \
+	docker compose --env-file dev/test.env -f compose.garam.yaml -p $(CODEHUB_GARAM_E2E_PROJECT) up --detach --wait --wait-timeout 180 gateway && \
 	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::garam)'
 
 # The tests whose names begin pg_modes_ run against the profile pg-modes of compose.yaml (ADR 0054):
