@@ -19,16 +19,17 @@ Alternatives not taken:
 
 **Import**
 - A repository on GitHub is imported into a new codehub repository, asked as creating that repository. Its history becomes changesets: each commit a changeset with the same parents in order, the commit's tree as the changeset's tree, and a file above 8 MiB stored as chunks as every writer stores it (ADR 0082).
+- A Git tree entry maps back by the same rule: mode 120000 to a codehub symbolic link whose target is the blob's content, 100755 to an executable file, and 100644 to a file.
 - Each imported changeset keeps its commit's original hash as metadata, so a reference written against GitHub can be found in codehub.
 
 **Export**
 - A repository's landed history is served read-only to Git clients over Git smart HTTP: clone and fetch, and no push.
 - A Git client reads every path of what it fetches, and a commit cannot leave a path out without changing its id, so the export needs `read` on the whole repository; ADR 0064's listings that omit unreadable paths do not apply to it.
-- Each changeset maps to one commit by a deterministic function of the changeset and its parents' commits: the parents' commits in order, the changeset's tree, its author as the commit's author, its message unchanged, its timestamp as the commit's times, a file or an executable file as a blob with a regular or an executable mode, and a chunked file as one blob of the whole file. Exporting the same changeset again gives the same commit id.
+- Each changeset maps to one commit by a deterministic function of the changeset and its parents' commits: the parents' commits in order, the changeset's tree, its author as the commit's author, its message unchanged, its timestamp as the commit's times, a file as a blob of mode 100644, an executable file as mode 100755, a symbolic link as a tree entry of mode 120000 whose blob is the link target, and a chunked file as one blob of the whole file. Exporting the same changeset again gives the same commit id.
 - The commits and Git objects of the export are derived data (ADR 0011): computed from the log and rebuildable.
 
 **Not decided here**, and raised on issue #434 as open questions in `source-control.md`:
-- what is done with Git content the changeset format cannot hold: symbolic links, which format version 1 does not represent, submodules, and the parts of a Git identity and time the changeset does not keep (an email, a committer, a time zone);
+- what is done with Git content the changeset format cannot hold: submodules, and the parts of a Git identity and time the changeset does not keep (an email, a committer, a time zone);
 - the export's and the import's public surface: the route, the refs exposed and their names, how a Git client authenticates, the Git object format, and how an import is asked and reaches a private repository.
 
 **What this supersedes:** ADR 0003's "importing from or exporting to Git is not provided". The rest of ADR 0003 stands: there is no push, and landing is the server's.
