@@ -33,7 +33,6 @@ How the server is run in production: what bounds a process under load, what it r
 - **`authzen.keySecret`** mounts the `private-key-jwt` key read-only into `api`, `runner-api` and `worker` and sets `CODEHUB_AUTHZEN_KEY_FILE`; a rotated key takes a rollout (ADR 0058). The Secret contract is in `docs/guide/deployment.md`.
 - **`authzen.signer: transit`** signs in OpenBao Transit instead: no key is mounted, the `transit` values set `CODEHUB_TRANSIT_*`, and the same roles run as the ServiceAccount `serviceAccount.name` (`codehub-api`), whose token is mounted only in this mode; a rotated key version takes no rollout (ADR 0068).
 - **`authzen.caSecret` and `authzen.tokenCaSecret`** mount the CA each endpoint is pinned to (the policy service, and the token endpoint) read-only into the same roles and set `CODEHUB_AUTHZEN_CA_FILE` and `CODEHUB_AUTHZEN_TOKEN_CA_FILE`; a rotated CA takes a rollout, with the new CA added beside the old one first (ADR 0059).
-- **The registry** is a Deployment of Distribution with replicas sharing one `http.secret` and the bucket (`registry.md`), with a weekly garbage-collection CronJob that holds it read-only for the collection (ADR 0073).
 - **The `worker` runs backups and purges:** a repository bundle daily where a backup destination is set, and the purge of each deletion past its retention (`tenancy.md`, ADR 0071, ADR 0072).
 - **Examples, off by default:** a runner Deployment, and a KEDA `ScaledObject` scaling it on `max(sum by (pod) (codehub_queue_depth{kind="job"}))`, which takes the deepest worker's reading.
 - **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in ECR, a tag-immutable repository, where aurora pins it by digest (ADR 0061).
@@ -46,6 +45,19 @@ How the server is run in production: what bounds a process under load, what it r
 - **A restore takes the database to a point no later than the copy of the objects.** The objects are copied after the base backup, so recover to the base backup's consistency point (`targetImmediate`) or to a target time at or before the object copy. Replaying all archived WAL past the object copy leaves landings that refer to missing objects, which the drill counts as dangling.
 - **The limits are sums of their parts** derived from the settings in force, and are raised only with the part that explains it. The runs lift the rate limit (a test setting, not a bound) and set `synchronous` replication, without which a failover loses acknowledged landings.
 - **A run fails with evidence:** the events and every pod's logs are printed before its cluster is deleted, and it refuses to start where a cluster of its name exists.
+
+## Built
+
+- **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
+- **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
+- **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to ECR.
+- **The registry** is a Deployment of Distribution (`templates/registry.yaml`) with replicas sharing one `http.secret` and the bucket (`registry.md`), with a weekly garbage-collection CronJob that holds it read-only for the collection (ADR 0073).
+- **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
+
+## Decided, not built
+
+- **The `worker`'s backups and purges** (ADR 0071, ADR 0072): the worker delivers the directory outbox, queues owed checks and closes idle workspaces, and runs neither.
+- **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
 
 ## Rationale
 
