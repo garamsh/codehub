@@ -218,7 +218,12 @@ are `assert!`, `assert_eq!` and `assert_ne!`. A test may return
   substitute a port wires `crates/adapter-memory` in as a
   dev-dependency.
 - **E2E tests:** the `e2e` package at the repository root, with
-  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. Every
+  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. A
+  program the e2e targets run their tests under is a binary of that
+  package, `e2e/src/main.rs`. A load harness, which no package ships
+  and which drives the built binaries as the e2e package does, is the
+  package `loadtest` beside it at the root, added to `members` the same
+  way. Every
   entry point still selects `--workspace`: a narrower selection (`-p`,
   `--exclude`) resolves other features, so cargo compiles the shared
   crates again. The nextest profiles in `.config/nextest.toml` choose
