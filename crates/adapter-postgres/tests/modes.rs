@@ -269,7 +269,7 @@ async fn idle_runner(harness: &Harness) -> Registration {
     let registered = NewRegistration {
         organisation: "acme".parse().unwrap(),
         repository: None,
-        principal: Harness::principal("bot"),
+        principal: harness.principal_id("bot").await,
         labels: BTreeSet::<Label>::new(),
     };
     let id = harness.registry.register(registered.clone()).await.unwrap();

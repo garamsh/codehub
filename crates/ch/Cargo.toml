@@ -21,6 +21,7 @@ adapter-http = { path = "../adapter-http" }
 adapter-memory = { path = "../adapter-memory" }
 adapter-oidc = { path = "../adapter-oidc" }
 adapter-s3 = { path = "../adapter-s3" }
+api-spec = { path = "../api-spec" }
 app = { path = "../app" }
 axum = { workspace = true, features = ["http1", "tokio"] }
 test-support = { path = "../test-support" }

@@ -20,13 +20,22 @@ pub async fn an_administrator_registers_lists_and_removes_a_runner<H: RunnerDepl
 
     let id = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("bot"), labels(&["linux"]))
+        .register(
+            &ada,
+            &acme,
+            None,
+            harness.principal_id("bot").await,
+            labels(&["linux"]),
+        )
         .await
         .unwrap();
     let listed = harness.runners().list(&ada, &acme).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
-    assert_eq!(listed[0].registered.principal, H::principal("bot"));
+    assert_eq!(
+        listed[0].registered.principal,
+        harness.principal_id("bot").await
+    );
     assert_eq!(listed[0].registered.labels, labels(&["linux"]));
 
     let bot = harness.caller("bot").await;
@@ -55,12 +64,24 @@ pub async fn each_registration_gets_its_own_identifier<H: RunnerDeployment>() {
     let acme = organisation("acme");
     let first = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("one"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            None,
+            harness.principal_id("one").await,
+            labels(&[]),
+        )
         .await
         .unwrap();
     let second = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("two"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            None,
+            harness.principal_id("two").await,
+            labels(&[]),
+        )
         .await
         .unwrap();
     assert_ne!(first, second);
@@ -74,14 +95,26 @@ pub async fn a_caller_who_does_not_administer_may_not_manage_runners<H: RunnerDe
     let acme = organisation("acme");
     let id = harness
         .runners()
-        .register(&ada, &acme, None, &H::principal("bot"), labels(&[]))
+        .register(
+            &ada,
+            &acme,
+            None,
+            harness.principal_id("bot").await,
+            labels(&[]),
+        )
         .await
         .unwrap();
     let eve = harness.caller("eve").await;
 
     let register = harness
         .runners()
-        .register(&eve, &acme, None, &H::principal("eve"), labels(&[]))
+        .register(
+            &eve,
+            &acme,
+            None,
+            harness.principal_id("eve").await,
+            labels(&[]),
+        )
         .await;
     assert!(
         matches!(register, Err(RunnersError::Access(_))),
@@ -183,7 +216,7 @@ pub async fn a_runner_claims_only_jobs_within_its_scope<H: RunnerDeployment>() {
             &ada,
             &acme,
             Some(&other),
-            &H::principal("scoped"),
+            harness.principal_id("scoped").await,
             labels(&[]),
         )
         .await

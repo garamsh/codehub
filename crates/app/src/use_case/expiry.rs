@@ -87,7 +87,7 @@ where
         match self
             .adapters
             .queue
-            .open_runs(repository, &draft.principal, &draft.name, instance)
+            .open_runs(repository, draft.principal, &draft.name, instance)
             .await
         {
             Ok(runs) if runs.is_empty() => {}

@@ -18,6 +18,7 @@ pub mod landing;
 mod merged;
 pub mod object_store;
 pub mod outbox;
+pub mod principals;
 mod recorded_derived;
 pub mod registry_token;
 pub mod reverts;
@@ -38,7 +39,7 @@ use app::domain::deletion::Retention;
 use app::domain::file::{File, FileKind};
 use app::domain::name::{DraftName, OrganisationName, RepositoryName};
 use app::domain::path::Path;
-use app::domain::principal::{Caller, Principal};
+use app::domain::principal::{Caller, Identity, PrincipalId};
 use app::domain::repository::RepositoryId;
 use app::domain::tree::Entry;
 use app::port::driven::authorisation_decision::AuthorisationDecision;
@@ -53,6 +54,7 @@ use app::port::driven::job_queue::JobQueue;
 use app::port::driven::membership::Membership;
 use app::port::driven::object_store::ObjectStore;
 use app::port::driven::owed_checks::OwedChecks;
+use app::port::driven::principal_directory::PrincipalDirectory;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::authentication::Authentication;
@@ -106,6 +108,8 @@ pub trait Deployment: Sized + Send + Sync {
     type CacheRefs: CacheRefs + 'static;
     /// The check definitions.
     type Definitions: CheckDefinitions + 'static;
+    /// The principal directory.
+    type Principals: PrincipalDirectory + 'static;
 
     /// A deployment of its own, with no repository.
     fn start() -> impl Future<Output = Self> + Send;
@@ -142,6 +146,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn cache_refs(&self) -> &Arc<Self::CacheRefs>;
     /// The check definitions.
     fn definitions(&self) -> &Arc<Self::Definitions>;
+    /// The principal directory.
+    fn principals(&self) -> &Arc<Self::Principals>;
 
     /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
     /// it.
@@ -171,6 +177,7 @@ pub trait Deployment: Sized + Send + Sync {
             changes: self.changes().clone(),
             delivery: self.delivery().clone(),
             identity: self.identity().clone(),
+            principals: self.principals().clone(),
             administration: Administration::BuiltIn,
             retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
@@ -217,9 +224,14 @@ pub trait Deployment: Sized + Send + Sync {
         )
     }
 
-    /// The principal `name` of the deployment's issuer.
-    fn principal(name: &str) -> Principal {
-        Principal::new("https://id.test", name).unwrap()
+    /// The identity `name` of the deployment's issuer.
+    fn identity_of(name: &str) -> Identity {
+        Identity::new("https://id.test", name).unwrap()
+    }
+
+    /// The id of the principal `name`, which authenticating as `name` gives it where it has none.
+    fn principal_id(&self, name: &str) -> impl Future<Output = PrincipalId> + Send {
+        async move { self.caller(name).await.principal().id() }
     }
 
     /// The credential the deployment registers for `name`.
@@ -232,7 +244,7 @@ pub trait Deployment: Sized + Send + Sync {
     fn caller(&self, name: &str) -> impl Future<Output = Caller> + Send {
         async move {
             self.identity()
-                .register(&Self::credential(name), Self::principal(name));
+                .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
                 .authenticate(&Self::credential(name))
                 .await

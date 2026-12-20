@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::domain::name::OrganisationName;
 use crate::domain::path::Prefix;
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 
 /// A principal's role in an organisation.
@@ -57,7 +57,7 @@ pub trait Membership: Send + Sync {
     async fn grant_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembershipError>;
 
@@ -69,7 +69,7 @@ pub trait Membership: Send + Sync {
     async fn revoke_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembershipError>;
 
     /// Gives the member `principal` of `organisation` the grant `grant`.
@@ -80,7 +80,7 @@ pub trait Membership: Send + Sync {
     async fn add_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: Grant,
     ) -> Result<(), MembershipError>;
 
@@ -93,7 +93,7 @@ pub trait Membership: Send + Sync {
     async fn remove_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: &Grant,
     ) -> Result<(), MembershipError>;
 }
@@ -102,7 +102,7 @@ pub trait Membership: Send + Sync {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MembershipError {
     /// The principal holds no role in the organisation.
-    NotAMember(Principal),
+    NotAMember(PrincipalId),
     /// The store failed; carries a description.
     Backend(String),
 }

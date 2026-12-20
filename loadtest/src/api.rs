@@ -317,6 +317,18 @@ impl Session<'_> {
         }
     }
 
+    /// The id of the principal the session's token identifies, as `GET /v1/principal` answers it;
+    /// `None` where it got no such answer.
+    pub async fn principal_id(&self) -> Option<String> {
+        let request = self.api.http.get(format!("{}/v1/principal", self.base));
+        let answer = self.send(request).await?;
+        if !succeeded(answer.status().as_u16()) {
+            return None;
+        }
+        let body: serde_json::Value = answer.json().await.ok()?;
+        body.get("id")?.as_str().map(str::to_owned)
+    }
+
     /// Sends `body` as the JSON of a request of `method` to `url` below the API root, for the
     /// administration a scenario sets up with; the answer is `None` where it got none.
     pub async fn administer(

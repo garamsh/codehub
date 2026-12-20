@@ -5,19 +5,23 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-[[example]]
-name = "garam_keys"
-test = true
+# The harness the Makefile's e2e targets run their tests under (src/main.rs).
+[[bin]]
+name = "e2e-stack"
+path = "src/main.rs"
 
-[dev-dependencies]
+[dependencies]
 aws-lc-rs.workspace = true
 base64.workspace = true
-oci-client.workspace = true
 rcgen.workspace = true
-reqwest = { workspace = true, features = ["cookies", "form", "json", "rustls"] }
-serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "rt", "signal"] }
+
+[dev-dependencies]
+oci-client.workspace = true
+reqwest = { workspace = true, features = ["cookies", "form", "json", "rustls"] }
+serde = { workspace = true, features = ["derive"] }
 test-support = { path = "../crates/test-support" }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 

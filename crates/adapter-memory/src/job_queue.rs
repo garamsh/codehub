@@ -9,7 +9,7 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
@@ -378,7 +378,7 @@ impl JobQueue for MemoryJobQueue {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
@@ -389,7 +389,7 @@ impl JobQueue for MemoryJobQueue {
             .find(|run| {
                 run.state.ended()
                     && run.request.repository == repository
-                    && run.request.principal == *principal
+                    && run.request.principal == principal
                     && run.request.draft == *draft
                     && run.request.instance == instance
             })
@@ -399,7 +399,7 @@ impl JobQueue for MemoryJobQueue {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError> {
@@ -409,7 +409,7 @@ impl JobQueue for MemoryJobQueue {
             .filter(|(_, run)| {
                 !run.state.ended()
                     && run.request.repository == repository
-                    && run.request.principal == *principal
+                    && run.request.principal == principal
                     && run.request.draft == *draft
                     && run.request.instance == instance
             })
@@ -560,7 +560,15 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     check.runner.map(|runner| (JobKind::Check, runner))
                 }
-                _ => None,
+                JobState::Waiting
+                | JobState::Queued
+                | JobState::Running { .. }
+                | JobState::Passed
+                | JobState::Failed
+                | JobState::TimedOut
+                | JobState::Cancelled
+                | JobState::Skipped
+                | JobState::Cached => None,
             },
             (None, Some(run)) => match run.state {
                 RunState::Running {
@@ -569,7 +577,12 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     run.runner.map(|runner| (JobKind::Run, runner))
                 }
-                _ => None,
+                RunState::Queued
+                | RunState::Running { .. }
+                | RunState::Reporting { .. }
+                | RunState::Cancelled
+                | RunState::TimedOut
+                | RunState::Finished => None,
             },
             (None, None) => None,
         };

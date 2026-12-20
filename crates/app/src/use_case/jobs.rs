@@ -14,7 +14,7 @@ use crate::domain::job::{
 };
 use crate::domain::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::path::{Path, PathError, Prefix};
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{RunId, RunOutcome, RunReport};
 use crate::domain::runner::{Registration, RegistrationId};
@@ -26,6 +26,7 @@ use crate::port::driven::derived_data::DerivedData;
 use crate::port::driven::draft_store::DraftStore;
 use crate::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
+use crate::port::driven::principal_directory::PrincipalDirectory;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::RunnerRegistry;
 use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
@@ -33,7 +34,7 @@ use crate::port::driving::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
 };
-use crate::use_case::cache_refs::advance;
+use crate::use_case::cache_refs::{AdvancePorts, advance};
 use crate::use_case::post_land_checks::PostLandChecks;
 use crate::use_case::run_jobs::RunJobs;
 use crate::use_case::stored_file::{self, chunk_downloads, defect};
@@ -59,6 +60,8 @@ pub struct JobsAdapters {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Finds a repository's organisation and name.
     pub directory: Arc<dyn RepositoryDirectory>,
+    /// Finds the identity a run's principal is decided by.
+    pub principals: Arc<dyn PrincipalDirectory>,
 }
 
 /// Jobs served to registered runners, each claim holding its job for `lease` seconds. A blocking
@@ -101,6 +104,7 @@ impl JobsService {
             drafts,
             authorisation,
             directory,
+            principals,
         } = adapters;
         let runs = RunJobs::new(
             Arc::clone(&queue),
@@ -110,6 +114,7 @@ impl JobsService {
             drafts,
             authorisation,
             directory,
+            principals,
         );
         Self {
             registry,
@@ -128,7 +133,7 @@ impl JobsService {
 
 impl JobsService {
     /// The registrations of `principal`, which are at least one.
-    async fn registrations(&self, principal: &Principal) -> Result<Vec<Registration>, JobsError> {
+    async fn registrations(&self, principal: PrincipalId) -> Result<Vec<Registration>, JobsError> {
         let registrations = self.registry.of_principal(principal).await?;
         if registrations.is_empty() {
             Err(JobsError::NotRegistered)
@@ -377,9 +382,11 @@ impl JobsService {
                 .collect();
             let tree = store_tree(&*self.objects, job.repository, files).await?;
             advance::<JobsError>(
-                &*self.cache_refs,
-                &*self.log,
-                &*self.derived,
+                AdvancePorts {
+                    refs: &*self.cache_refs,
+                    log: &*self.log,
+                    derived: &*self.derived,
+                },
                 job.repository,
                 &job.check.folder,
                 path,
@@ -409,7 +416,7 @@ fn ids(registrations: &[Registration]) -> Vec<RegistrationId> {
 #[async_trait::async_trait]
 impl Jobs for JobsService {
     async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let token = job_token()?;
         let Some(job) = self
@@ -424,7 +431,7 @@ impl Jobs for JobsService {
     }
 
     async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         self.runs
             .claim(&registrations, job_token()?, now, self.lease)
@@ -437,7 +444,7 @@ impl Jobs for JobsService {
         job: JobId,
         now: i64,
     ) -> Result<Heartbeat, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         match self
@@ -458,7 +465,7 @@ impl Jobs for JobsService {
         files: Vec<Upload>,
         now: i64,
     ) -> Result<Vec<UploadGrant>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let repository = match self.queue.held_run(RunId::new(job.value()), &runners).await {
@@ -477,7 +484,7 @@ impl Jobs for JobsService {
         produced: Produced,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let held = match self.queue.running(job, &runners).await {
@@ -504,7 +511,7 @@ impl Jobs for JobsService {
     }
 
     async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         Ok(self.queue.release(job, &ids(&registrations)).await?)
     }
@@ -515,7 +522,7 @@ impl Jobs for JobsService {
         jobs: Vec<JobId>,
         now: i64,
     ) -> Result<Vec<JobId>, JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let organisations: Vec<_> = registrations
             .into_iter()
@@ -531,7 +538,7 @@ impl Jobs for JobsService {
         report: RunReport,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal()).await?;
+        let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let job = JobId::new(run.value());

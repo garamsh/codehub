@@ -27,7 +27,7 @@ async fn lands_two_users_changes_on_disjoint_paths() {
     let org = unique("org");
     alice.create_repository(&org, "app").await;
     alice
-        .ok(&["member", "add", &bob_principal.subject, "--write", ""])
+        .ok(&["member", "add", &bob_principal.id, "--write", ""])
         .await;
     bob.ok(&["use", &format!("{org}/app")]).await;
 
@@ -77,8 +77,8 @@ async fn rejects_a_landing_changing_a_path_the_user_may_not_write_naming_the_pat
     let bob_principal = bob.login(&server).await;
     let org = unique("org");
     alice.create_repository(&org, "app").await;
-    let subject = bob_principal.subject.as_str();
-    alice.ok(&["member", "add", subject, "--write", ""]).await;
+    let principal = bob_principal.id.as_str();
+    alice.ok(&["member", "add", principal, "--write", ""]).await;
     bob.ok(&["use", &format!("{org}/app")]).await;
 
     // bob stages under docs and src while he may write everywhere; then he may write src only.
@@ -86,10 +86,10 @@ async fn rejects_a_landing_changing_a_path_the_user_may_not_write_naming_the_pat
     bob.stage("work", "src/y.txt", "y\n").await;
     bob.stage("safe", "src/z.txt", "z\n").await;
     alice
-        .ok(&["member", "remove", subject, "--write", ""])
+        .ok(&["member", "remove", principal, "--write", ""])
         .await;
     alice
-        .ok(&["member", "add", subject, "--write", "src"])
+        .ok(&["member", "add", principal, "--write", "src"])
         .await;
 
     let denied = bob.ch(&["land", "-m", "work", "--draft", "work"]).await;

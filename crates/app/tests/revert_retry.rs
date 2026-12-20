@@ -187,6 +187,7 @@ async fn report(
             drafts: harness.drafts.clone(),
             authorisation: harness.authorisation.clone(),
             directory: harness.directory.clone(),
+            principals: harness.principals.clone(),
         },
         checks,
         30,

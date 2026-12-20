@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use app::domain::name::OrganisationName;
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::runner::{NewRegistration, Registration, RegistrationId};
 use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 
@@ -65,12 +65,12 @@ impl RunnerRegistry for MemoryRunnerRegistry {
 
     async fn of_principal(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<Vec<Registration>, RunnerRegistryError> {
         Ok(lock(&self.registrations)
             .held
             .iter()
-            .filter(|held| held.registered.principal == *principal)
+            .filter(|held| held.registered.principal == principal)
             .cloned()
             .collect())
     }

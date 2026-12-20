@@ -25,6 +25,7 @@ pub mod members;
 pub mod owed_checks_relay;
 pub mod plan;
 pub mod post_land_checks;
+mod principals;
 pub mod read_file;
 pub mod registry_token;
 pub mod relay;

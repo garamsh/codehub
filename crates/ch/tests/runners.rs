@@ -3,51 +3,34 @@
 #[cfg(test)]
 pub mod common;
 
-use common::{Server, repository, serve};
+use common::{repository, serve};
 use serde_json::Value;
 
 #[tokio::test]
 async fn registers_lists_and_removes_a_runner() {
     let server = serve().await;
+    let two = server.principal_id("runner-two").await;
+    let one = server.principal_id("runner-one").await;
     let ada = server.user("ada");
     repository(&ada).await;
 
     let first = ada
         .ok(&[
-            "runner",
-            "register",
-            "runner-one",
-            "--issuer",
-            Server::ISSUER,
-            "--label",
-            "linux",
-            "--label",
-            "gpu",
+            "runner", "register", &one, "--label", "linux", "--label", "gpu",
         ])
         .await;
-    let second = ada
-        .ok(&[
-            "runner",
-            "register",
-            "runner-two",
-            "--issuer",
-            Server::ISSUER,
-        ])
-        .await;
+    let second = ada.ok(&["runner", "register", &two]).await;
     let (first, second) = (first.trim(), second.trim());
     assert!(first.parse::<u64>().is_ok(), "{first}");
     assert_ne!(first, second);
 
-    let issuer = Server::ISSUER;
-    let expected = format!(
-        "{first} organisation {issuer} runner-one gpu,linux\n{second} organisation {issuer} runner-two -\n"
-    );
+    let expected = format!("{first} organisation {one} gpu,linux\n{second} organisation {two} -\n");
     assert_eq!(ada.ok(&["runner", "list"]).await, expected);
 
     ada.ok(&["runner", "remove", first]).await;
     assert_eq!(
         ada.ok(&["runner", "list"]).await,
-        format!("{second} organisation {issuer} runner-two -\n")
+        format!("{second} organisation {two} -\n")
     );
 
     // The control: a registration that is gone is not found.
@@ -58,21 +41,15 @@ async fn registers_lists_and_removes_a_runner() {
 #[tokio::test]
 async fn registers_a_runner_for_one_repository() {
     let server = serve().await;
+    let lost = server.principal_id("lost").await;
+    let wide = server.principal_id("wide").await;
+    let scoped = server.principal_id("scoped").await;
     let ada = server.user("ada");
     repository(&ada).await;
 
-    ada.ok(&[
-        "runner",
-        "register",
-        "scoped",
-        "--issuer",
-        Server::ISSUER,
-        "--repo",
-        "app",
-    ])
-    .await;
-    ada.ok(&["runner", "register", "wide", "--issuer", Server::ISSUER])
+    ada.ok(&["runner", "register", &scoped, "--repo", "app"])
         .await;
+    ada.ok(&["runner", "register", &wide]).await;
 
     let listed: Value = serde_json::from_str(&ada.ok(&["runner", "list", "--json"]).await).unwrap();
     let scopes: Vec<(&str, bool)> = listed
@@ -81,27 +58,19 @@ async fn registers_a_runner_for_one_repository() {
         .iter()
         .map(|runner| {
             (
-                runner["subject"].as_str().unwrap(),
+                runner["principal"].as_str().unwrap(),
                 runner["repository_id"].is_u64(),
             )
         })
         .collect();
-    assert_eq!(scopes, [("scoped", true), ("wide", false)]);
+    assert_eq!(scopes, [(scoped.as_str(), true), (wide.as_str(), false)]);
     let text = ada.ok(&["runner", "list"]).await;
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].contains(" repository:"), "{text}");
     assert!(lines[1].contains(" organisation "), "{text}");
 
     let missing = ada
-        .ch(&[
-            "runner",
-            "register",
-            "lost",
-            "--issuer",
-            Server::ISSUER,
-            "--repo",
-            "nothing",
-        ])
+        .ch(&["runner", "register", &lost, "--repo", "nothing"])
         .await;
     assert_eq!(missing.code, Some(5), "{}", missing.stderr);
 }
@@ -109,14 +78,16 @@ async fn registers_a_runner_for_one_repository() {
 #[tokio::test]
 async fn refuses_a_non_admin_the_runner_verbs_with_exit_5() {
     let server = serve().await;
+    let r1 = server.principal_id("r1").await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     let bob = server.user("bob");
     let org = repository(&ada).await;
     // bob is a member with the default role, not an admin.
-    ada.ok(&["member", "add", "bob", "--write", ""]).await;
+    ada.ok(&["member", "add", &bob_id, "--write", ""]).await;
     bob.ok(&["use", &format!("{org}/app")]).await;
 
-    let args = ["runner", "register", "r1", "--issuer", Server::ISSUER];
+    let args = ["runner", "register", &r1];
     let refused = bob.ch(&args).await;
     assert_eq!(refused.code, Some(5), "{}", refused.stderr);
     assert!(refused.stdout.is_empty());

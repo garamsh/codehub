@@ -329,7 +329,7 @@ impl<P> SourceControlService<P> {
 
 fn draft_id(caller: &Caller, draft: &DraftName) -> DraftId {
     DraftId {
-        principal: caller.principal().clone(),
+        principal: caller.principal().id(),
         name: draft.clone(),
     }
 }
@@ -501,7 +501,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         }
         let runs = self
             .queue
-            .open_runs(repository, &draft.principal, &draft.name, held.instance)
+            .open_runs(repository, draft.principal, &draft.name, held.instance)
             .await
             .map_err(DiscardError::Runs)?;
         for run in runs {
@@ -703,7 +703,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 &*self.log,
                 &*self.derived,
                 repository,
-                caller.principal(),
+                caller.principal().identity(),
                 staged,
                 landing,
                 self.attempts,

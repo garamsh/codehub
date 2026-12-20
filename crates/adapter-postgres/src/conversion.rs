@@ -8,6 +8,7 @@ use app::domain::file::{File, FileKind};
 use app::domain::job::{JobId, JobState};
 use app::domain::name::Label;
 use app::domain::path::{Component, Path, Prefix};
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::runner::RegistrationId;
@@ -22,6 +23,17 @@ pub(crate) fn repository_column(repository: RepositoryId) -> Result<i64, String>
 /// The repository stored as the `bigint` `value`.
 pub(crate) fn repository(value: i64) -> Result<RepositoryId, String> {
     unsigned(value, "repository").map(RepositoryId::new)
+}
+
+/// The text a principal's id is bound as; a statement casts it to `uuid`.
+pub(crate) fn principal_column(principal: PrincipalId) -> String {
+    principal.to_string()
+}
+
+/// The principal whose `uuid` was read back as the text `text`.
+pub(crate) fn principal(text: &str) -> Result<PrincipalId, String> {
+    text.parse()
+        .map_err(|error| format!("a stored principal id is invalid: {error}"))
 }
 
 /// The registration stored as the `bigint` `value`.
@@ -304,6 +316,32 @@ fn split(bytes: &[u8]) -> Result<Vec<Component>, String> {
         .collect()
 }
 
+/// The `kind` column of a stored file: its mode and whether it is chunked.
+pub(crate) const fn file_kind_column(file: File) -> &'static str {
+    match (file.kind, file.chunked) {
+        (FileKind::Regular, false) => "regular",
+        (FileKind::Executable, false) => "executable",
+        (FileKind::Regular, true) => "chunked",
+        (FileKind::Executable, true) => "chunked_executable",
+    }
+}
+
+/// The file stored with the `kind` column `kind` and the content `content`.
+pub(crate) fn file(kind: &str, content: Address) -> Result<File, String> {
+    let (kind, chunked) = match kind {
+        "regular" => (FileKind::Regular, false),
+        "executable" => (FileKind::Executable, false),
+        "chunked" => (FileKind::Regular, true),
+        "chunked_executable" => (FileKind::Executable, true),
+        other => return Err(format!("a stored file has the unknown kind {other:?}")),
+    };
+    Ok(File {
+        kind,
+        chunked,
+        content,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,30 +470,4 @@ mod tests {
         assert_eq!(repository_column(RepositoryId::new(7)), Ok(7));
         assert!(repository_column(RepositoryId::new(u64::MAX)).is_err());
     }
-}
-
-/// The `kind` column of a stored file: its mode and whether it is chunked.
-pub(crate) const fn file_kind_column(file: File) -> &'static str {
-    match (file.kind, file.chunked) {
-        (FileKind::Regular, false) => "regular",
-        (FileKind::Executable, false) => "executable",
-        (FileKind::Regular, true) => "chunked",
-        (FileKind::Executable, true) => "chunked_executable",
-    }
-}
-
-/// The file stored with the `kind` column `kind` and the content `content`.
-pub(crate) fn file(kind: &str, content: Address) -> Result<File, String> {
-    let (kind, chunked) = match kind {
-        "regular" => (FileKind::Regular, false),
-        "executable" => (FileKind::Executable, false),
-        "chunked" => (FileKind::Regular, true),
-        "chunked_executable" => (FileKind::Executable, true),
-        other => return Err(format!("a stored file has the unknown kind {other:?}")),
-    };
-    Ok(File {
-        kind,
-        chunked,
-        content,
-    })
 }

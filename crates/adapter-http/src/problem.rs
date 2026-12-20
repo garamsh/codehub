@@ -8,6 +8,7 @@ use app::port::driven::identity_verification::IdentityError;
 use app::port::driven::job_queue::JobQueueError;
 use app::port::driven::membership::{Access, MembershipError};
 use app::port::driven::object_store::ObjectStoreError;
+use app::port::driven::principal_directory::PrincipalDirectoryError;
 use app::port::driven::repository_directory::DirectoryError;
 use app::port::driven::runner_registry::RunnerRegistryError;
 use app::port::driving::access::AccessError;
@@ -199,6 +200,7 @@ impl From<AuthenticationError> for Problem {
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::Identity(error) => error.into(),
+            AuthenticationError::Principal(_) | AuthenticationError::Entropy => Self::internal(),
         }
     }
 }
@@ -262,6 +264,20 @@ impl From<MembershipError> for Problem {
     }
 }
 
+impl From<PrincipalDirectoryError> for Problem {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        match error {
+            PrincipalDirectoryError::UnknownPrincipal(principal) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no principal {principal}"))
+            }
+            linked @ PrincipalDirectoryError::LinkedElsewhere(_) => {
+                Self::new(StatusCode::CONFLICT, linked.to_string())
+            }
+            PrincipalDirectoryError::Backend(_) => Self::internal(),
+        }
+    }
+}
+
 impl From<AccessError> for Problem {
     fn from(error: AccessError) -> Self {
         match error {
@@ -308,6 +324,7 @@ impl From<MembersError> for Problem {
             MembersError::Access(error) => error.into(),
             MembersError::Directory(error) => error.into(),
             MembersError::Membership(error) => error.into(),
+            MembersError::Principals(error) => error.into(),
             MembersError::WholeRepositoryGrantOnPrefix => {
                 Self::new(StatusCode::BAD_REQUEST, error.to_string())
             }
@@ -517,6 +534,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Access(error) => error.into(),
             RunnersError::Directory(error) => error.into(),
             RunnersError::Registry(error) => error.into(),
+            RunnersError::Principals(error) => error.into(),
         }
     }
 }
@@ -536,6 +554,7 @@ impl From<JobsError> for Problem {
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
             JobsError::Drafts(error) => error.into(),
+            JobsError::Principals(error) => error.into(),
             JobsError::WrongKind(_) => Self::bad_request(
                 "the report is for the other kind of job than the one the caller holds",
             ),

@@ -7,7 +7,10 @@ use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 use crate::object_store::{DEFAULT_EXPIRY, Timeouts};
 
-/// A bundle layout under a prefix of an S3-compatible bucket, each file a key.
+/// The namespace of bundle layouts in the bucket, which other formats share (ADR 0088).
+const BUNDLES: &str = "bundles";
+
+/// A bundle layout under `bundles/<prefix>` of an S3-compatible bucket, each file a key.
 ///
 /// A file is sent in one `PUT`, which replaces it whole.
 pub struct S3BundleStore {
@@ -28,7 +31,7 @@ fn transport(failure: reqwest::Error) -> BundleStoreError {
 }
 
 impl S3BundleStore {
-    /// The layout under `prefix`, which may be empty, of `bucket` at `endpoint`.
+    /// The layout under `bundles/<prefix>`, where `prefix` may be empty, of `bucket` at `endpoint`.
     ///
     /// # Errors
     ///
@@ -75,9 +78,9 @@ impl S3BundleStore {
             }
         };
         if self.prefix.is_empty() {
-            name
+            format!("{BUNDLES}/{name}")
         } else {
-            format!("{}/{name}", self.prefix)
+            format!("{BUNDLES}/{}/{name}", self.prefix)
         }
     }
 }
@@ -131,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_a_layout_under_its_prefix() {
+    fn keys_a_layout_under_the_bundles_namespace_and_its_prefix() {
         let store = |prefix| {
             S3BundleStore::new(
                 "http://objects.example",
@@ -147,7 +150,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(store("").key(BundleFile::Index), "index.json");
-        assert_eq!(store("/a/b/").key(BundleFile::Marker), "a/b/oci-layout");
+        assert_eq!(store("").key(BundleFile::Index), "bundles/index.json");
+        assert_eq!(
+            store("/a/b/").key(BundleFile::Marker),
+            "bundles/a/b/oci-layout"
+        );
     }
 }

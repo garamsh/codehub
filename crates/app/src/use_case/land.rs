@@ -26,8 +26,8 @@ use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::read_file::file_at;
 
 /// Lands the staged draft `staged` of `repository` on its `main` and returns the landed
-/// changeset's identifier. The changeset's author is the text of `author`: the draft's principal,
-/// or the server.
+/// changeset's identifier. The changeset's author is the text of `author`: the identity the
+/// draft's principal landed it as, or the server.
 ///
 /// The draft's delta is rebased onto `main` as it is read; its parent becomes `main`, and `main`
 /// advances to it only where it still points where it was read. Where `main` moved first, `main`

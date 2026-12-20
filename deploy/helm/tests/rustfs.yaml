@@ -1,0 +1,97 @@
+# RustFS, one server on a claim of its own, with the image and the settings aurora runs it with
+# (garamsh/aurora 98ceb4db0ee9ba8686de7d4a66ee2e087d87fcea, kubernetes/components/codehub/rustfs.yaml),
+# and a Job that makes the buckets with the curl image aurora's RustFS user Job pins. MinIO is not
+# used: its paid edition is apart from the community one (garamsh/codehub#447, item 5). The
+# credentials are the Secret rustfs-credentials, made by the run. The S3 API is on the nodes at
+# 30900.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs
+spec:
+  type: NodePort
+  selector: {app: rustfs}
+  ports:
+    - {name: s3, port: 9000, targetPort: 9000, nodePort: 30900}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rustfs
+spec:
+  serviceName: rustfs
+  replicas: 1
+  selector:
+    matchLabels: {app: rustfs}
+  template:
+    metadata:
+      labels: {app: rustfs}
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsUser: 10001
+      containers:
+        - name: rustfs
+          image: ghcr.io/rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+          command: ["/usr/bin/rustfs"]
+          env:
+            - {name: RUSTFS_ADDRESS, value: ":9000"}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - {name: RUSTFS_OBS_LOG_DIRECTORY, value: ""}
+            - {name: RUSTFS_REGION, value: us-east-1}
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_ACCESS_KEY}}
+            - name: RUSTFS_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}}
+          ports:
+            - {name: s3, containerPort: 9000}
+          readinessProbe:
+            httpGet: {path: /health/ready, port: s3}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: s3}
+            periodSeconds: 10
+          resources:
+            requests: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 4Gi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rustfs-buckets
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: curl
+          # curl signs each S3 request itself (--aws-sigv4) and reads the pair from the
+          # environment (--variable), so neither key reaches argv.
+          image: quay.io/curl/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              s3() {
+                curl -sf -o /dev/null --aws-sigv4 aws:amz:us-east-1:s3 \
+                  --variable %ACCESS --variable %SECRET --expand-user '{{ACCESS}}:{{SECRET}}' "$@"
+              }
+              for bucket in codehub codehub-backup codehub-restored registry cnpg-backups; do
+                s3 -I "http://rustfs:9000/$bucket" || s3 -X PUT "http://rustfs:9000/$bucket"
+              done
+          env:
+            - name: ACCESS
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_ACCESS_KEY}}
+            - name: SECRET
+              valueFrom: {secretKeyRef: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}}
