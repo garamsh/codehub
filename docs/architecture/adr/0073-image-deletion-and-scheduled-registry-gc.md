@@ -1,6 +1,6 @@
 # ADR 0073: Images are deleted through the registry API by holders of `image_push` and by a repository's purge, and the registry is garbage-collected on a schedule in a read-only window
 
-> Status: accepted
+> Status: accepted; the removal of a name's directory under Distribution's storage root and the scheduled collection in a read-only window superseded by ADR-0097
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
