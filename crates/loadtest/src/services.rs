@@ -136,7 +136,8 @@ impl Bucket {
         self.bucket.name()
     }
 
-    /// Deletes the bucket with what it holds, by MinIO's force-delete header.
+    /// Deletes the bucket with what it holds, by the force-delete header MinIO named,
+    /// `x-minio-force-delete`, which RustFS reads as well (rustfs/rustfs#9612).
     ///
     /// # Errors
     ///
