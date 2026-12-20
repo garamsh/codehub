@@ -1,10 +1,10 @@
-//! Writes the throwaway key material of the garam stack into the directory given as the argument,
-//! every file readable by the owner alone: garam's token signing key, the key codehub signs its
-//! client assertions with, the ES256 key codehub signs registry tokens with and the JWKS that names
-//! its public half for the image registry (ADR 0053), a second key no service principal holds, the service keys file that
+//! The throwaway key material of the e2e stacks, written into one directory, every file readable
+//! by the owner alone: garam's token signing key, the key codehub signs its client assertions with,
+//! the ES256 key codehub signs registry tokens with and the JWKS that names its public half for the
+//! image registry (ADR 0053), a second key no service principal holds, the service keys file that
 //! registers codehub's public key with garam, the key-encryption key of the machine listener, and a
-//! certificate authority with the certificate both TLS listeners serve. Run by `make e2e-garam`;
-//! nothing here is committed or printed.
+//! certificate authority with the certificate both TLS listeners serve. Nothing here is committed
+//! or printed.
 
 use std::error::Error;
 use std::fs::OpenOptions;
@@ -30,12 +30,13 @@ const EXPONENT: &str = "AQAB";
 /// The lifetime of the certificates.
 const VALIDITY: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let dir = std::env::args()
-        .nth(1)
-        .ok_or("the directory to write the keys into is the one argument")?;
-    let dir = Path::new(&dir);
-
+/// Writes every key file into `dir`, which exists and holds none of them.
+///
+/// # Errors
+///
+/// Fails where a key cannot be generated or a file cannot be created, a file of the same name
+/// included.
+pub fn write_keys(dir: &Path) -> Result<(), Box<dyn Error>> {
     for name in ["signing", "other"] {
         let key = KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048)?;
         write(dir, &format!("{name}.pem"), &key.serialize_pem())?;

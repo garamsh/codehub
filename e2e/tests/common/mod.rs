@@ -118,7 +118,7 @@ impl Server {
 
     /// Starts the built `codehub` verifying JWTs offline against Keycloak's keys, as
     /// [`Server::start_oidc`] does, issuing registry tokens (ADR 0053) with the key and key id the
-    /// e2e example `garam_keys` wrote into `keys`, on the port the registry's token realm names.
+    /// e2e harness `e2e-stack` wrote into `keys`, on the port the registry's token realm names.
     ///
     /// # Panics
     ///
