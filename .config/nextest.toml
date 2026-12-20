@@ -1,7 +1,16 @@
 # The oldest nextest the entry points run with; an older binary refuses to start.
 nextest-version = "0.9.152"
 
+# Every entry point builds the whole workspace (`--workspace`), so each resolves the same features
+# and reuses what `make build` compiled; the profile, not the package selection, picks the tests a
+# run may start. Filters given on the command line narrow the profile's set and never widen it.
 [profile.default]
+# The workspace tests without the e2e package, which `make e2e` runs against the built binaries.
+default-filter = "not package(e2e)"
 # The tests mostly wait on postgres, S3 and the other check services, so more of them run at once
 # than there are cores.
 test-threads = 8
+
+# The e2e package alone: `make e2e`, `make e2e-garam` and `make test-pg-modes`.
+[profile.e2e]
+default-filter = "package(e2e)"

@@ -5,6 +5,14 @@ export
 # Extra arguments for cargo nextest run in `test` and `e2e`: a filter, for instance.
 TEST_ARGS ?=
 
+# Every cargo command below selects the whole workspace, so they all resolve one feature set and
+# reuse what `build` compiled; a narrower selection (`-p`, `--exclude`) resolves other features and
+# compiles the shared crates again. The nextest profiles in .config/nextest.toml choose which tests
+# a run starts, and the binaries `build` produced are run from this directory rather than through
+# `cargo run -p`. Exported, as every variable here is, so cargo and nextest build into it too.
+CARGO_TARGET_DIR ?= $(CURDIR)/target
+BIN := $(CARGO_TARGET_DIR)/debug
+
 .PHONY: lint format test e2e e2e-garam test-pg-modes e2e-gaon loadtest loadtest-smoke build images ci mutants services services-down
 
 lint:
@@ -14,15 +22,15 @@ format:
 	cargo fmt --all --check
 
 # Starts the check services (compose.yaml) and runs the workspace tests, without the e2e
-# package, with the CODEHUB_TEST_* variables of dev/test.env. A run that selects no test fails.
-# The services stay up afterwards; `make services-down` stops them.
+# package (the default nextest profile leaves it out), with the CODEHUB_TEST_* variables of
+# dev/test.env. A run that selects no test fails. The services stay up afterwards;
+# `make services-down` stops them.
 test: services
-	cargo nextest run --workspace --exclude e2e --locked --no-tests=fail $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail $(TEST_ARGS)
 	cargo test --doc --workspace --locked
 
-# Runs the e2e package, against the same services and variables as `test`, on the binaries `build`
-# produced: a build selecting fewer packages resolves other feature sets and compiles the shared
-# dependencies again. The registry tests (names containing registry_) need Distribution v3 (ADR
+# Runs the e2e package (the nextest profile e2e), against the same services and variables as `test`,
+# on the binaries `build` produced. The registry tests (names containing registry_) need Distribution v3 (ADR
 # 0053), whose image is public: the recipe generates throwaway keys, adds the registry, a profile of
 # compose.yaml, to the running check services without recreating them, and removes the registry, its
 # bucket service and the keys at every exit; the registry's bucket stays in the store, which
@@ -33,9 +41,9 @@ e2e: export CODEHUB_E2E_COMPOSE := $(CURDIR)/compose.yaml
 e2e: export CODEHUB_E2E_COMPOSE_ENV := $(CURDIR)/dev/test.env
 e2e: build services
 	trap 'docker compose --env-file dev/test.env --profile registry rm --stop --force --volumes registry registry-bucket; rm -rf "$$CODEHUB_REGISTRY_E2E_DIR"' EXIT INT TERM; \
-	rm -rf "$$CODEHUB_REGISTRY_E2E_DIR" && mkdir -p "$$CODEHUB_REGISTRY_E2E_DIR" && cargo run --locked -p e2e --example garam_keys -- "$$CODEHUB_REGISTRY_E2E_DIR" && \
+	rm -rf "$$CODEHUB_REGISTRY_E2E_DIR" && mkdir -p "$$CODEHUB_REGISTRY_E2E_DIR" && "$(BIN)/examples/garam_keys" "$$CODEHUB_REGISTRY_E2E_DIR" && \
 	docker compose --env-file dev/test.env --profile registry up --detach --wait --wait-timeout 90 --no-recreate registry && \
-	cargo nextest run -p e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_)' $(TEST_ARGS)
+	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_)' $(TEST_ARGS)
 
 # The e2e tests whose names contain garam_ run against garam's published images, the garam profile
 # of compose.yaml, which the garam-e2e workflow alone may pull, so `e2e` skips them and this target
@@ -48,12 +56,11 @@ e2e-garam: export CODEHUB_GARAM_E2E_DIR := $(CURDIR)/target/garam-e2e
 e2e-garam: export CODEHUB_GARAM_E2E_CA := $(CURDIR)/target/garam-e2e/ca.crt
 e2e-garam: export CODEHUB_GARAM_E2E_COMPOSE := $(CURDIR)/compose.yaml
 e2e-garam: export CODEHUB_GARAM_E2E_USER := $(shell id -u):$(shell id -g)
-e2e-garam: services
-	cargo build --locked -p codehub -p ch
+e2e-garam: build services
 	trap 'docker compose --env-file dev/test.env -p $(CODEHUB_GARAM_E2E_PROJECT) --profile garam down --volumes --remove-orphans; rm -rf "$$CODEHUB_GARAM_E2E_DIR"' EXIT INT TERM; \
-	rm -rf "$$CODEHUB_GARAM_E2E_DIR" && mkdir -p "$$CODEHUB_GARAM_E2E_DIR" && cargo run --locked -p e2e --example garam_keys -- "$$CODEHUB_GARAM_E2E_DIR" && \
+	rm -rf "$$CODEHUB_GARAM_E2E_DIR" && mkdir -p "$$CODEHUB_GARAM_E2E_DIR" && "$(BIN)/examples/garam_keys" "$$CODEHUB_GARAM_E2E_DIR" && \
 	docker compose --env-file dev/test.env -p $(CODEHUB_GARAM_E2E_PROJECT) --profile garam up --detach --wait --wait-timeout 180 gateway && \
-	cargo nextest run -p e2e --locked --no-tests=fail --test garam
+	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::garam)'
 
 # The tests whose names begin pg_modes_ run against the profile pg-modes of compose.yaml (ADR 0054):
 # a primary, a standby and PgBouncer, as a project of its own, brought up with `up --wait`, torn
@@ -64,8 +71,8 @@ test-pg-modes: export CODEHUB_PG_MODES_ENV := $(CURDIR)/dev/test.env
 test-pg-modes: build services
 	trap 'docker compose --env-file dev/test.env -p $(CODEHUB_PG_MODES_PROJECT) --profile pg-modes down --volumes --remove-orphans' EXIT INT TERM; \
 	docker compose --env-file dev/test.env -p $(CODEHUB_PG_MODES_PROJECT) --profile pg-modes up --detach --wait --wait-timeout 180 pg-standby pgbouncer && \
-	cargo nextest run -p e2e --locked --no-tests=fail --test pg_modes -E 'not test(pg_modes_failover)' && \
-	cargo nextest run -p e2e --locked --no-tests=fail --test pg_modes -E 'test(pg_modes_failover)'
+	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and not test(pg_modes_failover)' && \
+	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and test(pg_modes_failover)'
 
 # The live tests of the gaon driver (crates/codehub-runner/tests/gaon_live.rs) against a gaon-apiserver
 # built from the commit pinned in dev/gaon/env.sh and run with etcd under RBAC: it builds the server
@@ -77,9 +84,9 @@ e2e-gaon:
 
 # The load harness against two codehub replicas and the check services: a smoke run of every
 # scenario in the debug build, which fails on an unexpected status or a replica that dies. The
-# codehub binary it starts is the one `build` produced.
+# loadtest and codehub binaries are the ones `build` produced.
 loadtest-smoke: build services
-	cargo run --locked -p loadtest -- --scenario all --agents 4 --duration 5
+	"$(BIN)/loadtest" --scenario all --agents 4 --duration 5
 
 # The full run for the scale baseline: release binaries, 200 agents, LOADTEST_DURATION seconds per
 # scenario; the figures are also written to target/loadtest.json.
@@ -136,7 +143,7 @@ helm-check:
 	done; \
 	echo "helm-check: $$cases sets of values linted and rendered, $$objects objects"; \
 	test "$$cases" -gt 0
-	cargo nextest run --no-tests=fail --locked -p codehub --test chart
+	cargo nextest run --workspace --locked --no-tests=fail -E 'binary_id(codehub::chart)'
 
 # The fault runs of the chart in a kind cluster (deploy/helm/tests, ADR 0057). Not part of `ci`: it
 # takes long and needs kind; the kind-faults workflow runs it on demand.
@@ -156,7 +163,7 @@ ci-compile:
 # re-lints the packages changed since the last run and their dependents, and runs the tests of the
 # packages that differ from origin/main (committed, staged, unstaged and untracked files) and of
 # every package that depends on them. A change to a workspace-wide file runs every test. The e2e
-# package and the doc tests are left to `ci`.
+# package (left out by the default nextest profile) and the doc tests are left to `ci`.
 CHANGED_FILES := $(shell { git diff --name-only origin/main; git ls-files --others --exclude-standard; } | sort -u)
 CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n 's|^crates/\([^/]*\)/.*|\1|p' | sort -u)
 CHANGED_WIDE := $(filter Cargo.toml Cargo.lock clippy.toml rust-toolchain.toml Makefile .config/% dev/test.env,$(CHANGED_FILES))
@@ -167,10 +174,10 @@ SPACE := $(EMPTY) $(EMPTY)
 check-changed: lint services
 ifneq ($(CHANGED_WIDE),)
 	@echo "check-changed: workspace-wide change ($(CHANGED_WIDE)); running every test"
-	cargo nextest run --workspace --exclude e2e --locked --no-tests=fail $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail $(TEST_ARGS)
 else ifneq ($(CHANGED_PACKAGES),)
 	@echo "check-changed: packages changed against origin/main: $(CHANGED_PACKAGES); testing them and their dependents"
-	cargo nextest run --workspace --exclude e2e --locked --no-tests=fail -E '$(subst $(SPACE), | ,$(foreach p,$(CHANGED_PACKAGES),rdeps($(p))))' $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail -E '$(subst $(SPACE), | ,$(foreach p,$(CHANGED_PACKAGES),rdeps($(p))))' $(TEST_ARGS)
 else
 	@echo "check-changed: no package changed against origin/main; no test selected"
 endif

@@ -218,8 +218,14 @@ are `assert!`, `assert_eq!` and `assert_ne!`. A test may return
   substitute a port wires `crates/adapter-memory` in as a
   dev-dependency.
 - **E2E tests:** the `e2e` package at the repository root, with
-  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. The
-  workspace test entry point excludes it with `--exclude e2e`.
+  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. Every
+  entry point still selects `--workspace`: a narrower selection (`-p`,
+  `--exclude`) resolves other features, so cargo compiles the shared
+  crates again. The nextest profiles in `.config/nextest.toml` choose
+  the tests instead: `default-filter = "not package(e2e)"` under
+  `[profile.default]`, and a profile `e2e` whose `default-filter` is
+  `"package(e2e)"`. A filter on the command line narrows a profile's
+  `default-filter` and never widens it (nexte.st, "Selecting tests", read 2026-12-20).
 - **In-process client:** the package's own library function, called from
   `tests/`. For a binary that a test must launch, cargo builds the
   package's binaries for its integration tests and sets
@@ -238,9 +244,9 @@ takes `--locked`.
 | Task | Command |
 |------|---------|
 | Build | `cargo build --workspace --all-targets --locked` |
-| Test | `cargo nextest run --workspace --locked --no-tests=fail` (add `--exclude e2e` once `e2e` exists), then `cargo test --doc --workspace --locked` |
+| Test | `cargo nextest run --workspace --locked --no-tests=fail`, then `cargo test --doc --workspace --locked` |
 | Test (one) | `cargo nextest run -p <package> --locked --no-tests=fail <filter>` |
-| Test (e2e) | `cargo nextest run -p e2e --locked --no-tests=fail` |
+| Test (e2e) | `cargo nextest run --workspace --profile e2e --locked --no-tests=fail` |
 | Lint | `cargo clippy --workspace --all-targets --locked`, run with `CARGO_BUILD_WARNINGS=deny` |
 | Format check | `cargo fmt --all --check` |
 | Format apply | `cargo fmt --all` |
