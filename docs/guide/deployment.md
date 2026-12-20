@@ -44,8 +44,8 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 
 | Role | Runs |
 |---|---|
-| `api` | The `/v1` API of users and agents, except `/v1/runner/`. |
-| `runner-api` | The `/v1/runner/` API runners call: claim, heartbeat, result and uploads. |
+| `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
+| `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
 | `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
@@ -80,7 +80,7 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`httpRoute.enabled`), both, or neither where the cluster routes by its own means. Each is off by default, and enabling both renders both.
 
 - **Choose `ingress`** where the cluster's entry is an ingress controller, and `httpRoute` where it is a Gateway (ADR 0058). Enable both only while moving from one to the other, on different hosts.
-- **Both split the same way:** `/v1/runner/` goes to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
+- **Both split the same way:** `/v1/runner/` and `/v1/job/` go to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
@@ -309,4 +309,4 @@ Spans are exported only where the environment names an OTLP endpoint: `OTEL_EXPO
 
 ## How the runner reaches the server
 
-The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).
+The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` and `/v1/job/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's and the job's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).

@@ -1,6 +1,6 @@
 # ADR 0077: An isolating executor driver runs the job agent in a disposable environment, and the agent speaks a versioned job API to the server with a per-job token
 
-> Status: accepted
+> Status: accepted; the job API's path under `/v1/runner/job/` and its place in the one OpenAPI document superseded by ADR-0090
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

@@ -112,6 +112,11 @@ fn routes_each_public_path_to_its_backend_on_the_port_of_its_service() {
                 service_port(&objects, "codehub-runner-api")
             ),
             (
+                "/v1/job/".to_owned(),
+                "codehub-runner-api".to_owned(),
+                service_port(&objects, "codehub-runner-api")
+            ),
+            (
                 JWKS.to_owned(),
                 "codehub-api".to_owned(),
                 service_port(&objects, "codehub-api")

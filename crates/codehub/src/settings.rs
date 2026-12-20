@@ -193,9 +193,9 @@ where
 /// What one process of the server does.
 #[derive(Subcommand, Debug)]
 pub enum Role {
-    /// Serve the `/v1` user and agent API, except `/v1/runner/`.
+    /// Serve the `/v1` user and agent API, except `/v1/runner/` and `/v1/job/`.
     Api(ApiOptions),
-    /// Serve `/v1/runner/`: claim, heartbeat, result and uploads.
+    /// Serve `/v1/runner/` (claim, heartbeat, result and uploads) and the job API, `/v1/job/`.
     RunnerApi(RunnerApiOptions),
     /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),

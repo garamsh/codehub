@@ -1,4 +1,4 @@
-//! The wire types of `ch` against the schemas of `crates/adapter-http/openapi.json`.
+//! The wire types of `ch` against the schemas of the codehub API document of `api-spec`.
 
 use std::collections::BTreeSet;
 
@@ -12,12 +12,7 @@ use serde_json::Value;
 
 #[cfg(test)]
 fn schemas() -> Value {
-    let path = format!(
-        "{}/../adapter-http/openapi.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = std::fs::read_to_string(&path).unwrap();
-    let document: Value = serde_json::from_str(&text).unwrap();
+    let document: Value = serde_json::from_str(api_spec::OPENAPI).unwrap();
     document["components"]["schemas"].clone()
 }
 
