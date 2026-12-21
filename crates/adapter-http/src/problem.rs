@@ -8,6 +8,7 @@ use app::port::driven::identity_verification::IdentityError;
 use app::port::driven::job_queue::JobQueueError;
 use app::port::driven::membership::{Access, MembershipError};
 use app::port::driven::object_store::ObjectStoreError;
+use app::port::driven::principal_directory::PrincipalDirectoryError;
 use app::port::driven::repository_directory::DirectoryError;
 use app::port::driven::runner_registry::RunnerRegistryError;
 use app::port::driving::access::AccessError;
@@ -23,7 +24,9 @@ use app::port::driving::source_control::BlameError;
 use app::port::driving::source_control::HistoryError;
 use app::port::driving::source_control::LandError;
 use app::port::driving::source_control::ListFilesError;
+use app::port::driving::source_control::ProposalError;
 use app::port::driving::source_control::ReadFileError;
+use app::port::driving::source_control::ReleaseError;
 use app::port::driving::source_control::SourceControlError;
 use app::port::driving::source_control::UploadError;
 use app::port::driving::source_control::WorkspaceError;
@@ -199,6 +202,7 @@ impl From<AuthenticationError> for Problem {
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::Identity(error) => error.into(),
+            AuthenticationError::Principal(_) | AuthenticationError::Entropy => Self::internal(),
         }
     }
 }
@@ -257,7 +261,24 @@ impl From<MembershipError> for Problem {
                 StatusCode::NOT_FOUND,
                 format!("{principal} is not a member"),
             ),
+            MembershipError::NoSuchTeam(team) => {
+                Self::new(StatusCode::NOT_FOUND, format!("there is no team {team}"))
+            }
             MembershipError::Backend(_) => Self::internal(),
+        }
+    }
+}
+
+impl From<PrincipalDirectoryError> for Problem {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        match error {
+            PrincipalDirectoryError::UnknownPrincipal(principal) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no principal {principal}"))
+            }
+            linked @ PrincipalDirectoryError::LinkedElsewhere(_) => {
+                Self::new(StatusCode::CONFLICT, linked.to_string())
+            }
+            PrincipalDirectoryError::Backend(_) => Self::internal(),
         }
     }
 }
@@ -276,6 +297,8 @@ impl From<AccessError> for Problem {
                     Access::Run => "run",
                     Access::ImagePull => "image_pull",
                     Access::ImagePush => "image_push",
+                    Access::Release => "release",
+                    Access::Propose => "propose",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,
@@ -308,6 +331,7 @@ impl From<MembersError> for Problem {
             MembersError::Access(error) => error.into(),
             MembersError::Directory(error) => error.into(),
             MembersError::Membership(error) => error.into(),
+            MembersError::Principals(error) => error.into(),
             MembersError::WholeRepositoryGrantOnPrefix => {
                 Self::new(StatusCode::BAD_REQUEST, error.to_string())
             }
@@ -451,10 +475,18 @@ impl From<WorkspaceError> for Problem {
             WorkspaceError::ObjectMissing(address) => Self::bad_request(format!(
                 "the content {address} is not uploaded to this repository"
             )),
+            WorkspaceError::FileRefused(address, refusal) => {
+                Self::bad_request(format!("the content {address} is refused: {refusal}"))
+            }
             WorkspaceError::Objects(error) => error.into(),
             WorkspaceError::Log(error) => error.into(),
             WorkspaceError::Derived(error) => error.into(),
             WorkspaceError::Drafts(error) => error.into(),
+            WorkspaceError::PreconditionsFailed(paths) => Self::naming(
+                StatusCode::CONFLICT,
+                "the draft no longer holds these paths as the write's preconditions say",
+                paths.iter().map(ToString::to_string),
+            ),
         }
     }
 }
@@ -480,6 +512,40 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
             SourceControlError::Discard(_) => Self::internal(),
+            SourceControlError::Release(error) => error.into(),
+            SourceControlError::Proposal(error) => error.into(),
+        }
+    }
+}
+
+impl From<ProposalError> for Problem {
+    fn from(error: ProposalError) -> Self {
+        match error {
+            ProposalError::Moved { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
+            ProposalError::Missing(_) => Self::not_found(error.to_string()),
+            ProposalError::Drafts(error) => error.into(),
+            ProposalError::Changeset(LandError::Conflicts(conflicts)) => Self::naming(
+                StatusCode::CONFLICT,
+                "a file of the draft stands where a directory is, or under a file",
+                conflicts.keys().map(ToString::to_string),
+            ),
+            ProposalError::Changeset(error) => error.into(),
+            ProposalError::Log(error) => error.into(),
+            ProposalError::Derived(error) => error.into(),
+        }
+    }
+}
+
+impl From<ReleaseError> for Problem {
+    fn from(error: ReleaseError) -> Self {
+        match error {
+            ReleaseError::Moved { .. }
+            | ReleaseError::Backward { .. }
+            | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
+            ReleaseError::Missing(_) => Self::not_found(error.to_string()),
+            ReleaseError::Log(error) => error.into(),
+            ReleaseError::Derived(error) => error.into(),
+            ReleaseError::Refs(_) => Self::internal(),
         }
     }
 }
@@ -514,6 +580,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Access(error) => error.into(),
             RunnersError::Directory(error) => error.into(),
             RunnersError::Registry(error) => error.into(),
+            RunnersError::Principals(error) => error.into(),
         }
     }
 }
@@ -533,6 +600,7 @@ impl From<JobsError> for Problem {
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
             JobsError::Drafts(error) => error.into(),
+            JobsError::Principals(error) => error.into(),
             JobsError::WrongKind(_) => Self::bad_request(
                 "the report is for the other kind of job than the one the caller holds",
             ),

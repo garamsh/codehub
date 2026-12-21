@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::draft::{Draft, DraftId, Edit, Instance};
-use app::domain::file::{File, FileKind};
 use app::domain::path::Path;
-use app::domain::principal::Principal;
 use app::domain::repository::RepositoryId;
 use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use sqlx::PgPool;
@@ -43,29 +41,22 @@ fn repository_column(repository: RepositoryId) -> Result<i64, DraftStoreError> {
 fn change_columns(change: Change) -> (&'static str, Option<Vec<u8>>) {
     match change {
         Change::Deletion => ("deletion", None),
-        Change::File(File {
-            kind: FileKind::Regular,
-            content,
-        }) => ("regular", Some(content.digest().to_vec())),
-        Change::File(File {
-            kind: FileKind::Executable,
-            content,
-        }) => ("executable", Some(content.digest().to_vec())),
+        Change::File(file) => (
+            conversion::file_kind_column(file),
+            Some(file.content.digest().to_vec()),
+        ),
     }
 }
 
 fn change(kind: &str, content: Option<Vec<u8>>) -> Result<Change, String> {
-    let kind = match kind {
-        "deletion" => return Ok(Change::Deletion),
-        "regular" => FileKind::Regular,
-        "executable" => FileKind::Executable,
-        other => return Err(format!("a stored change has the unknown kind {other:?}")),
-    };
+    if kind == "deletion" {
+        return Ok(Change::Deletion);
+    }
     let content = content.ok_or_else(|| "a stored file change has no content".to_owned())?;
-    Ok(Change::File(File {
+    Ok(Change::File(conversion::file(
         kind,
-        content: conversion::address(content)?,
-    }))
+        conversion::address(content)?,
+    )?))
 }
 
 /// A draft's identity, version, base, description and time of last record, and one of its
@@ -92,13 +83,12 @@ impl DraftStore for PostgresDraftStore {
         // The no-op update keeps the base of a draft already held.
         self.statements
             .query(
-                "insert into drafts (repository, issuer, subject, name, base) \
-             values ($1, $2, $3, $4, $5) \
-             on conflict (repository, issuer, subject, name) do update set name = drafts.name",
+                "insert into drafts (repository, principal, name, base) \
+             values ($1, $2::uuid, $3, $4) \
+             on conflict (repository, principal, name) do update set name = drafts.name",
             )
             .bind(repository_column(repository)?)
-            .bind(draft.principal.issuer())
-            .bind(draft.principal.subject())
+            .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .bind(base.as_ref().map(|base| base.digest().as_slice()))
             .execute(&self.pool)
@@ -116,12 +106,11 @@ impl DraftStore for PostgresDraftStore {
         let described = self
             .statements
             .query(
-                "update drafts set description = $5 \
-             where repository = $1 and issuer = $2 and subject = $3 and name = $4",
+                "update drafts set description = $4 \
+             where repository = $1 and principal = $2::uuid and name = $3",
             )
             .bind(repository_column(repository)?)
-            .bind(draft.principal.issuer())
-            .bind(draft.principal.subject())
+            .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .bind(description)
             .execute(&self.pool)
@@ -147,12 +136,11 @@ impl DraftStore for PostgresDraftStore {
             .statements
             .query_as::<(i64, i64)>(
                 "select id, version from drafts \
-             where repository = $1 and issuer = $2 and subject = $3 and name = $4 \
+             where repository = $1 and principal = $2::uuid and name = $3 \
              for update",
             )
             .bind(repository_column(repository)?)
-            .bind(draft.principal.issuer())
-            .bind(draft.principal.subject())
+            .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .fetch_optional(&mut *transaction)
             .await
@@ -216,11 +204,10 @@ impl DraftStore for PostgresDraftStore {
              floor(extract(epoch from d.recorded_at))::bigint, c.path, c.kind, c.content \
              from drafts d \
              left join draft_changes c on c.draft = d.id \
-             where d.repository = $1 and d.issuer = $2 and d.subject = $3 and d.name = $4",
+             where d.repository = $1 and d.principal = $2::uuid and d.name = $3",
             )
             .bind(repository_column(repository)?)
-            .bind(draft.principal.issuer())
-            .bind(draft.principal.subject())
+            .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .fetch_all(&self.pool)
             .await
@@ -268,12 +255,11 @@ impl DraftStore for PostgresDraftStore {
             .statements
             .query_as::<(i64, i64)>(
                 "select id, version from drafts \
-             where repository = $1 and issuer = $2 and subject = $3 and name = $4 \
+             where repository = $1 and principal = $2::uuid and name = $3 \
              for update",
             )
             .bind(repository_column(repository)?)
-            .bind(draft.principal.issuer())
-            .bind(draft.principal.subject())
+            .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .fetch_optional(&mut *transaction)
             .await
@@ -295,8 +281,8 @@ impl DraftStore for PostgresDraftStore {
 
     async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
         self.statements
-            .query_as::<(i64, String, String, String, i64, i64)>(
-                "select repository, issuer, subject, name, id, version from drafts \
+            .query_as::<(i64, String, String, i64, i64)>(
+                "select repository, principal::text, name, id, version from drafts \
              where recorded_at < to_timestamp($1) order by id",
             )
             .bind(before)
@@ -304,12 +290,13 @@ impl DraftStore for PostgresDraftStore {
             .await
             .map_err(backend)?
             .into_iter()
-            .map(|(repository, issuer, subject, name, id, version)| {
+            .map(|(repository, principal, name, id, version)| {
                 Ok(IdleDraft {
                     repository: conversion::repository(repository)
                         .map_err(DraftStoreError::Backend)?,
                     draft: DraftId {
-                        principal: Principal::new(&issuer, &subject).map_err(backend)?,
+                        principal: conversion::principal(&principal)
+                            .map_err(DraftStoreError::Backend)?,
                         name: name.parse().map_err(backend)?,
                     },
                     instance: Instance::new(u64::try_from(id).map_err(backend)?),

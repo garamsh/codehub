@@ -3,17 +3,17 @@
 use std::fmt;
 
 use crate::domain::credential::Credential;
-use crate::domain::principal::Principal;
+use crate::domain::principal::Identity;
 
-/// Turns a credential presented with a request into the principal it names.
+/// Turns a credential presented with a request into the identity it was issued for.
 #[async_trait::async_trait]
 pub trait IdentityVerification: Send + Sync {
-    /// The principal `credential` identifies.
+    /// The identity `credential` was issued for.
     ///
     /// # Errors
     ///
     /// [`IdentityError::Rejected`] where the credential does not identify anyone.
-    async fn verify(&self, credential: &Credential) -> Result<Principal, IdentityError>;
+    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError>;
 }
 
 /// Why identity verification refused or did not answer.

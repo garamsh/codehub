@@ -30,6 +30,17 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **Every other unit receives what it depends on and constructs none of it**, whatever the shape makes the unit — a domain, a layer, or an adapter.
 - **The composition site stays thin.** It constructs and passes; it decides nothing else.
 
+## Built
+
+- **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`.
+- **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/object_store.rs`.
+- **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, CNCF Distribution (until zot replaces it, `registry.md`), a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's JWT, S3 and TOML.
+- **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
+
+## Decided, not built
+
+- **The application is divided by concern one level down**: `domain/`, `port/` and `use_case/` each split into source, access, checks, registry and tenancy, with `docs/convention/stack-rust.md` changed alongside (issue #447 item 16). Its first step is bundle J of issue #446.
+
 ## Rationale
 
 - Hexagonal structure was chosen in ADR 0001; the signs that it was wrong are recorded there.

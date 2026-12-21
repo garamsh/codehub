@@ -17,8 +17,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::IntoResponse;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Parser;
 use codehub_runner::Config;
 use common::{Client, Server, TestDatabase, token};
@@ -49,12 +47,14 @@ impl World {
         let alice = Client::new(&server.base, Some(token("alice").await));
         alice.create_repository("acme", "app").await;
         let bob_token = token("bob").await;
-        let (issuer, subject) = identity_of(&bob_token);
+        let bob = Client::new(&server.base, Some(bob_token.clone()))
+            .principal_id()
+            .await;
         let (status, _) = alice
             .send(
                 Method::POST,
                 "/v1/orgs/acme/runners",
-                Some(json!({"issuer": issuer, "subject": subject, "labels": []})),
+                Some(json!({"principal": bob, "labels": []})),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
@@ -77,8 +77,9 @@ impl World {
     /// Lands `.codehub/checks.toml` with one check `unit` that runs `command`, allowed `timeout`
     /// seconds; returns the landed changeset.
     async fn land_check(&self, command: &str, timeout: u32) -> String {
-        let definitions =
-            format!("[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n");
+        let definitions = format!(
+            "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n"
+        );
         self.alice
             .land_files(
                 "acme",
@@ -101,6 +102,8 @@ impl World {
             token.to_str().unwrap(),
             "--work-dir",
             work.to_str().unwrap(),
+            "--job-agent-command",
+            test_support::job_agent().to_str().unwrap(),
             "--once",
         ])
         .unwrap();
@@ -132,17 +135,6 @@ impl Drop for World {
     }
 }
 
-/// The issuer and subject a token carries.
-#[cfg(test)]
-fn identity_of(token: &str) -> (String, String) {
-    let payload = token.split('.').nth(1).unwrap();
-    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
-    (
-        claims["iss"].as_str().unwrap().to_owned(),
-        claims["sub"].as_str().unwrap().to_owned(),
-    )
-}
-
 /// Whether the process is not running: absent, or a zombie waiting to be reaped.
 #[cfg(test)]
 fn is_gone(pid: u32) -> bool {
@@ -166,9 +158,57 @@ async fn wait_gone(pid: u32) -> bool {
 }
 
 #[tokio::test]
+async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_is_taken() {
+    let world = World::new(&[]).await;
+    // The command passes only where the changeset's file was fetched, and the check passes only
+    // where the report was taken, which the server refuses unless each output was uploaded.
+    let definitions = "version = 1\n\n[[check]]\nname = \"unit\"\n\
+        command = \"mkdir out && cp .codehub/checks.toml out/copy\"\n\
+        timeout = 60\noutputs = [\"out\"]\n";
+    let changeset = world
+        .alice
+        .land_files(
+            "acme",
+            "app",
+            "work",
+            &[(".codehub/checks.toml", definitions)],
+        )
+        .await;
+    let bob = Client::new(&world.server.base, Some(world.bob_token.clone()));
+    let (status, job) = bob.send(Method::POST, "/v1/runner/jobs/claim", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let token_file = world.dir.join("job-token");
+    std::fs::write(&token_file, job["token"].as_str().unwrap()).unwrap();
+
+    let id = job["id"].as_u64().unwrap().to_string();
+    let work = world.dir.join("agent");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut agent = std::process::Command::new(test_support::job_agent());
+    agent
+        .current_dir(&work)
+        .env("CODEHUB_SERVER", &world.server.base)
+        .env("CODEHUB_JOB", &id)
+        .env("CODEHUB_JOB_TOKEN_FILE", &token_file)
+        .env("CODEHUB_CACHE_DIR", world.dir.join("cache"))
+        .env_remove("CODEHUB_JOB_TOKEN");
+    let status = tokio::time::timeout(
+        RUN_BOUND,
+        tokio::task::spawn_blocking(move || agent.status()),
+    )
+    .await
+    .expect("the agent did not finish in time")
+    .unwrap()
+    .unwrap();
+    assert!(status.success(), "the agent exited with {status}");
+
+    assert_eq!(world.check(&changeset).await["state"], "passed");
+}
+
+#[tokio::test]
 async fn a_landing_queues_a_job_that_a_claim_returns() {
     let world = World::new(&[]).await;
-    let definitions = "[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
+    let definitions =
+        "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
     let changeset = world
         .alice
         .land_files(
@@ -246,7 +286,7 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     let changeset = world
         .land_check(
             &format!("sleep 300 & echo $! > {}; wait", pidfile.display()),
-            1,
+            3,
         )
         .await;
 
@@ -265,8 +305,8 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     );
 }
 
-/// Answers every request as `upstream` does, except that a claimed job's files carry another
-/// address than the one their bytes hash to. Returns the proxy's base URL.
+/// Answers every request as `upstream` does, except that the job API's description of a job gives
+/// its files another address than the one their bytes hash to. Returns the proxy's base URL.
 #[cfg(test)]
 async fn tampering_proxy(upstream: &str) -> String {
     async fn forward(State(upstream): State<String>, request: Request) -> impl IntoResponse {
@@ -284,7 +324,10 @@ async fn tampering_proxy(upstream: &str) -> String {
         let response = forwarded.send().await.unwrap();
         let status = response.status();
         let mut body = response.bytes().await.unwrap().to_vec();
-        if path.ends_with("/jobs/claim") && status == StatusCode::OK {
+        let describe = path
+            .strip_prefix("/v1/job/")
+            .is_some_and(|job| job.parse::<u64>().is_ok());
+        if describe && status == StatusCode::OK {
             let mut job: Value = serde_json::from_slice(&body).unwrap();
             for file in job["files"].as_array_mut().unwrap() {
                 file["address"] = json!(format!("sha256:{}", "0".repeat(64)));

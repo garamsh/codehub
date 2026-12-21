@@ -28,6 +28,7 @@ use crate::use_case::access::{readable_repository, require, require_paths};
 use crate::use_case::cache_refs::create_workspace_cache_ref;
 use crate::use_case::jobs::walk_tree;
 use crate::use_case::list_files::files_under;
+use crate::use_case::stored_file::chunk_downloads;
 use crate::use_case::tree_checks::tree_files;
 
 /// The driven ports the runs are built over.
@@ -212,7 +213,8 @@ impl RunsService {
                 JobQueueError::NotFound(_) => RunsError::NotFound(run),
                 other @ (JobQueueError::Finished(_) | JobQueueError::Backend(_)) => other.into(),
             })?;
-        if found.request.principal != *caller.principal() || found.request.repository != repository
+        if found.request.principal != caller.principal().id()
+            || found.request.repository != repository
         {
             return Err(RunsError::NotFound(run));
         }
@@ -263,7 +265,7 @@ impl Runs for RunsService {
             .get(
                 repository,
                 &DraftId {
-                    principal: caller.principal().clone(),
+                    principal: caller.principal().id(),
                     name: draft.clone(),
                 },
             )
@@ -303,7 +305,7 @@ impl Runs for RunsService {
             .queue_run(NewRun {
                 organisation,
                 repository,
-                principal: caller.principal().clone(),
+                principal: caller.principal().id(),
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,
@@ -348,14 +350,14 @@ impl Runs for RunsService {
             .get(
                 repository,
                 &DraftId {
-                    principal: caller.principal().clone(),
+                    principal: caller.principal().id(),
                     name: draft.clone(),
                 },
             )
             .await?;
         self.adapters
             .queue
-            .latest_run(repository, caller.principal(), draft, held.instance)
+            .latest_run(repository, caller.principal().id(), draft, held.instance)
             .await?
             .ok_or_else(|| RunsError::NoRun(draft.clone()))
     }
@@ -383,7 +385,8 @@ impl Runs for RunsService {
         repository: RepositoryId,
         run: &Run,
     ) -> Result<StreamDownloads, RunsError> {
-        if run.request.principal != *caller.principal() || run.request.repository != repository {
+        if run.request.principal != caller.principal().id() || run.request.repository != repository
+        {
             return Err(RunsError::NotFound(run.id));
         }
         let Some(result) = run.ended() else {
@@ -427,10 +430,14 @@ impl Runs for RunsService {
                     .objects
                     .download_grant(repository, file.content)
                     .await?;
+                let chunks = chunk_downloads(&*self.adapters.objects, repository, file)
+                    .await
+                    .map_err(RunsError::from)?;
                 files.push(OutputFile {
                     path,
                     file,
                     download,
+                    chunks,
                 });
             }
         }

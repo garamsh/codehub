@@ -15,6 +15,9 @@ pub const EXIT_NOT_LOGGED_IN: u8 = 3;
 pub const EXIT_LANDING_REJECTED: u8 = 4;
 /// The exit code for `checks --wait` ending with a blocking check that did not pass, or timing out.
 pub const EXIT_CHECKS_NOT_PASSED: u8 = 4;
+/// The exit code for a write the server refused because a precondition it carried no longer held
+/// (ADR 0103). It shares 4 with a rejected landing; the verb tells them apart.
+pub const EXIT_PRECONDITION_FAILED: u8 = 4;
 /// The exit code for an operation other than landing that was denied or found nothing.
 pub const EXIT_DENIED: u8 = 5;
 
@@ -40,6 +43,8 @@ pub enum Failure {
     LandingRejected(String),
     /// `checks --wait` ended with a blocking check that did not pass, or timed out.
     ChecksNotPassed(String),
+    /// A write that carried preconditions was answered 409: one no longer held (ADR 0103).
+    PreconditionFailed(String),
     /// Any other operation was answered 403 or 404.
     Denied(String),
     /// Anything else.
@@ -59,6 +64,8 @@ pub enum Failure {
 pub enum Operation {
     /// Landing a draft.
     Land,
+    /// A write that carries preconditions (ADR 0103).
+    ConditionalWrite,
     /// Any other operation.
     Other,
 }
@@ -75,8 +82,9 @@ impl Failure {
         match (operation, status) {
             (_, 401) => Self::NotLoggedIn(message),
             (Operation::Land, 403 | 409) => Self::LandingRejected(message),
-            (Operation::Land | Operation::Other, 403 | 404) => Self::Denied(message),
-            (Operation::Land | Operation::Other, _) => Self::Other(message),
+            (Operation::ConditionalWrite, 409) => Self::PreconditionFailed(message),
+            (_, 403 | 404) => Self::Denied(message),
+            (_, _) => Self::Other(message),
         }
     }
 
@@ -88,6 +96,7 @@ impl Failure {
             Self::NotLoggedIn(_) => EXIT_NOT_LOGGED_IN,
             Self::LandingRejected(_) => EXIT_LANDING_REJECTED,
             Self::ChecksNotPassed(_) => EXIT_CHECKS_NOT_PASSED,
+            Self::PreconditionFailed(_) => EXIT_PRECONDITION_FAILED,
             Self::Denied(_) => EXIT_DENIED,
             Self::Other(_) => EXIT_OTHER,
             Self::Run { code, .. } => *code,
@@ -108,6 +117,7 @@ impl fmt::Display for Failure {
             | Self::NotLoggedIn(message)
             | Self::LandingRejected(message)
             | Self::ChecksNotPassed(message)
+            | Self::PreconditionFailed(message)
             | Self::Denied(message)
             | Self::Other(message)
             | Self::Run {
@@ -131,5 +141,45 @@ impl From<reqwest::Error> for Failure {
     /// A transport failure, without the URL, which may carry a signature.
     fn from(error: reqwest::Error) -> Self {
         Self::Other(error.without_url().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn problem(status: u16, paths: &[&str]) -> Problem {
+        Problem {
+            kind: "about:blank".to_owned(),
+            title: String::new(),
+            status,
+            detail: "refused".to_owned(),
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        }
+    }
+
+    /// A conditional write answered 409 failed its precondition: exit 4, naming the path; the
+    /// same 409 on another write stays exit 1, and a 403 or 404 on either stays exit 5 (ADR 0103).
+    #[test]
+    fn reads_409_on_a_conditional_write_as_a_failed_precondition() {
+        let failed =
+            Failure::from_problem(Operation::ConditionalWrite, 409, &problem(409, &["a.txt"]));
+        assert_eq!(
+            failed,
+            Failure::PreconditionFailed("refused\na.txt".to_owned())
+        );
+        assert_eq!(failed.exit_code(), 4);
+
+        let plain = Failure::from_problem(Operation::Other, 409, &problem(409, &["a.txt"]));
+        assert_eq!(plain.exit_code(), EXIT_OTHER);
+        for status in [403, 404] {
+            let denied =
+                Failure::from_problem(Operation::ConditionalWrite, status, &problem(status, &[]));
+            assert_eq!(denied.exit_code(), EXIT_DENIED, "{status}");
+        }
+        assert_eq!(
+            Failure::from_problem(Operation::ConditionalWrite, 401, &problem(401, &[])).exit_code(),
+            EXIT_NOT_LOGGED_IN
+        );
     }
 }

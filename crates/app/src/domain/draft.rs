@@ -9,13 +9,13 @@ use super::changeset::Change;
 use super::file::File;
 use super::name::DraftName;
 use super::path::Path;
-use super::principal::Principal;
+use super::principal::PrincipalId;
 
 /// A draft inside its repository: a principal's draft of that name.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct DraftId {
     /// Whose draft it is.
-    pub principal: Principal,
+    pub principal: PrincipalId,
     /// What the principal calls it.
     pub name: DraftName,
 }
@@ -105,6 +105,29 @@ pub enum Edit {
     Restore,
 }
 
+/// What must hold in a draft for a write to it to be recorded (ADR 0103).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Precondition {
+    /// The draft holds `path` as `entry`: its change where it has one, its base's file
+    /// otherwise; or holds nothing at `path` where `entry` is `None`.
+    Path {
+        /// The path.
+        path: Path,
+        /// The file the draft holds there, or `None` for none.
+        entry: Option<File>,
+    },
+}
+
+impl Precondition {
+    /// The path the precondition reads.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Path { path, .. } => path,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +135,7 @@ mod tests {
 
     fn file(content: &str, kind: FileKind) -> File {
         File {
+            chunked: false,
             kind,
             content: Address::of(content.as_bytes()),
         }

@@ -9,7 +9,8 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresMembership, PostgresOwedChecks, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::check::CheckDefinition;
@@ -42,6 +43,8 @@ pub struct Harness {
     pub outbox: Arc<PostgresDirectoryOutbox>,
     /// Identity verification, in memory.
     pub identity: Arc<MemoryIdentityVerification>,
+    /// The principal directory.
+    pub principals: Arc<PostgresPrincipalDirectory>,
     /// Organisation membership and grants.
     pub membership: Arc<PostgresMembership>,
     /// The authorisation decision.
@@ -52,6 +55,8 @@ pub struct Harness {
     pub queue: Arc<PostgresJobQueue>,
     /// The cache refs.
     pub cache_refs: Arc<PostgresCacheRefs>,
+    /// The release refs.
+    pub releases: Arc<PostgresReleaseRefs>,
     /// The check definitions, read from TOML.
     pub definitions: Arc<TomlCheckDefinitions>,
     /// The directory changes reported: none.
@@ -87,11 +92,13 @@ impl Harness {
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             outbox: Arc::new(PostgresDirectoryOutbox::new(&database)),
             identity: Arc::new(MemoryIdentityVerification::default()),
+            principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
+            releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
             changes: Arc::new(()),
             delivery: Arc::new(()),
@@ -119,7 +126,9 @@ impl Deployment for Harness {
     type Registry = PostgresRunnerRegistry;
     type Queue = PostgresJobQueue;
     type CacheRefs = PostgresCacheRefs;
+    type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
+    type Principals = PostgresPrincipalDirectory;
 
     async fn start() -> Self {
         Self::new().await
@@ -153,6 +162,10 @@ impl Deployment for Harness {
         &self.identity
     }
 
+    fn principals(&self) -> &Arc<PostgresPrincipalDirectory> {
+        &self.principals
+    }
+
     fn membership(&self) -> &Arc<PostgresMembership> {
         &self.membership
     }
@@ -183,6 +196,10 @@ impl Deployment for Harness {
 
     fn cache_refs(&self) -> &Arc<PostgresCacheRefs> {
         &self.cache_refs
+    }
+
+    fn releases(&self) -> &Arc<PostgresReleaseRefs> {
+        &self.releases
     }
 
     fn definitions(&self) -> &Arc<TomlCheckDefinitions> {

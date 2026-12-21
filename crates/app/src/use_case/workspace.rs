@@ -1,12 +1,11 @@
 //! The workspace: a draft read against its base, as its changes with their status and as a diff
 //! (ADR 0048).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::address::Address;
 use crate::domain::changeset::Change;
-use crate::domain::diff::{self, Side};
-use crate::domain::draft::{ChangeStatus, Draft, DraftId, Edit};
+use crate::domain::diff::{self, ContentDiff, Side};
+use crate::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Precondition};
 use crate::domain::file::{File, FileKind};
 use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
@@ -15,6 +14,7 @@ use crate::port::driven::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driving::source_control::{ChangedPath, PathDiff, Workspace, WorkspaceError};
 use crate::use_case::read_file::file_at;
+use crate::use_case::stored_file::{Defect, chunk_downloads, defect};
 
 /// One path a draft changes against its base.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +33,21 @@ impl Changed<'_> {
             Change::File(file) => file.kind,
             Change::Deletion => self.before.map_or(FileKind::Regular, |file| file.kind),
         }
+    }
+
+    /// The file the draft holds at the path, if it holds one.
+    fn after(&self) -> Option<File> {
+        match self.change {
+            Change::File(file) => Some(file),
+            Change::Deletion => None,
+        }
+    }
+
+    /// Whether the file [`Self::kind`] describes is chunked.
+    fn chunked(&self) -> bool {
+        self.after()
+            .or(self.before)
+            .is_some_and(|file| file.chunked)
     }
 }
 
@@ -73,20 +88,22 @@ pub(crate) async fn workspace(
 ) -> Result<Workspace, WorkspaceError> {
     let mut changes = Vec::new();
     for one in changed {
-        let content = match one.change {
-            Change::File(file) => Some(file.content),
-            Change::Deletion => None,
-        };
-        let download = match content {
-            Some(content) => Some(objects.download_grant(repository, content).await?),
-            None => None,
+        let (content, download, chunks) = match one.change {
+            Change::File(file) => (
+                Some(file.content),
+                Some(objects.download_grant(repository, file.content).await?),
+                chunk_downloads(objects, repository, file).await?,
+            ),
+            Change::Deletion => (None, None, Vec::new()),
         };
         changes.push(ChangedPath {
             path: one.path.clone(),
             status: one.status,
             kind: one.kind(),
+            chunked: one.chunked(),
             content,
             download,
+            chunks,
         });
     }
     Ok(Workspace {
@@ -108,16 +125,28 @@ pub(crate) async fn diffs(
 ) -> Result<Vec<PathDiff>, WorkspaceError> {
     let mut diffs = Vec::new();
     for one in changed {
-        let before = content(objects, repository, one.before).await?;
-        let after = match one.change {
-            Change::File(file) => content(objects, repository, Some(file)).await?,
-            Change::Deletion => None,
+        let after = one.after();
+        // A chunked file is binary to a diff (ADR 0082), so neither side's bytes are loaded.
+        let binary = [one.before, after]
+            .iter()
+            .flatten()
+            .any(|file| file.chunked);
+        let before_side = content(objects, repository, one.before, binary).await?;
+        let after_side = content(objects, repository, after, binary).await?;
+        let diff = if !binary {
+            diff::diff(one.path, side(&before_side), side(&after_side))
+        } else if one.before.map(|file| (file.chunked, file.content))
+            == after.map(|file| (file.chunked, file.content))
+        {
+            ContentDiff::KindOnly
+        } else {
+            ContentDiff::Binary
         };
         diffs.push(PathDiff {
             path: one.path.clone(),
             status: one.status,
-            diff: diff::diff(one.path, side(&before), side(&after)),
-            kind_change: diff::kind_change(side(&before), side(&after)),
+            diff,
+            kind_change: diff::kind_change(side(&before_side), side(&after_side)),
         });
     }
     Ok(diffs)
@@ -127,14 +156,17 @@ async fn content(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
     file: Option<File>,
+    unread: bool,
 ) -> Result<Option<(FileKind, Vec<u8>)>, WorkspaceError> {
-    match file {
-        Some(file) => Ok(Some((
-            file.kind,
-            objects.get(repository, file.content).await?,
-        ))),
-        None => Ok(None),
-    }
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    let bytes = if unread {
+        Vec::new()
+    } else {
+        objects.get(repository, file.content).await?
+    };
+    Ok(Some((file.kind, bytes)))
 }
 
 fn side(content: &Option<(FileKind, Vec<u8>)>) -> Side<'_> {
@@ -169,23 +201,95 @@ pub(crate) async fn record_now(
     }
 }
 
-/// Requires that every file `edits` records is in `repository`'s object store, so that a snapshot
-/// applies whole or not at all.
+/// Records `edits` in the draft held under `draft` as [`record_now`] does, where every one of
+/// `preconditions` holds at the version it is recorded at (ADR 0103). Each attempt evaluates them
+/// against the version it read, so a record that moved the draft first is checked again.
+///
+/// # Errors
+///
+/// [`WorkspaceError::PreconditionsFailed`] naming every path whose precondition does not hold,
+/// with nothing recorded; otherwise why the draft could not be read or recorded.
+pub(crate) async fn record_if(
+    drafts: &dyn DraftStore,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    draft: &DraftId,
+    preconditions: &[Precondition],
+    edits: BTreeMap<Path, Edit>,
+) -> Result<(), WorkspaceError> {
+    loop {
+        let held = drafts.get(repository, draft).await?;
+        let failed = failed(derived, repository, &held, preconditions).await?;
+        if !failed.is_empty() {
+            return Err(WorkspaceError::PreconditionsFailed(failed));
+        }
+        match drafts
+            .record(
+                repository,
+                draft,
+                held.instance,
+                held.version,
+                edits.clone(),
+            )
+            .await
+        {
+            Err(DraftStoreError::Moved { .. }) => {}
+            recorded => return Ok(recorded?),
+        }
+    }
+}
+
+/// The paths of `preconditions` that `draft` does not hold as they say. The base's tree is read
+/// only where a precondition names a path the draft does not change.
+async fn failed(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    draft: &Draft,
+    preconditions: &[Precondition],
+) -> Result<BTreeSet<Path>, DerivedDataError> {
+    let mut root = None;
+    let mut failed = BTreeSet::new();
+    for precondition in preconditions {
+        let Precondition::Path { path, entry } = precondition;
+        let held = match draft.changes.get(path) {
+            Some(Change::File(file)) => Some(*file),
+            Some(Change::Deletion) => None,
+            None => {
+                if root.is_none() {
+                    root = Some(match draft.base {
+                        Some(base) => Some(derived.root(repository, base).await?),
+                        None => None,
+                    });
+                }
+                file_at(derived, repository, root.flatten(), path).await?
+            }
+        };
+        if held != *entry {
+            failed.insert(path.clone());
+        }
+    }
+    Ok(failed)
+}
+
+/// Requires that every file `edits` records may enter a tree, with its content and chunks in
+/// `repository`'s object store, so that a snapshot applies whole or not at all.
 pub(crate) async fn require_uploaded(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
     edits: &BTreeMap<Path, Edit>,
+    max_file_size: u64,
 ) -> Result<(), WorkspaceError> {
-    let contents: Vec<Address> = edits
-        .values()
-        .filter_map(|edit| match edit {
-            Edit::Record(Change::File(file)) => Some(file.content),
-            Edit::Record(Change::Deletion) | Edit::Restore => None,
-        })
-        .collect();
-    for content in contents {
-        if !objects.exists(repository, content).await? {
-            return Err(WorkspaceError::ObjectMissing(content));
+    let files = edits.values().filter_map(|edit| match edit {
+        Edit::Record(Change::File(file)) => Some(*file),
+        Edit::Record(Change::Deletion) | Edit::Restore => None,
+    });
+    for file in files {
+        match defect(objects, repository, file, max_file_size).await? {
+            None => {}
+            Some(Defect::Missing(address)) => return Err(WorkspaceError::ObjectMissing(address)),
+            Some(Defect::Refused(refusal)) => {
+                return Err(WorkspaceError::FileRefused(file.content, refusal));
+            }
         }
     }
     Ok(())

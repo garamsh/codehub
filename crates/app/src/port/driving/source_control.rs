@@ -2,14 +2,14 @@
 //! read back, each within one repository. A draft is also the caller's workspace (ADR 0048): opened,
 //! described, snapshotted, restored and diffed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::domain::address::Address;
 use crate::domain::changeset::Change;
 use crate::domain::derivation::DerivationError;
 use crate::domain::diff::{ContentDiff, KindChange};
-use crate::domain::draft::{ChangeStatus, Edit, Instance};
+use crate::domain::draft::{ChangeStatus, Edit, Instance, Precondition};
 use crate::domain::encoding::EncodeError;
 use crate::domain::file::{File, FileKind};
 use crate::domain::file_version::FileVersionError;
@@ -17,6 +17,8 @@ use crate::domain::merge::FileConflict;
 use crate::domain::name::DraftName;
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
+use crate::domain::proposal::ProposalName;
+use crate::domain::release::{ReleaseName, ReleaseRef};
 use crate::domain::repository::RepositoryId;
 use crate::domain::tree::DeriveError;
 use crate::port::driven::cache_refs::CacheRefsError;
@@ -25,7 +27,10 @@ use crate::port::driven::derived_data::DerivedDataError;
 use crate::port::driven::draft_store::DraftStoreError;
 use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
+use crate::port::driven::release_refs::ReleaseRefsError;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::chunk_download::ChunkDownload;
+use crate::port::driving::file_refusal::FileRefusal;
 
 /// What the outside asks of the application's source control, for a caller. A caller with no read
 /// on a repository is told it does not exist ([`AccessError::RepositoryNotFound`]), as for one
@@ -48,13 +53,15 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<Grant, SourceControlError>;
 
     /// Records `change` at `path` in the caller's draft `draft`, creating the draft on `main` as it
-    /// stands now where it does not exist. A file's content must already be uploaded.
+    /// stands now where it does not exist, where every one of `preconditions` holds at the version
+    /// it is recorded at (ADR 0103). A file's content must already be uploaded.
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] where `caller` may not write `path`, and
-    /// [`SourceControlError::Workspace`], naming why the change was not staged; a file whose
-    /// content was not uploaded is [`WorkspaceError::ObjectMissing`].
+    /// [`SourceControlError::Access`] where `caller` may not write `path` or may not read a path a
+    /// precondition names, and [`SourceControlError::Workspace`], naming why the change was not
+    /// staged; a file whose content was not uploaded is [`WorkspaceError::ObjectMissing`], and a
+    /// precondition that does not hold is [`WorkspaceError::PreconditionsFailed`].
     async fn stage(
         &self,
         caller: &Caller,
@@ -62,6 +69,7 @@ pub trait SourceControl: Send + Sync {
         draft: &DraftName,
         path: Path,
         change: Change,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError>;
 
     /// The caller's workspace `draft`, created with its base at `main` as it stands now, or with
@@ -109,20 +117,24 @@ pub trait SourceControl: Send + Sync {
         description: String,
     ) -> Result<(), SourceControlError>;
 
-    /// Applies every edit to the caller's workspace `draft`, or none of them. A file's content
-    /// must already be uploaded.
+    /// Applies every edit to the caller's workspace `draft`, or none of them, where every one of
+    /// `preconditions` holds at the version they are recorded at (ADR 0103). A file's content must
+    /// already be uploaded.
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] naming every path `caller` may not write, and
-    /// [`SourceControlError::Workspace`], naming why the snapshot was not applied; a file whose
-    /// content was not uploaded is [`WorkspaceError::ObjectMissing`].
+    /// [`SourceControlError::Access`] naming every path `caller` may not write, or else every path
+    /// a precondition names that it may not read, and [`SourceControlError::Workspace`], naming
+    /// why the snapshot was not applied; a file whose content was not uploaded is
+    /// [`WorkspaceError::ObjectMissing`], and preconditions that do not hold are
+    /// [`WorkspaceError::PreconditionsFailed`], naming every path whose precondition failed.
     async fn snapshot(
         &self,
         caller: &Caller,
         repository: RepositoryId,
         draft: &DraftName,
         edits: BTreeMap<Path, Edit>,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError>;
 
     /// Returns `path` of the caller's workspace `draft` to the base's file, or to none where the
@@ -249,6 +261,270 @@ pub trait SourceControl: Send + Sync {
         at: Address,
         path: &Path,
     ) -> Result<FileBlame, SourceControlError>;
+
+    /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
+    /// folder it may read, the release refs and the proposal refs.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not read the repository or a decision
+    /// could not be made, and [`SourceControlError::Release`], naming why the refs could not be
+    /// read.
+    async fn refs(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<Refs, SourceControlError>;
+
+    /// Creates or moves the release ref `release/<name>` as `change` says, and returns it as it
+    /// then is (ADR 0074).
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not `release` on `repository`, and
+    /// [`SourceControlError::Release`], naming why the ref was not changed.
+    async fn put_release_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ReleaseName,
+        change: ReleaseChange,
+    ) -> Result<ReleaseRef, SourceControlError>;
+
+    /// Deletes the release ref `release/<name>` where it points at `expected`. The name may be
+    /// created again.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::put_release_ref`].
+    async fn delete_release_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ReleaseName,
+        expected: Address,
+    ) -> Result<(), SourceControlError>;
+
+    /// Makes a changeset of the caller's draft `draft` on the draft's base, authored by the
+    /// caller, and points the proposal ref `proposal/<name>` at it: creates the ref where
+    /// `expected` is `None`, and moves it from `expected` otherwise (ADR 0105). The draft stays
+    /// open, and `main` does not move. A proposal with an empty message takes the draft's
+    /// description as its message. Returns the changeset's identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not `propose` on `repository`, with
+    /// [`AccessError::PathsDenied`] naming every path the draft changes that it may not read, and
+    /// [`SourceControlError::Proposal`], naming why the ref was not changed; nothing is changed on
+    /// an error.
+    async fn put_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        draft: &DraftName,
+        expected: Option<Address>,
+        landing: Landing,
+    ) -> Result<Address, SourceControlError>;
+
+    /// Deletes the proposal ref `proposal/<name>` where it points at `expected`. The name may be
+    /// created again.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not `propose` on `repository`, and
+    /// [`SourceControlError::Proposal`], naming why the ref was not deleted.
+    async fn delete_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        expected: Address,
+    ) -> Result<(), SourceControlError>;
+}
+
+/// The refs of a repository as one read of them found them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Refs {
+    /// Where `main` points; `None` before the first landing.
+    pub main: Option<Address>,
+    /// Where `last-green` points; `None` before a changeset passed.
+    pub last_green: Option<Address>,
+    /// The last-green of each folder that has one and that the caller may read.
+    pub folders: BTreeMap<Path, Address>,
+    /// The release refs, in name order.
+    pub releases: Vec<ReleaseRef>,
+    /// The proposal refs, in name order, with the changeset each points at.
+    pub proposals: BTreeMap<ProposalName, Address>,
+}
+
+/// What is asked of one release ref. A folder is named only when the ref is created, and is kept
+/// after.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ReleaseChange {
+    /// Create the ref at `target`.
+    Create {
+        /// The changeset the ref is to point at.
+        target: Address,
+        /// The folder whose last-green is to bound the ref; where `None`, the repository's.
+        folder: Option<Path>,
+    },
+    /// Move the ref from `expected` forward to `target`.
+    Move {
+        /// Where the caller expects the ref to point.
+        expected: Address,
+        /// The changeset the ref is to point at.
+        target: Address,
+    },
+}
+
+/// Why a release ref was not read or changed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ReleaseError {
+    /// The ref is not as the caller expected: it points elsewhere, exists where it was to be
+    /// created, or is gone.
+    Moved {
+        /// Where it points; `None` where there is none of that name.
+        current: Option<Address>,
+    },
+    /// The repository has no release ref of this name to delete.
+    Missing(ReleaseName),
+    /// The target is not where the ref points or after it on `main`.
+    Backward {
+        /// Where the ref points.
+        current: Address,
+    },
+    /// The target is not on `main`'s first-parent chain at or before the bounding last-green.
+    NotGreen {
+        /// Where the bounding last-green points; `None` while nothing has passed.
+        last_green: Option<Address>,
+    },
+    /// The changeset log failed, or holds no changeset the check passed through.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+    /// The release refs failed.
+    Refs(ReleaseRefsError),
+}
+
+impl fmt::Display for ReleaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moved {
+                current: Some(current),
+            } => write!(f, "the release ref is at {current}"),
+            Self::Moved { current: None } => f.write_str("there is no such release ref"),
+            Self::Missing(name) => write!(f, "there is no release ref {name}"),
+            Self::Backward { current } => {
+                write!(
+                    f,
+                    "a release ref only moves forward on main, from {current}"
+                )
+            }
+            Self::NotGreen {
+                last_green: Some(last_green),
+            } => write!(
+                f,
+                "the target is not on main at or before last-green, {last_green}"
+            ),
+            Self::NotGreen { last_green: None } => f.write_str("there is no last-green yet"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+            Self::Refs(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReleaseError {}
+
+impl From<ChangesetLogError> for ReleaseError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+impl From<DerivedDataError> for ReleaseError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+impl From<ReleaseRefsError> for ReleaseError {
+    fn from(error: ReleaseRefsError) -> Self {
+        match error {
+            ReleaseRefsError::Moved { current } => Self::Moved { current },
+            ReleaseRefsError::Backend(_) => Self::Refs(error),
+        }
+    }
+}
+
+/// Why a proposal ref was not changed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProposalError {
+    /// The ref is not as the caller expected: it points elsewhere, exists where it was to be
+    /// created, or is gone.
+    Moved {
+        /// Where it points; `None` where there is none of that name.
+        current: Option<Address>,
+    },
+    /// The repository has no proposal ref of this name to delete.
+    Missing(ProposalName),
+    /// The caller's draft could not be read.
+    Drafts(DraftStoreError),
+    /// The draft's changeset could not be made: its tree could not be derived, a file stands
+    /// against a directory, or it has no encoding.
+    Changeset(LandError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for ProposalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moved {
+                current: Some(current),
+            } => write!(f, "the proposal ref is at {current}"),
+            Self::Moved { current: None } => f.write_str("there is no such proposal ref"),
+            Self::Missing(name) => write!(f, "there is no proposal ref {name}"),
+            Self::Drafts(error) => write!(f, "{error}"),
+            Self::Changeset(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProposalError {}
+
+impl From<ChangesetLogError> for ProposalError {
+    fn from(error: ChangesetLogError) -> Self {
+        match error {
+            ChangesetLogError::RefMoved { current } => Self::Moved { current },
+            ChangesetLogError::NotFound(_)
+            | ChangesetLogError::Encode(_)
+            | ChangesetLogError::Backend(_) => Self::Log(error),
+        }
+    }
+}
+
+impl From<DerivedDataError> for ProposalError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+impl From<DraftStoreError> for ProposalError {
+    fn from(error: DraftStoreError) -> Self {
+        Self::Drafts(error)
+    }
+}
+
+impl From<LandError> for ProposalError {
+    fn from(error: LandError) -> Self {
+        Self::Changeset(error)
+    }
 }
 
 /// Why source control did not do what it was asked.
@@ -272,6 +548,10 @@ pub enum SourceControlError {
     ListFiles(ListFilesError),
     /// The workspace was not discarded whole.
     Discard(DiscardError),
+    /// A release ref was not read or changed.
+    Release(ReleaseError),
+    /// A proposal ref was not changed.
+    Proposal(ProposalError),
 }
 
 /// Which part of a discard failed, beyond the draft itself.
@@ -319,6 +599,8 @@ impl fmt::Display for SourceControlError {
             Self::Workspace(error) => write!(f, "workspace failed: {error}"),
             Self::ListFiles(error) => write!(f, "listing failed: {error}"),
             Self::Discard(error) => write!(f, "discard failed: {error}"),
+            Self::Release(error) => write!(f, "release failed: {error}"),
+            Self::Proposal(error) => write!(f, "proposal failed: {error}"),
         }
     }
 }
@@ -335,7 +617,21 @@ impl std::error::Error for SourceControlError {
             Self::Workspace(error) => Some(error),
             Self::ListFiles(error) => Some(error),
             Self::Discard(error) => Some(error),
+            Self::Release(error) => Some(error),
+            Self::Proposal(error) => Some(error),
         }
+    }
+}
+
+impl From<ReleaseError> for SourceControlError {
+    fn from(error: ReleaseError) -> Self {
+        Self::Release(error)
+    }
+}
+
+impl From<ProposalError> for SourceControlError {
+    fn from(error: ProposalError) -> Self {
+        Self::Proposal(error)
     }
 }
 
@@ -447,8 +743,12 @@ pub struct Version {
 pub struct FileContent {
     /// The file's mode.
     pub kind: FileKind,
-    /// A grant to download the file's bytes.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// A grant to download the file's bytes; its chunk list's where it is chunked.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order; empty for a file stored whole.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a path conflicts.
@@ -720,10 +1020,15 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// Whether the file `kind` describes is stored as chunks.
+    pub chunked: bool,
     /// The address of the workspace's content; none for a deleted path.
     pub content: Option<Address>,
-    /// A grant to download the workspace's content; none for a deleted path.
+    /// A grant to download the workspace's content, the chunk list of a chunked file; none for
+    /// a deleted path.
     pub download: Option<Grant>,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// The difference of one changed path from the base to the workspace.
@@ -747,10 +1052,14 @@ pub struct ListedFile {
     pub path: Path,
     /// The file's mode.
     pub kind: FileKind,
-    /// The content's address.
+    /// Whether the file is stored as chunks.
+    pub chunked: bool,
+    /// The content's address; a chunked file's chunk list's.
     pub content: Address,
-    /// A grant to download the content.
+    /// A grant to download the object at `content`.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a workspace could not be read or changed.
@@ -758,6 +1067,8 @@ pub struct ListedFile {
 pub enum WorkspaceError {
     /// The object store holds no object with this address; it was never uploaded.
     ObjectMissing(Address),
+    /// The content with this address may not be recorded as the change says.
+    FileRefused(Address, FileRefusal),
     /// The object store failed.
     Objects(ObjectStoreError),
     /// The changeset log failed.
@@ -766,12 +1077,19 @@ pub enum WorkspaceError {
     Derived(DerivedDataError),
     /// The draft store failed, or holds no such workspace.
     Drafts(DraftStoreError),
+    /// A write's preconditions did not hold at the draft's version (ADR 0103); names each path
+    /// whose precondition failed. Nothing was recorded.
+    PreconditionsFailed(BTreeSet<Path>),
 }
 
 impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObjectMissing(address) => write!(f, "object {address} was not uploaded"),
+            Self::FileRefused(address, refusal) => write!(f, "object {address}: {refusal}"),
+            Self::PreconditionsFailed(paths) => {
+                write!(f, "the preconditions on {} paths do not hold", paths.len())
+            }
             Self::Objects(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),

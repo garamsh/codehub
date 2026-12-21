@@ -89,9 +89,6 @@ spec:
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_READ_URL" "secret" $.Values.postgres.readUrlSecret "what" "postgres.readUrlSecret") | nindent 12 }}
             {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_S3_SECRET_KEY" "secret" $.Values.s3.secretKeySecret "what" "s3.secretKeySecret") | nindent 12 }}
-            {{- if and $.Values.registry.enabled (eq $role.command "worker") }}
-            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_REGISTRY_S3_SECRET_KEY" "secret" $.Values.registry.storage.secretKeySecret "what" "registry.storage.secretKeySecret") | nindent 12 }}
-            {{- end }}
             {{- range $.Values.secretEnv }}
             {{- include "codehub.secretEnv" (dict "name" .name "secret" (dict "name" .secretName "key" .key) "what" (printf "secretEnv %s" .name)) | nindent 12 }}
             {{- end }}

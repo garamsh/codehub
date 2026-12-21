@@ -13,6 +13,7 @@ use app::domain::job::{Heartbeat, Job, JobResult, JobState, Outcome, Produced, S
 use app::domain::job_token::JobTokenHash;
 use app::domain::path::Path;
 use app::domain::principal::Caller;
+use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::runner::{Registration, RegistrationId};
@@ -102,6 +103,13 @@ impl ChangesetLog for FailsMainSwap {
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.0.folder_refs(repository).await
     }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.0.proposal_refs(repository).await
+    }
 }
 
 /// Claims the next job as `bot` at `now` and reports it as `result` to a jobs service whose log
@@ -137,6 +145,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             drafts: harness.drafts().clone(),
             authorisation: harness.authorisation().clone(),
             directory: harness.directory().clone(),
+            principals: harness.principals().clone(),
         },
         checks,
         LEASE,
@@ -220,7 +229,7 @@ async fn held<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<Registratio
 async fn registrations<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<Registration> {
     harness
         .registry()
-        .of_principal(bot.principal())
+        .of_principal(bot.principal().id())
         .await
         .unwrap()
 }

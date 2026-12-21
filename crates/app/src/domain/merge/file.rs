@@ -16,7 +16,9 @@ const BINARY_SCAN_LEN: usize = 8000;
 pub struct FileVersion {
     /// Whether the file is executable.
     pub kind: FileKind,
-    /// The file's bytes.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// The file's bytes; the encoding of its chunk list where it is chunked.
     pub content: Vec<u8>,
 }
 
@@ -55,7 +57,8 @@ impl std::error::Error for FileConflict {}
 /// merge deletes the path. The kind and the content are merged apart, so one
 /// side's change to the kind is kept beside the other side's change to the
 /// content. Content is merged by lines only when its base and both sides are
-/// text; otherwise a change on both sides to different content conflicts.
+/// text; otherwise a change on both sides to different content conflicts, and
+/// a chunked version is never text (ADR 0082).
 ///
 /// # Errors
 ///
@@ -74,16 +77,45 @@ pub fn merge_file(
     }
     match (ours, theirs) {
         (Some(ours), Some(theirs)) => {
-            let content = merge_content(
-                base.map(|base| base.content.as_slice()),
-                &ours.content,
-                &theirs.content,
-            )?;
+            let (chunked, content) = merge_stored(base, ours, theirs)?;
             let kind = merge_kind(base.map(|base| base.kind), ours.kind, theirs.kind)?;
-            Ok(Some(FileVersion { kind, content }))
+            Ok(Some(FileVersion {
+                kind,
+                chunked,
+                content,
+            }))
         }
         (None, _) | (_, None) => Err(FileConflict::DeleteModify),
     }
+}
+
+/// The merged content and whether it is chunked.
+fn merge_stored(
+    base: Option<&FileVersion>,
+    ours: &FileVersion,
+    theirs: &FileVersion,
+) -> Result<(bool, Vec<u8>), FileConflict> {
+    let stored = |version: &FileVersion| (version.chunked, version.content.clone());
+    let same = |a: &FileVersion, b: &FileVersion| a.chunked == b.chunked && a.content == b.content;
+    if same(ours, theirs) || base.is_some_and(|base| same(theirs, base)) {
+        return Ok(stored(ours));
+    }
+    if base.is_some_and(|base| same(ours, base)) {
+        return Ok(stored(theirs));
+    }
+    if ours.chunked || theirs.chunked || base.is_some_and(|base| base.chunked) {
+        return Err(if base.is_none() {
+            FileConflict::AddAdd
+        } else {
+            FileConflict::Binary
+        });
+    }
+    let content = merge_content(
+        base.map(|base| base.content.as_slice()),
+        &ours.content,
+        &theirs.content,
+    )?;
+    Ok((false, content))
 }
 
 fn merge_content(base: Option<&[u8]>, ours: &[u8], theirs: &[u8]) -> Result<Vec<u8>, FileConflict> {
@@ -271,6 +303,7 @@ mod tests {
     fn file(content: &str) -> Option<FileVersion> {
         Some(FileVersion {
             kind: FileKind::Regular,
+            chunked: false,
             content: content.as_bytes().to_vec(),
         })
     }
@@ -278,8 +311,33 @@ mod tests {
     fn executable(content: &str) -> Option<FileVersion> {
         Some(FileVersion {
             kind: FileKind::Executable,
+            chunked: false,
             content: content.as_bytes().to_vec(),
         })
+    }
+
+    #[test]
+    fn treats_a_chunked_file_changed_on_both_sides_as_binary() {
+        let chunked = |content: &str| {
+            file(content).map(|version| FileVersion {
+                chunked: true,
+                ..version
+            })
+        };
+        let base = chunked("a\nb\nc\n");
+
+        assert_eq!(
+            merge_file(
+                base.as_ref(),
+                chunked("A\nb\nc\n").as_ref(),
+                chunked("a\nb\nC\n").as_ref(),
+            ),
+            Err(FileConflict::Binary)
+        );
+        assert_eq!(
+            merge_file(base.as_ref(), base.as_ref(), file("text\n").as_ref()),
+            Ok(file("text\n"))
+        );
     }
 
     #[test]

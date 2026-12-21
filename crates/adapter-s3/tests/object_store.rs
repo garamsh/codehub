@@ -1,4 +1,4 @@
-//! The S3 object store against the MinIO the checks run (`dev/test.env`). Every test uses
+//! The S3 object store against the RustFS the checks run (`dev/test.env`). Every test uses
 //! repository ids no other test uses, and removes only what it stored.
 
 use std::collections::hash_map::RandomState;
@@ -276,7 +276,7 @@ fn hung_store() -> (S3ObjectStore, std::net::TcpListener) {
     (store, silent)
 }
 
-/// A store at the real MinIO with the same short timeouts.
+/// A store at the real RustFS with the same short timeouts.
 #[cfg(test)]
 fn short_store() -> S3ObjectStore {
     S3ObjectStore::new(
@@ -354,4 +354,60 @@ async fn removes_a_repositorys_objects_and_no_other() {
 
     assert!(!store.exists(removed, address).await.unwrap());
     assert!(store.exists(kept, address).await.unwrap());
+}
+
+/// The status of `method` on the raw key `key` of the bucket.
+#[cfg(test)]
+async fn raw(method: reqwest::Method, key: &str) -> StatusCode {
+    use rusty_s3::S3Action;
+    let bucket = rusty_s3::Bucket::new(
+        env("CODEHUB_TEST_S3_ENDPOINT").parse().unwrap(),
+        rusty_s3::UrlStyle::Path,
+        env("CODEHUB_TEST_S3_BUCKET"),
+        env("CODEHUB_TEST_S3_REGION"),
+    )
+    .unwrap();
+    let credentials = rusty_s3::Credentials::new(
+        env("CODEHUB_TEST_S3_ACCESS_KEY"),
+        env("CODEHUB_TEST_S3_SECRET_KEY"),
+    );
+    let minute = Duration::from_secs(60);
+    let url = match method {
+        reqwest::Method::PUT => bucket.put_object(Some(&credentials), key).sign(minute),
+        reqwest::Method::DELETE => bucket.delete_object(Some(&credentials), key).sign(minute),
+        _ => bucket.head_object(Some(&credentials), key).sign(minute),
+    };
+    let answer = reqwest::Client::new().request(method, url).send().await;
+    answer.unwrap().status()
+}
+
+#[tokio::test]
+async fn a_removal_leaves_the_other_formats_and_the_ids_that_only_start_alike() {
+    let store = store(MAX_UPLOAD_SIZE);
+    let removed = fresh_repository();
+    let stored = store.put(removed, b"an object".to_vec()).await.unwrap();
+    // The same id in each other namespace of the bucket, where objects were before the
+    // namespaces, and an id this one is a prefix of.
+    let kept = [
+        format!("oci/{removed}/blob"),
+        format!("npm/{removed}/package"),
+        format!("bundles/{removed}/index.json"),
+        format!("{removed}/object"),
+        format!("objects/{removed}0/object"),
+    ];
+    for key in &kept {
+        assert_eq!(raw(reqwest::Method::PUT, key).await, StatusCode::OK);
+    }
+
+    let first = store.remove_batch(removed).await.unwrap();
+    let second = store.remove_batch(removed).await.unwrap();
+    let mut left = Vec::new();
+    for key in &kept {
+        left.push(raw(reqwest::Method::HEAD, key).await);
+        raw(reqwest::Method::DELETE, key).await;
+    }
+
+    assert_eq!((first, second), (1, 0));
+    assert!(!store.exists(removed, stored).await.unwrap());
+    assert_eq!(left, [StatusCode::OK; 5]);
 }

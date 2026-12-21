@@ -40,7 +40,7 @@ pub fn binary(name: &str) -> PathBuf {
         .find(|path| path.is_file());
     found.unwrap_or_else(|| {
         panic!(
-            "{name} is missing above {}; build it with `cargo build --locked -p codehub -p ch -p codehub-runner`",
+            "{name} is missing above {}; build it with `cargo build --locked -p codehub -p ch -p codehub-runner -p job-agent`",
             test.display()
         )
     })
@@ -118,7 +118,7 @@ impl Server {
 
     /// Starts the built `codehub` verifying JWTs offline against Keycloak's keys, as
     /// [`Server::start_oidc`] does, issuing registry tokens (ADR 0053) with the key and key id the
-    /// e2e example `garam_keys` wrote into `keys`, on the port the registry's token realm names.
+    /// e2e harness `e2e-stack` wrote into `keys`, on the port the registry's token realm names.
     ///
     /// # Panics
     ///
@@ -145,23 +145,6 @@ impl Server {
                     env("CODEHUB_TEST_REGISTRY_SERVICE"),
                 ),
                 ("CODEHUB_REGISTRY_URL", env("CODEHUB_TEST_REGISTRY_URL")),
-                (
-                    "CODEHUB_REGISTRY_S3_ENDPOINT",
-                    env("CODEHUB_TEST_S3_ENDPOINT"),
-                ),
-                ("CODEHUB_REGISTRY_S3_REGION", env("CODEHUB_TEST_S3_REGION")),
-                (
-                    "CODEHUB_REGISTRY_S3_BUCKET",
-                    env("CODEHUB_TEST_REGISTRY_BUCKET"),
-                ),
-                (
-                    "CODEHUB_REGISTRY_S3_ACCESS_KEY",
-                    env("CODEHUB_TEST_S3_ACCESS_KEY"),
-                ),
-                (
-                    "CODEHUB_REGISTRY_S3_SECRET_KEY",
-                    env("CODEHUB_TEST_S3_SECRET_KEY"),
-                ),
                 (
                     "CODEHUB_REGISTRY_KEY_FILE",
                     keys.join("registry.pem").display().to_string(),
@@ -235,13 +218,40 @@ impl DerefMut for Server {
     }
 }
 
-/// The issuer and subject `ch login --json` prints.
+/// The principal `ch login --json` prints: its id, and the identity the token was verified as.
 #[derive(Deserialize)]
 pub struct Principal {
+    /// The principal's id, which `ch member add` and `ch runner register` name.
+    pub id: String,
     /// The issuer URL.
     pub issuer: String,
     /// The subject at that issuer, which Dex makes opaque.
     pub subject: String,
+}
+
+/// The id of the principal `token` names at the server answering on `base`, as
+/// `GET /v1/principal` answers it.
+///
+/// # Panics
+///
+/// Panics if the server does not answer it.
+pub async fn principal_id(base: &str, token: &str) -> String {
+    let answer = reqwest::Client::builder()
+        .timeout(BOUND)
+        .build()
+        .unwrap()
+        .get(format!("{base}/v1/principal"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        answer.status().is_success(),
+        "GET /v1/principal: {}",
+        answer.status()
+    );
+    let body: serde_json::Value = answer.json().await.unwrap();
+    body["id"].as_str().unwrap().to_owned()
 }
 
 /// One user of `ch`: a configuration directory of its own, and the Dex account it logs in as.
@@ -434,6 +444,15 @@ impl TokenUser {
         self.ch.state_file()
     }
 
+    /// The id of the principal this user's token names.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server does not answer it.
+    pub async fn principal_id(&self) -> String {
+        principal_id(&self.server, &self.token()).await
+    }
+
     /// Runs `ch` with the server, the token file and `extra` global arguments, then `arguments`.
     async fn run(&self, extra: &[&str], arguments: &[&str]) -> Run {
         let mut all = vec![
@@ -471,16 +490,38 @@ impl TokenUser {
         all.extend(arguments);
         let mut command = self.ch.command(&all);
         command.current_dir(dir);
-        let child = command.spawn().unwrap();
-        let output = tokio::time::timeout(BOUND, child.wait_with_output())
-            .await
-            .unwrap_or_else(|_| panic!("ch {arguments:?} did not finish within the bound"))
-            .unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: output.stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }
+        finish(command, arguments).await
+    }
+
+    /// Runs `ch` with `arguments` alone, the server and the token file named by `CH_SERVER` and
+    /// `CH_TOKEN_FILE`, as a harness starts it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ch` cannot be started or does not finish within the bound.
+    pub async fn ch_from_environment(&self, arguments: &[&str]) -> Run {
+        let mut command = self.ch.command(arguments);
+        command
+            .env("CH_SERVER", &self.server)
+            .env("CH_TOKEN_FILE", &self.token_file)
+            .env_remove("CH_TOKEN_ENV")
+            .env_remove("CH_EXCHANGE_ENDPOINT");
+        finish(command, arguments).await
+    }
+
+    /// Writes `token` over the token file, as a harness renews it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be written.
+    pub fn renew(&self, token: &str) {
+        std::fs::write(&self.token_file, token).unwrap();
+    }
+
+    /// The user's own directory.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        self.ch.home()
     }
 
     /// Runs `ch` as [`TokenUser::ch`] does, expects exit 0 and returns its stdout as text.
@@ -537,5 +578,19 @@ impl TokenUser {
     pub async fn stage(&self, draft: &str, path: &str, content: &str) {
         let run = self.put(draft, path, content).await;
         assert_eq!(run.code, Some(0), "ch put {path}: {}", run.stderr);
+    }
+}
+
+/// Runs `command`, `ch` with `arguments`, to its end within the bound.
+async fn finish(mut command: tokio::process::Command, arguments: &[&str]) -> Run {
+    let child = command.spawn().unwrap();
+    let output = tokio::time::timeout(BOUND, child.wait_with_output())
+        .await
+        .unwrap_or_else(|_| panic!("ch {arguments:?} did not finish within the bound"))
+        .unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }

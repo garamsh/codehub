@@ -414,8 +414,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_scalar::<i64>(
                 "with gone as ( \
-                     update repositories set deleted_at = $3, deleted_by_issuer = $4, \
-                         deleted_by_subject = $5, change_sequence = change_sequence + 1 \
+                     update repositories set deleted_at = $3, deleted_by = $4::uuid, \
+                         change_sequence = change_sequence + 1 \
                      where organisation = $1 and name = $2 and deleted_at is null \
                          and not hidden \
                      returning id, organisation, name, change_sequence) \
@@ -426,8 +426,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .bind(organisation.as_str())
             .bind(repository.as_str())
             .bind(deletion.at)
-            .bind(deletion.by.issuer())
-            .bind(deletion.by.subject())
+            .bind(conversion::principal_column(deletion.by))
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -460,8 +459,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_scalar::<i64>(
                 "with back as ( \
-                     update repositories set deleted_at = null, deleted_by_issuer = null, \
-                         deleted_by_subject = null, deleted_with_organisation = false, \
+                     update repositories set deleted_at = null, deleted_by = null, \
+                         deleted_with_organisation = false, \
                          change_sequence = change_sequence + 1 \
                      where organisation = $1 and name = $2 and deleted_at is not null \
                          and purge_lease_expires_at is null \
@@ -489,13 +488,12 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         let marked = self
             .statements
             .query(
-                "update organisations set deleted_at = $2, deleted_by_issuer = $3, \
-                 deleted_by_subject = $4 where name = $1 and deleted_at is null",
+                "update organisations set deleted_at = $2, deleted_by = $3::uuid \
+                 where name = $1 and deleted_at is null",
             )
             .bind(name.as_str())
             .bind(deletion.at)
-            .bind(deletion.by.issuer())
-            .bind(deletion.by.subject())
+            .bind(conversion::principal_column(deletion.by))
             .execute(&mut *transaction)
             .await
             .map_err(backend)?
@@ -507,8 +505,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_scalar::<i64>(
                 "with gone as ( \
-                     update repositories set deleted_at = $2, deleted_by_issuer = $3, \
-                         deleted_by_subject = $4, deleted_with_organisation = true, \
+                     update repositories set deleted_at = $2, deleted_by = $3::uuid, \
+                         deleted_with_organisation = true, \
                          change_sequence = change_sequence + 1 \
                      where organisation = $1 and deleted_at is null and not hidden \
                      returning id, organisation, name, change_sequence) \
@@ -518,8 +516,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             )
             .bind(name.as_str())
             .bind(deletion.at)
-            .bind(deletion.by.issuer())
-            .bind(deletion.by.subject())
+            .bind(conversion::principal_column(deletion.by))
             .fetch_all(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -537,8 +534,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         let cleared = self
             .statements
             .query(
-                "update organisations set deleted_at = null, deleted_by_issuer = null, \
-                 deleted_by_subject = null where name = $1 and deleted_at is not null \
+                "update organisations set deleted_at = null, deleted_by = null \
+                 where name = $1 and deleted_at is not null \
                  and purge_lease_expires_at is null",
             )
             .bind(name.as_str())
@@ -553,8 +550,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .statements
             .query_scalar::<i64>(
                 "with back as ( \
-                     update repositories set deleted_at = null, deleted_by_issuer = null, \
-                         deleted_by_subject = null, deleted_with_organisation = false, \
+                     update repositories set deleted_at = null, deleted_by = null, \
+                         deleted_with_organisation = false, \
                          change_sequence = change_sequence + 1 \
                      where organisation = $1 and deleted_with_organisation \
                      returning id, organisation, name, change_sequence) \

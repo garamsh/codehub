@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{AuthenticatedRunner, Body, Params, Raw, parse};
 use crate::problem::Problem;
-use crate::source_control::{GrantBody, now};
+use crate::source_control::{ChunkBody, GrantBody, chunk_bodies, now};
 
 #[derive(Serialize)]
 pub struct CheckBody {
@@ -49,7 +49,9 @@ pub struct JobFileBody {
     address: String,
     size: u64,
     executable: bool,
+    chunked: bool,
     download: GrantBody,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Serialize)]
@@ -97,7 +99,9 @@ impl From<ClaimedFile> for JobFileBody {
             address: file.address.to_string(),
             size: file.size,
             executable: matches!(file.kind, app::domain::file::FileKind::Executable),
+            chunked: file.chunked,
             download: file.download.into(),
+            chunks: chunk_bodies(file.chunks),
         }
     }
 }
@@ -210,12 +214,15 @@ pub enum StatusBody {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorBody {
     Host,
-    Gaon,
 }
 
 /// What a runner says of itself when it claims; the body may be absent.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 pub struct ClaimRequest {
+    #[expect(
+        dead_code,
+        reason = "parsed to refuse an executor the server does not know"
+    )]
     executor: Option<ExecutorBody>,
 }
 
@@ -246,6 +253,8 @@ pub struct ProducedBody {
     path: String,
     address: String,
     executable: bool,
+    #[serde(default)]
+    chunked: bool,
 }
 
 impl ProducedBody {
@@ -258,6 +267,7 @@ impl ProducedBody {
                 } else {
                     FileKind::Regular
                 },
+                chunked: self.chunked,
                 content: parse("address", &self.address)?,
             },
         })
@@ -282,6 +292,8 @@ pub enum ChangeKindIn {
 pub struct ChangeIn {
     path: String,
     kind: ChangeKindIn,
+    #[serde(default)]
+    chunked: bool,
     address: Option<String>,
 }
 
@@ -347,6 +359,7 @@ impl ChangeIn {
             path,
             Change::File(File {
                 kind,
+                chunked: self.chunked,
                 content: parse("address", &address)?,
             }),
         ))
@@ -429,19 +442,15 @@ pub async fn claim(
     AuthenticatedRunner(caller): AuthenticatedRunner,
     Raw(body): Raw,
 ) -> Result<Response, Problem> {
-    let request: ClaimRequest = if body.is_empty() {
-        ClaimRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?
-    };
-    // A runner that states no executor takes it to be the host.
-    let takes_runs = !matches!(request.executor, Some(ExecutorBody::Gaon));
+    if !body.is_empty() {
+        serde_json::from_slice::<ClaimRequest>(&body)
+            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?;
+    }
     let settings = ports.settings;
     let mut waited = Duration::ZERO;
     loop {
         // A run has a person waiting for it, so it goes before a check's job.
-        if takes_runs && let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
+        if let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
             let body = RunJobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Run(Box::new(body))).into_response());
         }

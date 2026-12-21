@@ -1,0 +1,815 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "codehub job API",
+    "version": "1.0.0",
+    "description": "The interface between a job's environment and codehub: the job's own agent describes its job, gets grants to upload the objects the store lacks, and reports how the job ended, with the job token of the claim that holds the job. It is versioned apart from the codehub API: an addition keeps the version, and a removal or a change of meaning is a new version. Errors are RFC 9457 problem details. Object bytes do not pass through the API: the grants it returns are used directly against the object store."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "paths": {
+    "/v1/job/{id}": {
+      "get": {
+        "summary": "Describe the job to its agent.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job's identifier.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDescription"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jobToken": []
+          }
+        ]
+      }
+    },
+    "/v1/job/{id}/uploads": {
+      "post": {
+        "summary": "Get grants to upload those of these objects the store lacks.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job's identifier.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobUploads"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The grants.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobUploadGrants"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jobToken": []
+          }
+        ]
+      }
+    },
+    "/v1/job/{id}/result": {
+      "post": {
+        "summary": "Report how the job ended. The first report ends it, and the token is refused afterwards.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job's identifier.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AgentCheckReport"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AgentRunReport"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The result is recorded."
+          },
+          "400": {
+            "description": "The body is malformed, is of the other kind of job, names an object the store does not hold, or changes paths the run was not sent or allowed to add. The job is not ended.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jobToken": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "jobToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The job token a claim of the runner API answered with. Only the routes of this document take it, and they take nothing else."
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "about:blank"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The paths a 403 or a 409 is about."
+          }
+        }
+      },
+      "Address": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$",
+        "description": "The SHA-256 address of an object."
+      },
+      "Upload": {
+        "type": "object",
+        "required": [
+          "address",
+          "size"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "TransferGrant": {
+        "type": "object",
+        "required": [
+          "url",
+          "method",
+          "headers",
+          "expires_at"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "PUT"
+            ]
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "value"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "Seconds since 1970-01-01T00:00:00Z."
+          }
+        }
+      },
+      "JobFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "address",
+          "size",
+          "executable",
+          "download",
+          "chunked",
+          "chunks"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "executable": {
+            "type": "boolean"
+          },
+          "download": {
+            "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
+          }
+        }
+      },
+      "ProducedFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "address",
+          "executable"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Where the file is in the repository, from the root."
+          },
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "executable": {
+            "type": "boolean"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's.",
+            "default": false
+          }
+        }
+      },
+      "FileChunk": {
+        "type": "object",
+        "required": [
+          "address",
+          "download"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "download": {
+            "$ref": "#/components/schemas/TransferGrant"
+          }
+        }
+      },
+      "ObjectCounts": {
+        "type": "object",
+        "required": [
+          "downloaded",
+          "from_cache"
+        ],
+        "properties": {
+          "downloaded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Objects the runner fetched from the store."
+          },
+          "from_cache": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Objects the runner already held."
+          }
+        }
+      },
+      "JobUploads": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Upload"
+            }
+          }
+        }
+      },
+      "JobUploadGrants": {
+        "type": "object",
+        "required": [
+          "grants"
+        ],
+        "properties": {
+          "grants": {
+            "type": "array",
+            "description": "One grant for each requested file the object store lacks; a file it holds has none.",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "grant"
+              ],
+              "properties": {
+                "address": {
+                  "$ref": "#/components/schemas/Address"
+                },
+                "grant": {
+                  "$ref": "#/components/schemas/TransferGrant"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RunStream": {
+        "type": "object",
+        "required": [
+          "address",
+          "cut"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "cut": {
+            "type": "boolean",
+            "description": "Whether the stream was cut at the 64 MiB bound."
+          }
+        }
+      },
+      "RunChange": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "address"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "regular",
+              "executable",
+              "deleted"
+            ]
+          },
+          "address": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Address"
+              }
+            ],
+            "description": "Null where the file was deleted."
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          }
+        }
+      },
+      "RunCache": {
+        "type": "object",
+        "required": [
+          "path",
+          "files"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The cache path, relative to the repository root."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobFile"
+            },
+            "description": "The files of the cache ref's tree, each at its path under the cache path, with a download grant."
+          }
+        }
+      },
+      "JobDescription": {
+        "description": "A held job as its agent is told of it, with download grants made at this call.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "id",
+              "command",
+              "timeout",
+              "env",
+              "outputs",
+              "caches",
+              "files"
+            ],
+            "properties": {
+              "kind": {
+                "const": "check"
+              },
+              "id": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "command": {
+                "type": "string"
+              },
+              "timeout": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Seconds."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The `CODEHUB_*` values of the command."
+              },
+              "outputs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/JobFile"
+                }
+              },
+              "caches": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "id",
+              "command",
+              "timeout",
+              "env",
+              "outputs",
+              "caches",
+              "files",
+              "add"
+            ],
+            "properties": {
+              "kind": {
+                "const": "run"
+              },
+              "id": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "command": {
+                "type": "string"
+              },
+              "timeout": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Seconds."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The `CODEHUB_*` values of the command."
+              },
+              "outputs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/JobFile"
+                }
+              },
+              "add": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "caches": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RunCache"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "End": {
+        "description": "How the command ended.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "code"
+            ],
+            "properties": {
+              "kind": {
+                "const": "exited"
+              },
+              "code": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "signal"
+            ],
+            "properties": {
+              "kind": {
+                "const": "signalled"
+              },
+              "signal": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "not_started"
+              }
+            }
+          }
+        ]
+      },
+      "AgentCheckReport": {
+        "type": "object",
+        "required": [
+          "end",
+          "output_tail"
+        ],
+        "description": "An agent's report of a check's job, which passes where the command exited with 0.",
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/End"
+          },
+          "output_tail": {
+            "type": "string",
+            "description": "The end of the command's output."
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProducedFile"
+            }
+          },
+          "caches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProducedFile"
+            }
+          }
+        }
+      },
+      "AgentRunReport": {
+        "type": "object",
+        "required": [
+          "end",
+          "objects",
+          "outputs",
+          "caches",
+          "changes",
+          "refused"
+        ],
+        "description": "An agent's report of a run's job; a command a signal ended is recorded as exited with 128 plus its number.",
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/End"
+          },
+          "stdout": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunStream"
+              }
+            ],
+            "description": "The command's standard output, already uploaded; null where the command never started."
+          },
+          "stderr": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunStream"
+              }
+            ],
+            "description": "The command's standard error, already uploaded; null where the command never started."
+          },
+          "objects": {
+            "$ref": "#/components/schemas/ObjectCounts"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProducedFile"
+            },
+            "description": "The files the command left under the run's outputs, already uploaded."
+          },
+          "caches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProducedFile"
+            },
+            "description": "The files the command left under the run's cache paths, already uploaded."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunChange"
+            },
+            "description": "What the command changed, as `RunResult.changes` says."
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sent or `add` paths that hold anything other than a regular file, as `RunResult.refused` says."
+          }
+        }
+      }
+    }
+  }
+}

@@ -3,14 +3,14 @@
 > How a Rust workspace is laid out and where each kind of code belongs:
 > toolchain, crates, naming, errors, comments, tests, commands.
 >
-> Checked against rustc and cargo 1.99.1, clippy 0.1.99 and rustfmt
-> 1.10.0, edition 2024. A claim below that names no version holds for
+> Checked against rustc and cargo 1.100.1, clippy 0.1.100 and rustfmt
+> 1.11.0, edition 2024. A claim below that names no version holds for
 > these.
 
 ## Toolchain and workspace
 
 - `rust-toolchain.toml` at the repository root pins the toolchain:
-  `[toolchain]` with `channel` an exact release (`"1.99.1"`),
+  `[toolchain]` with `channel` an exact release (`"1.100.1"`),
   `profile = "minimal"` and `components = ["rustfmt", "clippy"]`.
   `channel` accepts `stable`, `beta`, `nightly`, a release number or a
   dated nightly; only a release number or a dated one stays put.
@@ -101,7 +101,7 @@ takes, how a caller holds a port, and which packages name the runtime.
   builds a different `Arc<dyn Port>`, and no enum forwards a port's
   methods to stand in for it. A trait whose methods are a native
   `async fn` or return `impl Trait` is not dyn compatible in Rust
-  1.99.1 (The Rust Reference, Traits, Dyn compatibility), which is why
+  1.100.1 (The Rust Reference, Traits, Dyn compatibility), which is why
   the attribute is used rather than the native form.
 - **An internal seam that is not a port** may stay a generic type
   parameter while its implementation is fixed where it is built. One
@@ -218,8 +218,19 @@ are `assert!`, `assert_eq!` and `assert_ne!`. A test may return
   substitute a port wires `crates/adapter-memory` in as a
   dev-dependency.
 - **E2E tests:** the `e2e` package at the repository root, with
-  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. The
-  workspace test entry point excludes it with `--exclude e2e`.
+  `e2e/tests/<name>.rs`, added to `members` beside `crates/*`. A
+  program the e2e targets run their tests under is a binary of that
+  package, `e2e/src/main.rs`. A load harness, which no package ships
+  and which drives the built binaries as the e2e package does, is the
+  package `loadtest` beside it at the root, added to `members` the same
+  way. Every
+  entry point still selects `--workspace`: a narrower selection (`-p`,
+  `--exclude`) resolves other features, so cargo compiles the shared
+  crates again. The nextest profiles in `.config/nextest.toml` choose
+  the tests instead: `default-filter = "not package(e2e)"` under
+  `[profile.default]`, and a profile `e2e` whose `default-filter` is
+  `"package(e2e)"`. A filter on the command line narrows a profile's
+  `default-filter` and never widens it (nexte.st, "Selecting tests", read 2026-12-20).
 - **In-process client:** the package's own library function, called from
   `tests/`. For a binary that a test must launch, cargo builds the
   package's binaries for its integration tests and sets
@@ -238,9 +249,9 @@ takes `--locked`.
 | Task | Command |
 |------|---------|
 | Build | `cargo build --workspace --all-targets --locked` |
-| Test | `cargo nextest run --workspace --locked --no-tests=fail` (add `--exclude e2e` once `e2e` exists), then `cargo test --doc --workspace --locked` |
+| Test | `cargo nextest run --workspace --locked --no-tests=fail`, then `cargo test --doc --workspace --locked` |
 | Test (one) | `cargo nextest run -p <package> --locked --no-tests=fail <filter>` |
-| Test (e2e) | `cargo nextest run -p e2e --locked --no-tests=fail` |
+| Test (e2e) | `cargo nextest run --workspace --profile e2e --locked --no-tests=fail` |
 | Lint | `cargo clippy --workspace --all-targets --locked`, run with `CARGO_BUILD_WARNINGS=deny` |
 | Format check | `cargo fmt --all --check` |
 | Format apply | `cargo fmt --all` |

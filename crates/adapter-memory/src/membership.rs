@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use app::domain::name::OrganisationName;
-use app::domain::principal::Principal;
+use app::domain::name::{OrganisationName, TeamName};
+use app::domain::principal::PrincipalId;
+use app::domain::repository::RepositoryId;
 use app::port::driven::membership::{Grant, Membership, MembershipError, Role};
 
 use crate::authorisation_decision::MemoryAuthorisationDecision;
@@ -14,10 +15,20 @@ pub(crate) struct Member {
     pub(crate) grants: BTreeSet<Grant>,
 }
 
-/// Every organisation's members; the authorisation decision evaluates it.
+/// A team of an organisation: the members in it and the grants they hold through it.
+#[derive(Default)]
+pub(crate) struct Team {
+    pub(crate) members: BTreeSet<PrincipalId>,
+    pub(crate) grants: BTreeSet<Grant>,
+}
+
+/// Every organisation's members and teams, and the public repositories; the authorisation
+/// decision evaluates it.
 #[derive(Default)]
 pub(crate) struct Members {
-    pub(crate) members: BTreeMap<(OrganisationName, Principal), Member>,
+    pub(crate) members: BTreeMap<(OrganisationName, PrincipalId), Member>,
+    pub(crate) teams: BTreeMap<(OrganisationName, TeamName), Team>,
+    pub(crate) public: BTreeSet<RepositoryId>,
 }
 
 /// Membership in memory.
@@ -36,14 +47,27 @@ impl MemoryMembership {
     fn with_member<T>(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         change: impl FnOnce(&mut Member) -> T,
     ) -> Result<T, MembershipError> {
         lock(&self.state)
             .members
-            .get_mut(&(organisation.clone(), principal.clone()))
+            .get_mut(&(organisation.clone(), principal))
             .map(change)
-            .ok_or_else(|| MembershipError::NotAMember(principal.clone()))
+            .ok_or(MembershipError::NotAMember(principal))
+    }
+
+    fn with_team<T>(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        change: impl FnOnce(&mut Team) -> T,
+    ) -> Result<T, MembershipError> {
+        lock(&self.state)
+            .teams
+            .get_mut(&(organisation.clone(), team.clone()))
+            .map(change)
+            .ok_or_else(|| MembershipError::NoSuchTeam(team.clone()))
     }
 }
 
@@ -52,12 +76,12 @@ impl Membership for MemoryMembership {
     async fn grant_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembershipError> {
         lock(&self.state)
             .members
-            .entry((organisation.clone(), principal.clone()))
+            .entry((organisation.clone(), principal))
             .and_modify(|member| member.role = role)
             .or_insert_with(|| Member {
                 role,
@@ -69,19 +93,25 @@ impl Membership for MemoryMembership {
     async fn revoke_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembershipError> {
-        lock(&self.state)
+        let mut state = lock(&self.state);
+        state
             .members
-            .remove(&(organisation.clone(), principal.clone()))
-            .map(drop)
-            .ok_or_else(|| MembershipError::NotAMember(principal.clone()))
+            .remove(&(organisation.clone(), principal))
+            .ok_or(MembershipError::NotAMember(principal))?;
+        for ((of, _), team) in &mut state.teams {
+            if of == organisation {
+                team.members.remove(&principal);
+            }
+        }
+        Ok(())
     }
 
     async fn add_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: Grant,
     ) -> Result<(), MembershipError> {
         self.with_member(organisation, principal, |member| {
@@ -92,11 +122,103 @@ impl Membership for MemoryMembership {
     async fn remove_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: &Grant,
     ) -> Result<(), MembershipError> {
         self.with_member(organisation, principal, |member| {
             member.grants.remove(grant);
         })
+    }
+
+    async fn create_team(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembershipError> {
+        lock(&self.state)
+            .teams
+            .entry((organisation.clone(), team.clone()))
+            .or_default();
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembershipError> {
+        lock(&self.state)
+            .teams
+            .remove(&(organisation.clone(), team.clone()))
+            .map(drop)
+            .ok_or_else(|| MembershipError::NoSuchTeam(team.clone()))
+    }
+
+    async fn add_team_member(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembershipError> {
+        let mut state = lock(&self.state);
+        let member = state
+            .members
+            .contains_key(&(organisation.clone(), principal));
+        let held = state
+            .teams
+            .get_mut(&(organisation.clone(), team.clone()))
+            .ok_or_else(|| MembershipError::NoSuchTeam(team.clone()))?;
+        if !member {
+            return Err(MembershipError::NotAMember(principal));
+        }
+        held.members.insert(principal);
+        Ok(())
+    }
+
+    async fn remove_team_member(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembershipError> {
+        self.with_team(organisation, team, |held| {
+            held.members.remove(&principal);
+        })
+    }
+
+    async fn add_team_grant(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        grant: Grant,
+    ) -> Result<(), MembershipError> {
+        self.with_team(organisation, team, |held| {
+            held.grants.insert(grant);
+        })
+    }
+
+    async fn remove_team_grant(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        grant: &Grant,
+    ) -> Result<(), MembershipError> {
+        self.with_team(organisation, team, |held| {
+            held.grants.remove(grant);
+        })
+    }
+
+    async fn set_public(
+        &self,
+        repository: RepositoryId,
+        public: bool,
+    ) -> Result<(), MembershipError> {
+        let mut state = lock(&self.state);
+        if public {
+            state.public.insert(repository);
+        } else {
+            state.public.remove(&repository);
+        }
+        Ok(())
     }
 }

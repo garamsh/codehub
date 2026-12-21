@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Client, Response, StatusCode};
+use rusty_s3::actions::{DeleteObjectsResponse, ListObjectsV2, ObjectIdentifier};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 /// How long a grant lasts unless [`S3ObjectStore::with_expiry`] says otherwise.
@@ -26,8 +27,14 @@ pub struct Timeouts {
     pub read: Duration,
 }
 
-/// Objects in one bucket of an S3-compatible store, each under `<repository id>/<sha256 hex>`.
-/// The store addresses the bucket by path.
+/// The namespace of source objects in the bucket, which other formats share (ADR 0088).
+const OBJECTS: &str = "objects";
+
+/// The most objects one removal takes, which is the most S3 takes in one request.
+const REMOVAL_BATCH: &str = "1000";
+
+/// Objects in one bucket of an S3-compatible store, each under
+/// `objects/<repository id>/<sha256 hex>`. The store addresses the bucket by path.
 pub struct S3ObjectStore {
     bucket: Bucket,
     credentials: Credentials,
@@ -47,6 +54,14 @@ fn transport(failure: reqwest::Error) -> ObjectStoreError {
 
 fn status(response: &Response) -> ObjectStoreError {
     backend(format!("the store answered {}", response.status()))
+}
+
+/// The text of a successful answer.
+async fn body(response: Response) -> Result<String, ObjectStoreError> {
+    if !response.status().is_success() {
+        return Err(status(&response));
+    }
+    response.text().await.map_err(transport)
 }
 
 /// The address's hex digits, which follow its algorithm prefix.
@@ -119,7 +134,12 @@ impl S3ObjectStore {
     }
 
     fn key(repository: RepositoryId, address: Address) -> String {
-        format!("{repository}/{}", hex(address))
+        format!("{}{}", Self::prefix(repository), hex(address))
+    }
+
+    /// What every key of the repository's objects starts with, and no other key does.
+    fn prefix(repository: RepositoryId) -> String {
+        format!("{OBJECTS}/{repository}/")
     }
 
     fn grant(
@@ -222,15 +242,43 @@ impl ObjectStore for S3ObjectStore {
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
-        s3_prefix::remove_batch(
-            &self.client,
-            &self.bucket,
-            &self.credentials,
-            &format!("{repository}/"),
-            self.expiry,
-        )
-        .await
-        .map_err(backend)
+        let mut list = self.bucket.list_objects_v2(Some(&self.credentials));
+        list.with_prefix(Self::prefix(repository));
+        list.query_mut().insert("max-keys", REMOVAL_BATCH);
+        let url = list.sign(self.expiry);
+        let listed = self.client.get(url).send().await.map_err(transport)?;
+        let listed = ListObjectsV2::parse_response(&body(listed).await?).map_err(backend)?;
+        let objects: Vec<ObjectIdentifier> = listed
+            .contents
+            .into_iter()
+            .map(|object| ObjectIdentifier::new(object.key))
+            .collect();
+        if objects.is_empty() {
+            return Ok(0);
+        }
+        let count = u64::try_from(objects.len()).map_err(backend)?;
+        let mut delete = self
+            .bucket
+            .delete_objects(Some(&self.credentials), objects.iter());
+        delete.set_quiet(true);
+        let url = delete.sign(self.expiry);
+        let (request, md5) = delete.body_with_md5();
+        let removed = self
+            .client
+            .post(url)
+            .header("content-md5", md5)
+            .body(request)
+            .send()
+            .await
+            .map_err(transport)?;
+        let removed = DeleteObjectsResponse::parse(&body(removed).await?).map_err(backend)?;
+        match removed.errors.first() {
+            Some(error) => Err(backend(format!(
+                "the store did not remove {}: {}",
+                error.key, error.code
+            ))),
+            None => Ok(count),
+        }
     }
 
     async fn exists(
@@ -311,10 +359,10 @@ mod tests {
     }
 
     #[test]
-    fn keys_an_object_under_its_repository_and_hex_digest() {
+    fn keys_an_object_under_the_objects_namespace_its_repository_and_hex_digest() {
         assert_eq!(
             S3ObjectStore::key(RepositoryId::new(7), Address::of(b"hello world")),
-            "7/b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+            "objects/7/b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
         );
     }
 

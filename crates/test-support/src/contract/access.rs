@@ -54,10 +54,11 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
-        .add_member(self.caller, &acme(), member.principal(), role)
+        .add_member(self.caller, &acme(), member.principal().id(), role)
         .await
         .unwrap();
     }
@@ -68,10 +69,11 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
-        .remove_member(self.caller, &acme(), member.principal())
+        .remove_member(self.caller, &acme(), member.principal().id())
         .await
         .unwrap();
     }
@@ -80,7 +82,7 @@ impl<H: Deployment> Admin<'_, H> {
         self.try_grant(member, path, access).await.unwrap();
     }
 
-    async fn try_grant(
+    pub(crate) async fn try_grant(
         &self,
         member: &Caller,
         path: &str,
@@ -91,13 +93,14 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
         .add_grant(
             self.caller,
             &acme(),
-            member.principal(),
+            member.principal().id(),
             &"app".parse().unwrap(),
             prefix(path),
             access,
@@ -111,13 +114,14 @@ impl<H: Deployment> Admin<'_, H> {
                 directory: self.harness.directory().clone(),
                 authorisation: self.harness.authorisation().clone(),
                 membership: self.harness.membership().clone(),
+                principals: self.harness.principals().clone(),
             },
             Administration::BuiltIn,
         )
         .remove_grant(
             self.caller,
             &acme(),
-            member.principal(),
+            member.principal().id(),
             &"app".parse().unwrap(),
             prefix(path),
             access,
@@ -145,9 +149,11 @@ async fn try_stage<H: Deployment>(
             &draft(name),
             path.parse().unwrap(),
             Change::File(File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             }),
+            Vec::new(),
         )
         .await
 }
@@ -184,9 +190,9 @@ pub async fn an_invalid_credential_is_rejected<H: Deployment>() {
     // Control: the same credential authenticates once it identifies a principal.
     harness
         .identity()
-        .register(&unknown, H::principal("mallory"));
+        .register(&unknown, H::identity_of("mallory"));
     let caller = authentication.authenticate(&unknown).await.unwrap();
-    assert_eq!(caller.principal(), &H::principal("mallory"));
+    assert_eq!(caller.principal().identity(), &H::identity_of("mallory"));
 }
 
 /// Any caller creates an organisation and becomes its admin.
@@ -515,6 +521,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::new(Down),
         },
@@ -595,6 +602,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
         },

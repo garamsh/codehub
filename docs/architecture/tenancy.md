@@ -29,7 +29,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **A backup is a snapshot of the refs**, read once, and then of immutable rows and objects only, so landing goes on (ADR 0071).
 - **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the changesets reachable from the current refs and not from the base's with the objects they name; full otherwise, or every 30 increments (ADR 0071).
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
-- **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix; `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
+- **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix, the latter kept under the bucket's `bundles/` (ADR 0088); `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
 - **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
 - **A hidden repository that will not be revealed is purged**: with its organisation, or once its import is abandoned, having recorded no progress for `CODEHUB_ABANDONED_IMPORT_DAYS`, 7 by default. An import records progress when it creates the repository and before each layer, which is how it holds the repository; a purge that has claimed it refuses further progress and its reveal. A single layer that takes longer than the setting therefore ends its import.
 
@@ -37,19 +37,32 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **Deleting a repository or an organisation leaves a tombstone** in one transaction with its outbox entries: it answers as unknown, its jobs and runs are cancelled, and its name stays held (ADR 0072).
 - **It is undone within the retention**, 7 days by default, by an undelete, which is written to the outbox as a creation (ADR 0072).
-- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `<repository id>/`, its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). Rows of backups, which are not keyed to the repository's row, are kept.
+- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
 - **An organisation is deleted only by an explicit call decided as `DeleteOrganisation`**, never on inference (ADR 0067). **Its deletion covers its repositories**, each reported before the organisation's own; its undeletion restores those deleted with it; its members, grants and runners go after its last repository is purged (ADR 0072).
 - **Bundles outlive a purge** until their retention, and restore a purged repository under a new id without its images (ADR 0071, ADR 0072).
 
 ### Mapping onto the hexagon
 
 - **Repository directory** — create, look up, delete and undelete organisations and repositories, writing each repository change to the outbox in the same transaction (ADR 0044, ADR 0072). Its storage is the metadata database, which is PostgreSQL (ADR 0013, `source-control.md` §Current decisions).
-- **Directory purge** — claim under a lease what is due, a deletion past its retention or an abandoned import, and remove its rows; a claimed deletion can no longer be undeleted. Adapter: PostgreSQL.
-- **Object store** — removes a repository's objects a bounded number at a time.
-- **Repository images** — list the registry's names under a repository, delete their manifests and remove what the registry stores for them. Adapter: `crates/adapter-distribution`, which shares `crates/s3-prefix` with the object store's adapter.
-- **Bundle store** — write and read the blobs and `index.json` of an OCI image layout at a destination chosen by the operator. Adapters: a filesystem directory and a prefix of an S3-compatible bucket (ADR 0071).
+- **Directory purge** — claim under a lease what is due, a deletion past its retention or an abandoned import, and remove its rows; a claimed deletion can no longer be undeleted, and a claim whose repository is already removed is not renewed. Adapter: PostgreSQL.
+- **Object store** — removes a repository's objects a bounded number at a time (`source-control.md`).
+- **Repository images** — remove everything a registry holds under a repository, naming no format (`registry.md`).
+- **Bundle store** — write and read the blobs and `index.json` of an OCI image layout at a destination chosen by the operator. Adapters: a filesystem directory and a prefix of an S3-compatible bucket, kept under its `bundles/` namespace (ADR 0071, ADR 0088).
 - **Bundle format** — encode and decode the layout's layers, config, manifest and index. Adapter: `crates/adapter-oci`.
-- **Export and import** are the use cases over these two ports. Import creates the repository through the repository directory's hidden creation and makes it visible with its outbox entry in one transaction. `bundle backup`, the schedule and retention are not built.
+- **Export and import** are the use cases over these two ports. Import creates the repository through the repository directory's hidden creation and makes it visible with its outbox entry in one transaction.
+
+## Built
+
+- **Organisations and repositories** are created, deleted to a tombstone that holds the name, and undeleted, through `/v1/orgs/…` (`crates/adapter-http/src/lib.rs`) and `crates/app/src/use_case/repositories.rs`; the retention is `CODEHUB_DELETION_RETENTION_SECONDS`, 7 days by default (`crates/app/src/domain/deletion.rs`).
+- **The repository directory** in PostgreSQL (`crates/adapter-postgres/src/repository_directory.rs`) and in memory; a repository's id is the identity column of its row (`crates/adapter-postgres/migrations/0001_initial.sql`).
+- **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam`, with the `codehub` package's `garam` feature, `garam.md`).
+- **Export and import of a full bundle**: `codehub bundle export|import` (`crates/codehub/src/bundle.rs`) over `crates/app/src/use_case/export_bundle.rs` and `crates/app/src/use_case/import_bundle.rs`, the layout in `crates/adapter-oci`, and the bundle stores in `crates/adapter-filesystem` and `crates/adapter-s3/src/bundle_store.rs`, the latter under `bundles/`.
+- **The purge** (`crates/app/src/use_case/purge.rs`), run by the `worker`: a repository's images, its objects, its rows in batches and last its own row, then an organisation's rows after its last repository (`crates/adapter-postgres/src/directory_purge.rs`); an abandoned import is purged the same way.
+
+## Decided, not built
+
+- **Backup**: `bundle backup`, the `worker`'s daily schedule, increments and the 30-day pruning (ADR 0071).
+- **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
 
 ## Rationale
 
@@ -64,9 +77,4 @@ How the system is divided into organisations and repositories, and how a reposit
 
 ## Open questions
 
-Each is undecided; the recommendation is not a decision.
-
-- **How the base layer composes with a repository.** Options: repository content overlays the base layer by path at read time; the base layer is copied into each repository; a repository pins a base layer version.
-  - Recommendation: pin a version and overlay at read time, so a repository's log stays self-describing.
-- **Where the base layer's objects are stored.** Options: under a prefix of the organisation's; copied under each repository's prefix. A bundle carries every object its changesets name wherever it is stored (ADR 0071), so the choice affects storage and deletion, not bundles.
-  - Recommendation: decide with the composition above.
+- None.

@@ -1,4 +1,4 @@
-//! The shutdown of a serving process.
+//! The shutdown of a serving process, and what a build holds of garam (ADR 0106).
 
 use std::time::Instant;
 
@@ -140,4 +140,49 @@ async fn answers_not_ready_once_stop_is_signalled_while_it_goes_on_serving() {
     assert_eq!(after.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     open.abort();
     served.abort();
+}
+
+/// A token client authenticating by a client secret, which asks nothing until it is used.
+fn idle_tokens() -> Arc<TokenClient> {
+    Arc::new(
+        TokenClient::new(
+            "http://127.0.0.1:9/token",
+            None,
+            Authentication::ClientSecret {
+                client_id: "codehub".to_owned(),
+                client_secret: "secret".to_owned(),
+            },
+            None,
+            PATIENCE,
+        )
+        .unwrap(),
+    )
+}
+
+#[cfg(feature = "garam")]
+#[tokio::test]
+async fn builds_the_grn_profile_and_the_garam_changes_with_the_garam_feature() {
+    let url = "http://127.0.0.1:9";
+    assert!(grn_decider(url, idle_tokens(), None, PATIENCE, false).is_ok());
+    assert!(garam_changes(url, idle_tokens(), None, PATIENCE).is_ok());
+    // Control: the garam changes still refuse what is not a URL, so the answer above came from
+    // building them.
+    assert!(matches!(
+        garam_changes("not a url", idle_tokens(), None, PATIENCE),
+        Err(Error::DirectoryChanges(_))
+    ));
+}
+
+#[cfg(not(feature = "garam"))]
+#[tokio::test]
+async fn refuses_the_grn_profile_and_the_garam_changes_without_the_garam_feature() {
+    let url = "http://127.0.0.1:9";
+    assert!(matches!(
+        grn_decider(url, idle_tokens(), None, PATIENCE, false),
+        Err(Error::IncompatibleSettings(WITHOUT_GARAM))
+    ));
+    assert!(matches!(
+        garam_changes(url, idle_tokens(), None, PATIENCE),
+        Err(Error::IncompatibleSettings(WITHOUT_GARAM))
+    ));
 }

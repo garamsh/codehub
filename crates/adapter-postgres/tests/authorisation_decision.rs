@@ -15,6 +15,7 @@ use app::port::driven::membership::{Access, Grant, Membership, Role};
 use app::port::driven::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
+use test_support::contract::Deployment;
 
 /// The organisation of every test here.
 #[cfg(test)]
@@ -28,10 +29,10 @@ fn app() -> RepositoryName {
     "app".parse().unwrap()
 }
 
-/// The principal `subject` of one issuer.
+/// The principal of the identity `subject`, which authenticating gives it.
 #[cfg(test)]
-fn principal(subject: &str) -> Principal {
-    Principal::new("https://id.test", subject).unwrap()
+async fn principal(harness: &Harness, subject: &str) -> Principal {
+    harness.caller(subject).await.principal().clone()
 }
 
 /// `ada`, an admin; `bob`, a member with write on `src`, read on `docs` and run on the whole
@@ -50,12 +51,12 @@ async fn setup(harness: &Harness) -> RepositoryId {
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), &principal("ada"), Role::Admin)
+        .grant_role(&acme(), principal(harness, "ada").await.id(), Role::Admin)
         .await
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), &principal("bob"), Role::Member)
+        .grant_role(&acme(), principal(harness, "bob").await.id(), Role::Member)
         .await
         .unwrap();
     for (prefix, access) in [
@@ -67,7 +68,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
             .membership
             .add_grant(
                 &acme(),
-                &principal("bob"),
+                principal(harness, "bob").await.id(),
                 Grant {
                     repository,
                     prefix,
@@ -155,7 +156,7 @@ async fn deciding_many_paths_answers_each_as_a_single_call_does() {
             [deny, deny, deny, deny, deny, deny, deny, deny],
         ),
     ] {
-        let subject = principal(subject);
+        let subject = principal(&harness, subject).await;
         let batch = harness
             .authorisation
             .decide_all(&subject, action, &resources)
@@ -171,8 +172,8 @@ async fn deciding_many_paths_answers_each_as_a_single_call_does() {
                     .unwrap(),
             );
         }
-        assert_eq!(batch, singles, "{subject} {action:?}");
-        assert_eq!(batch, expected, "{subject} {action:?}");
+        assert_eq!(batch, singles, "{} {action:?}", subject.identity());
+        assert_eq!(batch, expected, "{} {action:?}", subject.identity());
     }
 }
 
@@ -199,7 +200,7 @@ async fn deciding_many_paths_reads_the_member_once() {
     let harness = Harness::new().await;
     let repository = setup(&harness).await;
     let resources = paths(repository);
-    let subject = principal("bob");
+    let subject = principal(&harness, "bob").await;
     // Every read of a member passes through a view that counts it, so the decisions are counted
     // by what they read and not by what they are called.
     let mut connection = PgConnection::connect(&harness.url()).await.unwrap();

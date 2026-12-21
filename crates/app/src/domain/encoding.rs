@@ -18,6 +18,8 @@ pub(crate) const DELETION: u8 = 0x00;
 pub(crate) const FILE: u8 = 0x01;
 pub(crate) const EXECUTABLE_FILE: u8 = 0x02;
 pub(crate) const DIRECTORY: u8 = 0x03;
+pub(crate) const CHUNKED_FILE: u8 = 0x04;
+pub(crate) const CHUNKED_EXECUTABLE_FILE: u8 = 0x05;
 
 /// Why a value has no encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

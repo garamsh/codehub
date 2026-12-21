@@ -1,53 +1,32 @@
-//! A repository's images in the image registry, as its purge removes them (ADR 0073).
-//!
-//! The registry authorises these calls as it does any client's, by a token: the application
-//! issues it and passes it in.
+//! What an artifact registry holds under a repository, as the repository's purge removes it
+//! (ADR 0097). The port knows no format: which artifacts there are, and how the registry is asked
+//! and authorised, are the adapter's.
 
 use std::fmt;
 
 use crate::domain::name::{OrganisationName, RepositoryName};
 
-/// Finds and removes the images named under a repository, `<organisation>/<repository>/`.
+/// Removes what a registry holds under a repository.
 #[async_trait::async_trait]
 pub trait RepositoryImages: Send + Sync {
-    /// The image names the registry's catalogue lists under the repository. `token` allows
-    /// reading the catalogue.
+    /// Removes every image named under the repository `<organisation>/<repository>`. Safe to
+    /// repeat: what is already gone is no error, and a repository that holds nothing succeeds.
     ///
     /// # Errors
     ///
-    /// [`RepositoryImagesError::Backend`] where the registry did not answer.
-    async fn names(
-        &self,
-        token: &str,
-        organisation: &OrganisationName,
-        repository: &RepositoryName,
-    ) -> Result<Vec<String>, RepositoryImagesError>;
-
-    /// Deletes by digest every manifest a tag of the image `name` points at. `token` allows
-    /// pulling and deleting `name`. A name or manifest already gone is no error.
-    ///
-    /// # Errors
-    ///
-    /// [`RepositoryImagesError::Backend`] where the registry did not answer.
-    async fn delete_manifests(&self, token: &str, name: &str) -> Result<(), RepositoryImagesError>;
-
-    /// Removes a bounded number of the objects the registry stores for the names under the
-    /// repository, and returns how many; 0 once none is left.
-    ///
-    /// # Errors
-    ///
-    /// [`RepositoryImagesError::Backend`] where the registry's storage did not answer.
-    async fn remove_stored(
+    /// [`RepositoryImagesError::Backend`] where the registry did not remove all of it; what it
+    /// did remove stays removed.
+    async fn purge_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
-    ) -> Result<u64, RepositoryImagesError>;
+    ) -> Result<(), RepositoryImagesError>;
 }
 
-/// Why a repository's images were not found or removed.
+/// Why a repository's images were not removed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RepositoryImagesError {
-    /// The registry or its storage failed; carries a description.
+    /// The registry failed; carries a description.
     Backend(String),
 }
 

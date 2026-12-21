@@ -7,7 +7,7 @@ use adapter_memory::{MemoryDirectoryChanges, MemoryIdentityVerification, MemoryO
 use app::domain::address::Address;
 use app::domain::credential::Credential;
 use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::domain::repository::RepositoryId;
 use app::observability::{BacklogGauges, MAX_LABEL_SETS, Observed};
 use app::port::driven::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
@@ -47,7 +47,7 @@ struct FailingIdentity(IdentityError);
 
 #[async_trait::async_trait]
 impl IdentityVerification for FailingIdentity {
-    async fn verify(&self, _: &Credential) -> Result<Principal, IdentityError> {
+    async fn verify(&self, _: &Credential) -> Result<Identity, IdentityError> {
         Err(self.0.clone())
     }
 }

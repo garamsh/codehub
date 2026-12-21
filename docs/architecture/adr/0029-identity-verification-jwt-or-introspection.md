@@ -1,6 +1,6 @@
 # ADR 0029: A token is verified as an OIDC JWT or by RFC 7662 introspection, selected by configuration
 
-> Status: accepted
+> Status: accepted; "token lifetimes stay the issuer's" narrowed by ADR-0102 for a token with `act`
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

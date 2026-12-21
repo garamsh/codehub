@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use app::domain::deletion::Retention;
 use app::domain::name::{OrganisationName, RepositoryName};
+use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::administration::Administration;
 use app::use_case::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -193,9 +194,9 @@ where
 /// What one process of the server does.
 #[derive(Subcommand, Debug)]
 pub enum Role {
-    /// Serve the `/v1` user and agent API, except `/v1/runner/`.
+    /// Serve the `/v1` user and agent API, except `/v1/runner/` and `/v1/job/`.
     Api(ApiOptions),
-    /// Serve `/v1/runner/`: claim, heartbeat, result and uploads.
+    /// Serve `/v1/runner/` (claim, heartbeat, result and uploads) and the job API, `/v1/job/`.
     RunnerApi(RunnerApiOptions),
     /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),
@@ -408,7 +409,7 @@ pub struct BundleExportOptions {
     /// The repository to export.
     #[arg(long)]
     pub repository: RepositoryName,
-    /// The layout to write: a directory, or `s3://bucket/prefix`.
+    /// The layout to write: a directory, or `s3://bucket/prefix`, kept under `bundles/<prefix>`.
     #[arg(long)]
     pub to: BundleDestination,
     #[command(flatten)]
@@ -420,7 +421,7 @@ pub struct BundleExportOptions {
 pub struct BundleImportOptions {
     #[command(flatten)]
     pub(crate) deployment: BundleDeploymentOptions,
-    /// The layout to read: a directory, or `s3://bucket/prefix`.
+    /// The layout to read: a directory, or `s3://bucket/prefix`, kept under `bundles/<prefix>`.
     #[arg(long)]
     pub from: BundleDestination,
     /// The organisation the new repository goes in.
@@ -543,6 +544,9 @@ pub struct ObjectOptions {
     /// The largest object a client may upload, in bytes.
     #[arg(long, env = "CODEHUB_MAX_OBJECT_SIZE", default_value_t = 1024 * 1024 * 1024)]
     pub max_object_size: u64,
+    /// The largest file taken, chunked or not, in bytes.
+    #[arg(long, env = "CODEHUB_MAX_FILE_SIZE", default_value_t = DEFAULT_MAX_FILE_SIZE)]
+    pub max_file_size: u64,
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
@@ -806,6 +810,7 @@ impl fmt::Debug for ObjectOptions {
             s3_access_key,
             s3_secret_key: _,
             max_object_size,
+            max_file_size,
             grant_expiry_seconds,
         } = self;
         f.debug_struct("ObjectOptions")
@@ -815,6 +820,7 @@ impl fmt::Debug for ObjectOptions {
             .field("s3_access_key", s3_access_key)
             .field("s3_secret_key", &REDACTED)
             .field("max_object_size", max_object_size)
+            .field("max_file_size", max_file_size)
             .field("grant_expiry_seconds", grant_expiry_seconds)
             .finish()
     }
@@ -943,7 +949,7 @@ pub(crate) enum AuthorisationMode<'a> {
     /// Grants kept in PostgreSQL; repository changes go nowhere.
     Postgres,
     /// An AuthZEN decision point.
-    Authzen(AuthzenMode<'a>),
+    Authzen(Box<AuthzenMode<'a>>),
 }
 
 /// The AuthZEN decision point and the changes that share its token client.
@@ -1049,7 +1055,7 @@ impl<'a> Serving<'a> {
                 (AuthorisationMode::Postgres, Administration::BuiltIn)
             }
             Authorisation::Authzen => (
-                AuthorisationMode::Authzen(self.select_authzen()?),
+                AuthorisationMode::Authzen(Box::new(self.select_authzen()?)),
                 Administration::External,
             ),
         };
@@ -1485,6 +1491,7 @@ mod tests {
                 s3_access_key: "access-visible".to_owned(),
                 s3_secret_key: "s3-secret-value".to_owned(),
                 max_object_size: 1,
+                max_file_size: 1,
                 grant_expiry_seconds: 1,
             },
             identity: IdentityOptions {
@@ -1645,7 +1652,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 70, "{all:?}");
+        assert_eq!(all.len(), 77, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1680,15 +1687,7 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let purge = [
-            "abandoned-import-days",
-            "registry-url",
-            "registry-s3-endpoint",
-            "registry-s3-region",
-            "registry-s3-bucket",
-            "registry-s3-access-key",
-            "registry-s3-secret-key",
-        ];
+        let purge = ["abandoned-import-days", "registry-url"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
@@ -1697,6 +1696,7 @@ mod tests {
         let overload_settings = [
             "rate-limit-per-second",
             "rate-limit-burst",
+            "rate-limit-scope",
             "max-body-size",
             "request-timeout-seconds",
             "max-in-flight",
@@ -1808,7 +1808,15 @@ mod tests {
         let idle = |words: &[&str]| {
             let line = command_line(
                 &[
-                    &["worker", "--postgres-url=postgres://db.example/codehub"][..],
+                    &[
+                        "worker",
+                        "--postgres-url=postgres://db.example/codehub",
+                        "--s3-endpoint=http://objects.example:9000",
+                        "--s3-region=eu-test-1",
+                        "--s3-bucket=bucket",
+                        "--s3-access-key=access",
+                        "--s3-secret-key=secret",
+                    ][..],
                     words,
                 ]
                 .concat(),
@@ -1976,6 +1984,7 @@ mod tests {
     fn transit(config: &mut AllOptions) {
         grn(config);
         config.authzen.authzen_key_file = None;
+        config.authzen.authzen_key_id = None;
         config.authzen.authzen_signer = SignerKind::Transit;
         config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
         config.authzen.transit.transit_addr = Some("https://openbao.openbao:8200".to_owned());

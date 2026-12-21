@@ -8,6 +8,7 @@ use crate::domain::job_token::JobToken;
 use crate::domain::path::Path;
 use crate::domain::run::Run;
 use crate::port::driven::object_store::Grant;
+use crate::port::driving::chunk_download::ChunkDownload;
 
 /// A file a runner wants to upload: the address of its bytes and their size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,10 +71,15 @@ pub struct ClaimedFile {
     pub path: Path,
     /// The file's mode.
     pub kind: FileKind,
-    /// The address of the file's bytes, which a runner checks what it downloads against.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// The address of the file's bytes, or of its chunk list, which a runner checks what it
+    /// downloads against.
     pub address: Address,
     /// The file's size in bytes.
     pub size: u64,
-    /// A grant to download the file's bytes.
+    /// A grant to download the object at `address`.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }

@@ -11,7 +11,7 @@ use crate::contract::{IDLE, sweep};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::diff::{ContentDiff, KindChange};
-use app::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Instance};
+use app::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
 use app::domain::file::{File, FileKind};
 use app::domain::path::{Path, Prefix};
 use app::domain::principal::{Caller, Principal};
@@ -25,11 +25,13 @@ use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
+use app::port::driving::file_refusal::{FileRefusal, ListError};
 use app::port::driving::source_control::{
     Landing, ListFilesError, ListedFile, SourceControl, SourceControlError, Workspace,
     WorkspaceError,
 };
 use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use chunking::{ChunkList, MAX_CHUNK};
 
 async fn list<H: Deployment>(
     repo: &Repo<'_, H>,
@@ -55,7 +57,11 @@ async fn upload<H: Deployment>(repo: &Repo<'_, H>, bytes: &[u8], kind: FileKind)
         .put(repo.id, bytes.to_vec())
         .await
         .unwrap();
-    File { kind, content }
+    File {
+        kind,
+        chunked: false,
+        content,
+    }
 }
 
 /// A regular file of the text `content`, uploaded.
@@ -72,8 +78,28 @@ async fn snapshot<H: Deployment>(
     name: &str,
     edits: Vec<(&str, Edit)>,
 ) -> Result<(), SourceControlError> {
-    repo.harness
-        .source_control()
+    snapshot_if(
+        &repo.harness.source_control(),
+        repo,
+        caller,
+        name,
+        edits,
+        Vec::new(),
+    )
+    .await
+}
+
+/// Applies `edits` to `caller`'s workspace `name` in one snapshot through `source_control`,
+/// where every one of `preconditions` holds (ADR 0103).
+async fn snapshot_if<H: Deployment>(
+    source_control: &dyn SourceControl,
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+    edits: Vec<(&str, Edit)>,
+    preconditions: Vec<Precondition>,
+) -> Result<(), SourceControlError> {
+    source_control
         .snapshot(
             caller,
             repo.id,
@@ -82,8 +108,43 @@ async fn snapshot<H: Deployment>(
                 .into_iter()
                 .map(|(text, edit)| (path(text), edit))
                 .collect(),
+            preconditions,
         )
         .await
+}
+
+/// A `path` precondition: the draft holds `text` as the regular file of `content`, or holds
+/// nothing there where `content` is `None`.
+fn holds(text: &str, content: Option<&str>) -> Precondition {
+    Precondition::Path {
+        path: path(text),
+        entry: content.map(|content| File {
+            kind: FileKind::Regular,
+            chunked: false,
+            content: Address::of(content.as_bytes()),
+        }),
+    }
+}
+
+/// The paths `caller`'s workspace `name` changes, each with the content it holds there, or
+/// `None` where it deletes the path.
+async fn held<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+) -> Vec<(String, Option<Address>)> {
+    workspace(repo, caller, name)
+        .await
+        .changes
+        .into_iter()
+        .map(|changed| (changed.path.to_string(), changed.content))
+        .collect()
+}
+
+fn preconditions_failed(paths: &[&str]) -> SourceControlError {
+    SourceControlError::Workspace(WorkspaceError::PreconditionsFailed(
+        paths.iter().map(|text| path(text)).collect(),
+    ))
 }
 
 async fn open<H: Deployment>(repo: &Repo<'_, H>, caller: &Caller, name: &str) -> Workspace {
@@ -281,6 +342,7 @@ pub async fn a_snapshot_with_content_that_was_not_uploaded_changes_nothing<H: De
     open(&repo, &ada, "w").await;
     let missing = Address::of(b"never uploaded");
     let absent = File {
+        chunked: false,
         kind: FileKind::Regular,
         content: missing,
     };
@@ -584,6 +646,7 @@ fn deciding_by<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation,
         },
@@ -715,7 +778,7 @@ pub async fn a_missing_workspace_is_not_found_by_every_operation_that_needs_one<
     let name = draft("nope");
     let not_found = || {
         SourceControlError::Workspace(WorkspaceError::Drafts(DraftStoreError::NotFound(DraftId {
-            principal: ada.principal().clone(),
+            principal: ada.principal().id(),
             name: name.clone(),
         })))
     };
@@ -921,6 +984,7 @@ pub async fn the_version_grows_on_snapshot_put_and_restore_and_not_on_describe<H
         .await
         .unwrap();
     let absent = File {
+        chunked: false,
         kind: FileKind::Regular,
         content: Address::of(b"never uploaded"),
     };
@@ -944,7 +1008,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();
@@ -953,6 +1017,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
         BTreeMap::from([(
             path("a"),
             Edit::Record(Change::File(File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             })),
@@ -977,6 +1042,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     assert_eq!(
         held.changes.values().copied().collect::<Vec<_>>(),
         [Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content: first
         })]
@@ -992,6 +1058,7 @@ pub async fn a_record_at_a_stale_version_is_refused_and_records_nothing<H: Deplo
     assert_eq!(
         held.changes.values().copied().collect::<Vec<_>>(),
         [Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content: second
         })]
@@ -1007,7 +1074,7 @@ pub async fn a_record_into_a_closed_instance_is_refused_though_the_version_match
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();
@@ -1023,6 +1090,7 @@ pub async fn a_record_into_a_closed_instance_is_refused_though_the_version_match
     let edits = BTreeMap::from([(
         path("a"),
         Edit::Record(Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content,
         })),
@@ -1333,7 +1401,7 @@ pub async fn expiry_spares_a_workspace_recorded_into_during_the_sweep<H: Deploym
     let drafts = Arc::new(RecordsAfterIdle {
         inner: harness.drafts().clone(),
         draft: DraftId {
-            principal: ada.principal().clone(),
+            principal: ada.principal().id(),
             name: draft("w"),
         },
         edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
@@ -1375,7 +1443,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let opened = open(&repo, &ada, "w").await;
@@ -1396,6 +1464,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
             }),
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
+            releases: assembly.releases,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
         },
@@ -1436,7 +1505,7 @@ pub async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_d
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("w"),
     };
     let drafts = harness.drafts();
@@ -1464,5 +1533,369 @@ pub async fn a_removal_at_a_stale_version_or_instance_is_refused_and_keeps_the_d
     assert_eq!(
         drafts.get(repo.id, &id).await,
         Err(DraftStoreError::NotFound(id))
+    );
+}
+
+/// A snapshot takes a chunked file whose list is valid and whose chunks are all stored, and
+/// refuses a whole blob above 8 MiB, an invalid list and a list naming a chunk that is not there.
+pub async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "large").await;
+    let refused = async |file: File| {
+        let edits = vec![("big", Edit::Record(Change::File(file)))];
+        match snapshot(&repo, &ada, "large", edits).await {
+            Err(SourceControlError::Workspace(error)) => error,
+            other => panic!("the snapshot was not refused: {other:?}"),
+        }
+    };
+    let chunked = |content: Address| File {
+        kind: FileKind::Regular,
+        chunked: true,
+        content,
+    };
+
+    let bytes = vec![0; MAX_CHUNK as usize + 1];
+    let whole = upload(&repo, &bytes, FileKind::Regular).await;
+    assert_eq!(
+        refused(whole).await,
+        WorkspaceError::FileRefused(whole.content, FileRefusal::WholeTooLarge)
+    );
+
+    let junk = upload(&repo, b"not a list", FileKind::Regular)
+        .await
+        .content;
+    assert_eq!(
+        refused(chunked(junk)).await,
+        WorkspaceError::FileRefused(junk, FileRefusal::InvalidList(ListError::Malformed))
+    );
+
+    let list = ChunkList::of(bytes.as_slice()).unwrap();
+    let content = upload(&repo, &list.encode(), FileKind::Regular)
+        .await
+        .content;
+    let missing = list.chunks().first().unwrap().digest;
+    assert_eq!(
+        refused(chunked(content)).await,
+        WorkspaceError::ObjectMissing(Address::from_digest(missing))
+    );
+
+    for (offset, chunk) in list.placed() {
+        let from = usize::try_from(offset).unwrap();
+        let to = from + chunk.length as usize;
+        upload(&repo, &bytes[from..to], FileKind::Regular).await;
+    }
+    let mut chunks = list.chunks().to_vec();
+    let last = chunks.last_mut().unwrap();
+    last.length += 1;
+    let short = Address::from_digest(last.digest);
+    let overstated = ChunkList::new(chunks).unwrap().encode();
+    let overstated = upload(&repo, &overstated, FileKind::Regular).await.content;
+    assert_eq!(
+        refused(chunked(overstated)).await,
+        WorkspaceError::FileRefused(overstated, FileRefusal::ChunkLengthMismatch(short))
+    );
+    let edits = vec![("big", Edit::Record(Change::File(chunked(content))))];
+    snapshot(&repo, &ada, "large", edits).await.unwrap();
+}
+
+/// A snapshot whose preconditions hold is applied; one whose preconditions no longer hold applies
+/// nothing and names every path whose precondition failed, at once (ADR 0103). A precondition
+/// reads the draft's change where it has one and the base's file otherwise.
+pub async fn a_snapshot_applies_only_where_its_preconditions_hold_and_names_every_failed_path<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_files(&repo, &ada, "base", &[("a", "a1\n"), ("b", "b1\n")]).await;
+    open(&repo, &ada, "w").await;
+
+    // The draft does not change a, so a precondition on it reads the base's file.
+    snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &ada,
+        "w",
+        vec![("a", regular(&repo, "a2\n").await)],
+        vec![holds("a", Some("a1\n"))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [("a".to_owned(), Some(Address::of(b"a2\n")))]
+    );
+
+    // a now holds the draft's change, b holds another file than stated, and c holds nothing as
+    // stated: both failures are named, and nothing is recorded.
+    let refused = snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &ada,
+        "w",
+        vec![
+            ("a", regular(&repo, "a3\n").await),
+            ("b", Edit::Record(Change::Deletion)),
+        ],
+        vec![
+            holds("a", Some("a1\n")),
+            holds("b", Some("other\n")),
+            holds("c", None),
+        ],
+    )
+    .await;
+    assert_eq!(refused, Err(preconditions_failed(&["a", "b"])));
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [("a".to_owned(), Some(Address::of(b"a2\n")))]
+    );
+
+    // Control: the same snapshot, its preconditions stating what the draft holds, applies.
+    snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &ada,
+        "w",
+        vec![
+            ("a", regular(&repo, "a3\n").await),
+            ("b", Edit::Record(Change::Deletion)),
+        ],
+        vec![
+            holds("a", Some("a2\n")),
+            holds("b", Some("b1\n")),
+            holds("c", None),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [
+            ("a".to_owned(), Some(Address::of(b"a3\n"))),
+            ("b".to_owned(), None),
+        ]
+    );
+}
+
+/// A path the draft deletes holds nothing, so a precondition with no entry holds there and one
+/// naming the base's file does not (ADR 0103).
+pub async fn a_precondition_reads_a_path_the_draft_deletes_as_holding_nothing<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_files(&repo, &ada, "base", &[("a", "a1\n")]).await;
+    open(&repo, &ada, "w").await;
+    snapshot(
+        &repo,
+        &ada,
+        "w",
+        vec![("a", Edit::Record(Change::Deletion))],
+    )
+    .await
+    .unwrap();
+
+    let refused = snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &ada,
+        "w",
+        vec![("a", regular(&repo, "back\n").await)],
+        vec![holds("a", Some("a1\n"))],
+    )
+    .await;
+    assert_eq!(refused, Err(preconditions_failed(&["a"])));
+    assert_eq!(held(&repo, &ada, "w").await, [("a".to_owned(), None)]);
+
+    // Control: stating that the draft holds nothing at a lets the write through.
+    snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &ada,
+        "w",
+        vec![("a", regular(&repo, "back\n").await)],
+        vec![holds("a", None)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [("a".to_owned(), Some(Address::of(b"back\n")))]
+    );
+}
+
+/// A stage that opens its draft checks its precondition against the base it opened on, and a
+/// later stage whose precondition names that base's file, after the draft changed the path, is
+/// refused and records nothing (ADR 0103).
+pub async fn a_stage_with_a_precondition_is_recorded_only_where_it_holds<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_files(&repo, &ada, "base", &[("a", "a1\n")]).await;
+    let stage = |content: &'static str, precondition: Precondition| {
+        let repo = &repo;
+        let ada = &ada;
+        async move {
+            let file = upload(repo, content.as_bytes(), FileKind::Regular).await;
+            repo.harness
+                .source_control()
+                .stage(
+                    ada,
+                    repo.id,
+                    &draft("s"),
+                    path("a"),
+                    Change::File(file),
+                    vec![precondition],
+                )
+                .await
+        }
+    };
+
+    stage("a2\n", holds("a", Some("a1\n"))).await.unwrap();
+    assert_eq!(
+        held(&repo, &ada, "s").await,
+        [("a".to_owned(), Some(Address::of(b"a2\n")))]
+    );
+
+    let refused = stage("a3\n", holds("a", Some("a1\n"))).await;
+    assert_eq!(refused, Err(preconditions_failed(&["a"])));
+    assert_eq!(
+        held(&repo, &ada, "s").await,
+        [("a".to_owned(), Some(Address::of(b"a2\n")))]
+    );
+
+    // Control: a precondition naming what the draft holds lets the stage through.
+    stage("a3\n", holds("a", Some("a2\n"))).await.unwrap();
+    assert_eq!(
+        held(&repo, &ada, "s").await,
+        [("a".to_owned(), Some(Address::of(b"a3\n")))]
+    );
+}
+
+/// A precondition on a path the caller may not read is refused as reading that path is, so it
+/// tells nothing the caller could not read, and records nothing (ADR 0103).
+pub async fn a_precondition_on_a_path_the_caller_may_not_read_is_refused_as_a_read<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let admin = Admin {
+        harness: &harness,
+        caller: &ada,
+    };
+    admin.add(&bob, Role::Member).await;
+    admin.grant(&bob, "src", Access::Write).await;
+    open(&repo, &bob, "w").await;
+
+    let refused = snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &bob,
+        "w",
+        vec![("src/a", regular(&repo, "a\n").await)],
+        vec![holds("secret/b", None)],
+    )
+    .await;
+    assert_eq!(
+        refused,
+        Err(SourceControlError::Access(AccessError::PathsDenied {
+            access: Access::Read,
+            paths: BTreeSet::from([path("secret/b")]),
+        }))
+    );
+    assert_eq!(workspace(&repo, &bob, "w").await.changes, []);
+
+    // Control: the same precondition on a path the caller may read lets the snapshot through.
+    snapshot_if(
+        &harness.source_control(),
+        &repo,
+        &bob,
+        "w",
+        vec![("src/a", regular(&repo, "a\n").await)],
+        vec![holds("src/b", None)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        statuses(&workspace(&repo, &bob, "w").await),
+        [("src/a".to_owned(), ChangeStatus::Added)]
+    );
+}
+
+/// A record that moves the draft between the read a precondition was checked against and the
+/// compare-and-swap makes the write read the draft again and check again; where the precondition
+/// no longer holds, nothing of the write is recorded (ADR 0103).
+pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draft<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_files(&repo, &ada, "base", &[("a", "a1\n")]).await;
+    open(&repo, &ada, "w").await;
+
+    let racing = |edits: BTreeMap<Path, Edit>| {
+        let assembly = harness.assembly();
+        SourceControlService::new(
+            SourceControlAdapters {
+                objects: assembly.objects,
+                log: assembly.log,
+                derived: assembly.derived,
+                drafts: Arc::new(RecordsAfterFirstGet {
+                    inner: harness.drafts().clone(),
+                    edits,
+                    fired: AtomicBool::new(false),
+                }),
+                cache_refs: assembly.cache_refs,
+                queue: assembly.queue,
+                directory: assembly.directory,
+                authorisation: assembly.authorisation,
+                releases: assembly.releases,
+            },
+            assembly.max_upload_size,
+        )
+    };
+
+    // Another record changes a after the write reads the draft and before it records.
+    let interleaved = racing(BTreeMap::from([(
+        path("a"),
+        regular(&repo, "theirs\n").await,
+    )]));
+    let refused = snapshot_if(
+        &interleaved,
+        &repo,
+        &ada,
+        "w",
+        vec![("b", regular(&repo, "mine\n").await)],
+        vec![holds("a", Some("a1\n"))],
+    )
+    .await;
+    assert_eq!(refused, Err(preconditions_failed(&["a"])));
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [("a".to_owned(), Some(Address::of(b"theirs\n")))]
+    );
+
+    // Control: where the other record changes another path, the write reads again, its
+    // precondition still holds, and both are recorded.
+    let elsewhere = racing(BTreeMap::from([(path("c"), regular(&repo, "c\n").await)]));
+    snapshot_if(
+        &elsewhere,
+        &repo,
+        &ada,
+        "w",
+        vec![("b", regular(&repo, "mine\n").await)],
+        vec![holds("a", Some("theirs\n"))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held(&repo, &ada, "w").await,
+        [
+            ("a".to_owned(), Some(Address::of(b"theirs\n"))),
+            ("b".to_owned(), Some(Address::of(b"mine\n"))),
+            ("c".to_owned(), Some(Address::of(b"c\n"))),
+        ]
     );
 }

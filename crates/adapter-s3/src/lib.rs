@@ -1,4 +1,6 @@
-//! The S3-compatible implementation of the object store port (ADR 0023).
+//! The S3-compatible implementations of the object store and bundle store ports (ADR 0023,
+//! ADR 0071). Every key they build starts with a top-level namespace of the one bucket
+//! (ADR 0088): `objects/` for source objects and `bundles/` for bundle layouts.
 
 mod bundle_store;
 mod object_store;

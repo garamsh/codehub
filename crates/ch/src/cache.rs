@@ -100,6 +100,17 @@ impl Cache {
         }
     }
 
+    /// The bytes of the object the server named `address`, where the cache holds it.
+    pub fn read(&self, address: &str) -> Option<Vec<u8>> {
+        let (Some(cache), Ok(address)) = (&self.0, address.parse()) else {
+            return None;
+        };
+        cache.store.read(address).unwrap_or_else(|error| {
+            warn(&error);
+            None
+        })
+    }
+
     /// Copies the object the server named `address` to `target`. Returns whether the cache held
     /// it.
     pub fn copy_to(&self, address: &str, target: &Path) -> bool {

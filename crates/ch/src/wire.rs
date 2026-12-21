@@ -1,5 +1,5 @@
 //! The request and response bodies of the HTTP API (ADR 0024), declared here and checked against
-//! `crates/adapter-http/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
+//! `crates/api-spec/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,12 +33,14 @@ pub struct CreatedRepository {
     pub id: u64,
 }
 
-/// An issuer and a subject, which together name a principal.
+/// The caller's principal: its id, and the identity the server verified the token as.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Principal {
-    /// The issuer URL.
+    /// The principal's id, an opaque UUIDv7.
+    pub id: String,
+    /// The issuer URL of the identity.
     pub issuer: String,
-    /// The subject at that issuer.
+    /// The subject of the identity at that issuer.
     pub subject: String,
 }
 
@@ -66,15 +68,18 @@ pub enum Access {
     ImagePull,
     /// Push the repository's images; the whole repository only.
     ImagePush,
+    /// Create, move and delete release refs; the whole repository only.
+    Release,
+    /// Create, move and delete proposal refs, and work in a draft on the paths the member may
+    /// read; the whole repository only.
+    Propose,
 }
 
 /// A principal and its role in an organisation.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Member {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The principal's id.
+    pub principal: String,
     /// The role.
     pub role: Role,
 }
@@ -82,10 +87,8 @@ pub struct Member {
 /// Access of a principal to the files under a prefix of a repository.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Grant {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The principal's id.
+    pub principal: String,
     /// The directory covered; empty for the whole repository.
     pub prefix: String,
     /// What the grant allows.
@@ -133,6 +136,15 @@ pub struct TransferGrant {
     pub expires_at: i64,
 }
 
+/// One chunk of a chunked file, with the permission to download it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FileChunk {
+    /// The address of the chunk's bytes.
+    pub address: String,
+    /// Where they can be downloaded.
+    pub download: TransferGrant,
+}
+
 /// The kind of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -159,7 +171,38 @@ impl Kind {
 pub struct StagedFile {
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
+    pub content: String,
+    /// What must hold for the file to be staged (ADR 0103); left out where empty.
+    #[serde(rename = "if", default, skip_serializing_if = "Vec::is_empty")]
+    pub preconditions: Vec<Precondition>,
+}
+
+/// A condition a write to a draft states, tagged by its `type` (ADR 0103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Precondition {
+    /// The draft holds `path` as `entry`, or holds nothing there where `entry` is `None`.
+    Path {
+        /// The path.
+        path: String,
+        /// The file the draft holds there; serialised as `null` for none.
+        entry: Option<PathEntry>,
+    },
+}
+
+/// A file a `path` precondition states the draft holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathEntry {
+    /// The kind of the file.
+    pub kind: Kind,
+    /// Whether the file is stored as chunks, `content` then being its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
+    /// The address of its bytes, or of its chunk list.
     pub content: String,
 }
 
@@ -182,8 +225,14 @@ pub struct Landed {
 pub struct File {
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks, `download` then granting their list.
+    #[serde(default)]
+    pub chunked: bool,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// One version of a file.
@@ -195,6 +244,9 @@ pub struct Version {
     pub path: String,
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
     pub content: String,
     /// The changesets this version follows.
@@ -254,10 +306,8 @@ pub struct Problem {
 /// A principal to register as a runner.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewRunner {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The runner's principal id.
+    pub principal: String,
     /// What the runner offers; a job's labels must all be among them.
     pub labels: Vec<String>,
     /// The repository's name, where the runner takes only its jobs.
@@ -274,10 +324,8 @@ pub struct Runner {
     pub organisation: String,
     /// The repository it takes jobs of; absent for any repository of the organisation.
     pub repository_id: Option<u64>,
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The runner's principal id.
+    pub principal: String,
     /// What the runner offers.
     pub labels: Vec<String>,
 }
@@ -518,11 +566,17 @@ pub struct ChangedPath {
     pub status: Status,
     /// The file mode; a deleted path's is the base's.
     pub kind: Kind,
+    /// Whether the content is stored as chunks, `download` then granting their list.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of an added or modified path's bytes; absent for a deleted one.
     #[serde(default)]
     pub content: Option<String>,
     /// Where an added or modified path's bytes can be downloaded; absent for a deleted one.
     pub download: Option<TransferGrant>,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// A workspace: a draft with its base and description.
@@ -561,6 +615,9 @@ pub enum SnapshotChange {
         path: String,
         /// The kind of the file.
         kind: Kind,
+        /// Whether `content` is a chunk list's address.
+        #[serde(default)]
+        chunked: bool,
         /// The address of its bytes.
         content: String,
     },
@@ -581,6 +638,9 @@ pub enum SnapshotChange {
 pub struct Snapshot {
     /// The changes, at most one to a path.
     pub changes: Vec<SnapshotChange>,
+    /// What must hold for the changes to be recorded (ADR 0103); left out where empty.
+    #[serde(rename = "if", default, skip_serializing_if = "Vec::is_empty")]
+    pub preconditions: Vec<Precondition>,
 }
 
 /// How a path's content differs.
@@ -635,10 +695,16 @@ pub struct ListedFile {
     pub path: String,
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
     pub content: String,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// The files of a changeset's tree.
@@ -715,6 +781,9 @@ pub struct RunChange {
     pub path: String,
     /// The file's kind, or that it was deleted.
     pub kind: RunChangeKind,
+    /// Whether `address` is a chunk list's.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of the file's bytes; null where it was deleted.
     pub address: Option<String>,
 }
@@ -840,10 +909,16 @@ pub struct RunFile {
     pub path: String,
     /// The address of its bytes.
     pub address: String,
+    /// Whether `address` is a chunk list's.
+    #[serde(default)]
+    pub chunked: bool,
     /// Whether it has the executable bit.
     pub executable: bool,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// The files of a run's output tree.
@@ -851,4 +926,36 @@ pub struct RunFile {
 pub struct RunFiles {
     /// The files, in path order.
     pub files: Vec<RunFile>,
+}
+
+/// A ref in a listing of them.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListedRef {
+    /// `main`, `last-green`, `last-green/<folder>` or `release/<name>`.
+    pub name: String,
+    /// The changeset's address.
+    pub changeset: String,
+    /// The folder a release ref names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The refs the caller may read.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RefList {
+    /// The refs that are set.
+    pub refs: Vec<ListedRef>,
+}
+
+/// The creation of a release ref, or, with `expected`, a move of one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PutReleaseRef {
+    /// The changeset the ref is to point at.
+    pub target: String,
+    /// Where the ref is expected to point; absent to create it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// The folder of a ref being created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }

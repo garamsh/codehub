@@ -16,7 +16,7 @@ use crate::port::driving::registry_token::{
 };
 
 /// How long a token lasts, in seconds.
-pub(crate) const LIFETIME: i64 = 300;
+const LIFETIME: i64 = 300;
 
 /// The driven ports the registry token is built over.
 pub struct RegistryTokenAdapters {
@@ -160,7 +160,7 @@ impl RegistryToken for RegistryTokenService {
         let issued = self
             .issuance
             .issue(
-                caller.principal().subject(),
+                caller.principal().identity().subject(),
                 &self.service,
                 &entries,
                 issued_at,

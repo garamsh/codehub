@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 
 use app::domain::changeset::Change;
 use app::domain::draft::Instance;
-use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, StopReason};
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::DraftName;
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::run::{
     NewRun, NotWritten, ObjectCounts, Run, RunId, RunOutcome, RunResult, RunState, RunStream,
@@ -25,7 +24,8 @@ use crate::statements::Statements;
 /// The columns of a run, in the order [`RunRow`] reads them.
 macro_rules! columns {
     () => {
-        "id, organisation, repository, issuer, subject, draft, instance, version, base, command, \
+        "id, organisation, repository, principal::text as principal, draft, instance, version, base, \
+         command, \
          prefix, add_paths, outputs, labels, timeout_seconds, cache_paths, cache_trees, \
          file_paths, file_kinds, file_contents, state, lease_expires_at, deadline, runner, \
          result_outcome, exit_code, stdout_address, stdout_cut, stderr_address, stderr_cut, \
@@ -44,21 +44,6 @@ fn number(value: u64, subject: &str) -> Result<i64, JobQueueError> {
 
 fn unsigned(value: i64, subject: &str) -> Result<u64, String> {
     u64::try_from(value).map_err(|_| format!("a stored run {subject} {value} is negative"))
-}
-
-const fn kind_column(kind: FileKind) -> &'static str {
-    match kind {
-        FileKind::Regular => "regular",
-        FileKind::Executable => "executable",
-    }
-}
-
-fn kind(text: &str) -> Result<FileKind, String> {
-    match text {
-        "regular" => Ok(FileKind::Regular),
-        "executable" => Ok(FileKind::Executable),
-        other => Err(format!("a stored run file has the unknown kind {other:?}")),
-    }
 }
 
 /// The column text of a state, matched on every state so that none can be left out of the
@@ -98,8 +83,7 @@ struct RunRow {
     id: i64,
     organisation: String,
     repository: i64,
-    issuer: String,
-    subject: String,
+    principal: String,
     draft: String,
     instance: i64,
     version: i64,
@@ -214,10 +198,7 @@ fn result(row: &mut RunRow, outcome_text: &str) -> Result<RunResult, String> {
             let change = if kind_text == "deleted" {
                 Change::Deletion
             } else {
-                Change::File(File {
-                    kind: kind(&kind_text)?,
-                    content: conversion::address(content)?,
-                })
+                Change::File(conversion::file(&kind_text, conversion::address(content)?)?)
             };
             Ok((path, change))
         })
@@ -283,19 +264,12 @@ impl RunRow {
             None => None,
         };
         let runner = self.runner.map(conversion::registration).transpose()?;
-        let kinds = self.file_kinds.iter().map(|text| kind(text));
         let files = paths(&self.file_paths)?
             .into_iter()
-            .zip(kinds)
+            .zip(&self.file_kinds)
             .zip(self.file_contents)
             .map(|((path, kind), content)| {
-                Ok((
-                    path,
-                    File {
-                        kind: kind?,
-                        content: conversion::address(content)?,
-                    },
-                ))
+                Ok((path, conversion::file(kind, conversion::address(content)?)?))
             })
             .collect::<Result<_, String>>()?;
         let caches = paths(&self.cache_paths)?
@@ -316,8 +290,7 @@ impl RunRow {
                     .parse()
                     .map_err(|error| format!("a stored run has a bad organisation: {error}"))?,
                 repository: conversion::repository(self.repository)?,
-                principal: Principal::new(&self.issuer, &self.subject)
-                    .map_err(|error| format!("a stored run has a bad principal: {error}"))?,
+                principal: conversion::principal(&self.principal)?,
                 draft: self
                     .draft
                     .parse()
@@ -351,65 +324,65 @@ pub(crate) async fn queue(
 ) -> Result<Run, JobQueueError> {
     let files: Vec<_> = new.files.iter().collect();
     let caches: Vec<_> = new.caches.iter().collect();
-    let row = statements.query_as::<RunRow>(concat!(
-        "insert into runs (organisation, repository, issuer, subject, draft, instance, version, \
+    let row = statements
+        .query_as::<RunRow>(concat!(
+            "insert into runs (organisation, repository, principal, draft, instance, version, \
          base, command, prefix, add_paths, outputs, labels, timeout_seconds, cache_paths, \
          cache_trees, file_paths, file_kinds, file_contents, state) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-         $19, 'queued') returning ",
-        columns!()
-    ))
-    .bind(new.organisation.as_str())
-    .bind(conversion::repository_column(new.repository).map_err(backend)?)
-    .bind(new.principal.issuer())
-    .bind(new.principal.subject())
-    .bind(new.draft.as_str())
-    .bind(number(new.instance.get(), "instance")?)
-    .bind(number(new.version, "version")?)
-    .bind(new.base.as_ref().map(|base| base.digest().to_vec()))
-    .bind(new.command.as_str())
-    .bind(conversion::prefix_column(&new.prefix))
-    .bind(conversion::path_columns(
-        &new.add.iter().cloned().collect::<Vec<_>>(),
-    ))
-    .bind(conversion::path_columns(
-        &new.outputs.iter().cloned().collect::<Vec<_>>(),
-    ))
-    .bind(conversion::labels_column(&new.labels))
-    .bind(number(new.timeout.seconds(), "timeout")?)
-    .bind(
-        caches
-            .iter()
-            .map(|(path, _)| conversion::path_column(path))
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        caches
-            .iter()
-            .map(|(_, tree)| tree.digest().to_vec())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        files
-            .iter()
-            .map(|(path, _)| conversion::path_column(path))
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        files
-            .iter()
-            .map(|(_, file)| kind_column(file.kind).to_owned())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        files
-            .iter()
-            .map(|(_, file)| file.content.digest().to_vec())
-            .collect::<Vec<_>>(),
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(backend)?;
+         values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+         $17, $18, 'queued') returning ",
+            columns!()
+        ))
+        .bind(new.organisation.as_str())
+        .bind(conversion::repository_column(new.repository).map_err(backend)?)
+        .bind(conversion::principal_column(new.principal))
+        .bind(new.draft.as_str())
+        .bind(number(new.instance.get(), "instance")?)
+        .bind(number(new.version, "version")?)
+        .bind(new.base.as_ref().map(|base| base.digest().to_vec()))
+        .bind(new.command.as_str())
+        .bind(conversion::prefix_column(&new.prefix))
+        .bind(conversion::path_columns(
+            &new.add.iter().cloned().collect::<Vec<_>>(),
+        ))
+        .bind(conversion::path_columns(
+            &new.outputs.iter().cloned().collect::<Vec<_>>(),
+        ))
+        .bind(conversion::labels_column(&new.labels))
+        .bind(number(new.timeout.seconds(), "timeout")?)
+        .bind(
+            caches
+                .iter()
+                .map(|(path, _)| conversion::path_column(path))
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            caches
+                .iter()
+                .map(|(_, tree)| tree.digest().to_vec())
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            files
+                .iter()
+                .map(|(path, _)| conversion::path_column(path))
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            files
+                .iter()
+                .map(|(_, file)| conversion::file_kind_column(**file).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            files
+                .iter()
+                .map(|(_, file)| file.content.digest().to_vec())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(backend)?;
     run(row)
 }
 
@@ -462,7 +435,7 @@ pub(crate) async fn latest(
     pool: &PgPool,
     statements: Statements,
     repository: RepositoryId,
-    principal: &Principal,
+    principal: PrincipalId,
     draft: &DraftName,
     instance: Instance,
 ) -> Result<Option<Run>, JobQueueError> {
@@ -470,12 +443,11 @@ pub(crate) async fn latest(
         .query_as::<RunRow>(concat!(
             "select ",
             columns!(),
-            " from runs where repository = $1 and issuer = $2 and subject = $3 \
-         and draft = $4 and instance = $5 and state = any($6) order by id desc limit 1"
+            " from runs where repository = $1 and principal = $2::uuid \
+         and draft = $3 and instance = $4 and state = any($5) order by id desc limit 1"
         ))
         .bind(conversion::repository_column(repository).map_err(backend)?)
-        .bind(principal.issuer())
-        .bind(principal.subject())
+        .bind(conversion::principal_column(principal))
         .bind(draft.as_str())
         .bind(number(instance.get(), "instance")?)
         .bind(ended_columns())
@@ -491,18 +463,17 @@ pub(crate) async fn open(
     pool: &PgPool,
     statements: Statements,
     repository: RepositoryId,
-    principal: &Principal,
+    principal: PrincipalId,
     draft: &DraftName,
     instance: Instance,
 ) -> Result<Vec<RunId>, JobQueueError> {
     statements
         .query_as::<(i64,)>(
-            "select id from runs where repository = $1 and issuer = $2 and subject = $3 \
-         and draft = $4 and instance = $5 and state <> all($6) order by id",
+            "select id from runs where repository = $1 and principal = $2::uuid \
+         and draft = $3 and instance = $4 and state <> all($5) order by id",
         )
         .bind(conversion::repository_column(repository).map_err(backend)?)
-        .bind(principal.issuer())
-        .bind(principal.subject())
+        .bind(conversion::principal_column(principal))
         .bind(draft.as_str())
         .bind(number(instance.get(), "instance")?)
         .bind(ended_columns())
@@ -716,7 +687,7 @@ pub(crate) async fn complete(
         .map(|change| match change {
             Change::Deletion => ("deleted".to_owned(), Vec::new()),
             Change::File(file) => (
-                kind_column(file.kind).to_owned(),
+                conversion::file_kind_column(*file).to_owned(),
                 file.content.digest().to_vec(),
             ),
         })

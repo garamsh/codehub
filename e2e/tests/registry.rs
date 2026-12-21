@@ -11,12 +11,13 @@
 pub mod common;
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Server, TestDatabase, TokenUser, env, keycloak_token};
+use common::{Server, TestDatabase, TokenUser, env, keycloak_token, principal_id};
 use oci_client::client::{ClientConfig, ClientProtocol, Config, ImageLayer};
 use oci_client::errors::OciDistributionError;
 use oci_client::manifest::IMAGE_LAYER_MEDIA_TYPE;
@@ -25,24 +26,22 @@ use oci_client::{Client, Reference};
 use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
 
-/// A person of Keycloak and the token codehub accepts for them: the subject and issuer a grant
-/// names, and the token a registry client presents as the Basic password.
+/// A person of Keycloak and the token codehub accepts for them: the principal id a grant names,
+/// and the token a registry client presents as the Basic password.
 #[cfg(test)]
 struct Person {
-    subject: String,
-    issuer: String,
+    principal: String,
     token: String,
 }
 
 #[cfg(test)]
 impl Person {
-    async fn new(user: &str) -> Self {
+    async fn new(server: &Server, user: &str) -> Self {
         let token = keycloak_token("TEST", user).await;
-        let claims = claims(&token);
         Self {
-            subject: claims["sub"].as_str().unwrap().to_owned(),
-            issuer: claims["iss"].as_str().unwrap().to_owned(),
+            principal: principal_id(&server.base, &token).await,
             token,
         }
     }
@@ -200,12 +199,15 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     alice.ok(&["org", "create", "acme"]).await;
     alice.ok(&["repo", "create", "acme/app"]).await;
     alice.ok(&["repo", "create", "acme/pushonly"]).await;
-    let (bob, carol) = (Person::new("bob").await, Person::new("carol").await);
+    let (bob, carol) = (
+        Person::new(&server, "bob").await,
+        Person::new(&server, "carol").await,
+    );
     let grant = |repository: &'static str, person: &Person, flags: &'static [&'static str]| {
-        let (alice, subject, issuer) = (&alice, person.subject.clone(), person.issuer.clone());
+        let (alice, principal) = (&alice, person.principal.clone());
         async move {
             alice.ok(&["use", repository]).await;
-            let mut arguments = vec!["member", "add", &subject, "--issuer", &issuer];
+            let mut arguments = vec!["member", "add", &principal];
             arguments.extend(flags);
             alice.ok(&arguments).await;
         }
@@ -333,4 +335,29 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(deleted.status(), StatusCode::ACCEPTED);
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    // Step 8: acme/app is deleted holding an image, and its deletion is dated past the retention.
+    // Once its name is free, a new repository under it sees no tag of the old one. The control:
+    // the image of acme/pushonly is still pulled.
+    push(&bob, "acme/app").await.unwrap();
+    assert_eq!(pull(&bob, "acme/app").await.unwrap(), LAYER);
+    alice.ok(&["repo", "delete", "acme/app"]).await;
+    let mut connection = PgConnection::connect(&database.url()).await.unwrap();
+    sqlx::query("update repositories set deleted_at = 0 where deleted_at is not null")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while alice.ch(&["repo", "create", "acme/app"]).await.code != Some(0) {
+        assert!(Instant::now() < deadline, "acme/app was not purged");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    grant("acme/app", &bob, &["--image-pull", "--image-push"]).await;
+    let found = pull(&bob, "acme/app").await;
+    eprintln!(
+        "step 8: the purged image {:?}",
+        found.as_ref().map(Vec::len)
+    );
+    assert!(found.is_err() && !is_denied(&found));
+    assert_eq!(pull(&bob, "acme/pushonly").await.unwrap(), LAYER);
 }

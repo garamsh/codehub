@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::port::driven::rate_allowance::{BucketShape, RateAllowance, Share};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
@@ -52,7 +52,7 @@ struct RateLimiter {
 }
 
 struct Buckets {
-    by_principal: HashMap<Principal, Bucket>,
+    by_principal: HashMap<PrincipalId, Bucket>,
     swept: Instant,
 }
 
@@ -85,11 +85,11 @@ impl RateLimiter {
     }
 
     /// Takes one token of `principal`'s bucket, or answers the whole seconds until there is one.
-    fn admit(&self, principal: &Principal) -> Result<(), u64> {
+    fn admit(&self, principal: &PrincipalId) -> Result<(), u64> {
         self.admit_at(principal, Instant::now())
     }
 
-    fn admit_at(&self, principal: &Principal, now: Instant) -> Result<(), u64> {
+    fn admit_at(&self, principal: &PrincipalId, now: Instant) -> Result<(), u64> {
         let mut buckets = lock(&self.state);
         let full_after = Duration::from_secs_f64(self.burst / self.per_second);
         if now.saturating_duration_since(buckets.swept) >= full_after {
@@ -100,13 +100,10 @@ impl RateLimiter {
                 .retain(|_, bucket| bucket.at(now, per_second, burst) < burst);
             buckets.swept = now;
         }
-        let bucket = buckets
-            .by_principal
-            .entry(principal.clone())
-            .or_insert(Bucket {
-                tokens: self.burst,
-                refilled: now,
-            });
+        let bucket = buckets.by_principal.entry(*principal).or_insert(Bucket {
+            tokens: self.burst,
+            refilled: now,
+        });
         let tokens = bucket.at(now, self.per_second, self.burst);
         if tokens >= 1.0 {
             *bucket = Bucket {
@@ -149,7 +146,7 @@ struct Shared {
 }
 
 struct Shares {
-    by_principal: HashMap<Principal, Held>,
+    by_principal: HashMap<PrincipalId, Held>,
     swept: Instant,
     failed: Option<Instant>,
 }
@@ -213,7 +210,7 @@ impl Admission {
     }
 
     /// Takes one token for `principal`, or answers the whole seconds until there is one.
-    pub(crate) async fn admit(&self, principal: &Principal) -> Result<(), u64> {
+    pub(crate) async fn admit(&self, principal: &PrincipalId) -> Result<(), u64> {
         let Some(shared) = &self.shared else {
             return self.local.admit(principal);
         };
@@ -224,7 +221,7 @@ impl Admission {
             Known::Ask => {
                 let taken = shared
                     .allowance
-                    .take(principal, shared.shape, shared.batch)
+                    .take(*principal, shared.shape, shared.batch)
                     .await;
                 match taken {
                     Ok(share) => shared.keep(principal, share, Instant::now()),
@@ -245,7 +242,7 @@ fn whole_seconds(wait: Duration) -> u64 {
 }
 
 impl Shared {
-    fn known(&self, principal: &Principal, now: Instant) -> Known {
+    fn known(&self, principal: &PrincipalId, now: Instant) -> Known {
         let mut shares = lock(&self.state);
         if now.saturating_duration_since(shares.swept) >= SHARE_LIFE {
             shares.by_principal.retain(|_, held| held.until() > now);
@@ -270,7 +267,7 @@ impl Shared {
     }
 
     /// Spends one token of `share` on the request that asked for it and holds the rest.
-    fn keep(&self, principal: &Principal, share: Share, now: Instant) -> Result<(), u64> {
+    fn keep(&self, principal: &PrincipalId, share: Share, now: Instant) -> Result<(), u64> {
         let mut shares = lock(&self.state);
         match share {
             Share::Granted(granted) => {
@@ -280,7 +277,7 @@ impl Shared {
                     Some(Held::Tokens(..) | Held::Empty(_)) | None => 0,
                 };
                 shares.by_principal.insert(
-                    principal.clone(),
+                    *principal,
                     Held::Tokens(held.saturating_add(granted.get() - 1), now + SHARE_LIFE),
                 );
                 Ok(())
@@ -288,7 +285,7 @@ impl Shared {
             Share::Exhausted(wait) => {
                 shares
                     .by_principal
-                    .insert(principal.clone(), Held::Empty(now + wait));
+                    .insert(*principal, Held::Empty(now + wait));
                 Err(whole_seconds(wait))
             }
         }
@@ -362,8 +359,8 @@ mod tests {
     use super::*;
     use crate::{ROUTES, RUNNER_ROUTES};
 
-    fn principal(subject: &str) -> Principal {
-        Principal::new("https://id.example", subject).unwrap()
+    fn principal(seed: u8) -> PrincipalId {
+        PrincipalId::new_v7(1, [seed; 10])
     }
 
     fn limiter(per_second: f64, burst: f64) -> RateLimiter {
@@ -380,7 +377,7 @@ mod tests {
     #[test]
     fn refuses_past_the_burst_and_refills_with_time() {
         let limiter = limiter(2.0, 3.0);
-        let ada = principal("ada");
+        let ada = principal(1);
         let start = Instant::now();
 
         for _ in 0..3 {
@@ -403,19 +400,16 @@ mod tests {
         let limiter = limiter(1.0, 1.0);
         let start = Instant::now();
 
-        assert_eq!(limiter.admit_at(&principal("ada"), start), Ok(()));
-        assert_eq!(limiter.admit_at(&principal("ada"), start), Err(1));
-        // The control: another principal, and the same subject under another issuer, are not
-        // refused.
-        assert_eq!(limiter.admit_at(&principal("grace"), start), Ok(()));
-        let elsewhere = Principal::new("https://other.example", "ada").unwrap();
-        assert_eq!(limiter.admit_at(&elsewhere, start), Ok(()));
+        assert_eq!(limiter.admit_at(&principal(1), start), Ok(()));
+        assert_eq!(limiter.admit_at(&principal(1), start), Err(1));
+        // The control: another principal is not refused.
+        assert_eq!(limiter.admit_at(&principal(2), start), Ok(()));
     }
 
     #[test]
     fn tells_how_long_until_a_token_in_whole_seconds() {
         let limiter = limiter(0.5, 1.0);
-        let ada = principal("ada");
+        let ada = principal(1);
         let start = Instant::now();
 
         assert_eq!(limiter.admit_at(&ada, start), Ok(()));
@@ -434,13 +428,13 @@ mod tests {
     fn forgets_a_bucket_that_has_refilled() {
         let limiter = limiter(1.0, 2.0);
         let start = Instant::now();
-        let _ = limiter.admit_at(&principal("ada"), start);
+        let _ = limiter.admit_at(&principal(1), start);
 
-        let _ = limiter.admit_at(&principal("grace"), start + Duration::from_secs(10));
+        let _ = limiter.admit_at(&principal(2), start + Duration::from_secs(10));
 
         let buckets = lock(&limiter.state);
         assert_eq!(buckets.by_principal.len(), 1);
-        assert!(buckets.by_principal.contains_key(&principal("grace")));
+        assert!(buckets.by_principal.contains_key(&principal(2)));
     }
 
     #[test]

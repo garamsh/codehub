@@ -216,7 +216,7 @@ async fn a_second_pool_on_the_same_database_sees_what_the_first_wrote() {
     let root = derived.root(repo.id, landed).await.unwrap();
     assert_eq!(root, harness.derived.root(repo.id, landed).await.unwrap());
     let pending = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: staged,
     };
     assert_eq!(
@@ -253,6 +253,7 @@ async fn a_repository_reads_nothing_another_repository_wrote() {
         changeset: id,
         path: path.clone(),
         file: File {
+            chunked: false,
             kind: FileKind::Regular,
             content: Address::of(b"content"),
         },

@@ -25,16 +25,19 @@ macro_rules! batch {
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
 /// have been delivered yet.
-const REMOVALS: [&str; 19] = [
+const REMOVALS: [&str; 22] = [
     batch!("revert_reservations"),
     batch!("jobs"),
     batch!("runs"),
     batch!("runner_registrations"),
     batch!("grants"),
+    batch!("team_grants"),
+    batch!("public_repositories"),
     batch!("cache_refs"),
     batch!("workspace_cache_refs"),
     batch!("drafts"),
     batch!("folder_refs"),
+    batch!("release_refs"),
     batch!("owed_checks"),
     batch!("refs"),
     batch!("tree_roots"),
@@ -206,11 +209,15 @@ impl DirectoryPurge for PostgresDirectoryPurge {
                 )
                 .bind(organisation.as_str()),
         };
-        renewal
+        let renewed = renewal
             .bind(until)
             .execute(&self.pool)
             .await
-            .map_err(backend)?;
+            .map_err(backend)?
+            .rows_affected();
+        if renewed == 0 {
+            return Err(DirectoryPurgeError::Gone);
+        }
         Ok(())
     }
 
@@ -250,8 +257,8 @@ impl DirectoryPurge for PostgresDirectoryPurge {
         organisation: &OrganisationName,
     ) -> Result<(), DirectoryPurgeError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        // Grants go with their members; the organisation's row, last, refuses while a repository
-        // refers to it.
+        // Grants go with their members, and teams with the organisation; its own row, last, refuses while a
+        // repository refers to it.
         for removal in [
             "delete from members where organisation = $1 and exists \
                  (select 1 from organisations where name = $1 and deleted_at is not null)",

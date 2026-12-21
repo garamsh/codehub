@@ -47,9 +47,9 @@ pub struct DueBefore {
     pub import_progress: i64,
 }
 
-/// Claims and removes deletions and abandoned imports. Once something has been claimed it can no longer be undeleted,
-/// whether or not its purge then finishes; claiming a repository deleted with its organisation,
-/// or a hidden one in it, ends the organisation's undeletion too.
+/// Claims and removes deletions and abandoned imports. Once something has been claimed it can no
+/// longer be undeleted, whether or not its purge then finishes; claiming a repository deleted with
+/// its organisation, or a hidden one in it, ends the organisation's undeletion too.
 ///
 /// A repository still hidden by its import (ADR 0071) is due once its organisation's deletion is,
 /// since it can no longer be revealed, or once its import has recorded no progress since
@@ -76,7 +76,9 @@ pub trait DirectoryPurge: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`DirectoryPurgeError::Backend`] where the directory did not answer.
+    /// [`DirectoryPurgeError::Backend`] where the directory did not answer, and
+    /// [`DirectoryPurgeError::Gone`] where another holder of a lapsed claim has removed
+    /// `condemned` since, so that its name may be in use again.
     async fn renew(&self, condemned: &Condemned, until: i64) -> Result<(), DirectoryPurgeError>;
 
     /// Removes a bounded number of the rows `repository` holds, its own row in the directory
@@ -115,12 +117,15 @@ pub trait DirectoryPurge: Send + Sync {
 pub enum DirectoryPurgeError {
     /// The backend failed; carries a description.
     Backend(String),
+    /// What the claim was on is already removed.
+    Gone,
 }
 
 impl fmt::Display for DirectoryPurgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Backend(description) => write!(f, "the directory's purge failed: {description}"),
+            Self::Gone => f.write_str("what the claim was on is already removed"),
         }
     }
 }

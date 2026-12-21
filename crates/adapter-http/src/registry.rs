@@ -77,7 +77,9 @@ impl FromRequestParts<Arc<ApiState>> for Registered {
                 AuthenticationError::Identity(IdentityError::Rejected) => {
                     Problem::unauthorised_for_registry("the token was rejected")
                 }
-                error => error.into(),
+                error @ (AuthenticationError::Identity(IdentityError::Backend(_))
+                | AuthenticationError::Principal(_)
+                | AuthenticationError::Entropy) => error.into(),
             })?;
         Ok(Self { service, caller })
     }

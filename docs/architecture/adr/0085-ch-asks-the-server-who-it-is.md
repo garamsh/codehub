@@ -1,6 +1,6 @@
 # ADR 0085: `ch` learns the caller's identity from the server, and reads no token
 
-> Status: accepted
+> Status: accepted; the answer of only `issuer` and `subject` superseded by ADR-0091
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

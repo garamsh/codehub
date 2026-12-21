@@ -13,7 +13,7 @@ use tracing::Instrument;
 
 use crate::domain::address::Address;
 use crate::domain::credential::Credential;
-use crate::domain::principal::Principal;
+use crate::domain::principal::{Identity, Principal};
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -151,12 +151,12 @@ impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
 
 #[async_trait::async_trait]
 impl<T: IdentityVerification> IdentityVerification for Observed<T> {
-    async fn verify(&self, credential: &Credential) -> Result<Principal, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
         // A credential the verifier rejects is an answer, not a failure of the verifier.
         outbound(
             self.dependency,
             "verify",
-            |result: &Result<Principal, IdentityError>| {
+            |result: &Result<Identity, IdentityError>| {
                 matches!(result, Err(IdentityError::Backend(_)))
             },
             self.inner.verify(credential),

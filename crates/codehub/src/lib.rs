@@ -16,14 +16,16 @@ use axum::response::IntoResponse;
 use adapter_http::{ApiState, Pause, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
-use adapter_authzen::{AuthzenAuthorisationDecision, Profile};
-use adapter_garam_directory::GaramDirectoryChanges;
+use adapter_authzen::AuthzenAuthorisationDecision;
+#[cfg(feature = "garam")]
+use adapter_garam::{GaramDirectoryChanges, GrnAuthorisationDecision};
 use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
-    PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
+    PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
+    PostgresDraftStore, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
+    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
@@ -36,6 +38,7 @@ use app::port::driven::bundle_store::BundleStoreError;
 use app::port::driven::directory_changes::DirectoryChanges;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::object_store::{ObjectStore, ObjectStoreError};
+use app::port::driven::repository_images::RepositoryImages;
 use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::environment::BackgroundEnvironment;
@@ -45,7 +48,7 @@ use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::owed_checks_relay::OwedChecksRelay;
 use app::use_case::post_land_checks::PostLandChecksAdapters;
-use app::use_case::purge::{Images, Purger};
+use app::use_case::purge::Purger;
 use app::use_case::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
@@ -71,8 +74,8 @@ pub use settings::{
     BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
     BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
     ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions, SignerKind,
-    TransitOptions, WorkerOptions,
+    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
+    SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
@@ -293,6 +296,9 @@ fn verifier(
 /// The adapters the authorisation mode selects: the decision point, and where directory changes go.
 type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 
+/// The token client and the signer of its assertions, none where it authenticates by a secret.
+type TokenClientAndSigner = (Arc<TokenClient>, Option<Arc<dyn Signer>>);
+
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
@@ -305,7 +311,7 @@ fn token_client(
     authentication: ClientAuthentication,
     ca: Option<&PinnedCa>,
     timeout: Duration,
-) -> Result<(Arc<TokenClient>, Option<Arc<dyn Signer>>), Error> {
+) -> Result<TokenClientAndSigner, Error> {
     let (authentication, signer) = match authentication {
         ClientAuthentication::Secret {
             client_id,
@@ -355,7 +361,14 @@ fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Err
     }
 }
 
+/// What a codehub built without its `garam` feature answers a setting that needs garam's
+/// adapters (ADR 0106).
+#[cfg(not(feature = "garam"))]
+const WITHOUT_GARAM: &str = "CODEHUB_AUTHZEN_PROFILE=grn and CODEHUB_DIRECTORY_CHANGES=garam need a \
+     codehub built with the garam feature";
+
 /// Builds the garam directory changes over `tokens`.
+#[cfg(feature = "garam")]
 fn garam_changes(
     url: &str,
     tokens: Arc<TokenClient>,
@@ -365,6 +378,44 @@ fn garam_changes(
     GaramDirectoryChanges::new(url, tokens, ca, timeout)
         .map(|changes| Arc::new(Observed::new("directory", changes)) as Arc<dyn DirectoryChanges>)
         .map_err(Error::DirectoryChanges)
+}
+
+/// Refuses the garam directory changes, which this build does not hold (ADR 0106).
+#[cfg(not(feature = "garam"))]
+fn garam_changes(
+    _url: &str,
+    _tokens: Arc<TokenClient>,
+    _ca: Option<&PinnedCa>,
+    _timeout: Duration,
+) -> Result<Arc<dyn DirectoryChanges>, Error> {
+    Err(Error::IncompatibleSettings(WITHOUT_GARAM))
+}
+
+/// Builds the decision point's adapter in garam's `grn` profile (ADR 0043).
+#[cfg(feature = "garam")]
+fn grn_decider(
+    url: &str,
+    tokens: Arc<TokenClient>,
+    ca: Option<&PinnedCa>,
+    timeout: Duration,
+    evaluations: bool,
+) -> Result<Arc<dyn AuthorisationDecision>, Error> {
+    let decider = GrnAuthorisationDecision::new(url, tokens, ca, timeout)
+        .map_err(Error::Authorisation)?
+        .with_access_evaluations(evaluations);
+    Ok(Arc::new(Observed::new("decision_point", decider)))
+}
+
+/// Refuses the `grn` profile, which this build does not hold (ADR 0106).
+#[cfg(not(feature = "garam"))]
+fn grn_decider(
+    _url: &str,
+    _tokens: Arc<TokenClient>,
+    _ca: Option<&PinnedCa>,
+    _timeout: Duration,
+    _evaluations: bool,
+) -> Result<Arc<dyn AuthorisationDecision>, Error> {
+    Err(Error::IncompatibleSettings(WITHOUT_GARAM))
 }
 
 /// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
@@ -382,35 +433,39 @@ fn authzen(
         mode.token_ca.as_ref(),
         timeout,
     )?;
-    let profile = match mode.profile {
-        AuthzenProfile::Plain => Profile::Plain,
-        AuthzenProfile::Grn => Profile::Grn,
+    let decider: Arc<dyn AuthorisationDecision> = match mode.profile {
+        AuthzenProfile::Plain => Arc::new(Observed::new(
+            "decision_point",
+            AuthzenAuthorisationDecision::new(
+                mode.url,
+                Arc::clone(&tokens),
+                mode.policy_ca.as_ref(),
+                timeout,
+            )
+            .map_err(Error::Authorisation)?
+            .with_access_evaluations(evaluations),
+        )),
+        AuthzenProfile::Grn => grn_decider(
+            mode.url,
+            Arc::clone(&tokens),
+            mode.policy_ca.as_ref(),
+            timeout,
+            evaluations,
+        )?,
     };
-    let decider = AuthzenAuthorisationDecision::new(
-        mode.url,
-        Arc::clone(&tokens),
-        profile,
-        mode.policy_ca.as_ref(),
-        timeout,
-    )
-    .map_err(Error::Authorisation)?
-    .with_access_evaluations(evaluations);
     let changes: Arc<dyn DirectoryChanges> = match mode.garam_url {
         None => Arc::new(()),
         Some(url) => garam_changes(url, tokens, mode.policy_ca.as_ref(), timeout)?,
     };
-    Ok((
-        (Arc::new(Observed::new("decision_point", decider)), changes),
-        signer,
-    ))
+    Ok(((decider, changes), signer))
 }
 
 /// Which routes a serving process answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routes {
-    /// `/v1` except `/v1/runner/`.
+    /// `/v1` except `/v1/runner/` and `/v1/job/`.
     Api,
-    /// `/v1/runner/`.
+    /// `/v1/runner/` and `/v1/job/`.
     RunnerApi,
     /// Every route, after migrating, with the directory outbox relayed in the same process.
     All,
@@ -635,7 +690,7 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
 fn purging(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
-    images: Option<Images>,
+    images: Option<Arc<dyn RepositoryImages>>,
     retention: Retention,
     purge: &PurgeOptions,
 ) -> Background {
@@ -801,7 +856,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 None,
             ),
             AuthorisationMode::Authzen(mode) => authzen(
-                mode,
+                *mode,
                 serving.client.authzen_audience.clone(),
                 serving.authorisation.authzen_evaluations,
                 timing.authzen_timeout(),
@@ -816,8 +871,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
     // Built here, before the readiness probe takes the database; only `all` runs it.
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
-    let purge =
-        purge.map(|(options, images)| purging(&database, objects.clone(), images, retention, options));
+    let purge = purge
+        .map(|(options, images)| purging(&database, objects.clone(), images, retention, options));
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
@@ -829,15 +884,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         membership: Arc::new(PostgresMembership::new(&database)),
         queue: Arc::new(PostgresJobQueue::new(&database)),
         cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
+        releases: Arc::new(PostgresReleaseRefs::new(&database)),
         registry: Arc::new(PostgresRunnerRegistry::new(&database)),
         definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
         changes,
         delivery: relay.clone(),
         identity,
-
+        principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
         administration,
         retention,
         max_upload_size: object_options.max_object_size,
+        max_file_size: object_options.max_file_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,

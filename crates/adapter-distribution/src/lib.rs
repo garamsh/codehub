@@ -1,20 +1,24 @@
-//! A repository's images in a CNCF Distribution registry (ADR 0073): its manifests through the
-//! registry's HTTP API, and what it stores for their names in the bucket of its S3 driver.
+//! Removal of a repository's images from a CNCF Distribution registry through the OCI
+//! Distribution API: every manifest a tag points at, by digest (ADR 0073).
+//!
+//! It serves the registry that runs until zot replaces it (ADR 0097), and goes with it.
 
 use std::fmt;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use app::domain::image::ImageAction;
 use app::domain::name::{OrganisationName, RepositoryName};
+use app::port::driven::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
 use app::port::driven::repository_images::{RepositoryImages, RepositoryImagesError};
 use reqwest::header::{ACCEPT, LINK};
 use reqwest::{Client, Method, Response, StatusCode};
-use rusty_s3::{Bucket, Credentials, UrlStyle};
 use serde::Deserialize;
 
-/// Where the registry's S3 driver keeps a name's links, with no `rootdirectory` set.
-const REPOSITORIES: &str = "docker/registry/v2/repositories/";
-/// How long a request to the registry's store stays valid.
-const EXPIRY: Duration = Duration::from_secs(60);
+/// Whom the tokens name.
+const SUBJECT: &str = "codehub-purge";
+/// How long a token lasts, in seconds. Each request carries one of its own.
+const TOKEN_LIFETIME: i64 = 300;
 /// The manifest types a tag may point at; without them the registry answers with a conversion,
 /// whose digest is not the stored one.
 const MANIFEST_TYPES: &str = "application/vnd.oci.image.manifest.v1+json, \
@@ -22,20 +26,14 @@ const MANIFEST_TYPES: &str = "application/vnd.oci.image.manifest.v1+json, \
      application/vnd.docker.distribution.manifest.v2+json, \
      application/vnd.docker.distribution.manifest.list.v2+json";
 
-/// Where the registry and its storage are.
+/// Where the registry is and what it accepts.
 pub struct Settings<'a> {
     /// The URL of the registry's HTTP API.
-    pub registry_url: &'a str,
-    /// The URL of the S3-compatible store the registry keeps its data in, addressed by path.
-    pub endpoint: &'a str,
-    /// The store's region.
-    pub region: &'a str,
-    /// The registry's bucket.
-    pub bucket: &'a str,
-    /// The access key of the store.
-    pub access_key: &'a str,
-    /// The secret key of the store.
-    pub secret_key: &'a str,
+    pub url: &'a str,
+    /// The registry's service name, the `aud` of its tokens.
+    pub service: String,
+    /// Signs the tokens, which are handed to the registry alone.
+    pub issuance: Arc<dyn RegistryTokenIssuance>,
     /// The most time to establish a connection.
     pub connect: Duration,
     /// The most time to wait for a response and for each next byte of it.
@@ -56,10 +54,10 @@ impl std::error::Error for InvalidSettings {}
 
 /// The images of a Distribution registry.
 pub struct DistributionImages {
-    registry: String,
+    url: String,
+    service: String,
+    issuance: Arc<dyn RegistryTokenIssuance>,
     client: Client,
-    bucket: Bucket,
-    credentials: Credentials,
 }
 
 #[derive(Deserialize)]
@@ -99,35 +97,57 @@ fn last(link: &str) -> Option<String> {
     Some(value.replace("%2F", "/").replace("%2f", "/"))
 }
 
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// What reading the catalogue takes.
+fn catalogue() -> GrantedEntry {
+    GrantedEntry {
+        kind: "registry".to_owned(),
+        name: "catalog".to_owned(),
+        actions: vec![ImageAction::Every],
+    }
+}
+
+/// What reading and deleting the images of `name` takes.
+fn removal(name: &str) -> GrantedEntry {
+    GrantedEntry {
+        kind: "repository".to_owned(),
+        name: name.to_owned(),
+        actions: vec![ImageAction::Pull, ImageAction::Delete],
+    }
+}
+
 impl DistributionImages {
     /// The images of the registry `settings` names.
     ///
     /// # Errors
     ///
-    /// [`InvalidSettings`] where the store's URL or the HTTP client cannot be used.
-    pub fn new(settings: &Settings<'_>) -> Result<Self, InvalidSettings> {
-        let invalid = |failure: String| InvalidSettings(failure);
-        let endpoint = settings
-            .endpoint
-            .parse()
-            .map_err(|error| invalid(format!("the registry's store URL: {error}")))?;
-        let bucket = Bucket::new(
-            endpoint,
-            UrlStyle::Path,
-            settings.bucket.to_owned(),
-            settings.region.to_owned(),
-        )
-        .map_err(|error| invalid(format!("the registry's bucket: {error}")))?;
+    /// [`InvalidSettings`] where the registry's URL is not an `http` or `https` one or the HTTP
+    /// client cannot be built.
+    pub fn new(settings: Settings<'_>) -> Result<Self, InvalidSettings> {
+        let url = reqwest::Url::parse(settings.url)
+            .map_err(|error| InvalidSettings(format!("the registry's URL: {error}")))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(InvalidSettings(
+                "the registry's URL is not an http or https one".to_owned(),
+            ));
+        }
         let client = Client::builder()
             .connect_timeout(settings.connect)
             .read_timeout(settings.read)
             .build()
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(|error| InvalidSettings(error.to_string()))?;
         Ok(Self {
-            registry: settings.registry_url.trim_end_matches('/').to_owned(),
+            url: settings.url.trim_end_matches('/').to_owned(),
+            service: settings.service,
+            issuance: settings.issuance,
             client,
-            bucket,
-            credentials: Credentials::new(settings.access_key, settings.secret_key),
         })
     }
 
@@ -135,23 +155,59 @@ impl DistributionImages {
         &self,
         method: Method,
         path: &str,
-        token: &str,
+        granted: &GrantedEntry,
     ) -> Result<Response, RepositoryImagesError> {
+        let issued_at = now();
+        let issued = self
+            .issuance
+            .issue(
+                SUBJECT,
+                &self.service,
+                std::slice::from_ref(granted),
+                issued_at,
+                issued_at.saturating_add(TOKEN_LIFETIME),
+            )
+            .await
+            .map_err(backend)?;
         self.client
-            .request(method, format!("{}{path}", self.registry))
-            .bearer_auth(token)
+            .request(method, format!("{}{path}", self.url))
+            .bearer_auth(issued.token)
             .header(ACCEPT, MANIFEST_TYPES)
             .send()
             .await
             .map_err(transport)
     }
 
+    /// The names the registry's catalogue lists under `prefix`.
+    async fn names(&self, prefix: &str) -> Result<Vec<String>, RepositoryImagesError> {
+        let mut names = Vec::new();
+        let mut path = "/v2/_catalog?n=1000".to_owned();
+        loop {
+            let response = self.request(Method::GET, &path, &catalogue()).await?;
+            if !response.status().is_success() {
+                return Err(status(&response));
+            }
+            let following = next(&response);
+            let body = response.bytes().await.map_err(transport)?;
+            let page: Catalogue = serde_json::from_slice(&body).map_err(backend)?;
+            names.extend(
+                page.repositories
+                    .into_iter()
+                    .filter(|name| name.starts_with(prefix)),
+            );
+            let Some(after) = following else {
+                return Ok(names);
+            };
+            path = format!("/v2/_catalog?n=1000&last={after}");
+        }
+    }
+
     /// Every tag of `name`; none where the registry does not know it.
-    async fn tags(&self, token: &str, name: &str) -> Result<Vec<String>, RepositoryImagesError> {
+    async fn tags(&self, name: &str) -> Result<Vec<String>, RepositoryImagesError> {
         let mut tags = Vec::new();
         let mut path = format!("/v2/{name}/tags/list?n=100");
         loop {
-            let response = self.request(Method::GET, &path, token).await?;
+            let response = self.request(Method::GET, &path, &removal(name)).await?;
             if response.status() == StatusCode::NOT_FOUND {
                 return Ok(tags);
             }
@@ -168,80 +224,47 @@ impl DistributionImages {
             path = format!("/v2/{name}/tags/list?n=100&last={after}");
         }
     }
+
+    /// Deletes the manifest `tag` of `name` points at.
+    async fn delete(&self, name: &str, tag: &str) -> Result<(), RepositoryImagesError> {
+        let path = format!("/v2/{name}/manifests/{tag}");
+        let found = self.request(Method::HEAD, &path, &removal(name)).await?;
+        // Two tags of one manifest: deleting it through the first removed both.
+        if found.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !found.status().is_success() {
+            return Err(status(&found));
+        }
+        let digest = found
+            .headers()
+            .get("docker-content-digest")
+            .and_then(|digest| digest.to_str().ok())
+            .ok_or_else(|| backend("the registry named no digest for a manifest"))?;
+        let path = format!("/v2/{name}/manifests/{digest}");
+        let deleted = self.request(Method::DELETE, &path, &removal(name)).await?;
+        if deleted.status().is_success() || deleted.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(status(&deleted))
+    }
 }
 
 #[async_trait::async_trait]
 impl RepositoryImages for DistributionImages {
-    async fn names(
+    /// A manifest no tag points at is not listed by the API, so it stays until the registry's
+    /// garbage collection.
+    async fn purge_repository(
         &self,
-        token: &str,
         organisation: &OrganisationName,
         repository: &RepositoryName,
-    ) -> Result<Vec<String>, RepositoryImagesError> {
-        let prefix = format!("{organisation}/{repository}/");
-        let mut names = Vec::new();
-        let mut path = "/v2/_catalog?n=1000".to_owned();
-        loop {
-            let response = self.request(Method::GET, &path, token).await?;
-            if !response.status().is_success() {
-                return Err(status(&response));
-            }
-            let following = next(&response);
-            let body = response.bytes().await.map_err(transport)?;
-            let page: Catalogue = serde_json::from_slice(&body).map_err(backend)?;
-            names.extend(
-                page.repositories
-                    .into_iter()
-                    .filter(|name| name.starts_with(&prefix)),
-            );
-            let Some(after) = following else {
-                return Ok(names);
-            };
-            path = format!("/v2/_catalog?n=1000&last={after}");
-        }
-    }
-
-    /// A manifest no tag points at is not listed by the API; [`Self::remove_stored`] removes its
-    /// link, after which the registry's garbage collection removes it.
-    async fn delete_manifests(&self, token: &str, name: &str) -> Result<(), RepositoryImagesError> {
-        for tag in self.tags(token, name).await? {
-            let path = format!("/v2/{name}/manifests/{tag}");
-            let found = self.request(Method::HEAD, &path, token).await?;
-            // Two tags of one manifest: deleting through the first removed both.
-            if found.status() == StatusCode::NOT_FOUND {
-                continue;
-            }
-            if !found.status().is_success() {
-                return Err(status(&found));
-            }
-            let digest = found
-                .headers()
-                .get("docker-content-digest")
-                .and_then(|digest| digest.to_str().ok())
-                .ok_or_else(|| backend("the registry named no digest for a manifest"))?;
-            let path = format!("/v2/{name}/manifests/{digest}");
-            let deleted = self.request(Method::DELETE, &path, token).await?;
-            if !deleted.status().is_success() && deleted.status() != StatusCode::NOT_FOUND {
-                return Err(status(&deleted));
+    ) -> Result<(), RepositoryImagesError> {
+        for name in self.names(&format!("{organisation}/{repository}/")).await? {
+            for tag in self.tags(&name).await? {
+                self.delete(&name, &tag).await?;
             }
         }
         Ok(())
-    }
-
-    async fn remove_stored(
-        &self,
-        organisation: &OrganisationName,
-        repository: &RepositoryName,
-    ) -> Result<u64, RepositoryImagesError> {
-        s3_prefix::remove_batch(
-            &self.client,
-            &self.bucket,
-            &self.credentials,
-            &format!("{REPOSITORIES}{organisation}/{repository}/"),
-            EXPIRY,
-        )
-        .await
-        .map_err(backend)
     }
 }
 

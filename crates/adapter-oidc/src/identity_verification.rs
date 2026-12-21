@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use app::domain::credential::Credential;
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use jsonwebtoken::jwk::{Jwk, JwkSet};
@@ -176,7 +176,7 @@ async fn get_json<T: DeserializeOwned>(
 
 #[async_trait::async_trait]
 impl IdentityVerification for OidcIdentityVerification {
-    async fn verify(&self, credential: &Credential) -> Result<Principal, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
         let token = credential.as_str();
         let header = decode_header(token).map_err(|_| IdentityError::Rejected)?;
         if !ALGORITHMS.contains(&header.alg) {
@@ -194,7 +194,7 @@ impl IdentityVerification for OidcIdentityVerification {
         validation.algorithms = vec![header.alg];
         let data =
             decode::<Claims>(token, &key, &validation).map_err(|_| IdentityError::Rejected)?;
-        Principal::new(&data.claims.iss, &data.claims.sub).map_err(|_| IdentityError::Rejected)
+        Identity::new(&data.claims.iss, &data.claims.sub).map_err(|_| IdentityError::Rejected)
     }
 }
 

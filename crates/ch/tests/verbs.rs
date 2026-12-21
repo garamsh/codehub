@@ -128,41 +128,44 @@ async fn names_the_path_of_a_conflicting_landing_and_exits_4() {
 #[tokio::test]
 async fn gives_a_member_the_run_grant_for_the_whole_repository() {
     let server = serve().await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     repository(&ada).await;
-    ada.ok(&["member", "add", "bob", "--run"]).await;
+    ada.ok(&["member", "add", &bob_id, "--run"]).await;
     // The control: the same grant given again is not an error, and removing the member takes it.
-    ada.ok(&["member", "add", "bob", "--run"]).await;
-    ada.ok(&["member", "remove", "bob"]).await;
+    ada.ok(&["member", "add", &bob_id, "--run"]).await;
+    ada.ok(&["member", "remove", &bob_id]).await;
 }
 
 #[tokio::test]
 async fn gives_a_member_the_image_grants_for_the_whole_repository() {
     let server = serve().await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     repository(&ada).await;
-    ada.ok(&["member", "add", "bob", "--image-pull", "--image-push"])
+    ada.ok(&["member", "add", &bob_id, "--image-pull", "--image-push"])
         .await;
     // The control: the grants given again are not an error, and removing the member takes them.
-    ada.ok(&["member", "add", "bob", "--image-pull"]).await;
-    ada.ok(&["member", "remove", "bob"]).await;
+    ada.ok(&["member", "add", &bob_id, "--image-pull"]).await;
+    ada.ok(&["member", "remove", &bob_id]).await;
 }
 
 #[tokio::test]
 async fn names_the_path_of_a_landing_the_caller_may_no_longer_write_and_exits_4() {
     let server = serve().await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     let bob = server.user("bob");
     let org = repository(&ada).await;
-    ada.ok(&["member", "add", "bob", "--write", ""]).await;
+    ada.ok(&["member", "add", &bob_id, "--write", ""]).await;
     bob.ok(&["use", &format!("{org}/app")]).await;
 
     // bob stages under docs and src while he may write everywhere, then may write src only.
     put(&bob, "work", "docs/x.txt", "x\n").await;
     put(&bob, "work", "src/y.txt", "y\n").await;
     put(&bob, "safe", "src/z.txt", "z\n").await;
-    ada.ok(&["member", "remove", "bob", "--write", ""]).await;
-    ada.ok(&["member", "add", "bob", "--write", "src"]).await;
+    ada.ok(&["member", "remove", &bob_id, "--write", ""]).await;
+    ada.ok(&["member", "add", &bob_id, "--write", "src"]).await;
 
     let denied = bob.ch(&["land", "-m", "work", "--draft", "work"]).await;
     assert_eq!(denied.code, Some(4), "{}", denied.stderr);
@@ -176,6 +179,7 @@ async fn names_the_path_of_a_landing_the_caller_may_no_longer_write_and_exits_4(
 #[tokio::test]
 async fn lets_a_member_with_a_write_grant_land_until_the_member_is_removed() {
     let server = serve().await;
+    let bob_id = server.principal_id("bob").await;
     let ada = server.user("ada");
     let bob = server.user("bob");
     let org = repository(&ada).await;
@@ -188,7 +192,7 @@ async fn lets_a_member_with_a_write_grant_land_until_the_member_is_removed() {
     assert_eq!(before.code, Some(5), "{}", before.stderr);
 
     // The issuer defaults to the one in ada's token, which is bob's too.
-    ada.ok(&["member", "add", "bob", "--write", "src"]).await;
+    ada.ok(&["member", "add", &bob_id, "--write", "src"]).await;
     put(&bob, "d", "src/x.txt", "x\n").await;
     bob.ok(&["land", "-m", "bob lands", "--draft", "d"]).await;
     assert_eq!(bob.ok(&["read", "src/x.txt"]).await, "x\n");
@@ -200,7 +204,7 @@ async fn lets_a_member_with_a_write_grant_land_until_the_member_is_removed() {
     assert_eq!(outside.code, Some(5), "{}", outside.stderr);
     assert!(outside.stderr.lines().any(|line| line == "docs/y.txt"));
 
-    ada.ok(&["member", "remove", "bob"]).await;
+    ada.ok(&["member", "remove", &bob_id]).await;
     let after = bob.ch(&["read", "src/x.txt"]).await;
     assert_eq!(after.code, Some(5), "{}", after.stderr);
 }
@@ -237,6 +241,7 @@ async fn prints_json_for_land_read_log_and_create() {
             "changeset": changeset,
             "path": "tool.sh",
             "kind": "executable",
+            "chunked": false,
             "content": address("#!/bin/sh\n"),
             "previous": [],
             "message": "tool",

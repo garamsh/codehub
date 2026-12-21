@@ -44,23 +44,23 @@ impl Directory {
                     .copied()
                     .filter(|at| *at <= due.deletion);
                 repositories.iter().filter_map(move |(name, &repository)| {
-                    let (since, ends_undeletion) =
-                        match self.deleted_repositories.get(&repository) {
-                            Some(tombstone) if tombstone.deleted_at <= due.deletion => {
-                                (tombstone.deleted_at, tombstone.with_organisation)
-                            }
-                            None if self.hidden.contains(&repository) => match gone {
-                                Some(at) => (at, true),
-                                None => {
-                                    let progressed = *self.import_progress.get(&repository)?;
-                                    if progressed > due.import_progress {
-                                        return None;
-                                    }
-                                    (progressed, false)
+                    let (since, ends_undeletion) = match self.deleted_repositories.get(&repository)
+                    {
+                        Some(tombstone) if tombstone.deleted_at <= due.deletion => {
+                            (tombstone.deleted_at, tombstone.with_organisation)
+                        }
+                        None if self.hidden.contains(&repository) => match gone {
+                            Some(at) => (at, true),
+                            None => {
+                                let progressed = *self.import_progress.get(&repository)?;
+                                if progressed > due.import_progress {
+                                    return None;
                                 }
-                            },
-                            Some(_) | None => return None,
-                        };
+                                (progressed, false)
+                            }
+                        },
+                        Some(_) | None => return None,
+                    };
                     Some(Due {
                         lease: self.repository_leases.get(&repository).copied(),
                         since,
@@ -140,18 +140,15 @@ impl DirectoryPurge for MemoryDirectoryPurge {
 
     async fn renew(&self, condemned: &Condemned, until: i64) -> Result<(), DirectoryPurgeError> {
         let mut directory = lock(&self.directory);
-        match condemned {
+        let held = match condemned {
             Condemned::Repository { repository, .. } => {
-                if let Some(held) = directory.repository_leases.get_mut(repository) {
-                    *held = until;
-                }
+                directory.repository_leases.get_mut(repository)
             }
             Condemned::Organisation(organisation) => {
-                if let Some(held) = directory.organisation_leases.get_mut(organisation) {
-                    *held = until;
-                }
+                directory.organisation_leases.get_mut(organisation)
             }
-        }
+        };
+        *held.ok_or(DirectoryPurgeError::Gone)? = until;
         Ok(())
     }
 
