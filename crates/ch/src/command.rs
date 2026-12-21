@@ -261,6 +261,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
                     Kind::Regular
                 },
                 content: upload.address,
+                preconditions: Vec::new(),
             };
             api.stage(repository, &arguments.draft, &arguments.path, &staged)
                 .await

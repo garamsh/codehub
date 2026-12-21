@@ -183,6 +183,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Landing**: the rebase and the landing merge (`crates/app/src/domain/merge/`, the Histogram diff in `crates/app/src/domain/diff.rs`), the retry of a lost swap, 32 by default (`crates/app/src/use_case/landing_attempts.rs`), the gate per process (`crates/app/src/use_case/landing_gates.rs`), and the owed-checks outbox (`crates/app/src/use_case/owed_checks_relay.rs`, migration `0026_owed_checks.sql`).
 - **Post-land checks**: `.codehub/checks.toml` read with `version = 1` required (`crates/adapter-toml`), `inputs`, `needs`, `outputs`, `caches` and the result cache, `last-green` and the automatic revert (`crates/app/src/use_case/post_land_checks.rs`, `crates/app/src/use_case/last_green.rs`).
 - **Workspaces**: drafts, snapshots, restore and diff (`crates/app/src/use_case/workspace.rs`), runs and their write-back (`crates/app/src/use_case/runs.rs`, `crates/app/src/use_case/run_jobs.rs`), discard (`crates/app/src/use_case/close.rs`) and the idle closing (`crates/app/src/use_case/expiry.rs`).
+- **Preconditions on a stage and a snapshot** (ADR 0103): the `path` type (`Precondition` in `crates/app/src/domain/draft.rs`), checked on each attempt of the record's compare-and-swap (`record_if` in `crates/app/src/use_case/workspace.rs`), `if` on the request bodies and 409 naming every failed path (`crates/adapter-http/src/source_control.rs`, `crates/adapter-http/src/workspace.rs`).
 - **Storage**: PostgreSQL behind `crates/adapter-postgres` with its forward-only migrations under `crates/adapter-postgres/migrations/`, primary discovery, retries and the read replica (ADR 0054); objects in S3 under `objects/<repository id>/<sha256 hex>` (`crates/adapter-s3/src/object_store.rs`).
 
 ## Decided, not built
@@ -191,7 +192,6 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Chunked files** above 8 MiB, entry kinds `0x04` and `0x05` and the chunk list (ADR 0082); pull request #425 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
-- **Preconditions on a stage and a snapshot**, the `path` type, and `ch edit` sending the entry it read (ADR 0103, issue #369).
 
 ## Rationale
 

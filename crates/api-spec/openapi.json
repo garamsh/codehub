@@ -1604,7 +1604,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot": {
       "post": {
-        "summary": "Apply changes to the caller's workspace all or none: each file's content must already be uploaded, and the caller must be able to write every path.",
+        "summary": "Apply changes to the caller's workspace all or none: each file's content must already be uploaded, the caller must be able to write every path, and where the body carries `if`, every precondition must hold (ADR 0103).",
         "parameters": [
           {
             "name": "org",
@@ -1669,7 +1669,7 @@
             }
           },
           "403": {
-            "description": "The caller may not write some of the paths; the body names them, and no change was applied.",
+            "description": "The caller may not write some of the paths, or else may not read some path a precondition names; the body names them, and no change was applied.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1680,6 +1680,16 @@
           },
           "404": {
             "description": "The repository or the workspace does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Preconditions do not hold at the workspace's version; the body names every path whose precondition failed, and no change was applied.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2550,7 +2560,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{path}": {
       "put": {
-        "summary": "Stage a file, whose content is already uploaded, in the caller's draft; the draft is created on `main` as it stands if it does not exist.",
+        "summary": "Stage a file, whose content is already uploaded, in the caller's draft; the draft is created on `main` as it stands if it does not exist. Where the body carries `if`, the file is staged only where every precondition holds (ADR 0103).",
         "parameters": [
           {
             "name": "org",
@@ -2624,7 +2634,7 @@
             }
           },
           "403": {
-            "description": "The caller may not write the path; the body names it.",
+            "description": "The caller may not write the path, or may not read a path a precondition names; the body names it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2635,6 +2645,16 @@
           },
           "404": {
             "description": "The caller may not read the repository, or it does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A precondition does not hold at the draft's version; the body names its path, and nothing was staged.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4807,6 +4827,13 @@
           },
           "content": {
             "$ref": "#/components/schemas/Address"
+          },
+          "if": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Precondition"
+            },
+            "description": "What must hold, at the version the write is recorded at, for it to be recorded (ADR 0103); absent for nothing. Every precondition must hold, or nothing is recorded."
           }
         }
       },
@@ -5704,6 +5731,60 @@
               "$ref": "#/components/schemas/SnapshotChange"
             },
             "description": "At most one change to a path."
+          },
+          "if": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Precondition"
+            },
+            "description": "What must hold, at the version the write is recorded at, for it to be recorded (ADR 0103); absent for nothing. Every precondition must hold, or nothing is recorded."
+          }
+        }
+      },
+      "Precondition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "path",
+              "entry"
+            ],
+            "properties": {
+              "type": {
+                "const": "path"
+              },
+              "path": {
+                "type": "string"
+              },
+              "entry": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PathEntry"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The file the draft holds at the path, its change where it has one and its base's otherwise; `null` where it holds nothing there."
+              }
+            }
+          }
+        ],
+        "description": "A condition a write to a draft states, tagged by `type` (ADR 0103). `path` holds where the draft holds `path` as `entry`. A type the server does not know is refused with 400, so a precondition is never ignored."
+      },
+      "PathEntry": {
+        "type": "object",
+        "required": [
+          "kind",
+          "content"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/Address"
           }
         }
       },

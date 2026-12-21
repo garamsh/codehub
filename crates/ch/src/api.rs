@@ -293,7 +293,13 @@ impl<'a> Api<'a> {
         file: &StagedFile,
     ) -> Result<(), Failure> {
         let path = draft_file(repository, draft, path);
-        self.call_empty(Method::PUT, &path, Some(file)).await
+        let operation = if file.preconditions.is_empty() {
+            Operation::Other
+        } else {
+            Operation::ConditionalWrite
+        };
+        let request = self.build(Method::PUT, &path, Some(file));
+        Self::send(request, operation).await.map(|_| ())
     }
 
     /// Stages the deletion of `path` in `draft`.
