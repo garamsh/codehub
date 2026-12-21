@@ -1,14 +1,13 @@
-//! The `codehub-runner` binary's library and its composition site: claims the checks of a
-//! codehub server and runs them on this machine.
+//! The `codehub-runner` binary's library and its composition site: claims the jobs of a codehub
+//! server and starts each one's agent in an environment of a driver (ADR 0096).
 
 pub mod check_executor;
 pub mod config;
 pub mod core;
-pub mod executor;
+pub mod driver;
 pub mod host;
 pub mod http_source;
 pub mod job_source;
-pub mod run_job;
 mod telemetry;
 pub mod token;
 mod traceparent;
@@ -21,9 +20,9 @@ use std::time::Duration;
 
 pub use crate::config::Config;
 use crate::config::{CheckExecutor, Command, ExecutorKind};
-use crate::core::Mode;
-use crate::executor::Executor;
-use crate::host::HostExecutor;
+use crate::core::{Agent, Mode};
+use crate::driver::Driver;
+use crate::host::HostDriver;
 use crate::http_source::HttpJobSource;
 use crate::job_source::{JobSource, SourceError};
 use crate::telemetry::Telemetry;
@@ -38,8 +37,6 @@ pub enum Error {
     Claim(SourceError),
     /// A setting the executor needs is not given.
     Missing(&'static str),
-    /// The host executor could not clean its object cache.
-    Cache(std::io::Error),
     /// The trace export could not be set up.
     Telemetry(String),
 }
@@ -50,7 +47,6 @@ impl fmt::Display for Error {
             Self::Secret(name) => write!(f, "the environment variable {name} is not set"),
             Self::Claim(error) => write!(f, "claiming a job failed: {error}"),
             Self::Missing(flag) => write!(f, "{flag} is required"),
-            Self::Cache(error) => write!(f, "cleaning the object cache failed: {error}"),
             Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
         }
     }
@@ -60,15 +56,14 @@ impl std::error::Error for Error {}
 
 /// Runs the runner as `config` says.
 ///
-/// This is the composition site: it builds the token source, the HTTP job source and the
-/// executor `--executor` names, and hands them to the loop.
+/// This is the composition site: it builds the token source, the HTTP job source and the driver
+/// `--executor` names, and hands them to the loop with how to start the job agent.
 ///
 /// # Errors
 ///
 /// An [`Error`] where a setting is missing or unusable, or where `--once` could not claim.
 pub async fn run(config: Config) -> Result<ExitCode, Error> {
     match config.command {
-        Some(Command::RunJob(settings)) => return Ok(run_job::run(&settings).await),
         Some(Command::CheckExecutor(check)) => return Ok(check_executor(*check).await),
         None => {}
     }
@@ -99,16 +94,24 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     } else {
         Mode::Forever
     };
-    let executor: Arc<dyn Executor> = match config.executor {
+    let driver: Arc<dyn Driver> = match config.executor {
         ExecutorKind::Host => {
             let work_dir = config.work_dir.unwrap_or_else(std::env::temp_dir);
-            let host = HostExecutor::new(work_dir, config.object_cache_size, http, hidden);
-            host.clean().await.map_err(Error::Cache)?;
-            Arc::new(host)
+            let host = HostDriver::new(work_dir);
+            Arc::new(match hidden {
+                Some(name) => host.hiding(name),
+                None => host,
+            })
         }
     };
+    let agent = Agent {
+        command: config.job_agent_command,
+        server: config.job_server_url.unwrap_or(server),
+        token_file: (!config.job_token_file.is_empty())
+            .then(|| PathBuf::from(config.job_token_file)),
+    };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
-    let ran = core::run(&*source, &*executor, mode).await;
+    let ran = core::run(&*source, &*driver, &agent, mode).await;
     if let Some(telemetry) = telemetry {
         telemetry.shutdown().await;
     }
@@ -116,22 +119,16 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs the executor check: builds the executor `--executor` names as the runner does, with no
-/// server and no token, runs one job through it, and prints how it ended.
+/// Runs the executor check: builds the driver `--executor` names as the runner does, with no
+/// server and no token, runs one job's agent through it, and prints how it ended.
 async fn check_executor(check: CheckExecutor) -> ExitCode {
     let timeout = Duration::from_secs(check.timeout);
-    let executor: Arc<dyn Executor> = match check.executor {
-        ExecutorKind::Host => {
-            let work_dir = check.work_dir.unwrap_or_else(std::env::temp_dir);
-            Arc::new(HostExecutor::new(
-                work_dir,
-                check.object_cache_size,
-                reqwest::Client::new(),
-                None,
-            ))
-        }
+    let driver: Arc<dyn Driver> = match check.executor {
+        ExecutorKind::Host => Arc::new(HostDriver::new(
+            check.work_dir.unwrap_or_else(std::env::temp_dir),
+        )),
     };
-    check_executor::run(&*executor, &check.command, timeout)
+    check_executor::run(&*driver, &check.job_agent_command, &check.command, timeout)
         .await
         .finish()
 }

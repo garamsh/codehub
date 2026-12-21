@@ -102,6 +102,8 @@ impl World {
             token.to_str().unwrap(),
             "--work-dir",
             work.to_str().unwrap(),
+            "--job-agent-command",
+            test_support::job_agent().to_str().unwrap(),
             "--once",
         ])
         .unwrap();
@@ -179,21 +181,25 @@ async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_
     std::fs::write(&token_file, job["token"].as_str().unwrap()).unwrap();
 
     let id = job["id"].as_u64().unwrap().to_string();
-    let config = Config::try_parse_from([
-        "codehub-runner",
-        "run-job",
-        "--server",
-        &world.server.base,
-        "--job",
-        &id,
-        "--token-file",
-        token_file.to_str().unwrap(),
-    ])
+    let work = world.dir.join("agent");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut agent = std::process::Command::new(test_support::job_agent());
+    agent
+        .current_dir(&work)
+        .env("CODEHUB_SERVER", &world.server.base)
+        .env("CODEHUB_JOB", &id)
+        .env("CODEHUB_JOB_TOKEN_FILE", &token_file)
+        .env("CODEHUB_CACHE_DIR", world.dir.join("cache"))
+        .env_remove("CODEHUB_JOB_TOKEN");
+    let status = tokio::time::timeout(
+        RUN_BOUND,
+        tokio::task::spawn_blocking(move || agent.status()),
+    )
+    .await
+    .expect("the agent did not finish in time")
+    .unwrap()
     .unwrap();
-    let _ = tokio::time::timeout(RUN_BOUND, codehub_runner::run(config))
-        .await
-        .expect("the agent did not finish in time")
-        .unwrap();
+    assert!(status.success(), "the agent exited with {status}");
 
     assert_eq!(world.check(&changeset).await["state"], "passed");
 }

@@ -297,7 +297,7 @@ exit 0
 
 The output below was produced on 2026-11-13 from the commit `76660678f22722c791083986a3b82208c5561ff8` plus this file's change, except step 6, produced on 2026-11-14 from the commit `972693a32fd6f8e3eb0f4e55878a295b4b8d35d7` plus this change; changeset identifiers contain a timestamp, so yours differ, and every other line is the same. Cerbos reads `dev/cerbos/policies` when it starts, so a `make services` started before the policy granted `administer_runners` answers `ch: the action is not allowed` to step 1 until the services are started again.
 
-A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each command on this machine. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
+A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
 
 1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). A registration names bob's principal by its id, which `GET /v1/principal` answers for a token of bob's, here one from the same password grant as step 2's (ADR 0091; the id below was written by hand when principal ids were added, and differs per server):
 
@@ -316,14 +316,15 @@ A runner is a principal registered to claim the jobs of an organisation's checks
 2. Start `codehub-runner` in a third terminal, from the repository root, with bob's token in a file. It stays in the foreground and prints a line when a job starts and when it ends, for example `job 1 ended: Passed`. The token expires after a few minutes and the runner reads the file again before each request, so write the token again with the same `curl` when `ch checks` stops making progress:
 
    ```sh
-   cargo build --locked -p codehub-runner
+   cargo build --locked -p codehub-runner -p job-agent
    set -a; . dev/test.env; set +a
    export RUNNER_TOKEN_FILE=$(mktemp)
    curl -s -u "$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_ID:$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_SECRET" \
      -d grant_type=password -d username=bob \
      --data-urlencode "password=$CODEHUB_TEST_KEYCLOAK_PASSWORD_BOB" \
      "$CODEHUB_TEST_KEYCLOAK_ISSUER/protocol/openid-connect/token" | jq -r .access_token > "$RUNNER_TOKEN_FILE"
-   target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE"
+   target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE" \
+     --job-agent-command "$PWD/target/debug/job-agent"
    ```
 
 3. In the second terminal, land a change with a `.codehub/checks.toml`. It opens with `version = 1`, the format version, which the server requires and refuses any other value of. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:

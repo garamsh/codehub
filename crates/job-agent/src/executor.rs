@@ -1,11 +1,11 @@
-//! The executor driver port: runs one job in an environment the driver builds and removes.
+//! What running a job gives: how its command ended, its output and the files it left, and the
+//! stop request that ends it early.
 
 use std::fmt;
 
-use async_trait::async_trait;
 use tokio::sync::watch;
 
-use crate::job_source::{Job, Produced, RunOutcome, StopReason};
+use crate::job::{Produced, RunOutcome, StopReason};
 
 /// How the job's command ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,7 +18,7 @@ pub enum End {
     Stopped(StopReason),
 }
 
-/// How many of a job's objects the runner downloaded and how many it took from the cache.
+/// How many of a job's objects the agent downloaded and how many it took from the cache.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct ObjectCounts {
     /// Objects fetched from the server.
@@ -70,15 +70,6 @@ pub enum ExecutorError {
         /// What went wrong.
         reason: String,
     },
-    /// The orchestrator could not be reached or refused a request.
-    Orchestrator(String),
-    /// The job ended on the orchestrator without posting a result.
-    NoResult {
-        /// The phase it ended in.
-        phase: String,
-        /// The reason the orchestrator gave, where it gave one.
-        reason: Option<String>,
-    },
 }
 
 impl fmt::Display for ExecutorError {
@@ -95,14 +86,6 @@ impl fmt::Display for ExecutorError {
                     f,
                     "reading {path}, which the command left, failed: {reason}"
                 )
-            }
-            Self::Orchestrator(reason) => write!(f, "the orchestrator failed: {reason}"),
-            Self::NoResult { phase, reason } => {
-                write!(f, "the job ended {phase} without a result")?;
-                match reason {
-                    Some(reason) => write!(f, ": {reason}"),
-                    None => Ok(()),
-                }
             }
         }
     }
@@ -121,6 +104,7 @@ impl StopSignal {
 }
 
 /// The receiving half of a stop request, which an executor watches while it runs a job.
+#[derive(Clone)]
 pub struct Stop(watch::Receiver<Option<StopReason>>);
 
 impl Stop {
@@ -143,16 +127,4 @@ impl Stop {
             }
         }
     }
-}
-
-/// Runs a job's command with the changeset's files present.
-#[async_trait]
-pub trait Executor: Send + Sync {
-    /// Builds the environment for `job`, runs its command, and removes the environment. Where
-    /// `stop` requests one, ends the command and returns [`End::Stopped`].
-    ///
-    /// # Errors
-    ///
-    /// An [`ExecutorError`] where the environment could not be built or the command not started.
-    async fn run(&self, job: &Job, stop: Stop) -> Result<Execution, ExecutorError>;
 }

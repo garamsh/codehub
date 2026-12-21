@@ -1,14 +1,17 @@
-//! The runner's loop: claim a job, run it while heartbeating, report how it ended.
+//! The runner's loop: claim a job, start its agent in an environment while heartbeating, and
+//! report the job where the agent could not (ADR 0096).
 
 use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{MissedTickBehavior, interval_at};
 use tracing::Instrument;
 
-use crate::executor::{End, Execution, Executor, ExecutorError, Stop, StopSignal};
+use crate::driver::{Driver, End, Ended, Environment, EnvironmentFile, Stop, StopSignal};
 use crate::job_source::{
-    Heartbeat, Job, JobSource, Produced, Report, SourceError, Status, StopReason,
+    Heartbeat, Job, JobKind, JobSource, Report, SourceError, Status, StopReason,
 };
 
 /// How long the runner waits after a failed claim before it claims again.
@@ -16,6 +19,9 @@ pub const RETRY_PAUSE: Duration = Duration::from_secs(5);
 
 /// The shortest time between two heartbeats, whatever the server asks.
 const MIN_HEARTBEAT: Duration = Duration::from_secs(1);
+
+/// How many times the runner asks whether the agent reported, once its environment ended.
+const SETTLE_ATTEMPTS: u32 = 5;
 
 /// How many jobs the runner takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +32,50 @@ pub enum Mode {
     Forever,
 }
 
+/// How the runner starts a job's agent (issue #447 item 18).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Agent {
+    /// The agent's program, as the driver runs it.
+    pub command: String,
+    /// The server's URL as the job's environment reaches it, in `CODEHUB_SERVER`.
+    pub server: String,
+    /// Where the environment holds the job token, in `CODEHUB_JOB_TOKEN_FILE`; where none,
+    /// the token goes in `CODEHUB_JOB_TOKEN`.
+    pub token_file: Option<PathBuf>,
+}
+
+impl Agent {
+    /// The environment that runs `job`'s agent.
+    #[must_use]
+    pub fn environment(&self, job: &Job) -> Environment {
+        let mut variables = vec![
+            ("CODEHUB_SERVER".to_owned(), self.server.clone()),
+            ("CODEHUB_JOB".to_owned(), job.id.to_string()),
+        ];
+        let mut files = Vec::new();
+        match &self.token_file {
+            Some(path) => {
+                variables.push((
+                    "CODEHUB_JOB_TOKEN_FILE".to_owned(),
+                    path.display().to_string(),
+                ));
+                files.push(EnvironmentFile {
+                    path: path.clone(),
+                    bytes: job.token.clone().into_bytes(),
+                    mode: 0o600,
+                });
+            }
+            None => variables.push(("CODEHUB_JOB_TOKEN".to_owned(), job.token.clone())),
+        }
+        Environment {
+            name: format!("job-{}", job.id),
+            command: vec![self.command.clone()],
+            variables,
+            files,
+        }
+    }
+}
+
 /// Claims and runs jobs as `mode` says.
 ///
 /// # Errors
@@ -34,14 +84,15 @@ pub enum Mode {
 /// is logged and tried again after [`RETRY_PAUSE`], and the function does not return.
 pub async fn run(
     source: &dyn JobSource,
-    executor: &dyn Executor,
+    driver: &dyn Driver,
+    agent: &Agent,
     mode: Mode,
 ) -> Result<(), SourceError> {
     loop {
         match source.claim().await {
             Ok(Some(job)) => {
                 let span = tracing::info_span!("job", job.id = job.id.value());
-                run_job(source, executor, &job).instrument(span).await;
+                run_job(source, driver, agent, &job).instrument(span).await;
             }
             Ok(None) => {}
             Err(error) if mode == Mode::Once => return Err(error),
@@ -56,464 +107,138 @@ pub async fn run(
     }
 }
 
-async fn run_job(source: &dyn JobSource, executor: &dyn Executor, job: &Job) {
-    match &job.run {
-        Some(run) => eprintln!(
-            "job {} started: run in draft {} of {} in repository {}",
-            job.id, run.draft, job.organisation, job.repository
+/// Why the runner stopped a job's environment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stopping {
+    /// The server asked, for this reason.
+    Asked(StopReason),
+    /// The server no longer holds the job.
+    NotHeld,
+}
+
+async fn run_job(source: &dyn JobSource, driver: &dyn Driver, agent: &Agent, job: &Job) {
+    match &job.kind {
+        JobKind::Run { draft } => eprintln!(
+            "job {} started: run in draft {draft} of {} in repository {}",
+            job.id, job.organisation, job.repository
         ),
-        None => eprintln!(
-            "job {} started: {} check {} of {} in repository {}",
-            job.id, job.check, job.changeset, job.organisation, job.repository
+        JobKind::Check { check, changeset } => eprintln!(
+            "job {} started: {check} check {changeset} of {} in repository {}",
+            job.id, job.organisation, job.repository
         ),
     }
+    let environment = agent.environment(job);
     let (signal, stop) = Stop::channel();
-    let execution = executor
-        .run(job, stop)
-        .instrument(tracing::info_span!("execute"));
-    tokio::pin!(execution);
+    let stopping = Mutex::new(None);
+    let running = driver
+        .run(&environment, stop)
+        .instrument(tracing::info_span!("environment"));
+    tokio::pin!(running);
     let result = tokio::select! {
-        result = &mut execution => result,
-        never = keep_alive(source, job, &signal) => match never {},
+        result = &mut running => result,
+        never = keep_alive(source, job, &signal, &stopping) => match never {},
     };
-    let report = report_of(job, result);
+    let stopping = *stopping.lock().unwrap_or_else(PoisonError::into_inner);
+    let report = match result {
+        Err(error) => Some(Report {
+            status: Status::Failed,
+            output: error.to_string(),
+        }),
+        Ok(Ended {
+            end: End::Stopped, ..
+        }) => match stopping {
+            Some(Stopping::Asked(reason)) => Some(stopped(reason)),
+            Some(Stopping::NotHeld) | None => None,
+        },
+        Ok(ended) => settle(source, job, &ended).await,
+    };
+    let Some(report) = report else {
+        eprintln!("job {} ended", job.id);
+        return;
+    };
     eprintln!("job {} ended: {:?}", job.id, report.status);
-    if let Err(error) = source.report(job.id, &report).await {
+    if let Err(error) = source.report(job, &report).await {
         eprintln!("job {}: reporting failed: {error}", job.id);
     }
 }
 
-/// Heartbeats for as long as it is polled, and passes on a stop the server asks for.
-async fn keep_alive(source: &dyn JobSource, job: &Job, signal: &StopSignal) -> Infallible {
+fn stopped(reason: StopReason) -> Report {
+    Report {
+        status: match reason {
+            StopReason::TimedOut => Status::TimedOut,
+            StopReason::Cancelled => Status::Cancelled,
+        },
+        output: String::new(),
+    }
+}
+
+/// What the runner reports once `job`'s environment ended by itself: nothing where its agent
+/// reported, and otherwise that the agent ended without a report, with the end of its log.
+async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Report> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match source.heartbeat(job.id).await {
+            Ok(Heartbeat::Ended) | Err(SourceError::NotHeld) => return None,
+            Ok(Heartbeat::Stop(reason)) => return Some(stopped(reason)),
+            Ok(Heartbeat::Continue) => break,
+            Err(error) if attempts < SETTLE_ATTEMPTS => {
+                eprintln!("job {}: heartbeat failed: {error}", job.id);
+                tokio::time::sleep(MIN_HEARTBEAT).await;
+            }
+            Err(error) => {
+                eprintln!("job {}: heartbeat failed: {error}", job.id);
+                break;
+            }
+        }
+    }
+    let end = match ended.end {
+        End::Exited(code) => format!("exited with code {code}"),
+        End::Signalled(signal) => format!("was ended by signal {signal}"),
+        End::Stopped => "was stopped".to_owned(),
+    };
+    Some(Report {
+        status: Status::Failed,
+        output: format!(
+            "the job agent {end} without reporting the job\n{}",
+            ended.log
+        ),
+    })
+}
+
+/// Heartbeats for as long as it is polled, and stops the environment where the server asks or no
+/// longer holds the job.
+async fn keep_alive(
+    source: &dyn JobSource,
+    job: &Job,
+    signal: &StopSignal,
+    stopping: &Mutex<Option<Stopping>>,
+) -> Infallible {
     let every = job.heartbeat_interval.max(MIN_HEARTBEAT);
     let mut ticks = interval_at(tokio::time::Instant::now() + every, every);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        match source.heartbeat(job.id).await {
-            Ok(Heartbeat::Continue) => {}
-            Ok(Heartbeat::Stop(reason)) => signal.send(reason),
+        let why = match source.heartbeat(job.id).await {
+            // An agent that reported is on its way out; its environment ends by itself.
+            Ok(Heartbeat::Continue | Heartbeat::Ended) => continue,
+            Ok(Heartbeat::Stop(reason)) => Stopping::Asked(reason),
             Err(SourceError::NotHeld) => {
                 eprintln!("job {}: the server no longer holds it; stopping", job.id);
-                signal.send(StopReason::Cancelled);
-                std::future::pending::<Infallible>().await;
+                Stopping::NotHeld
             }
-            Err(error) => eprintln!("job {}: heartbeat failed: {error}", job.id),
-        }
-    }
-}
-
-fn report_of(job: &Job, result: Result<Execution, ExecutorError>) -> Report {
-    let is_run = job.run.is_some();
-    match result {
-        Ok(Execution {
-            end,
-            output,
-            produced,
-            objects,
-            run,
-        }) => {
-            let (status, exit_code) = match end {
-                End::Exited(0) => (Status::Passed, Some(0)),
-                End::Exited(code) => (Status::Failed, Some(code)),
-                End::Signalled(_) => (Status::Failed, None),
-                End::Stopped(StopReason::TimedOut) => (Status::TimedOut, None),
-                End::Stopped(StopReason::Cancelled) => (Status::Cancelled, None),
-            };
-            // A run's files count whatever the exit code; a check's only when it passed.
-            let kept = status == Status::Passed || (is_run && exit_code.is_some());
-            Report {
-                status,
-                exit_code,
-                output,
-                produced: if kept { produced } else { Produced::default() },
-                objects,
-                run: is_run.then(|| run.unwrap_or_default()),
+            Err(error) => {
+                eprintln!("job {}: heartbeat failed: {error}", job.id);
+                continue;
             }
-        }
-        Err(error) => {
-            if is_run {
-                eprintln!("job {}: the executor failed: {error}", job.id);
-            }
-            Report {
-                status: Status::Failed,
-                exit_code: None,
-                output: error.to_string(),
-                produced: Produced::default(),
-                objects: None,
-                run: is_run.then(Default::default),
-            }
-        }
+        };
+        stopping
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(why);
+        signal.send();
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-
-    use async_trait::async_trait;
-
-    use crate::job_source::{Address, JobId};
-
-    use super::*;
-
-    fn job() -> Job {
-        Job {
-            id: JobId::new(7),
-            organisation: "acme".into(),
-            repository: 3,
-            changeset: Address::new([1; 32]),
-            check: "unit".into(),
-            folder: String::new(),
-            outputs: Vec::new(),
-            caches: Vec::new(),
-            command: "true".into(),
-            heartbeat_interval: Duration::from_secs(5),
-            files: Vec::new(),
-            run: None,
-        }
-    }
-
-    #[derive(Default)]
-    struct Source {
-        claims: Mutex<VecDeque<Result<Option<Job>, SourceError>>>,
-        answers: Mutex<VecDeque<Result<Heartbeat, SourceError>>>,
-        heartbeats: Mutex<u32>,
-        reports: Mutex<Vec<(JobId, Report)>>,
-    }
-
-    impl Source {
-        fn with_job() -> Self {
-            let source = Self::default();
-            source.claims.lock().unwrap().push_back(Ok(Some(job())));
-            source
-        }
-
-        fn reported(&self) -> Vec<Report> {
-            self.reports
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(_, report)| report.clone())
-                .collect()
-        }
-    }
-
-    #[async_trait]
-    impl JobSource for Source {
-        async fn claim(&self) -> Result<Option<Job>, SourceError> {
-            let next = self.claims.lock().unwrap().pop_front();
-            match next {
-                Some(answer) => answer,
-                // A server holds a claim it has no job for.
-                None => std::future::pending().await,
-            }
-        }
-
-        async fn heartbeat(&self, _: JobId) -> Result<Heartbeat, SourceError> {
-            *self.heartbeats.lock().unwrap() += 1;
-            self.answers
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Ok(Heartbeat::Continue))
-        }
-
-        async fn report(&self, job: JobId, report: &Report) -> Result<(), SourceError> {
-            self.reports.lock().unwrap().push((job, report.clone()));
-            Ok(())
-        }
-    }
-
-    /// Ends after `after` with `end`, or when asked to stop.
-    struct Executes {
-        after: Duration,
-        end: Result<End, String>,
-    }
-
-    #[async_trait]
-    impl Executor for Executes {
-        async fn run(&self, _: &Job, mut stop: Stop) -> Result<Execution, ExecutorError> {
-            tokio::select! {
-                reason = stop.requested() => Ok(Execution {
-                    end: End::Stopped(reason),
-                    output: "stopped".into(),
-                    produced: Produced::default(),
-                    objects: None,
-                    run: None,
-                }),
-                () = tokio::time::sleep(self.after) => match &self.end {
-                    Ok(end) => Ok(Execution {
-                        end: *end,
-                        output: "out".into(),
-                        produced: Produced::default(),
-                        objects: None,
-                        run: None,
-                    }),
-                    Err(text) => Err(ExecutorError::Mismatch { path: text.clone() }),
-                },
-            }
-        }
-    }
-
-    fn quick(end: End) -> Executes {
-        Executes {
-            after: Duration::from_secs(1),
-            end: Ok(end),
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_command_that_exits_zero_is_reported_passed_with_its_output() {
-        let source = Source::with_job();
-        run(&source, &quick(End::Exited(0)), Mode::Once)
-            .await
-            .unwrap();
-        assert_eq!(
-            source.reported(),
-            [Report {
-                status: Status::Passed,
-                exit_code: Some(0),
-                output: "out".into(),
-                produced: Produced::default(),
-                objects: None,
-                run: None,
-            }]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_command_that_exits_otherwise_is_reported_failed_with_its_code() {
-        let source = Source::with_job();
-        run(&source, &quick(End::Exited(3)), Mode::Once)
-            .await
-            .unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!((report.status, report.exit_code), (Status::Failed, Some(3)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_command_ended_by_a_signal_is_reported_failed_without_a_code() {
-        let source = Source::with_job();
-        run(&source, &quick(End::Signalled(9)), Mode::Once)
-            .await
-            .unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!((report.status, report.exit_code), (Status::Failed, None));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_driver_error_is_reported_failed_with_its_text() {
-        let source = Source::with_job();
-        let executor = Executes {
-            after: Duration::from_secs(1),
-            end: Err("bad".into()),
-        };
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!(report.status, Status::Failed);
-        assert!(report.output.contains("bad"), "{}", report.output);
-    }
-
-    /// Answers every job with `execution`.
-    struct Answers(Execution);
-
-    #[async_trait]
-    impl Executor for Answers {
-        async fn run(&self, _: &Job, _: Stop) -> Result<Execution, ExecutorError> {
-            Ok(self.0.clone())
-        }
-    }
-
-    fn run_source() -> Source {
-        let mut run = job();
-        run.run = Some(crate::job_source::RunWork {
-            draft: "feature".into(),
-            add: Vec::new(),
-            env: Vec::new(),
-            caches: Vec::new(),
-        });
-        let source = Source::default();
-        source.claims.lock().unwrap().push_back(Ok(Some(run)));
-        source
-    }
-
-    fn produced_one() -> Produced {
-        Produced {
-            outputs: vec![crate::job_source::ProducedFile {
-                path: "out/a".parse().unwrap(),
-                address: Address::new([5; 32]),
-                executable: false,
-                bytes: b"a".to_vec(),
-            }],
-            caches: Vec::new(),
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_that_exits_nonzero_is_reported_with_its_outcome_and_its_files() {
-        let source = run_source();
-        let outcome = crate::job_source::RunOutcome {
-            refused: vec!["x".into()],
-            ..Default::default()
-        };
-        let executor = Answers(Execution {
-            end: End::Exited(2),
-            output: String::new(),
-            produced: produced_one(),
-            objects: None,
-            run: Some(outcome.clone()),
-        });
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!(report.exit_code, Some(2));
-        assert_eq!(report.run, Some(outcome));
-        assert_eq!(report.produced.outputs.len(), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_check_that_exits_nonzero_reports_no_files() {
-        let source = Source::with_job();
-        let executor = Answers(Execution {
-            end: End::Exited(2),
-            output: String::new(),
-            produced: produced_one(),
-            objects: None,
-            run: None,
-        });
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert!(report.produced.outputs.is_empty());
-        assert_eq!(report.run, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_stopped_or_failed_by_its_executor_reports_an_empty_outcome_and_no_files() {
-        let source = run_source();
-        let executor = Answers(Execution {
-            end: End::Stopped(StopReason::TimedOut),
-            output: String::new(),
-            produced: produced_one(),
-            objects: None,
-            run: None,
-        });
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!(report.status, Status::TimedOut);
-        assert_eq!(report.run, Some(crate::job_source::RunOutcome::default()));
-        assert!(report.produced.outputs.is_empty());
-
-        let source = run_source();
-        let executor = Executes {
-            after: Duration::from_secs(1),
-            end: Err("bad".into()),
-        };
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!(report.exit_code, None);
-        assert_eq!(report.run, Some(crate::job_source::RunOutcome::default()));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn heartbeats_are_no_closer_than_the_minimum_whatever_the_server_asks() {
-        let source = Source::default();
-        let mut asked = job();
-        asked.heartbeat_interval = Duration::from_millis(10);
-        source.claims.lock().unwrap().push_back(Ok(Some(asked)));
-        let executor = Executes {
-            after: Duration::from_millis(2500),
-            end: Ok(End::Exited(0)),
-        };
-        run(&source, &executor, Mode::Once).await.unwrap();
-        assert_eq!(*source.heartbeats.lock().unwrap(), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_job_is_heartbeated_while_it_runs() {
-        let source = Source::with_job();
-        let executor = Executes {
-            after: Duration::from_secs(12),
-            end: Ok(End::Exited(0)),
-        };
-        run(&source, &executor, Mode::Once).await.unwrap();
-        assert_eq!(*source.heartbeats.lock().unwrap(), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stop_from_the_server_stops_the_command_and_is_reported_by_reason() {
-        for (reason, status) in [
-            (StopReason::TimedOut, Status::TimedOut),
-            (StopReason::Cancelled, Status::Cancelled),
-        ] {
-            let source = Source::with_job();
-            source
-                .answers
-                .lock()
-                .unwrap()
-                .push_back(Ok(Heartbeat::Stop(reason)));
-            let executor = Executes {
-                after: Duration::from_secs(3600),
-                end: Ok(End::Exited(0)),
-            };
-            run(&source, &executor, Mode::Once).await.unwrap();
-            let [report] = source.reported().try_into().unwrap();
-            assert_eq!((report.status, report.exit_code), (status, None));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_job_the_server_no_longer_holds_is_stopped() {
-        let source = Source::with_job();
-        source
-            .answers
-            .lock()
-            .unwrap()
-            .push_back(Err(SourceError::NotHeld));
-        let executor = Executes {
-            after: Duration::from_secs(3600),
-            end: Ok(End::Exited(0)),
-        };
-        run(&source, &executor, Mode::Once).await.unwrap();
-        let [report] = source.reported().try_into().unwrap();
-        assert_eq!(report.status, Status::Cancelled);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn once_ends_after_a_claim_that_returned_nothing() {
-        let source = Source::default();
-        source.claims.lock().unwrap().push_back(Ok(None));
-        run(&source, &quick(End::Exited(0)), Mode::Once)
-            .await
-            .unwrap();
-        assert!(source.reported().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn once_returns_a_failed_claim() {
-        let source = Source::default();
-        source
-            .claims
-            .lock()
-            .unwrap()
-            .push_back(Err(SourceError::Status(500)));
-        let result = run(&source, &quick(End::Exited(0)), Mode::Once).await;
-        assert_eq!(result, Err(SourceError::Status(500)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn forever_pauses_after_a_failed_claim_and_claims_again() {
-        let source = Source::with_job();
-        source
-            .claims
-            .lock()
-            .unwrap()
-            .push_front(Err(SourceError::Token("none".into())));
-        let started = tokio::time::Instant::now();
-        let executor = quick(End::Exited(0));
-        let forever = run(&source, &executor, Mode::Forever);
-        let _ = tokio::time::timeout(Duration::from_secs(30), forever).await;
-        assert_eq!(source.reported().len(), 1);
-        assert!(started.elapsed() >= RETRY_PAUSE);
-    }
-}
+mod tests;

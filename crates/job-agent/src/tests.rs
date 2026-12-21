@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode, Uri};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
-use crate::job_source::Address;
+use crate::job::Address;
 
 use super::*;
 
@@ -41,7 +41,7 @@ async fn answer(
     stub.seen
         .push((method.clone(), path.clone(), body.to_vec()));
     match (method.as_str(), path.as_str()) {
-        ("GET", "/v1/runner/job/7") => match stub.describe_refused {
+        ("GET", "/v1/job/7") => match stub.describe_refused {
             Some(status) => (status, Vec::new()),
             None => (
                 StatusCode::OK,
@@ -49,7 +49,7 @@ async fn answer(
             ),
         },
         ("GET", "/file") => (StatusCode::OK, stub.file.clone()),
-        ("POST", "/v1/runner/job/7/uploads") => {
+        ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let grants: Vec<Value> = request["files"]
                 .as_array()
@@ -57,14 +57,14 @@ async fn answer(
                 .iter()
                 .map(|file| {
                     let url = format!("{}/stored", stub.description["base"].as_str().unwrap());
-                    json!({"address": file["address"], "grant": {"url": url, "headers": []}})
+                    json!({"address": file["address"], "grant": grant(&url, "PUT")})
                 })
                 .collect();
             let body = serde_json::to_vec(&json!({ "grants": grants })).unwrap();
             (StatusCode::OK, body)
         }
         ("PUT", "/stored") => (StatusCode::OK, Vec::new()),
-        ("POST", "/v1/runner/job/7/result") => {
+        ("POST", "/v1/job/7/result") => {
             if stub.failing_reports > 0 {
                 stub.failing_reports -= 1;
                 (StatusCode::SERVICE_UNAVAILABLE, Vec::new())
@@ -85,6 +85,10 @@ fn scratch(name: &str) -> PathBuf {
 
 fn address_of(bytes: &[u8]) -> String {
     Address::new(sha2::Sha256::digest(bytes).into()).to_string()
+}
+
+fn grant(url: &str, method: &str) -> Value {
+    json!({"url": url, "method": method, "headers": [], "expires_at": 4_102_444_800_u64})
 }
 
 /// The description of check job 7 that runs `command` with one file `input`.
@@ -108,13 +112,14 @@ fn description(base: &str, command: &str, input: &[u8]) -> Value {
             "path": "input",
             "address": address_of(input),
             "executable": false,
-            "download": {"url": format!("{base}/file"), "headers": []},
+            "size": input.len(),
+            "download": grant(&format!("{base}/file"), "GET"),
         }],
     })
 }
 
 /// A stub that describes a job running `command`, and the settings that reach it.
-async fn serve(name: &str, command: &str) -> (Shared, RunJob, PathBuf) {
+async fn serve(name: &str, command: &str) -> (Shared, Settings, PathBuf) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let stub: Shared = Arc::new(Mutex::new(Stub {
@@ -130,14 +135,21 @@ async fn serve(name: &str, command: &str) -> (Shared, RunJob, PathBuf) {
     (stub, settings, directory)
 }
 
-fn settings(directory: &Path, server: Option<String>) -> RunJob {
-    RunJob {
+fn settings(directory: &Path, server: Option<String>) -> Settings {
+    Settings {
         server,
-        job: Some(7),
-        token_file: directory.join("token"),
-        description: directory.join("job.json"),
-        termination_log: directory.join("termination-log"),
+        job: Some("7".to_owned()),
+        token_file: Some(directory.join("token")),
+        token: None,
+        cache_dir: Some(directory.join("cache")),
+        work_dir: directory.to_owned(),
     }
+}
+
+/// Runs the agent with no stop asked.
+async fn agent(settings: &Settings, retry: Retry) -> Result<u8, String> {
+    let (_signal, stop) = Stop::channel();
+    super::agent(settings, retry, stop).await
 }
 
 const QUICK: Retry = Retry {
@@ -156,18 +168,22 @@ fn requests(stub: &Shared, method: &str, path: &str) -> Vec<Vec<u8>> {
 }
 
 fn reported(stub: &Shared) -> Value {
-    let reports = requests(stub, "POST", "/v1/runner/job/7/result");
+    let reports = requests(stub, "POST", "/v1/job/7/result");
     serde_json::from_slice(reports.last().unwrap()).unwrap()
 }
 
 #[tokio::test]
-async fn the_command_runs_its_outputs_are_uploaded_and_its_code_is_reported_and_returned() {
+async fn the_command_runs_its_outputs_are_uploaded_and_its_end_is_reported() {
     let (stub, settings, directory) =
-        serve("runs", "mkdir out; cp input out/copy; echo done; exit 4").await;
-    assert_eq!(agent(&settings, QUICK).await, Ok(4));
+        serve("runs", "mkdir out; cp input out/copy; echo done").await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
     assert_eq!(requests(&stub, "PUT", "/stored"), [b"input bytes".to_vec()]);
     let report = reported(&stub);
-    assert_eq!(report["end"], json!({"kind": "exited", "code": 4}));
+    assert_eq!(report["end"], json!({"kind": "exited", "code": 0}));
+    assert_eq!(
+        report["outputs"],
+        json!([{"path": "out/copy", "address": address_of(b"input bytes"), "executable": false}])
+    );
     assert_eq!(report["output_tail"], "done\n");
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -184,28 +200,22 @@ async fn a_command_a_signal_ends_is_reported_with_the_signal() {
 }
 
 #[tokio::test]
-async fn a_missing_contract_variable_or_token_is_refused_naming_it_before_any_call() {
+async fn a_missing_job_or_token_is_refused_naming_it_before_any_call() {
     let (stub, complete, directory) = serve("missing", "true").await;
-    let no_server = RunJob {
-        server: None,
-        ..complete.clone()
-    };
-    let error = agent(&no_server, QUICK).await.unwrap_err();
-    assert!(error.contains("CODEHUB_SERVER"), "{error}");
-    let no_job = RunJob {
+    let no_job = Settings {
         job: None,
         ..complete.clone()
     };
     let error = agent(&no_job, QUICK).await.unwrap_err();
     assert!(error.contains("CODEHUB_JOB"), "{error}");
-    let no_token = RunJob {
-        token_file: directory.join("absent"),
+    let no_token = Settings {
+        token_file: Some(directory.join("absent")),
         ..complete.clone()
     };
     let error = agent(&no_token, QUICK).await.unwrap_err();
     assert!(error.contains("token"), "{error}");
     assert!(stub.lock().unwrap().seen.is_empty());
-    // The control: with all three, the job runs.
+    // The control: with both, the job runs.
     assert_eq!(agent(&complete, QUICK).await, Ok(0));
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -247,7 +257,7 @@ async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
     let (stub, settings, directory) = serve("retry", "exit 3").await;
     stub.lock().unwrap().failing_reports = 2;
     assert_eq!(agent(&settings, QUICK).await, Ok(3));
-    assert_eq!(requests(&stub, "POST", "/v1/runner/job/7/result").len(), 3);
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 3);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -270,28 +280,79 @@ fn a_failed_call_is_made_again_for_30_seconds() {
 }
 
 #[tokio::test]
-async fn with_no_server_the_described_job_runs_and_its_output_is_the_termination_message() {
+async fn with_no_server_the_described_job_runs_and_its_code_is_returned() {
     let directory = scratch("from-file");
     let mut described = description("http://unused", "echo from the file; exit 2", b"");
     described["files"] = json!([]);
-    std::fs::write(
-        directory.join("job.json"),
-        serde_json::to_vec(&described).unwrap(),
-    )
-    .unwrap();
-    let settings = settings(&directory, None);
+    let file = directory.join("job.json");
+    std::fs::write(&file, serde_json::to_vec(&described).unwrap()).unwrap();
+    let settings = Settings {
+        job: Some(file.display().to_string()),
+        ..settings(&directory, None)
+    };
     assert_eq!(agent(&settings, QUICK).await, Ok(2));
-    assert_eq!(
-        std::fs::read_to_string(&settings.termination_log).unwrap(),
-        "from the file\n"
-    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_job_ends_its_command_and_is_not_reported() {
+    let (stub, settings, directory) = serve("stopped", "sleep 30").await;
+    let (signal, stop) = Stop::channel();
+    let job = tokio::spawn({
+        let settings = settings.clone();
+        async move { super::agent(&settings, QUICK, stop).await }
+    });
+    // The command has started once its directory holds the fetched file.
+    while requests(&stub, "GET", "/file").is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    signal.send(StopReason::Stopped);
+    assert_eq!(job.await.unwrap(), Ok(143));
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(requests(&stub, "POST", "/v1/job/7/result").is_empty());
     std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
-fn the_termination_message_is_the_end_of_the_output_from_a_character_start() {
-    assert_eq!(tail("abc", 8), "abc");
-    assert_eq!(tail("abcdef", 3), "def");
-    assert_eq!(tail("aé", 1), "");
-    assert_eq!(tail("éab", 3), "ab");
+fn the_settings_are_read_from_the_contract_variables_and_an_empty_one_is_absent() {
+    let variables = [
+        ("CODEHUB_SERVER", "http://server"),
+        ("CODEHUB_JOB", "7"),
+        ("CODEHUB_JOB_TOKEN_FILE", ""),
+        ("CODEHUB_JOB_TOKEN", "secret"),
+        ("CODEHUB_CACHE_DIR", "/cache"),
+    ];
+    let settings = Settings::from(
+        |name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.into())
+        },
+        PathBuf::from("/work"),
+    );
+    assert_eq!(settings.server.as_deref(), Some("http://server"));
+    assert_eq!(settings.job.as_deref(), Some("7"));
+    assert_eq!(settings.token_file, None);
+    assert_eq!(settings.token.as_deref(), Some("secret"));
+    assert_eq!(settings.cache_dir, Some(PathBuf::from("/cache")));
+}
+
+#[tokio::test]
+async fn with_no_token_file_the_token_variable_is_used() {
+    let settings = Settings {
+        token_file: None,
+        token: Some(" job-token \n".to_owned()),
+        ..Settings::default()
+    };
+    assert_eq!(token(&settings).await.as_deref(), Ok("job-token"));
+    let none = Settings::default();
+    assert!(
+        token(&none)
+            .await
+            .unwrap_err()
+            .contains("CODEHUB_JOB_TOKEN")
+    );
 }

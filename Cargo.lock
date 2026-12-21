@@ -213,6 +213,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "api-spec"
 version = "0.0.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 
@@ -622,7 +623,6 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
- "object-cache",
  "opentelemetry",
  "opentelemetry_sdk",
  "otlp-export",
@@ -1715,6 +1715,21 @@ checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "job-agent"
+version = "0.0.0"
+dependencies = [
+ "api-spec",
+ "axum",
+ "object-cache",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

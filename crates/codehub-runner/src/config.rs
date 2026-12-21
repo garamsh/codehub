@@ -5,8 +5,11 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
-/// The default bound of the object cache in bytes, 10 GiB.
-pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
+/// Where a job's environment holds its job token, where no other place is given.
+pub const DEFAULT_JOB_TOKEN_FILE: &str = "/run/codehub/job-token";
+
+/// The job agent's program, where no other is given: `job-agent` on the `PATH`.
+pub const DEFAULT_JOB_AGENT_COMMAND: &str = "job-agent";
 
 /// Where the runner runs a job's command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
@@ -18,36 +21,9 @@ pub enum ExecutorKind {
 /// What the runner does instead of claiming jobs.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// The job agent: runs one job through the job API, inside the environment an isolating
-    /// driver made for it.
-    RunJob(RunJob),
     /// Runs one job with no files and a given command through the configured executor, with no
     /// server, and exits with the command's code.
     CheckExecutor(Box<CheckExecutor>),
-}
-
-/// The settings of `run-job`: what the environment contract gives the job agent.
-#[derive(Args, Clone, Debug)]
-pub struct RunJob {
-    /// The server's base URL; where absent, the job is read from the description file.
-    #[arg(long, env = "CODEHUB_SERVER")]
-    pub server: Option<String>,
-
-    /// The job's number.
-    #[arg(long, env = "CODEHUB_JOB")]
-    pub job: Option<u64>,
-
-    /// The file holding the job token.
-    #[arg(long, default_value = "/run/codehub/job-token")]
-    pub token_file: PathBuf,
-
-    /// The job description that `check-executor` places where no server is given.
-    #[arg(long, default_value = "/run/codehub/job.json")]
-    pub description: PathBuf,
-
-    /// Where the end of the output is written where no server is given.
-    #[arg(long, default_value = "/dev/termination-log")]
-    pub termination_log: PathBuf,
 }
 
 /// The settings of `check-executor`: the executor's, as the runner takes them, and the job's.
@@ -70,14 +46,13 @@ pub struct CheckExecutor {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The most bytes of objects the runner keeps between jobs under the work directory, for the
-    /// host executor; the least recently used are removed after each job.
+    /// The job agent's program, which the host driver starts in each job's directory.
     #[arg(
         long,
-        env = "CODEHUB_RUNNER_OBJECT_CACHE_SIZE",
-        default_value_t = DEFAULT_OBJECT_CACHE_SIZE
+        env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
+        default_value = DEFAULT_JOB_AGENT_COMMAND
     )]
-    pub object_cache_size: u64,
+    pub job_agent_command: String,
 
     /// Where the job's command runs.
     #[arg(
@@ -134,14 +109,26 @@ pub struct Config {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The most bytes of objects the runner keeps between jobs under the work directory, for the
-    /// host executor; the least recently used are removed after each job.
+    /// The job agent's program, which the host driver starts in each job's directory.
     #[arg(
         long,
-        env = "CODEHUB_RUNNER_OBJECT_CACHE_SIZE",
-        default_value_t = DEFAULT_OBJECT_CACHE_SIZE
+        env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
+        default_value = DEFAULT_JOB_AGENT_COMMAND
     )]
-    pub object_cache_size: u64,
+    pub job_agent_command: String,
+
+    /// The server's base URL as a job's environment reaches it; `--server` where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_JOB_SERVER_URL")]
+    pub job_server_url: Option<String>,
+
+    /// Where a job's environment holds its job token; empty, the token goes in the variable
+    /// `CODEHUB_JOB_TOKEN` instead.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_JOB_TOKEN_FILE",
+        default_value = DEFAULT_JOB_TOKEN_FILE
+    )]
+    pub job_token_file: String,
 
     /// Claim once, run the job it returns, and exit.
     #[arg(long)]
@@ -167,7 +154,9 @@ impl fmt::Debug for Config {
             client_id,
             client_secret_env,
             work_dir,
-            object_cache_size,
+            job_agent_command,
+            job_server_url,
+            job_token_file,
             once,
             executor,
         } = self;
@@ -179,7 +168,9 @@ impl fmt::Debug for Config {
             .field("client_id", client_id)
             .field("client_secret_env", client_secret_env)
             .field("work_dir", work_dir)
-            .field("object_cache_size", object_cache_size)
+            .field("job_agent_command", job_agent_command)
+            .field("job_server_url", job_server_url)
+            .field("job_token_file", job_token_file)
             .field("once", once)
             .field("executor", executor)
             .finish()
@@ -274,14 +265,32 @@ mod tests {
     }
 
     #[test]
-    fn run_job_needs_no_runner_setting_and_reads_the_contract_paths() {
-        let config = parse(&["run-job", "--server", "http://s", "--job", "7"]).unwrap();
-        let Some(Command::RunJob(agent)) = config.command else {
-            panic!("the subcommand is parsed");
-        };
-        assert_eq!(agent.job, Some(7));
-        assert_eq!(agent.token_file, PathBuf::from("/run/codehub/job-token"));
-        assert!(parse(&["run-job", "--job", "seven"]).is_err());
+    fn the_job_agent_is_started_as_job_agent_with_its_token_in_the_contract_file() {
+        let config = parse(&["--server", "http://s", "--token-file", "/t"]).unwrap();
+        assert_eq!(config.job_agent_command, "job-agent");
+        assert_eq!(config.job_server_url, None);
+        assert_eq!(config.job_token_file, "/run/codehub/job-token");
+        let config = parse(&[
+            "--server",
+            "http://s",
+            "--token-file",
+            "/t",
+            "--job-agent-command",
+            "/opt/job-agent",
+            "--job-server-url",
+            "http://inside",
+            "--job-token-file",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(config.job_agent_command, "/opt/job-agent");
+        assert_eq!(config.job_server_url.as_deref(), Some("http://inside"));
+        assert_eq!(config.job_token_file, "");
+    }
+
+    #[test]
+    fn run_job_is_no_longer_a_mode_of_the_runner() {
+        assert!(parse(&["run-job", "--server", "http://s", "--job", "7"]).is_err());
     }
 
     #[test]
