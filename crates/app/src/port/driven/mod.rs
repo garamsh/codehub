@@ -19,5 +19,6 @@ pub mod owed_checks;
 pub mod principal_directory;
 pub mod rate_allowance;
 pub mod registry_token_issuance;
+pub mod release_refs;
 pub mod repository_directory;
 pub mod runner_registry;

@@ -21,7 +21,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `main` — what agents base their work on, and what landing advances;
   - `last-green` — what CI and deployment base on;
   - `last-green/<folder>` — for each folder other than the root that declares checks, the newest changeset on `main` where every blocking check of the folder, and every check those need wherever declared, passed; it moves forward only, is created at the first such changeset, is removed when `last-green` reaches a tree that declares no check in the folder, and is read with `read` on the folder;
-  - `release/<name>` — created, moved forward and deleted by compare-and-swap under the `release` action, granted for the whole repository only; it may name a folder at creation, and its target is always on `main`'s first-parent chain at or before that folder's `last-green`, or `last-green` where it names none.
+  - `release/<name>` — created, moved forward and deleted by compare-and-swap under the `release` action, granted for the whole repository only; it may name a folder at creation, and its target is always on `main`'s first-parent chain at or before that folder's `last-green`, or `last-green` where it names none; one that names a folder is listed to those who read the folder, and one that names none, like `main` and `last-green`, to every reader of the repository.
 - **PostgreSQL holds the directory, the changeset log, refs, drafts, derived data and grants** in one schema shared by all organisations, with a repository identifier on every row below the directory. The minimum major version is 18, the server takes a connection URL, migrations are forward-only SQL files in `crates/adapter-postgres` applied by the `migrate` role, or at start by `all` (ADR 0052), and connections are pooled in process, 40 per server process by default, with the sum over processes kept below PostgreSQL's `max_connections` (ADR 0022, ADR 0037). The server finds the writable primary among the hosts of a URL and follows it after a failover, retries the statements a transient error interrupted where a retry is safe, bounds the wait for a connection and the running time of a statement, serves the reads of immutable data from a read replica where one is set, and runs behind a transaction-mode pooler (ADR 0054).
 - **A draft is identified by repository, principal and draft name** (ADR 0022).
 - **A landing that lost the compare-and-swap leaves its changeset and derived rows**, which a retry reuses because they are content-addressed (ADR 0022); collection removes them once no ref reaches them (ADR 0083).
@@ -34,6 +34,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - its base is fixed at `main` when it is opened, and is absent where `main` is unset, and it carries a description that a landing without a message takes as its message;
   - it closes when it lands, and one workspace serves one task, so following `main` within a task is not provided;
   - its changes are recorded path by path or as one snapshot of several paths applied together, and a restore removes a path's change;
+  - a stage or a snapshot may carry preconditions, `if`, each tagged by its `type`, all checked against the version the change is recorded at, so that nothing is recorded where one fails; the first type, `path`, holds where the draft holds the path as the given kind and content, or holds nothing there, and a server refuses a type it does not know (ADR 0103);
   - the server answers what it changes against its base, as statuses and as a line diff;
   - it has a version, 0 when it opens and one more each time its changes are recorded (a snapshot, a `put`, a restore or a write-back), and setting the description does not change it; each opening is an instance, which landing closes, so reopening the name starts a new instance at version 0 (ADR 0051);
   - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0075).
@@ -177,9 +178,10 @@ The ports below follow from the decisions, named for the conversation and in the
 ## Built
 
 - **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x05`: `crates/app/src/domain/encoding.rs`.
-- **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the runner; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0029_chunked_files.sql`.
+- **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the runner; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0031_chunked_files.sql`.
 - **Derived data**: Merkle trees, file-version nodes, skip lists (`crates/app/src/domain/ancestry.rs`, migration `0019_changeset_skips.sql`), history through every previous version (`crates/app/src/use_case/history.rs`) and blame (`crates/app/src/domain/blame.rs`, migration `0027_blames.sql`).
 - **The refs `main`, `last-green` and `last-green/<folder>`**, read at `/v1/orgs/{org}/repos/{repo}/refs/{name}` and `…/refs/last-green/{*path}` (`crates/adapter-http/src/lib.rs`).
+- **Release refs** `release/<name>`, listed with the other refs at `/v1/orgs/{org}/repos/{repo}/refs` and created, moved and deleted at `…/refs/release/{*name}` under the `release` action (`crates/app/src/domain/release.rs`, `crates/app/src/use_case/release_refs.rs`, `crates/adapter-http/src/releases.rs`, migration `0030_release_refs.sql`).
 - **Landing**: the rebase and the landing merge (`crates/app/src/domain/merge/`, the Histogram diff in `crates/app/src/domain/diff.rs`), the retry of a lost swap, 32 by default (`crates/app/src/use_case/landing_attempts.rs`), the gate per process (`crates/app/src/use_case/landing_gates.rs`), and the owed-checks outbox (`crates/app/src/use_case/owed_checks_relay.rs`, migration `0026_owed_checks.sql`).
 - **Post-land checks**: `.codehub/checks.toml` read with `version = 1` required (`crates/adapter-toml`), `inputs`, `needs`, `outputs`, `caches` and the result cache, `last-green` and the automatic revert (`crates/app/src/use_case/post_land_checks.rs`, `crates/app/src/use_case/last_green.rs`).
 - **Workspaces**: drafts, snapshots, restore and diff (`crates/app/src/use_case/workspace.rs`), runs and their write-back (`crates/app/src/use_case/runs.rs`, `crates/app/src/use_case/run_jobs.rs`), discard (`crates/app/src/use_case/close.rs`) and the idle closing (`crates/app/src/use_case/expiry.rs`).
@@ -187,9 +189,9 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Decided, not built
 
-- **Release refs** `release/<name>` under the `release` action (ADR 0074); pull request #418 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
+- **Preconditions on a stage and a snapshot**, the `path` type, and `ch edit` sending the entry it read (ADR 0103, issue #369).
 
 ## Rationale
 
@@ -201,6 +203,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - The project-defined encoding and the changeset identifier are ADR 0016: one encoding per value, because an address is a hash of bytes; the identifier as the address, so a changeset is checked like any other object and is named before it is appended. Deterministic CBOR and an identifier assigned by the log were not taken.
 - PostgreSQL for the metadata, the log and the refs, and the object store for blobs, are ADR 0013. SQLite behind a single writer, a distributed SQL database now, and log segments in the object store were not taken.
 - Why a draft is a workspace snapshotted by `ch` rather than staged file by file, and why the diff is the server's: ADR 0048. A lazy filesystem view, a syncing daemon, landing part of a workspace and a client-side diff were not taken.
+- Preconditions as a list of typed objects checked in the draft's compare-and-swap, over the draft's version, an `If-Match` ETag and a re-read in `ch`: ADR 0103.
 - Why a listing omits the paths its caller may not read rather than refusing the whole listing: ADR 0064.
 - Why a command runs against the workspace on a runner, why its changes are written back only to an unchanged workspace, and why `run` is apart from `write`: ADR 0051. A remote shell, streamed output, writing back every new file and merging a write-back were not taken.
 - Where derived data and drafts live, how PostgreSQL is run, and what a lost landing leaves: ADR 0022. A shared schema was taken over a schema per organisation, and the object store for derived data was not taken.

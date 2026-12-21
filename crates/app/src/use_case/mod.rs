@@ -29,6 +29,7 @@ mod principals;
 pub mod read_file;
 pub mod registry_token;
 pub mod relay;
+pub mod release_refs;
 pub mod repositories;
 mod run_jobs;
 pub mod runners;

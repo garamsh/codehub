@@ -21,6 +21,7 @@ pub mod merge;
 pub mod name;
 pub mod path;
 pub mod principal;
+pub mod release;
 pub mod repository;
 pub mod revert;
 pub mod run;

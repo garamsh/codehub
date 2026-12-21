@@ -17,7 +17,8 @@ pub enum Role {
     Member,
 }
 
-/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull` and `ImagePush` include nothing else.
+/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull`, `ImagePush` and `Release`
+/// include nothing else.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Access {
     /// Read.
@@ -33,6 +34,9 @@ pub enum Access {
     /// Push the repository's images to the registry (ADR 0053); held for the whole repository
     /// only, and not including `ImagePull`.
     ImagePush,
+    /// Create, move and delete the repository's release refs (ADR 0074); held for the whole
+    /// repository only.
+    Release,
 }
 
 /// Permission for a member over the paths of one repository under a prefix.

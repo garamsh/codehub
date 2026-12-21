@@ -1,6 +1,6 @@
 # ADR 0092: A login module in codehub's install issues tokens to the core over OIDC, and outside OIDC providers are joined too
 
-> Status: accepted
+> Status: accepted; a bot's owner used only for responsibility and switching off, and a bot holding more than its owner, superseded by ADR-0100
 > Date: 2026-12-20
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

@@ -26,6 +26,7 @@ pub enum AccessBody {
     Run,
     ImagePull,
     ImagePush,
+    Release,
 }
 
 #[derive(Deserialize)]
@@ -126,5 +127,6 @@ const fn access(body: &AccessBody) -> Access {
         AccessBody::Run => Access::Run,
         AccessBody::ImagePull => Access::ImagePull,
         AccessBody::ImagePush => Access::ImagePush,
+        AccessBody::Release => Access::Release,
     }
 }

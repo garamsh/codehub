@@ -32,11 +32,12 @@ The registry that runs is CNCF Distribution v3 under ADR 0053 and ADR 0073, whic
 - **The format-neutral port** with `purge_repository`, the zot adapter with its end-to-end test, the npm adapter and the proxy of outside registries (ADR 0097, issue #447 items 6, 14 and 20).
 - **The renames** of `adapter-oci` to `adapter-oci-layout` and `adapter-registry-jwt` to `adapter-distribution-token`, and the cleanup of the chart's registry and its collection script (bundle O of issue #446).
 - **The purge of a repository's images** (ADR 0072), after the port and the zot adapter (issue #447 item 20).
+- **A bot at the token endpoint** (ADR 0102): a token with `act` is taken only when bound by mutual TLS, since a registry client sends no DPoP proof; its scope narrows `image_pull` and `image_push`, and the registry token lasts no longer than the bot's token has left.
 
 ## Rationale
 
 - codehub as the skeleton with formats as adapters, zot in front of OCI without state, npm built in and outside registries by proxy, over Distribution in its own bucket, a registry with its own users, OCI built in first and a cache database for zot: ADR 0097.
-- One access model: the grants and the decision point that govern source govern images (ADR 0053).
+- One access model: the grants and the decision point that govern source govern images (ADR 0053), a bot's call included (ADR 0102).
 - Distribution, the registry that runs until zot replaces it, is a maintained, conformance-tested implementation of the OCI Distribution API that keeps no state besides its storage, in a bucket of its own to keep its garbage collection away from codehub's objects (ADR 0053).
 - The purge through `purge_repository` and zot's online garbage collection, in place of Distribution's directory removal and read-only window: issue #447 item 20.
 - Deletion under `image_push` because overwriting a tag destroys as much; collection in a read-only window because Distribution's documentation requires it; images removed by the purge through the API rather than by keying the registry by id, which would change every image name (ADR 0072, ADR 0073).
