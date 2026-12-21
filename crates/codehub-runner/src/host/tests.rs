@@ -1,7 +1,7 @@
 //! Tests of the host driver: it starts real processes, a shell script standing for the agent.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::*;
@@ -73,8 +73,7 @@ async fn a_file_lands_under_the_directory_and_the_variable_naming_it_names_where
         &HostDriver::new(work.clone()),
         &environment(
             "case \"$CODEHUB_JOB_TOKEN_FILE\" in \"$PWD\"/run/codehub/job-token) echo inside;; esac; \
-             cat \"$CODEHUB_JOB_TOKEN_FILE\"; echo; stat -c %a \"$CODEHUB_JOB_TOKEN_FILE\"; \
-             stat -c %a . run; echo \"$CODEHUB_SERVER\"",
+             cat \"$CODEHUB_JOB_TOKEN_FILE\"; echo; echo \"$CODEHUB_SERVER\"",
             &[
                 ("CODEHUB_JOB_TOKEN_FILE", "/run/codehub/job-token"),
                 ("CODEHUB_SERVER", "http://server"),
@@ -83,8 +82,31 @@ async fn a_file_lands_under_the_directory_and_the_variable_naming_it_names_where
         ),
     )
     .await;
-    // The directory and the directories made for files are the runner's user's alone.
-    assert_eq!(ended.log, "inside\nsecret\n600\n700\n700\nhttp://server\n");
+    assert_eq!(ended.log, "inside\nsecret\nhttp://server\n");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn the_environments_directories_are_0700_and_its_token_file_0600() {
+    let work = scratch();
+    let token = EnvironmentFile {
+        path: PathBuf::from("/run/codehub/job-token"),
+        bytes: b"secret".to_vec(),
+        mode: 0o600,
+    };
+    let ended = run(
+        &HostDriver::new(work.clone()),
+        &environment(
+            "stat -c '%a %n' . run run/codehub run/codehub/job-token",
+            &[],
+            vec![token],
+        ),
+    )
+    .await;
+    assert_eq!(
+        ended.log,
+        "700 .\n700 run\n700 run/codehub\n600 run/codehub/job-token\n"
+    );
     std::fs::remove_dir_all(&work).unwrap();
 }
 
@@ -123,7 +145,7 @@ async fn a_cache_size_is_given_to_the_program_only_where_set() {
 }
 
 #[tokio::test]
-async fn clearing_removes_the_environments_a_killed_runner_left_and_nothing_else() {
+async fn clearing_removes_the_environments_no_runner_holds_and_nothing_else() {
     let work = scratch();
     std::fs::create_dir_all(work.join("codehub-env-job-3-00000000000000ff/run")).unwrap();
     std::fs::write(
@@ -142,6 +164,39 @@ async fn clearing_removes_the_environments_a_killed_runner_left_and_nothing_else
     // A work directory that is not there yet has nothing to clear.
     let absent = HostDriver::new(work.join("absent"));
     assert_eq!(absent.clear().await.unwrap(), 0);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn an_environment_made_while_other_runners_clear_is_never_removed() {
+    let work = scratch();
+    let token = EnvironmentFile {
+        path: PathBuf::from("/token"),
+        bytes: b"secret".to_vec(),
+        mode: 0o600,
+    };
+    let script = environment("cat token", &[], vec![token]);
+    let making = Arc::new(AtomicBool::new(true));
+    let clearing: Vec<_> = (0..2)
+        .map(|_| {
+            let other = HostDriver::new(work.clone());
+            let making = Arc::clone(&making);
+            tokio::spawn(async move {
+                while making.load(Ordering::SeqCst) {
+                    other.clear().await.unwrap();
+                }
+            })
+        })
+        .collect();
+    let driver = HostDriver::new(work.clone());
+    for _ in 0..200 {
+        let ended = run(&driver, &script).await;
+        assert_eq!((ended.end, ended.log.as_str()), (End::Exited(0), "secret"));
+    }
+    making.store(false, Ordering::SeqCst);
+    for clearing in clearing {
+        clearing.await.unwrap();
+    }
     std::fs::remove_dir_all(&work).unwrap();
 }
 

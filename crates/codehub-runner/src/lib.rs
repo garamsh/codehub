@@ -43,7 +43,7 @@ pub enum Error {
     Telemetry(String),
     /// The runner could not listen for SIGTERM.
     Signal(std::io::Error),
-    /// The environments a killed runner left in the work directory could not be removed.
+    /// The environments that dead runners left in the work directory could not be removed.
     Leftovers(std::io::Error),
 }
 
@@ -118,7 +118,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
             let host = HostDriver::new(work_dir).with_cache_size(config.object_cache_size);
             let removed = host.clear().await.map_err(Error::Leftovers)?;
             if removed > 0 {
-                eprintln!("removed {removed} environments a previous runner left");
+                eprintln!("removed {removed} environments that dead runners left");
             }
             Arc::new(match hidden {
                 Some(name) => host.hiding(name),

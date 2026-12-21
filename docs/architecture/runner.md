@@ -36,7 +36,7 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
 - **An instance name** (`--name`, by default the host name) is unique among a pool's instances and labels what the instance creates. Several instances may share one principal. The server records each instance's last claim or heartbeat and its held jobs, shown in the pool's listing.
 - **Several jobs.** `--max-jobs <n>` (1 by default): an instance keeps one claim outstanding while it holds fewer than `n` jobs, each with its own heartbeat and environment.
 - **Release.** A job whose environment did not start within its driver's start timeout, and each job held when a drain ends, is released: back to the queue at once, its job token refused.
-- **Drain.** On SIGTERM an instance stops claiming, lets its jobs run up to `--drain-timeout` (10 minutes), then stops and removes the rest, releases their jobs and exits.
+- **Drain.** On SIGTERM an instance stops claiming, lets its jobs run up to `--drain-timeout` (10 minutes), then stops and removes the rest, releases their jobs and exits. A claim in flight at SIGTERM is dropped, so a job the server had already handed to it waits for its lease to expire.
 - **Sweep.** At start and once a minute, an instance on an isolating driver removes each environment labelled with its pool whose job the server says no runner holds.
 - **Autoscaling.** The server reports queued and held jobs per pool in `/metrics`; a deployment scales instances on the queued count, and a cluster scales nodes on what waits for a place.
 
