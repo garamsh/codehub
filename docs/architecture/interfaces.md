@@ -70,7 +70,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `repo create <org>/<repo>` | Creates a repository | ADR 0025 |
 | `repo delete <org>/<repo>` | Deletes a repository, undeletable until the purge is due | ADR 0072 |
 | `repo undelete <org>/<repo>` | Undeletes a repository | ADR 0072 |
-| `member add <subject> [--issuer <issuer>] [--role <role>] [--read <prefix>]... [--write <prefix>]... [--run] [--image-pull] [--image-push]` | Makes a principal a member of the selected repository's organisation, as `admin` or `member` (the default), and grants it access to the repository; `--issuer` defaults to the caller's own | ADR 0025, ADR 0051, ADR 0053 |
+| `member add <subject> [--issuer <issuer>] [--role <role>] [--read <prefix>]... [--write <prefix>]... [--run] [--image-pull] [--image-push] [--release]` | Makes a principal a member of the selected repository's organisation, as `admin` or `member` (the default), and grants it access to the repository; `--issuer` defaults to the caller's own | ADR 0025, ADR 0051, ADR 0053, ADR 0074 |
 | `member remove <subject> [--issuer <issuer>] [--read <prefix>]... [--write <prefix>]...` | Removes a member, or only the grants named | ADR 0025 |
 | `runner register <subject> --issuer <issuer> [--label <label>]... [--repo <repo>]` | Registers a principal as a runner of the organisation, or of one repository in it, and prints the registration's id | ADR 0034 |
 | `runner list` | Lists the organisation's runners: id, scope, issuer, subject and labels | ADR 0034 |
@@ -79,6 +79,9 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `fetch <path> [<dest>] [--draft <name>] [--run <id>]` | Downloads a file, or the files under a directory, of a run's output tree: the run `--run` names, or otherwise the workspace's latest ended run | ADR 0051 |
 | `checks [<changeset>] [--wait] [--timeout <seconds>]` | Shows the check results of a changeset, the head of `main` by default, and `last-green`; `--wait` polls until every check has ended, giving up after `--timeout`, 600 by default | ADR 0035 |
 | `checks plan [--draft <name>]` | Prints for the draft each check in `needs` order, whether it would run or is a cache hit, and why | ADR 0049 |
+| `refs` | Lists the selected repository's refs: name, changeset and, where it names one, folder | ADR 0074 |
+| `release <name> [<changeset>] [--folder <folder>]` | Creates or moves the release ref `release/<name>` to the changeset, or to `last-green` (that of the ref's folder) where it is absent; `--folder` names the folder whose `last-green` bounds a new ref | ADR 0074 |
+| `release --delete <name>` | Deletes the release ref `release/<name>` | ADR 0074 |
 
 ## Built
 
@@ -90,7 +93,6 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 ## Decided, not built
 
-- **`ch refs`, `ch release <name> [<changeset>] [--folder <folder>]` and `ch release --delete <name>`** (ADR 0074); pull request #418 is open.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
 - **The `actor` in `GET /v1/principal`** and `ch` showing the caller as a principal's bot (ADR 0101).
 

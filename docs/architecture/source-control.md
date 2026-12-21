@@ -179,6 +179,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x03`: `crates/app/src/domain/encoding.rs`.
 - **Derived data**: Merkle trees, file-version nodes, skip lists (`crates/app/src/domain/ancestry.rs`, migration `0019_changeset_skips.sql`), history through every previous version (`crates/app/src/use_case/history.rs`) and blame (`crates/app/src/domain/blame.rs`, migration `0027_blames.sql`).
 - **The refs `main`, `last-green` and `last-green/<folder>`**, read at `/v1/orgs/{org}/repos/{repo}/refs/{name}` and `…/refs/last-green/{*path}` (`crates/adapter-http/src/lib.rs`).
+- **Release refs** `release/<name>`, listed with the other refs at `/v1/orgs/{org}/repos/{repo}/refs` and created, moved and deleted at `…/refs/release/{*name}` under the `release` action (`crates/app/src/domain/release.rs`, `crates/app/src/use_case/release_refs.rs`, `crates/adapter-http/src/releases.rs`, migration `0030_release_refs.sql`).
 - **Landing**: the rebase and the landing merge (`crates/app/src/domain/merge/`, the Histogram diff in `crates/app/src/domain/diff.rs`), the retry of a lost swap, 32 by default (`crates/app/src/use_case/landing_attempts.rs`), the gate per process (`crates/app/src/use_case/landing_gates.rs`), and the owed-checks outbox (`crates/app/src/use_case/owed_checks_relay.rs`, migration `0026_owed_checks.sql`).
 - **Post-land checks**: `.codehub/checks.toml` read with `version = 1` required (`crates/adapter-toml`), `inputs`, `needs`, `outputs`, `caches` and the result cache, `last-green` and the automatic revert (`crates/app/src/use_case/post_land_checks.rs`, `crates/app/src/use_case/last_green.rs`).
 - **Workspaces**: drafts, snapshots, restore and diff (`crates/app/src/use_case/workspace.rs`), runs and their write-back (`crates/app/src/use_case/runs.rs`, `crates/app/src/use_case/run_jobs.rs`), discard (`crates/app/src/use_case/close.rs`) and the idle closing (`crates/app/src/use_case/expiry.rs`).
@@ -186,7 +187,6 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Decided, not built
 
-- **Release refs** `release/<name>` under the `release` action (ADR 0074); pull request #418 is open.
 - **Chunked files** above 8 MiB, entry kinds `0x04` and `0x05` and the chunk list (ADR 0082); pull request #425 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
