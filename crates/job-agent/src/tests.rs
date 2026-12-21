@@ -76,9 +76,13 @@ async fn answer(
     }
 }
 
-/// A directory of this test's own.
+/// A directory of this test's own, emptied first: an earlier process with the same id may have
+/// left one, and its object cache would answer what this test means to download.
 fn scratch(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("run-job-{name}-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("job-agent-{name}-{}", std::process::id()));
+    if path.exists() {
+        std::fs::remove_dir_all(&path).unwrap();
+    }
     std::fs::create_dir_all(&path).unwrap();
     path
 }

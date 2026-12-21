@@ -162,7 +162,7 @@ async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_
     let world = World::new(&[]).await;
     // The command passes only where the changeset's file was fetched, and the check passes only
     // where the report was taken, which the server refuses unless each output was uploaded.
-    let definitions = "[[check]]\nname = \"unit\"\n\
+    let definitions = "version = 1\n\n[[check]]\nname = \"unit\"\n\
         command = \"mkdir out && cp .codehub/checks.toml out/copy\"\n\
         timeout = 60\noutputs = [\"out\"]\n";
     let changeset = world
