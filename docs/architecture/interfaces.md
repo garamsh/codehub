@@ -21,7 +21,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
   - `ch open <dir>` writes the workspace's base with its changes applied into an empty or absent directory, so reopening a workspace elsewhere restores the work; `--prefix <path>` limits the view, and its snapshots, to the files under that path;
   - `status`, `diff`, `describe`, `restore`, `land` and `run` (ADR 0051) run in a view first snapshot it, sending every file changed since the last snapshot in one request, and no other command snapshots;
   - paths matched by `.codehub/ignore` in the repository, in gitignore syntax, are not snapshotted unless the base holds them;
-  - a symbolic link is snapshotted as a link whose content is its target and laid out as one, never followed; a link whose target leaves the repository is refused, and no file is written through a link standing where a directory should be (ADR 0105);
+  - a symbolic link is snapshotted as a link whose content is its target and laid out as one, never followed; a link whose target leaves the repository is refused, and no file is written through a link standing where a directory should be (ADR 0107);
   - the view keeps its own state in `.ch/` at its root, which is never snapshotted;
   - `land` in a view takes the description when `--message` is absent, closes the view, and a later command in it is refused and names `ch open`;
   - `discard` in a view closes the workspace and the view without sending the view's edits, and a view remembers its workspace's instance, so one whose workspace expired or was closed elsewhere is refused the same way (ADR 0075).

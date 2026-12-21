@@ -1,6 +1,6 @@
 //! A file as the object store holds it, whole or as chunks (ADR 0082): whether it may enter a
 //! tree, how long it is, and what a client downloads beside it. No chunk's bytes are read; a
-//! symbolic link's target is (ADR 0105).
+//! symbolic link's target is (ADR 0107).
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
 use link_target::{MAX_TARGET, TargetError};

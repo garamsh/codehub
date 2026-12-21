@@ -1,5 +1,5 @@
 //! Why the server refuses a file's content in a change, a write-back or an output tree (ADR 0082,
-//! ADR 0105).
+//! ADR 0107).
 
 use std::fmt;
 

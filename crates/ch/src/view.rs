@@ -169,7 +169,7 @@ pub(crate) fn link_bytes(full: &Path) -> Result<Vec<u8>, Failure> {
 
 /// Lays out at `target`, the view's `path`, a symbolic link to `bytes`, by way of `staging` on the
 /// same file system, so that what stood at `target` is replaced whole and never followed. A target
-/// the format refuses (ADR 0105) is not laid out: it could lead out of the view.
+/// the format refuses (ADR 0107) is not laid out: it could lead out of the view.
 ///
 /// # Errors
 ///

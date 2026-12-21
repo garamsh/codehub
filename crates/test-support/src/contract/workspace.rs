@@ -1602,7 +1602,7 @@ pub async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say<H: D
 
 /// A symbolic link is recorded only where its target is stored whole and, resolved from the
 /// link's directory, keeps inside the repository; the workspace then holds it as a link
-/// (ADR 0105).
+/// (ADR 0107).
 pub async fn a_snapshot_takes_a_symlink_only_where_its_target_keeps_inside_the_repository<
     H: Deployment,
 >() {

@@ -57,7 +57,7 @@ pub struct JobFile {
     pub size: u64,
     /// Whether it is executable.
     pub executable: bool,
-    /// Whether it is a symbolic link (ADR 0105), whose target is the object at `address`.
+    /// Whether it is a symbolic link (ADR 0107), whose target is the object at `address`.
     #[serde(default)]
     pub symlink: bool,
     /// How to fetch the object at `address`.

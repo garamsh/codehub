@@ -27,7 +27,7 @@ pub(crate) const SYMLINK: u8 = 0x06;
 pub enum EncodeError {
     /// A length or count does not fit the `u32` that prefixes it.
     TooLong(usize),
-    /// A symbolic link's target is stored whole, never as chunks (ADR 0105).
+    /// A symbolic link's target is stored whole, never as chunks (ADR 0107).
     ChunkedSymlink,
 }
 

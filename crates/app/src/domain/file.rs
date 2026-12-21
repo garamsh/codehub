@@ -7,7 +7,7 @@ use super::encoding::{
 };
 
 /// The file kind: a file with or without the executable bit, which is the only mode, or a
-/// symbolic link (ADR 0105).
+/// symbolic link (ADR 0107).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileKind {
     /// A file without the executable bit.

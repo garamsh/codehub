@@ -312,7 +312,7 @@ impl LocalExecutor {
     }
 
     /// Makes `target` the link `file` is, to the target its object holds. A target the format
-    /// refuses (ADR 0105) is not laid out: it could lead out of the job's directory.
+    /// refuses (ADR 0107) is not laid out: it could lead out of the job's directory.
     async fn fetch_link(
         &self,
         job: &Job,

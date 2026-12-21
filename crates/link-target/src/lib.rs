@@ -1,4 +1,4 @@
-//! The target a symbolic link of format version 1 may hold (ADR 0105). The server, `ch` and the
+//! The target a symbolic link of format version 1 may hold (ADR 0107). The server, `ch` and the
 //! job agent share it: the server refuses to record a link that breaks it, and `ch` and the agent
 //! refuse to lay one out, so that no link of a tree leads outside it.
 //!

@@ -36,7 +36,7 @@ pub enum FileConflict {
     /// Both sides set the path's kind differently.
     Kind,
     /// The merge makes the path a symbolic link whose target no link among its versions held
-    /// (ADR 0105).
+    /// (ADR 0107).
     Symlink,
 }
 
@@ -65,7 +65,7 @@ impl std::error::Error for FileConflict {}
 /// a chunked version is never text (ADR 0082). A merged symbolic link keeps
 /// the target of a link among its versions: a target is checked where it is
 /// recorded at its path, and a merge of a file's content into a link would
-/// skip that check (ADR 0105).
+/// skip that check (ADR 0107).
 ///
 /// # Errors
 ///

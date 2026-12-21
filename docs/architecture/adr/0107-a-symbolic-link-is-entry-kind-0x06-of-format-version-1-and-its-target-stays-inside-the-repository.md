@@ -1,4 +1,4 @@
-# ADR 0105: A symbolic link is entry kind 0x06 of format version 1, and its target stays inside the repository
+# ADR 0107: A symbolic link is entry kind 0x06 of format version 1, and its target stays inside the repository
 
 > Status: accepted
 > Date: 2026-12-21

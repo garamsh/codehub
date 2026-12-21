@@ -150,7 +150,7 @@ pub enum Kind {
     Regular,
     /// A file with the executable bit.
     Executable,
-    /// A symbolic link, whose content is its target (ADR 0105).
+    /// A symbolic link, whose content is its target (ADR 0107).
     Symlink,
 }
 
