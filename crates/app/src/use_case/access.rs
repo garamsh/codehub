@@ -168,14 +168,15 @@ pub(crate) async fn allowed_paths<'p>(
 }
 
 /// Requires that `subject` may work in its own draft of the repository `resource`: `write` on it,
-/// or `propose` (ADR 0105).
+/// or, where `under_propose`, `propose` (ADR 0105).
 pub(crate) async fn require_drafting(
     authorisation: &dyn AuthorisationDecision,
+    under_propose: bool,
     subject: &Principal,
     resource: &Resource,
 ) -> Result<(), AccessError> {
     if allowed(authorisation, subject, Action::Write, resource).await?
-        || allowed(authorisation, subject, Action::Propose, resource).await?
+        || (under_propose && allowed(authorisation, subject, Action::Propose, resource).await?)
     {
         Ok(())
     } else {
@@ -184,11 +185,12 @@ pub(crate) async fn require_drafting(
 }
 
 /// Requires that `subject` may change every one of `paths` in its own draft of `repository`:
-/// `write` on each, or, where it holds `propose` on the repository, `read` on each, since what it
-/// changes there reaches `main` only through someone who may write it (ADR 0105). Names every
-/// path denied, with `write`, or with `read` where it holds `propose`.
+/// `write` on each, or, where `under_propose` and it holds `propose` on the repository, `read` on
+/// each, since what it changes there reaches `main` only through someone who may write it
+/// (ADR 0105). Names every path denied, with `write`, or with `read` where it holds `propose`.
 pub(crate) async fn require_draft_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
+    under_propose: bool,
     subject: &Principal,
     organisation: &OrganisationName,
     name: &RepositoryName,
@@ -211,6 +213,12 @@ pub(crate) async fn require_draft_paths<'p>(
     .collect();
     if unwritable.is_empty() {
         return Ok(());
+    }
+    if !under_propose {
+        return Err(AccessError::PathsDenied {
+            access: Access::Write,
+            paths: unwritable,
+        });
     }
     let resource = Resource::Repository {
         organisation: organisation.clone(),

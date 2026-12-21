@@ -1,16 +1,20 @@
 //! The self-managed authorisation's teams, public repositories and the `propose` action, with its
 //! proposal refs (ADR 0105), through the driving ports.
 
+use std::sync::Arc;
+
 use crate::contract::{Deployment, Repo, draft};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
 use app::domain::file::{File, FileKind};
 use app::domain::name::{OrganisationName, TeamName};
 use app::domain::path::{Path, Prefix};
-use app::domain::principal::Caller;
+use app::domain::principal::{Caller, Principal};
 use app::domain::proposal::ProposalName;
 use app::domain::release::ReleaseName;
-use app::port::driven::authorisation_decision::Action;
+use app::port::driven::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::membership::{Access, MembershipError, Role};
 use app::port::driving::access::AccessError;
@@ -21,6 +25,7 @@ use app::port::driving::source_control::{
 };
 use app::use_case::administration::Administration;
 use app::use_case::members::{MembersAdapters, MembersService};
+use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
 
 fn acme() -> OrganisationName {
     "acme".parse().unwrap()
@@ -552,5 +557,85 @@ pub async fn a_proposal_ref_moves_by_compare_and_swap<H: Deployment>() {
             .proposals
             .len(),
         0
+    );
+}
+
+/// A decision point that knows no `propose`: it fails every decision asking it, as one would that
+/// was never told the action, and answers every other as the one it wraps.
+struct KnowsNoPropose(Arc<dyn AuthorisationDecision>);
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for KnowsNoPropose {
+    async fn decide(
+        &self,
+        subject: &Principal,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        if action == Action::Propose {
+            return Err(AuthorisationError::Backend("unknown action".to_owned()));
+        }
+        self.0.decide(subject, action, resource).await
+    }
+}
+
+/// Where proposers do not draft, as under an outside decision point, a draft asks `write` alone,
+/// so a decision point that knows no `propose` still answers a denied write as a denial.
+pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    add_member(&harness, &ada, &bob).await;
+    grant(&harness, &ada, &bob, Access::Read).await;
+    let assembly = harness.assembly();
+    let adapters = || SourceControlAdapters {
+        objects: assembly.objects.clone(),
+        log: assembly.log.clone(),
+        derived: assembly.derived.clone(),
+        drafts: assembly.drafts.clone(),
+        cache_refs: assembly.cache_refs.clone(),
+        queue: assembly.queue.clone(),
+        releases: assembly.releases.clone(),
+        directory: assembly.directory.clone(),
+        authorisation: Arc::new(KnowsNoPropose(assembly.authorisation.clone())),
+    };
+    let content = repo.upload("b\n").await;
+    let change = Change::File(File {
+        chunked: false,
+        kind: FileKind::Regular,
+        content,
+    });
+    let stage = |source_control: SourceControlService| {
+        let bob = &bob;
+        async move {
+            source_control
+                .stage(
+                    bob,
+                    repo.id,
+                    &draft("fix"),
+                    "a".parse().unwrap(),
+                    change,
+                    Vec::new(),
+                )
+                .await
+        }
+    };
+
+    let write_alone = SourceControlService::new(adapters(), assembly.max_upload_size)
+        .with_proposers_drafting(false);
+    assert_eq!(
+        stage(write_alone).await,
+        Err(paths_denied(Access::Write, &["a"]))
+    );
+    // Control: where proposers draft, the same denial asks `propose`, which this decision point
+    // fails, and the failure refuses the call (ADR 0033).
+    let proposers = SourceControlService::new(adapters(), assembly.max_upload_size)
+        .with_proposers_drafting(true);
+    assert_eq!(
+        stage(proposers).await,
+        Err(SourceControlError::Access(AccessError::Authorisation(
+            AuthorisationError::Backend("unknown action".to_owned())
+        )))
     );
 }

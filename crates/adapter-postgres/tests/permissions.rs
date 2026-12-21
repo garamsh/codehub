@@ -36,3 +36,8 @@ async fn propose_moves_proposal_refs_and_lands_nothing() {
 async fn a_proposal_ref_moves_by_compare_and_swap() {
     permissions::a_proposal_ref_moves_by_compare_and_swap::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_draft_asks_write_alone_where_proposers_do_not_draft() {
+    permissions::a_draft_asks_write_alone_where_proposers_do_not_draft::<Harness>().await;
+}
