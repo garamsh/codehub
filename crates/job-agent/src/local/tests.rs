@@ -92,6 +92,7 @@ fn file(path: &str, address_bytes: &[u8], url: &str, executable: bool) -> JobFil
         path: path.parse().unwrap(),
         address: address_of(address_bytes),
         executable,
+        symlink: false,
         download: Download {
             url: url.into(),
             headers: vec![("x-grant".into(), "ok".into())],
@@ -268,6 +269,72 @@ async fn a_file_whose_bytes_do_not_match_its_address_fails_the_job_and_runs_no_c
     assert!(error.to_string().contains("lib/x.sh"));
     assert!(!marker.exists(), "the command ran");
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// A link at `path` to the `target` its object holds, served at `url`.
+fn link(path: &str, target: &[u8], url: &str) -> JobFile {
+    JobFile {
+        symlink: true,
+        ..file(path, target, url, false)
+    }
+}
+
+#[tokio::test]
+async fn a_link_is_laid_out_as_one_and_left_as_it_was_it_is_no_change() {
+    let work = scratch();
+    let (target, data) = (serve(b"../data.txt").await, serve(b"data").await);
+    let job = run_of(
+        "test \"$(readlink lib/data)\" = ../data.txt && test \"$(cat lib/data)\" = data",
+        vec![
+            link("lib/data", b"../data.txt", &target),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0));
+    let outcome = outcome(&execution);
+    assert!(outcome.changes.is_empty(), "{:?}", outcome.changes);
+    assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_link_that_climbs_out_of_the_job_fails_it_and_runs_no_command() {
+    let work = scratch();
+    let marker = work.join("ran");
+    let url = serve(b"../../../etc").await;
+    let mut job = job(&format!("touch {}", marker.display()));
+    job.files = vec![link("lib/out", b"../../../etc", &url)];
+    let error = run(&executor(&work), &job).await.unwrap_err();
+    assert!(
+        matches!(&error, ExecutorError::Download { path, reason }
+            if path == "lib/out" && reason.contains("climbs above the repository root")),
+        "{error}"
+    );
+    assert!(!marker.exists(), "the command ran");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_file_is_not_written_under_a_link_of_the_job() {
+    let work = scratch();
+    let marker = work.join("ran");
+    let (target, data) = (serve(b"..").await, serve(b"data").await);
+    let mut job = job(&format!("touch {}", marker.display()));
+    // `lib/up` names `lib/`'s parent, the job's directory, so a file under it would be written
+    // through the link.
+    job.files = vec![
+        link("lib/up", b"..", &target),
+        file("lib/up/x.txt", b"data", &data, false),
+    ];
+    let error = run(&executor(&work), &job).await.unwrap_err();
+    assert!(
+        matches!(&error, ExecutorError::Download { path, .. } if path == "lib/up/x.txt"),
+        "{error}"
+    );
+    assert!(!marker.exists(), "the command ran");
     std::fs::remove_dir_all(&work).unwrap();
 }
 

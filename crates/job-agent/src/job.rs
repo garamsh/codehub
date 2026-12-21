@@ -98,6 +98,8 @@ pub struct JobFile {
     pub address: Address,
     /// Whether it is written executable.
     pub executable: bool,
+    /// Whether it is a symbolic link (ADR 0105), whose target is the object at `address`.
+    pub symlink: bool,
     /// How to fetch the object at `address`.
     pub download: Download,
     /// Whether that object is a chunk list (ADR 0082), the file being its chunks.
