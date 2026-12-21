@@ -504,30 +504,41 @@ mod tests {
         (cache, view, grant)
     }
 
+    /// Lays out at `path` of `view` a link to `target`, which the cache holds.
+    async fn lay_link(
+        cache: &Cache,
+        view: &View,
+        grant: &TransferGrant,
+        path: &str,
+        target: &[u8],
+    ) -> Result<Entry, Failure> {
+        cache.keep(Address::of(target), target);
+        let content = address(target);
+        let remote = Remote {
+            download: grant,
+            content: Some(&content),
+            chunked: false,
+            chunks: &[],
+        };
+        lay_out(&Client::new(), cache, view, path, Kind::Symlink, remote).await
+    }
+
     #[tokio::test]
     async fn lays_out_a_link_that_keeps_inside_the_view_and_refuses_one_that_climbs_out() {
         let work = std::env::temp_dir().join(format!("ch-link-test-{}", std::process::id()));
         let (cache, view, grant) = cached_view(&work);
-        let http = Client::new();
-        let lay = async |path: &str, target: &[u8]| {
-            cache.keep(Address::of(target), target);
-            let content = address(target);
-            let remote = Remote {
-                download: &grant,
-                content: Some(&content),
-                chunked: false,
-                chunks: &[],
-            };
-            lay_out(&http, &cache, &view, path, Kind::Symlink, remote).await
-        };
 
-        assert!(lay("lib/out", b"../../etc").await.is_err());
+        let out = lay_link(&cache, &view, &grant, "lib/out", b"../../etc").await;
+        assert!(out.is_err());
         assert!(std::fs::symlink_metadata(view.root.join("lib/out")).is_err());
-        assert!(lay("lib/root", b"/etc").await.is_err());
+        let root = lay_link(&cache, &view, &grant, "lib/root", b"/etc").await;
+        assert!(root.is_err());
         assert!(std::fs::symlink_metadata(view.root.join("lib/root")).is_err());
 
         // The control: a target one level up from `lib/` is laid out as a link to it.
-        let entry = lay("lib/up", b"../b").await.unwrap();
+        let entry = lay_link(&cache, &view, &grant, "lib/up", b"../b")
+            .await
+            .unwrap();
         assert_eq!(entry.kind, Kind::Symlink);
         assert_eq!(entry.content, address(b"../b"));
         assert_eq!(
@@ -554,12 +565,14 @@ mod tests {
             chunked: false,
             chunks: &[],
         };
-        let lay = |path| lay_out(&http, &cache, &view, path, Kind::Regular, remote);
 
-        assert!(lay("out/a.txt").await.is_err());
+        let through = lay_out(&http, &cache, &view, "out/a.txt", Kind::Regular, remote).await;
+        assert!(through.is_err());
         assert!(std::fs::symlink_metadata(outside.join("a.txt")).is_err());
         // The control: the same file under a real directory is written.
-        lay("in/a.txt").await.unwrap();
+        lay_out(&http, &cache, &view, "in/a.txt", Kind::Regular, remote)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(view.root.join("in/a.txt")).unwrap(), b"held");
         std::fs::remove_dir_all(&work).unwrap();
     }
