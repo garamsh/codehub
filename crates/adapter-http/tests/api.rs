@@ -1618,6 +1618,115 @@ async fn answers_a_missing_workspace_with_404_and_a_bad_snapshot_with_its_reason
     assert_eq!(held.body["changes"].as_array().unwrap().len(), 1);
 }
 
+/// A stage and a snapshot carrying `if` are recorded only where every precondition holds; a
+/// failed one is 409 naming each failed path, an unknown type or a missing `entry` is 400, and a
+/// precondition on a path the caller may not read is refused as that read (ADR 0103).
+#[tokio::test]
+async fn stages_and_snapshots_only_where_their_preconditions_hold() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant(&api, Method::PUT, &ada, "bob", "src").await;
+    api.stage(&ada, "acme", "base", "a.txt", "one\n").await;
+    assert_eq!(api.land(&ada, "acme", "base").await.status, StatusCode::OK);
+
+    let one = api.upload(&ada, "acme", "one\n").await;
+    let two = api.upload(&ada, "acme", "two\n").await;
+    let three = api.upload(&ada, "acme", "three\n").await;
+    let holds = |path: &str, content: &str| json!({"type": "path", "path": path, "entry": {"kind": "regular", "content": content}});
+    let stage_uri = format!("{WORK}/files/a.txt");
+    let stage = |content: &str, preconditions: Value| {
+        let body = json!({"kind": "regular", "content": content, "if": preconditions});
+        let (api, ada, uri) = (&api, &ada, &stage_uri);
+        async move { api.put(uri, ada, body).await }
+    };
+    let held = || async { api.get(WORK, &ada).await.body["changes"].clone() };
+
+    // The draft opens on the base, whose a.txt the precondition names.
+    let staged = stage(&two, json!([holds("a.txt", &one)])).await;
+    assert_eq!(staged.status, StatusCode::NO_CONTENT);
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // The draft now holds two, so a stage computed from one is refused and records nothing.
+    let refused = stage(&three, json!([holds("a.txt", &one)])).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.content_type, PROBLEM);
+    assert_eq!(refused.body["paths"], json!(["a.txt"]));
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // A type the server does not know, and a `path` precondition without `entry`, are 400.
+    let unknown = stage(&three, json!([{"type": "ref", "ref": "main"}])).await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    let no_entry = stage(&three, json!([{"type": "path", "path": "a.txt"}])).await;
+    assert_eq!(no_entry.status, StatusCode::BAD_REQUEST);
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // A snapshot names every failed path at once and applies nothing.
+    let snapshot_uri = format!("{WORK}/snapshot");
+    let changes = json!([
+        {"path": "a.txt", "action": "file", "kind": "regular", "content": three},
+        {"path": "b.txt", "action": "file", "kind": "regular", "content": one},
+    ]);
+    let failed = api
+        .post(
+            &snapshot_uri,
+            &ada,
+            json!({"changes": changes, "if": [holds("a.txt", &one), holds("b.txt", &one)]}),
+        )
+        .await;
+    assert_eq!(failed.status, StatusCode::CONFLICT);
+    assert_eq!(failed.body["paths"], json!(["a.txt", "b.txt"]));
+    assert_eq!(held().await.as_array().unwrap().len(), 1);
+
+    // Control: what the draft holds, two at a.txt and nothing at b.txt, lets it through.
+    let applied = api
+        .post(
+            &snapshot_uri,
+            &ada,
+            json!({"changes": changes, "if": [
+                holds("a.txt", &two),
+                {"type": "path", "path": "b.txt", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(applied.status, StatusCode::NO_CONTENT);
+    let contents: Vec<Value> = held()
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["content"].clone())
+        .collect();
+    assert_eq!(contents, [json!(three), json!(one)]);
+
+    // bob may write src and not read docs: a precondition on docs is refused as reading it.
+    let bob_uri = "/v1/orgs/acme/repos/app/drafts/mine/files/src/a";
+    let x = api.upload(&bob, "acme", "x\n").await;
+    let hidden = api
+        .put(
+            bob_uri,
+            &bob,
+            json!({"kind": "regular", "content": x, "if": [
+                {"type": "path", "path": "docs/secret", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(hidden.status, StatusCode::FORBIDDEN);
+    assert_eq!(hidden.body["paths"], json!(["docs/secret"]));
+    let readable = api
+        .put(
+            bob_uri,
+            &bob,
+            json!({"kind": "regular", "content": x, "if": [
+                {"type": "path", "path": "src/b", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(readable.status, StatusCode::NO_CONTENT);
+}
+
 #[tokio::test]
 async fn lists_the_files_of_a_changeset_that_the_caller_may_read() {
     let api = Api::new();

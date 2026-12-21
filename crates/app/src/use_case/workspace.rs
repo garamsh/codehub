@@ -1,12 +1,12 @@
 //! The workspace: a draft read against its base, as its changes with their status and as a diff
 //! (ADR 0048).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::address::Address;
 use crate::domain::changeset::Change;
 use crate::domain::diff::{self, Side};
-use crate::domain::draft::{ChangeStatus, Draft, DraftId, Edit};
+use crate::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Precondition};
 use crate::domain::file::{File, FileKind};
 use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
@@ -167,6 +167,76 @@ pub(crate) async fn record_now(
             recorded => return recorded,
         }
     }
+}
+
+/// Records `edits` in the draft held under `draft` as [`record_now`] does, where every one of
+/// `preconditions` holds at the version it is recorded at (ADR 0103). Each attempt evaluates them
+/// against the version it read, so a record that moved the draft first is checked again.
+///
+/// # Errors
+///
+/// [`WorkspaceError::PreconditionsFailed`] naming every path whose precondition does not hold,
+/// with nothing recorded; otherwise why the draft could not be read or recorded.
+pub(crate) async fn record_if(
+    drafts: &dyn DraftStore,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    draft: &DraftId,
+    preconditions: &[Precondition],
+    edits: BTreeMap<Path, Edit>,
+) -> Result<(), WorkspaceError> {
+    loop {
+        let held = drafts.get(repository, draft).await?;
+        let failed = failed(derived, repository, &held, preconditions).await?;
+        if !failed.is_empty() {
+            return Err(WorkspaceError::PreconditionsFailed(failed));
+        }
+        match drafts
+            .record(
+                repository,
+                draft,
+                held.instance,
+                held.version,
+                edits.clone(),
+            )
+            .await
+        {
+            Err(DraftStoreError::Moved { .. }) => {}
+            recorded => return Ok(recorded?),
+        }
+    }
+}
+
+/// The paths of `preconditions` that `draft` does not hold as they say. The base's tree is read
+/// only where a precondition names a path the draft does not change.
+async fn failed(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    draft: &Draft,
+    preconditions: &[Precondition],
+) -> Result<BTreeSet<Path>, DerivedDataError> {
+    let mut root = None;
+    let mut failed = BTreeSet::new();
+    for precondition in preconditions {
+        let Precondition::Path { path, entry } = precondition;
+        let held = match draft.changes.get(path) {
+            Some(Change::File(file)) => Some(*file),
+            Some(Change::Deletion) => None,
+            None => {
+                if root.is_none() {
+                    root = Some(match draft.base {
+                        Some(base) => Some(derived.root(repository, base).await?),
+                        None => None,
+                    });
+                }
+                file_at(derived, repository, root.flatten(), path).await?
+            }
+        };
+        if held != *entry {
+            failed.insert(path.clone());
+        }
+    }
+    Ok(failed)
 }
 
 /// Requires that every file `edits` records is in `repository`'s object store, so that a snapshot

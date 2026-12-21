@@ -2,14 +2,14 @@
 //! read back, each within one repository. A draft is also the caller's workspace (ADR 0048): opened,
 //! described, snapshotted, restored and diffed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::domain::address::Address;
 use crate::domain::changeset::Change;
 use crate::domain::derivation::DerivationError;
 use crate::domain::diff::{ContentDiff, KindChange};
-use crate::domain::draft::{ChangeStatus, Edit, Instance};
+use crate::domain::draft::{ChangeStatus, Edit, Instance, Precondition};
 use crate::domain::encoding::EncodeError;
 use crate::domain::file::{File, FileKind};
 use crate::domain::file_version::FileVersionError;
@@ -50,13 +50,15 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<Grant, SourceControlError>;
 
     /// Records `change` at `path` in the caller's draft `draft`, creating the draft on `main` as it
-    /// stands now where it does not exist. A file's content must already be uploaded.
+    /// stands now where it does not exist, where every one of `preconditions` holds at the version
+    /// it is recorded at (ADR 0103). A file's content must already be uploaded.
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] where `caller` may not write `path`, and
-    /// [`SourceControlError::Workspace`], naming why the change was not staged; a file whose
-    /// content was not uploaded is [`WorkspaceError::ObjectMissing`].
+    /// [`SourceControlError::Access`] where `caller` may not write `path` or may not read a path a
+    /// precondition names, and [`SourceControlError::Workspace`], naming why the change was not
+    /// staged; a file whose content was not uploaded is [`WorkspaceError::ObjectMissing`], and a
+    /// precondition that does not hold is [`WorkspaceError::PreconditionsFailed`].
     async fn stage(
         &self,
         caller: &Caller,
@@ -64,6 +66,7 @@ pub trait SourceControl: Send + Sync {
         draft: &DraftName,
         path: Path,
         change: Change,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError>;
 
     /// The caller's workspace `draft`, created with its base at `main` as it stands now, or with
@@ -111,20 +114,24 @@ pub trait SourceControl: Send + Sync {
         description: String,
     ) -> Result<(), SourceControlError>;
 
-    /// Applies every edit to the caller's workspace `draft`, or none of them. A file's content
-    /// must already be uploaded.
+    /// Applies every edit to the caller's workspace `draft`, or none of them, where every one of
+    /// `preconditions` holds at the version they are recorded at (ADR 0103). A file's content must
+    /// already be uploaded.
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] naming every path `caller` may not write, and
-    /// [`SourceControlError::Workspace`], naming why the snapshot was not applied; a file whose
-    /// content was not uploaded is [`WorkspaceError::ObjectMissing`].
+    /// [`SourceControlError::Access`] naming every path `caller` may not write, or else every path
+    /// a precondition names that it may not read, and [`SourceControlError::Workspace`], naming
+    /// why the snapshot was not applied; a file whose content was not uploaded is
+    /// [`WorkspaceError::ObjectMissing`], and preconditions that do not hold are
+    /// [`WorkspaceError::PreconditionsFailed`], naming every path whose precondition failed.
     async fn snapshot(
         &self,
         caller: &Caller,
         repository: RepositoryId,
         draft: &DraftName,
         edits: BTreeMap<Path, Edit>,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError>;
 
     /// Returns `path` of the caller's workspace `draft` to the base's file, or to none where the
@@ -934,12 +941,18 @@ pub enum WorkspaceError {
     Derived(DerivedDataError),
     /// The draft store failed, or holds no such workspace.
     Drafts(DraftStoreError),
+    /// A write's preconditions did not hold at the draft's version (ADR 0103); names each path
+    /// whose precondition failed. Nothing was recorded.
+    PreconditionsFailed(BTreeSet<Path>),
 }
 
 impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObjectMissing(address) => write!(f, "object {address} was not uploaded"),
+            Self::PreconditionsFailed(paths) => {
+                write!(f, "the preconditions on {} paths do not hold", paths.len())
+            }
             Self::Objects(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
