@@ -225,7 +225,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 
 ## Runner options
 
-A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`.
+A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
 
 The runner is configured by options, and by the variables where the table gives one. It needs one source of tokens: either `--token-file`, or `--token-endpoint` with `--client-id` and `--client-secret-env`, not both. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
@@ -240,7 +240,7 @@ The runner is configured by options, and by the variables where the table gives 
 | `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the host driver starts in each job's directory; `job-agent` on the `PATH` by default. |
 | `--job-server-url` | `CODEHUB_RUNNER_JOB_SERVER_URL` | no | The server's base URL as a job's environment reaches it, given to the job agent; `--server` where absent. |
 | `--job-token-file` | `CODEHUB_RUNNER_JOB_TOKEN_FILE` | no | Where a job's environment holds its job token, `/run/codehub/job-token` by default; the host driver puts it under the job's directory at that path. Empty, the token goes in a variable of the environment instead. |
-| `--name` | `CODEHUB_RUNNER_NAME` | no | The instance name sent with each claim, unique among the runners of one pool: 1 to 253 printable ASCII characters with no space; the host name where absent. |
+| `--name` | `CODEHUB_RUNNER_NAME` | no | The instance name sent with each claim, unique among the runners of one pool: 1 to 253 printable ASCII characters with no space; the host name where absent, and none is sent where the host name does not have that form. |
 | `--once` | - | no | Claim once, run the job, and exit. |
 | `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine. |
 

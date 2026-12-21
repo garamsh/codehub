@@ -1,10 +1,13 @@
 -- Runner pools (ADR 0080): what a registration's jobs may be is its pool's to say.
 --
--- Every change adds: the previous release keeps inserting registrations without a pool, which
--- the trigger gives one, and reading `repository`, which stays until a later release drops it.
--- `runner_registrations` is one row for each runner an administrator registered, so the backfill
--- and the foreign key's check are short; the statements give up rather than queue behind a long
--- transaction.
+-- The previous release keeps inserting registrations without a pool, which a trigger gives one,
+-- and keeps claiming by `repository` alone, knowing no pool. So `repository` stays until a later
+-- release drops it, and says what the previous release may hand out: the registration's own scope
+-- while its pool admits just that, and otherwise 0, which is no repository's id and so matches no
+-- job.
+-- `runner_registrations` is one row for each runner an administrator registered, so the backfill,
+-- the generated column, the not-null check and the foreign keys' checks are short; the statements
+-- give up rather than queue behind a long transaction.
 set local lock_timeout = '5s';
 
 -- `repositories` null is every repository. A repository id listed and since purged admits nothing.
@@ -20,25 +23,38 @@ create table runner_pools (
 
 alter table runner_registrations add column pool bigint references runner_pools (id);
 
+-- The foreign key holds for every `repository` but 0.
+alter table runner_registrations
+    add column scoped_repository bigint generated always as (nullif(repository, 0)) stored,
+    drop constraint runner_registrations_repository_organisation,
+    add constraint runner_registrations_repository_organisation
+        foreign key (scoped_repository, organisation) references repositories (id, organisation);
+
 -- A registration naming no pool joins `default`, or `repository-<id>` where it names a
--- repository; the pool is made where it is missing.
+-- repository; the pool is made where it is missing. The upsert locks the pool it finds, so the
+-- pool is neither removed nor changed before the registration commits.
 create function assign_runner_pool() returns trigger language plpgsql as $$
 declare
-    pool_name text := coalesce('repository-' || new.repository, 'default');
+    scope bigint[] := case when new.repository is not null then array[new.repository] end;
+    admits_scope boolean := false;
 begin
     if new.pool is null then
-        insert into runner_pools (organisation, name, repositories, kinds, isolation)
+        insert into runner_pools as p (organisation, name, repositories, kinds, isolation)
         values (
             new.organisation,
-            pool_name,
-            case when new.repository is not null then array[new.repository] end,
+            coalesce('repository-' || new.repository, 'default'),
+            scope,
             'both',
             'none'
         )
-        on conflict (organisation, name) do nothing;
-        select id into new.pool from runner_pools
-        where organisation = new.organisation and name = pool_name
-        for share;
+        on conflict (organisation, name) do update set name = excluded.name
+        returning
+            p.id,
+            p.repositories is not distinct from scope and p.kinds = 'both' and p.isolation = 'none'
+        into new.pool, admits_scope;
+    end if;
+    if not admits_scope then
+        new.repository := 0;
     end if;
     return new;
 end
@@ -47,6 +63,23 @@ $$;
 create trigger runner_registrations_pool
     before insert on runner_registrations
     for each row execute function assign_runner_pool();
+
+-- A pool whose rules changed is closed to the previous release.
+create function close_changed_runner_pool() returns trigger language plpgsql as $$
+begin
+    update runner_registrations set repository = 0 where pool = new.id;
+    return null;
+end
+$$;
+
+create trigger runner_pools_changed
+    after update on runner_pools
+    for each row
+    when (
+        (old.repositories, old.kinds, old.isolation)
+        is distinct from (new.repositories, new.kinds, new.isolation)
+    )
+    execute function close_changed_runner_pool();
 
 insert into runner_pools (organisation, name, repositories, kinds, isolation)
 select distinct
@@ -61,6 +94,8 @@ update runner_registrations r set pool = p.id
 from runner_pools p
 where p.organisation = r.organisation
     and p.name = coalesce('repository-' || r.repository, 'default');
+
+alter table runner_registrations alter column pool set not null;
 
 create index runner_registrations_of_pool on runner_registrations (pool);
 

@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use app::domain::name::{Label, OrganisationName};
-use app::domain::pool::{Pool, PoolId, PoolName, PoolRules};
+use app::domain::pool::{Isolation, Pool, PoolId, PoolName, PoolRules};
 use app::domain::principal::PrincipalId;
 use app::domain::runner::{NewRegistration, Registration, RegistrationId};
 use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
@@ -18,7 +18,7 @@ struct Member {
 }
 
 #[derive(Default)]
-struct Registrations {
+pub(crate) struct Registrations {
     issued: u64,
     pools_issued: u64,
     pools: Vec<(OrganisationName, Pool)>,
@@ -49,6 +49,17 @@ impl Registrations {
         pool
     }
 
+    /// Those of `ids` still registered whose pool a runner of `isolation` reaches.
+    pub(crate) fn claiming(
+        &self,
+        ids: &[RegistrationId],
+        isolation: Isolation,
+    ) -> Vec<Registration> {
+        let mut registrations = self.registrations(|member| ids.contains(&member.id));
+        registrations.retain(|found| isolation >= found.pool.rules.least_isolation);
+        registrations
+    }
+
     /// The registrations `wanted` picks, each with its pool as it is now.
     fn registrations(&self, wanted: impl Fn(&Member) -> bool) -> Vec<Registration> {
         self.held
@@ -71,7 +82,13 @@ impl Registrations {
 /// A runner registry in memory; it numbers registrations from 1 in registration order.
 #[derive(Default)]
 pub struct MemoryRunnerRegistry {
-    registrations: Mutex<Registrations>,
+    registrations: Arc<Mutex<Registrations>>,
+}
+
+impl MemoryRunnerRegistry {
+    pub(crate) fn shared(&self) -> Arc<Mutex<Registrations>> {
+        Arc::clone(&self.registrations)
+    }
 }
 
 #[async_trait::async_trait]

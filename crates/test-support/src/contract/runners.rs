@@ -4,9 +4,11 @@ use crate::contract::runner_deployment::{
     RunnerDeployment, check, definitions, labels, land, land_checks, organisation, runner, text,
 };
 use app::domain::job::{Heartbeat, JobId};
+use app::domain::job_token::JobTokenHash;
 use app::domain::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::runner_registry::RunnerRegistryError;
+use app::port::driven::job_queue::JobQueue;
+use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use app::port::driving::jobs::{Jobs, JobsError};
 use app::port::driving::repositories::Repositories;
 use app::port::driving::runners::PoolRequest;
@@ -268,7 +270,7 @@ pub async fn a_claim_lists_the_files_of_the_changeset<H: RunnerDeployment>() {
 }
 
 /// A request for a pool of every repository.
-fn pool(kinds: PoolKinds, least_isolation: Isolation) -> PoolRequest {
+pub(crate) fn pool(kinds: PoolKinds, least_isolation: Isolation) -> PoolRequest {
     PoolRequest {
         repositories: None,
         kinds,
@@ -402,4 +404,152 @@ pub async fn a_pool_routes_by_kind_repository_and_isolation<H: RunnerDeployment>
     assert_eq!(instance.name.as_str(), "one");
     assert_eq!(instance.seen_at, 2);
     assert_eq!(instance.holds.len(), 1);
+}
+
+/// A caller who does not administer the organisation, the administrator of another one included,
+/// may do nothing with its pools, and a pool is not reached through another organisation.
+pub async fn a_caller_who_does_not_administer_may_not_manage_pools<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let bea = harness.caller("bea").await;
+    harness.repository(&bea, "beta").await;
+    let eve = harness.caller("eve").await;
+    let (acme, beta) = (organisation("acme"), organisation("beta"));
+    let runners = harness.runners();
+    let name: PoolName = "builders".parse().unwrap();
+    let scope = Scope::Pool(name.clone());
+    let bot = harness.principal_id("bot").await;
+    let rules = pool(PoolKinds::Checks, Isolation::Vm);
+    let made = runners
+        .create_pool(&ada, &acme, &name, rules.clone())
+        .await
+        .unwrap();
+
+    for caller in [&eve, &bea] {
+        let answers = [
+            runners
+                .create_pool(caller, &acme, &"other".parse().unwrap(), rules.clone())
+                .await
+                .err(),
+            runners
+                .change_pool(caller, &acme, &name, rules.clone())
+                .await
+                .err(),
+            runners.remove_pool(caller, &acme, &name).await.err(),
+            runners.pools(caller, &acme).await.err(),
+            runners.pool_runners(caller, &acme, &name).await.err(),
+            runners
+                .register(caller, &acme, &scope, bot, labels(&[]))
+                .await
+                .err(),
+        ];
+        for answer in answers {
+            assert!(
+                matches!(answer, Some(RunnersError::Access(_))),
+                "{answer:?}"
+            );
+        }
+    }
+
+    // Bea administers `beta`, which has no pool of that name.
+    let answers = [
+        runners
+            .register(&bea, &beta, &scope, bot, labels(&[]))
+            .await
+            .err(),
+        runners
+            .change_pool(&bea, &beta, &name, rules.clone())
+            .await
+            .err(),
+        runners.remove_pool(&bea, &beta, &name).await.err(),
+        runners.pool_runners(&bea, &beta, &name).await.err(),
+    ];
+    for answer in answers {
+        assert_eq!(
+            answer,
+            Some(RunnersError::Registry(RunnerRegistryError::NoPool(
+                name.clone()
+            )))
+        );
+    }
+    assert!(runners.pools(&bea, &beta).await.unwrap().is_empty());
+
+    // Control: the administrator does each of them, and finds the pool as it was made.
+    assert_eq!(runners.pools(&ada, &acme).await.unwrap(), [made]);
+    assert!(
+        runners
+            .pool_runners(&ada, &acme, &name)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let id = runners
+        .register(&ada, &acme, &scope, bot, labels(&[]))
+        .await
+        .unwrap();
+    runners
+        .change_pool(&ada, &acme, &name, rules)
+        .await
+        .unwrap();
+    runners.remove(&ada, &acme, id).await.unwrap();
+    runners.remove_pool(&ada, &acme, &name).await.unwrap();
+}
+
+/// A claim goes by the pool as it is when the job is taken, not as it was when the runner's
+/// registrations were read.
+pub async fn a_claim_follows_a_pool_changed_since_its_registrations_were_read<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let acme = organisation("acme");
+    let runners = harness.runners();
+    land_checks(&repo, &ada, "checks", &[check("unit")]).await;
+    let name: PoolName = "builders".parse().unwrap();
+    let open = pool(PoolKinds::Both, Isolation::None);
+    runners
+        .create_pool(&ada, &acme, &name, open.clone())
+        .await
+        .unwrap();
+    let bot = harness.principal_id("bot").await;
+    runners
+        .register(&ada, &acme, &Scope::Pool(name.clone()), bot, labels(&[]))
+        .await
+        .unwrap();
+    let read = harness.registry().of_principal(bot).await.unwrap();
+    let ids = [read[0].id];
+    let token = JobTokenHash::new([0; 32]);
+    let stating = |isolation| RunnerStatement {
+        isolation,
+        instance: None,
+    };
+    let none = stating(Isolation::None);
+
+    let nowhere = PoolRequest {
+        repositories: Some(Vec::new()),
+        ..open.clone()
+    };
+    for changed in [
+        pool(PoolKinds::Both, Isolation::Vm),
+        pool(PoolKinds::Runs, Isolation::None),
+        nowhere,
+    ] {
+        runners
+            .change_pool(&ada, &acme, &name, changed.clone())
+            .await
+            .unwrap();
+        let claimed = harness.queue().claim(&ids, &none, 0, 30, token).await;
+        assert_eq!(claimed.unwrap(), None, "{changed:?}");
+    }
+
+    // Control: the same claim stating the isolation the pool asks takes the job.
+    runners
+        .change_pool(&ada, &acme, &name, pool(PoolKinds::Both, Isolation::Vm))
+        .await
+        .unwrap();
+    let vm = stating(Isolation::Vm);
+    let claimed = harness.queue().claim(&ids, &vm, 0, 30, token).await;
+    assert!(claimed.unwrap().is_some());
 }

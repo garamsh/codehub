@@ -150,16 +150,15 @@ impl JobsService {
         principal: PrincipalId,
         runner: &RunnerStatement,
         now: i64,
-    ) -> Result<Vec<Registration>, JobsError> {
+    ) -> Result<Vec<RegistrationId>, JobsError> {
         let mut registrations = self.registrations(principal).await?;
         registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
         if registrations.is_empty() {
             return Err(JobsError::BelowIsolation(runner.isolation));
         }
+        let registrations = ids(&registrations);
         if let Some(instance) = &runner.instance {
-            self.queue
-                .attend(&ids(&registrations), instance, now)
-                .await?;
+            self.queue.attend(&registrations, instance, now).await?;
         }
         Ok(registrations)
     }
@@ -448,14 +447,11 @@ impl Jobs for JobsService {
         let token = job_token()?;
         let Some(job) = self
             .queue
-            .claim(&registrations, now, self.lease, token.hash())
+            .claim(&registrations, runner, now, self.lease, token.hash())
             .await?
         else {
             return Ok(None);
         };
-        self.queue
-            .assign(job.id, &ids(&registrations), runner.instance.as_ref())
-            .await?;
         let files = self.files(&job).await?;
         Ok(Some(Claimed { job, token, files }))
     }
@@ -468,20 +464,9 @@ impl Jobs for JobsService {
     ) -> Result<Option<ClaimedRun>, JobsError> {
         let registrations = self.claimants(caller.principal().id(), runner, now).await?;
         self.expire(now).await?;
-        let claimed = self
-            .runs
-            .claim(&registrations, job_token()?, now, self.lease)
-            .await?;
-        if let Some(claimed) = &claimed {
-            self.queue
-                .assign(
-                    JobId::new(claimed.run.id.value()),
-                    &ids(&registrations),
-                    runner.instance.as_ref(),
-                )
-                .await?;
-        }
-        Ok(claimed)
+        self.runs
+            .claim(&registrations, runner, job_token()?, now, self.lease)
+            .await
     }
 
     async fn heartbeat(

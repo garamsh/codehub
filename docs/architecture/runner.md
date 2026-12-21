@@ -26,9 +26,9 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
 
 - **A pool** belongs to an organisation, by a name unique in it, and holds the repositories it admits (all, or a listed set), the job kinds it admits (checks, runs, or both) and its least isolation (`none`, `container` or `vm`; required, no default). Organisation admins administer pools under the administer-runners action; a pool with registrations is not removed.
 - **A registration** names a principal, one pool of the organisation, and labels; a principal is in at most one pool per organisation.
-- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less than every pool of the caller asks is refused; one stating no isolation counts as `none`.
+- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less than every pool of the caller asks is refused; one stating no isolation counts as `none`. The pool counts as it is when the job is taken: the job queue compares it in the statement that takes the job.
 - A registration that names no pool joins `default`, or `repository-<id>` where it names a repository, making the pool where it is missing.
-- **Migration.** An organisation-wide registration moves to a pool `default` (all repositories, both kinds), a repository registration to a pool `repository-<id>`; both take `none`.
+- **Migration.** An organisation-wide registration moves to a pool `default` (all repositories, both kinds), a repository registration to a pool `repository-<id>`; both take `none`. The release before pools, still running during an upgrade, claims no job for a registration of a named pool or of a pool whose rules changed.
 - Pools are per organisation; none is shared across organisations.
 
 ### Runner instances (ADR 0080)

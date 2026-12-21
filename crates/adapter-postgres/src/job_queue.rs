@@ -6,12 +6,12 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
-use app::domain::pool::{InstanceName, InstanceRecord};
+use app::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
-use app::domain::runner::{Registration, RegistrationId};
+use app::domain::runner::RegistrationId;
 use app::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 use sqlx::{FromRow, PgConnection, PgPool};
 
@@ -342,17 +342,14 @@ impl JobQueue for PostgresJobQueue {
 
     async fn claim(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
-        let ids = registrations
-            .iter()
-            .map(|registration| {
-                conversion::number_column(registration.id.value(), "registration").map_err(backend)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let ids = numbers(registrations)?;
+        let reached = conversion::reached_isolations(runner.isolation);
         // A plain read first: with nothing to take, the claim opens no transaction and locks no row.
         let waiting = retry::idempotent(|| async {
             self.statements
@@ -363,14 +360,15 @@ impl JobQueue for PostgresJobQueue {
                          on r.id = any($1) \
                          and r.organisation = j.organisation \
                          and j.check_labels <@ r.labels \
-                         join runner_pools p \
-                         on p.id = r.pool and p.kinds <> 'runs' \
+                     join runner_pools p \
+                         on p.id = r.pool and p.kinds <> 'runs' and p.isolation = any($2) \
                          and (p.repositories is null or j.repository = any(p.repositories)) \
                      where j.state = 'queued' \
                      and not exists (select 1 from repositories d \
                          where d.id = j.repository and d.deleted_at is not null))",
                 )
                 .bind(&ids)
+                .bind(&reached)
                 .fetch_one(&self.pool)
                 .await
         })
@@ -390,8 +388,8 @@ impl JobQueue for PostgresJobQueue {
                      on r.id = any($1) \
                      and r.organisation = j.organisation \
                      and j.check_labels <@ r.labels \
-                     join runner_pools p \
-                     on p.id = r.pool and p.kinds <> 'runs' \
+                 join runner_pools p \
+                     on p.id = r.pool and p.kinds <> 'runs' and p.isolation = any($5) \
                      and (p.repositories is null or j.repository = any(p.repositories)) \
                  where j.state = 'queued' \
                      and not exists (select 1 from repositories d \
@@ -401,7 +399,8 @@ impl JobQueue for PostgresJobQueue {
                  for update of j skip locked) \
              update jobs set state = 'running', runner = next.registration, \
                  lease_expires_at = $2 + $3, deadline = $2 + jobs.timeout_seconds, \
-                 updated_at = now(), token_hash = $4, reported_by_job = false \
+                 updated_at = now(), token_hash = $4, reported_by_job = false, \
+                 runner_instance = $6 \
              from next where jobs.id = next.job \
              returning ",
                 job_columns!()
@@ -410,6 +409,8 @@ impl JobQueue for PostgresJobQueue {
             .bind(now)
             .bind(lease)
             .bind(token.bytes().as_slice())
+            .bind(reached)
+            .bind(runner.instance.as_ref().map(InstanceName::as_str))
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -644,7 +645,8 @@ impl JobQueue for PostgresJobQueue {
 
     async fn claim_run(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
@@ -653,6 +655,7 @@ impl JobQueue for PostgresJobQueue {
             &self.pool,
             self.statements,
             registrations,
+            runner,
             now,
             lease,
             token,
@@ -749,32 +752,6 @@ impl JobQueue for PostgresJobQueue {
             .execute(&self.pool)
             .await
             .map_err(backend)?;
-        Ok(())
-    }
-
-    async fn assign(
-        &self,
-        job: JobId,
-        registrations: &[RegistrationId],
-        instance: Option<&InstanceName>,
-    ) -> Result<(), JobQueueError> {
-        let id = number(job)?;
-        let runners = numbers(registrations)?;
-        for statement in [
-            "update jobs set runner_instance = $3 \
-             where id = $1 and state = 'running' and runner = any($2)",
-            "update runs set runner_instance = $3 \
-             where id = $1 and state = 'running' and runner = any($2)",
-        ] {
-            self.statements
-                .query(statement)
-                .bind(id)
-                .bind(&runners)
-                .bind(instance.map(InstanceName::as_str))
-                .execute(&self.pool)
-                .await
-                .map_err(backend)?;
-        }
         Ok(())
     }
 

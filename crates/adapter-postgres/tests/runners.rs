@@ -55,3 +55,13 @@ async fn an_administrator_manages_pools() {
 async fn a_pool_routes_by_kind_repository_and_isolation() {
     runners::a_pool_routes_by_kind_repository_and_isolation::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_caller_who_does_not_administer_may_not_manage_pools() {
+    runners::a_caller_who_does_not_administer_may_not_manage_pools::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_claim_follows_a_pool_changed_since_its_registrations_were_read() {
+    runners::a_claim_follows_a_pool_changed_since_its_registrations_were_read::<Harness>().await;
+}

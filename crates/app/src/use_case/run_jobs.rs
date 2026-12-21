@@ -10,11 +10,12 @@ use crate::domain::draft::{Draft, DraftId, Edit};
 use crate::domain::file::File;
 use crate::domain::job_token::JobToken;
 use crate::domain::path::{Path, Prefix};
+use crate::domain::pool::RunnerStatement;
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{
     NewRun, NotWritten, Run, RunOutcome, RunReport, RunResult, RunState, WriteBack,
 };
-use crate::domain::runner::{Registration, RegistrationId};
+use crate::domain::runner::RegistrationId;
 use crate::port::driven::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::cache_refs::CacheRefs;
 use crate::port::driven::derived_data::DerivedData;
@@ -86,14 +87,15 @@ impl RunJobs {
     /// Takes the oldest queued run `registrations` may take, with the files it is sent.
     pub(crate) async fn claim(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         token: JobToken,
         now: i64,
         lease: i64,
     ) -> Result<Option<ClaimedRun>, JobsError> {
         let Some(run) = self
             .queue
-            .claim_run(registrations, now, lease, token.hash())
+            .claim_run(registrations, runner, now, lease, token.hash())
             .await?
         else {
             return Ok(None);

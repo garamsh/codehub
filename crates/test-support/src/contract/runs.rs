@@ -7,6 +7,7 @@ use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, land_checks, organisation, runner,
 };
+use crate::contract::runners::pool;
 use crate::contract::{IDLE, Repo, draft, sweep};
 use app::domain::address::Address;
 use app::domain::changeset::Change;
@@ -18,6 +19,7 @@ use app::domain::job::{
     CacheRef, Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, empty_output_tree,
 };
 use app::domain::path::{Path, Prefix};
+use app::domain::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::domain::principal::Caller;
 use app::domain::run::{
     NotWritten, ObjectCounts, Run, RunId, RunOutcome, RunReport, RunResult, RunSettings, RunState,
@@ -30,6 +32,7 @@ use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
 use app::port::driven::membership::{Access, Role};
 use app::port::driving::access::AccessError;
 use app::port::driving::jobs::{Jobs, JobsError, Upload};
+use app::port::driving::runners::PoolRequest;
 use app::port::driving::runners::Runners;
 use app::port::driving::runners::Scope;
 use app::port::driving::runs::{Runs, RunsError, StartRun, StreamDownloads};
@@ -1406,4 +1409,65 @@ pub async fn the_lowest_registration_takes_a_job<H: RunnerDeployment>() {
     assert_eq!(claimed.run.id, run.id);
     assert_eq!(claimed.run.runner, Some(lowest));
     assert_eq!(job.job.runner, Some(lowest));
+}
+
+/// A run goes only to a runner whose pool admits runs and the run's repository, and whose stated
+/// isolation reaches the pool's least; the instance that takes it is recorded as holding it.
+pub async fn a_pool_routes_runs_by_kind_repository_and_isolation<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let acme = organisation("acme");
+    repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
+    let run = start(&repo, &ada, request(None, &[])).await.unwrap();
+    let runners = harness.runners();
+    let name: PoolName = "isolated".parse().unwrap();
+    let admitting = pool(PoolKinds::Runs, Isolation::Container);
+    runners
+        .create_pool(&ada, &acme, &name, admitting.clone())
+        .await
+        .unwrap();
+    let bot = harness.principal_id("bot").await;
+    runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Pool(name.clone()),
+            bot,
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+    let bot = harness.caller("bot").await;
+    let statement = RunnerStatement {
+        isolation: Isolation::Container,
+        instance: Some("one".parse().unwrap()),
+    };
+
+    assert_eq!(
+        harness.jobs().claim_run(&bot, 0).await.unwrap_err(),
+        JobsError::BelowIsolation(Isolation::None)
+    );
+    let nowhere = PoolRequest {
+        repositories: Some(Vec::new()),
+        ..admitting.clone()
+    };
+    for refusing in [pool(PoolKinds::Checks, Isolation::Container), nowhere] {
+        runners
+            .change_pool(&ada, &acme, &name, refusing.clone())
+            .await
+            .unwrap();
+        let claimed = harness.jobs().claim_run_as(&bot, &statement, 1).await;
+        assert_eq!(claimed.unwrap(), None, "{refusing:?}");
+    }
+
+    // Control: the pool as it was made gives the runner the run.
+    runners
+        .change_pool(&ada, &acme, &name, admitting)
+        .await
+        .unwrap();
+    let claimed = harness.jobs().claim_run_as(&bot, &statement, 2).await;
+    assert_eq!(claimed.unwrap().unwrap().run.id, run.id);
+    let listed = runners.pool_runners(&ada, &acme, &name).await.unwrap();
+    assert_eq!(listed[0].instances[0].holds, [JobId::new(run.id.value())]);
 }

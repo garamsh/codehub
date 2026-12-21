@@ -150,3 +150,8 @@ async fn expiry_spares_a_workspace_with_a_run_in_progress() {
 async fn discarding_a_workspace_cancels_its_run() {
     runs::discarding_a_workspace_cancels_its_run::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_pool_routes_runs_by_kind_repository_and_isolation() {
+    runs::a_pool_routes_runs_by_kind_repository_and_isolation::<Harness>().await;
+}

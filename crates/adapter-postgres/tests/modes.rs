@@ -16,6 +16,7 @@ use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::Label;
+use app::domain::pool::RunnerStatement;
 use app::domain::repository::RepositoryId;
 use app::domain::runner::{NewRegistration, Placement, Registration};
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
@@ -294,7 +295,8 @@ async fn a_claim_with_nothing_waiting_opens_no_transaction_and_locks_no_row() {
     assert!(
         queue
             .claim(
-                std::slice::from_ref(&runner),
+                &[runner.id],
+                &RunnerStatement::default(),
                 0,
                 30,
                 JobTokenHash::new([0; 32])
@@ -307,7 +309,13 @@ async fn a_claim_with_nothing_waiting_opens_no_transaction_and_locks_no_row() {
     proxy.arm(Fault::Request(b"with next as"));
     assert!(
         queue
-            .claim_run(&[runner], 0, 30, JobTokenHash::new([0; 32]))
+            .claim_run(
+                &[runner.id],
+                &RunnerStatement::default(),
+                0,
+                30,
+                JobTokenHash::new([0; 32])
+            )
             .await
             .unwrap()
             .is_none()

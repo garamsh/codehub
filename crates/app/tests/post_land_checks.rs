@@ -16,12 +16,12 @@ use app::domain::job::{
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
-use app::domain::pool::{InstanceName, InstanceRecord};
+use app::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
-use app::domain::runner::{Registration, RegistrationId};
+use app::domain::runner::RegistrationId;
 use app::port::driven::cache_refs::CacheRefs;
 use app::port::driven::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::check_definitions::CheckDefinitions;
@@ -81,12 +81,13 @@ impl JobQueue for RefusingQueue {
 
     async fn claim(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
-        self.0.claim(registrations, now, lease, token).await
+        self.0.claim(registrations, runner, now, lease, token).await
     }
 
     async fn heartbeat(
@@ -166,12 +167,15 @@ impl JobQueue for RefusingQueue {
 
     async fn claim_run(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
-        self.0.claim_run(registrations, now, lease, token).await
+        self.0
+            .claim_run(registrations, runner, now, lease, token)
+            .await
     }
 
     async fn heartbeat_run(
@@ -212,15 +216,6 @@ impl JobQueue for RefusingQueue {
         now: i64,
     ) -> Result<(), JobQueueError> {
         self.0.attend(registrations, instance, now).await
-    }
-
-    async fn assign(
-        &self,
-        job: JobId,
-        registrations: &[RegistrationId],
-        instance: Option<&InstanceName>,
-    ) -> Result<(), JobQueueError> {
-        self.0.assign(job, registrations, instance).await
     }
 
     async fn touch(
