@@ -31,7 +31,8 @@ impl FileVersionNode {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where a field's length or count exceeds `u32`.
+    /// [`EncodeError::TooLong`] where a field's length or count exceeds `u32`, and
+    /// [`EncodeError::ChunkedSymlink`] where it names a chunked symbolic link.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         let mut writer = Writer::new(FILE_VERSION_KIND);
         writer.address(&self.changeset)?;
@@ -72,7 +73,7 @@ impl FileVersionNode {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where the node has no encoding.
+    /// An [`EncodeError`] where the node has no encoding.
     pub fn address(&self) -> Result<Address, EncodeError> {
         Ok(Address::of(&self.encode()?))
     }
@@ -250,13 +251,13 @@ mod tests {
         let at = 2 + 37 + 4 + 7 + 7;
         assert_eq!(bytes[at], 0x02);
         assert!(FileVersionNode::decode(&bytes).is_ok());
-        for code in [0x04, 0x05] {
+        for code in [0x04, 0x05, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
-            let node = FileVersionNode::decode(&bytes).expect("a chunked kind is content");
+            let node = FileVersionNode::decode(&bytes).expect("a chunked kind or a link is content");
             assert_eq!(node.encode(), Ok(bytes));
         }
-        for code in [0x00, 0x03, 0x06] {
+        for code in [0x00, 0x03, 0x07] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(

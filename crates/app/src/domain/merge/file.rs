@@ -35,6 +35,9 @@ pub enum FileConflict {
     Binary,
     /// Both sides set the path's kind differently.
     Kind,
+    /// The merge makes the path a symbolic link whose target no link among its versions held
+    /// (ADR 0105).
+    Symlink,
 }
 
 impl fmt::Display for FileConflict {
@@ -45,6 +48,7 @@ impl fmt::Display for FileConflict {
             Self::Lines => "the same lines changed differently on both sides",
             Self::Binary => "a binary file changed differently on both sides",
             Self::Kind => "the file kind set differently on both sides",
+            Self::Symlink => "a symbolic link would take a target none of its versions held",
         })
     }
 }
@@ -58,7 +62,10 @@ impl std::error::Error for FileConflict {}
 /// side's change to the kind is kept beside the other side's change to the
 /// content. Content is merged by lines only when its base and both sides are
 /// text; otherwise a change on both sides to different content conflicts, and
-/// a chunked version is never text (ADR 0082).
+/// a chunked version is never text (ADR 0082). A merged symbolic link keeps
+/// the target of a link among its versions: a target is checked where it is
+/// recorded at its path, and a merge of a file's content into a link would
+/// skip that check (ADR 0105).
 ///
 /// # Errors
 ///
@@ -79,11 +86,19 @@ pub fn merge_file(
         (Some(ours), Some(theirs)) => {
             let (chunked, content) = merge_stored(base, ours, theirs)?;
             let kind = merge_kind(base.map(|base| base.kind), ours.kind, theirs.kind)?;
-            Ok(Some(FileVersion {
+            let merged = FileVersion {
                 kind,
                 chunked,
                 content,
-            }))
+            };
+            let held = [base, Some(ours), Some(theirs)]
+                .into_iter()
+                .flatten()
+                .any(|version| version.kind == FileKind::Symlink && *version == merged);
+            if kind == FileKind::Symlink && !held {
+                return Err(FileConflict::Symlink);
+            }
+            Ok(Some(merged))
         }
         (None, _) | (_, None) => Err(FileConflict::DeleteModify),
     }
@@ -314,6 +329,37 @@ mod tests {
             chunked: false,
             content: content.as_bytes().to_vec(),
         })
+    }
+
+    fn symlink(target: &str) -> Option<FileVersion> {
+        Some(FileVersion {
+            kind: FileKind::Symlink,
+            chunked: false,
+            content: target.as_bytes().to_vec(),
+        })
+    }
+
+    #[test]
+    fn refuses_a_link_whose_target_comes_from_a_file_and_keeps_one_a_link_held() {
+        // One side makes the path a link, the other changes the file's content: the link would
+        // point where only a file's bytes said.
+        assert_eq!(
+            merge_file(
+                file("x").as_ref(),
+                symlink("x").as_ref(),
+                file("../../etc").as_ref(),
+            ),
+            Err(FileConflict::Symlink)
+        );
+        // The control: where the merged target is the one the link side recorded, it stands.
+        assert_eq!(
+            merge_file(
+                file("x").as_ref(),
+                symlink("t").as_ref(),
+                file("t").as_ref(),
+            ),
+            Ok(symlink("t"))
+        );
     }
 
     #[test]

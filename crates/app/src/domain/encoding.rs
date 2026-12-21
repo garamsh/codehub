@@ -20,18 +20,22 @@ pub(crate) const EXECUTABLE_FILE: u8 = 0x02;
 pub(crate) const DIRECTORY: u8 = 0x03;
 pub(crate) const CHUNKED_FILE: u8 = 0x04;
 pub(crate) const CHUNKED_EXECUTABLE_FILE: u8 = 0x05;
+pub(crate) const SYMLINK: u8 = 0x06;
 
 /// Why a value has no encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EncodeError {
     /// A length or count does not fit the `u32` that prefixes it.
     TooLong(usize),
+    /// A symbolic link's target is stored whole, never as chunks (ADR 0105).
+    ChunkedSymlink,
 }
 
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLong(length) => write!(f, "{length} exceeds the u32 length prefix"),
+            Self::ChunkedSymlink => f.write_str("a symbolic link has no chunked form"),
         }
     }
 }

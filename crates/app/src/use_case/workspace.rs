@@ -279,12 +279,12 @@ pub(crate) async fn require_uploaded(
     edits: &BTreeMap<Path, Edit>,
     max_file_size: u64,
 ) -> Result<(), WorkspaceError> {
-    let files = edits.values().filter_map(|edit| match edit {
-        Edit::Record(Change::File(file)) => Some(*file),
+    let files = edits.iter().filter_map(|(path, edit)| match edit {
+        Edit::Record(Change::File(file)) => Some((path, *file)),
         Edit::Record(Change::Deletion) | Edit::Restore => None,
     });
-    for file in files {
-        match defect(objects, repository, file, max_file_size).await? {
+    for (path, file) in files {
+        match defect(objects, repository, path, file, max_file_size).await? {
             None => {}
             Some(Defect::Missing(address)) => return Err(WorkspaceError::ObjectMissing(address)),
             Some(Defect::Refused(refusal)) => {

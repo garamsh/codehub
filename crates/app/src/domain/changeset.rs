@@ -39,7 +39,8 @@ impl Changeset {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where a field's length or count exceeds `u32`.
+    /// [`EncodeError::TooLong`] where a field's length or count exceeds `u32`, and
+    /// [`EncodeError::ChunkedSymlink`] where it names a chunked symbolic link.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         let mut writer = Writer::new(CHANGESET_KIND);
         writer.count(self.parents.len())?;
@@ -100,7 +101,7 @@ impl Changeset {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where the changeset has no encoding.
+    /// An [`EncodeError`] where the changeset has no encoding.
     pub fn id(&self) -> Result<Address, EncodeError> {
         Ok(Address::of(&self.encode()?))
     }
@@ -208,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_the_reserved_chunked_file_and_a_directory_as_a_change() {
+    fn takes_a_chunked_file_and_a_symlink_and_rejects_a_directory_as_a_change() {
         let mut changeset = fixed();
         changeset.changes = BTreeMap::from([(
             "a".parse().unwrap(),
@@ -223,13 +224,13 @@ mod tests {
         let at = 2 + 4 + 37 + 7 + 8 + 8 + 4 + 4 + 5;
         assert_eq!(bytes[at], 0x01);
         assert!(Changeset::decode(&bytes).is_ok());
-        for code in [0x04, 0x05] {
+        for code in [0x04, 0x05, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
-            let changeset = Changeset::decode(&bytes).expect("a chunked kind is a change");
+            let changeset = Changeset::decode(&bytes).expect("a chunked kind or a link is a change");
             assert_eq!(changeset.encode(), Ok(bytes));
         }
-        for code in [0x03, 0x06] {
+        for code in [0x03, 0x07] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(

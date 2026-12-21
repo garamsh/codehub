@@ -57,6 +57,9 @@ pub struct JobFile {
     pub size: u64,
     /// Whether it is executable.
     pub executable: bool,
+    /// Whether it is a symbolic link (ADR 0105), whose target is the object at `address`.
+    #[serde(default)]
+    pub symlink: bool,
     /// How to fetch the object at `address`.
     pub download: TransferGrant,
     /// Whether the file is stored as chunks (ADR 0082), `address` then being its chunk list's.
@@ -322,6 +325,7 @@ mod tests {
             address: "sha256:0".to_owned(),
             size: 1,
             executable: false,
+            symlink: false,
             download: grant(),
             chunked: true,
             chunks: vec![FileChunk {

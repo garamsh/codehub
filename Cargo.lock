@@ -248,6 +248,7 @@ dependencies = [
  "aws-lc-rs",
  "chunking",
  "gix-imara-diff",
+ "link-target",
  "metrics",
  "metrics-exporter-prometheus",
  "proptest",
@@ -508,6 +509,7 @@ dependencies = [
  "chunking",
  "clap",
  "ignore",
+ "link-target",
  "object-cache",
  "reqwest",
  "serde",
@@ -1763,6 +1765,7 @@ dependencies = [
  "api-spec",
  "axum",
  "chunking",
+ "link-target",
  "object-cache",
  "reqwest",
  "rustix",
@@ -1884,6 +1887,10 @@ dependencies = [
  "pkg-config",
  "vcpkg",
 ]
+
+[[package]]
+name = "link-target"
+version = "0.0.0"
 
 [[package]]
 name = "linux-raw-sys"

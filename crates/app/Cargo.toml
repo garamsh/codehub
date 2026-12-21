@@ -9,6 +9,7 @@ async-trait.workspace = true
 aws-lc-rs.workspace = true
 chunking = { path = "../chunking" }
 gix-imara-diff.workspace = true
+link-target = { path = "../link-target" }
 metrics.workspace = true
 sha2.workspace = true
 tracing.workspace = true
