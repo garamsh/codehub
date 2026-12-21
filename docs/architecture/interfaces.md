@@ -29,6 +29,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
 - **Two probes sit outside `/v1` and need no token** (ADR 0045): `GET /healthz`, 200 while the process serves, and `GET /readyz`, 200 where PostgreSQL answers with a schema at least as new as the binary's latest migration and, in a role that holds one, the object store answers, each within 2 seconds, and otherwise 503 as a problem detail naming the dependency or the schema (ADR 0052). Every role that serves answers both, the worker included. Both are in the OpenAPI document.
 - **`GET /metrics` sits outside `/v1` and needs no token** (ADR 0056): the Prometheus text format of the request, landing gate, outbound call, queue and database pool metrics, on every role that serves, the worker included. Routes are labelled by template, never by path. It is in the OpenAPI document.
 - **Access failures are told apart by status** (ADR 0024): 401 without a valid token; 404 when the caller may not read the repository, so its existence is not disclosed; 403 when it may read but not perform the action; 409 for a landing conflict, a lost compare-and-swap or a failed precondition (ADR 0103), naming the paths. A process that protects itself answers too (ADR 0055): 413 when a body exceeds the limit; 429 with `Retry-After` past a principal's rate, on user routes only; 503 with `Retry-After` at the in-flight cap, and 503 without it for a request that timed out.
+- **A repository's refs are `GET /v1/orgs/{org}/repos/{repo}/refs`** (ADR 0074). A release ref is created or moved by `PUT …/refs/release/{name}`, whose body names the target and either the expected changeset, to move, or optionally a folder, to create; it is removed by `DELETE` on the same path, with the expected changeset in the query (ADR 0032). A release ref bound to a folder is listed only to callers who may read that folder.
 - **Deleting a repository or an organisation** is `DELETE /v1/orgs/{org}/repos/{repo}` or `DELETE /v1/orgs/{org}`, answered 200 with when the purge is due, and is undone by `POST …/undelete` on the same path until then; a deleted repository answers 404 everywhere else, and creating one under a held name is 409 (ADR 0072).
 - **Creating a repository answers its id beside its name** (ADR 0043). The id is the repository's never-reused identity, and the AuthZEN `grn` profile names the repository by it.
 - **In external authorisation mode every member endpoint answers 403** (ADR 0030, ADR 0024): no caller may administer members through codehub, and the problem detail says members are administered outside codehub, so a client tells it from a denied grant. A request without a valid token is still 401.
@@ -69,7 +70,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `repo create <org>/<repo>` | Creates a repository | ADR 0025 |
 | `repo delete <org>/<repo>` | Deletes a repository, undeletable until the purge is due | ADR 0072 |
 | `repo undelete <org>/<repo>` | Undeletes a repository | ADR 0072 |
-| `member add <subject> [--issuer <issuer>] [--role <role>] [--read <prefix>]... [--write <prefix>]... [--run] [--image-pull] [--image-push]` | Makes a principal a member of the selected repository's organisation, as `admin` or `member` (the default), and grants it access to the repository; `--issuer` defaults to the caller's own | ADR 0025, ADR 0051, ADR 0053 |
+| `member add <subject> [--issuer <issuer>] [--role <role>] [--read <prefix>]... [--write <prefix>]... [--run] [--image-pull] [--image-push] [--release]` | Makes a principal a member of the selected repository's organisation, as `admin` or `member` (the default), and grants it access to the repository; `--issuer` defaults to the caller's own | ADR 0025, ADR 0051, ADR 0053, ADR 0074 |
 | `member remove <subject> [--issuer <issuer>] [--read <prefix>]... [--write <prefix>]...` | Removes a member, or only the grants named | ADR 0025 |
 | `runner register <subject> --issuer <issuer> [--label <label>]... [--repo <repo>]` | Registers a principal as a runner of the organisation, or of one repository in it, and prints the registration's id | ADR 0034 |
 | `runner list` | Lists the organisation's runners: id, scope, issuer, subject and labels | ADR 0034 |
@@ -78,6 +79,9 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `fetch <path> [<dest>] [--draft <name>] [--run <id>]` | Downloads a file, or the files under a directory, of a run's output tree: the run `--run` names, or otherwise the workspace's latest ended run | ADR 0051 |
 | `checks [<changeset>] [--wait] [--timeout <seconds>]` | Shows the check results of a changeset, the head of `main` by default, and `last-green`; `--wait` polls until every check has ended, giving up after `--timeout`, 600 by default | ADR 0035 |
 | `checks plan [--draft <name>]` | Prints for the draft each check in `needs` order, whether it would run or is a cache hit, and why | ADR 0049 |
+| `refs` | Lists the selected repository's refs: name, changeset and, where it names one, folder | ADR 0074 |
+| `release <name> [<changeset>] [--folder <folder>]` | Creates or moves the release ref `release/<name>` to the changeset, or to `last-green` (that of the ref's folder) where it is absent; `--folder` names the folder whose `last-green` bounds a new ref | ADR 0074 |
+| `release --delete <name>` | Deletes the release ref `release/<name>` | ADR 0074 |
 
 ## Built
 
@@ -89,7 +93,6 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 ## Decided, not built
 
-- **`ch refs`, `ch release <name> [<changeset>] [--folder <folder>]` and `ch release --delete <name>`** (ADR 0074); pull request #418 is open.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
 - **The `actor` in `GET /v1/principal`** and `ch` showing the caller as a principal's bot (ADR 0101).
 

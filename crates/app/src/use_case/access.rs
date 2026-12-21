@@ -20,6 +20,7 @@ const fn action(access: Access) -> Action {
         Access::Run => Action::Run,
         Access::ImagePull => Action::ImagePull,
         Access::ImagePush => Action::ImagePush,
+        Access::Release => Action::Release,
     }
 }
 

@@ -792,7 +792,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 8);
+    assert_eq!(deletes, 9);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -806,9 +806,12 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::METRICS_ROUTES)
         .chain(adapter_http::JWKS_ROUTES)
         .flat_map(|(path, methods)| {
-            methods
-                .iter()
-                .map(|method| ((*method).to_owned(), path.replace("{*path}", "{path}")))
+            methods.iter().map(|method| {
+                let path = path
+                    .replace("{*path}", "{path}")
+                    .replace("{*name}", "{name}");
+                ((*method).to_owned(), path)
+            })
         })
         .collect();
     let documented = documented();

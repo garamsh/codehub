@@ -638,6 +638,7 @@ fn deciding_by<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation,
         },
@@ -1450,6 +1451,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
             }),
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
+            releases: assembly.releases,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
         },
@@ -1772,6 +1774,7 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
                 queue: assembly.queue,
                 directory: assembly.directory,
                 authorisation: assembly.authorisation,
+                releases: assembly.releases,
             },
             assembly.max_upload_size,
         )
