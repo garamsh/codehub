@@ -19,6 +19,9 @@
 //! caches = ["target"]      # optional: paths, relative to the folder, used as a build cache
 //! ```
 //!
+//! [`write_checks`] writes the file from check definitions, in a form this reader reads back to the
+//! same definitions (ADR 0104).
+//!
 //! `.codehub/run.toml` holds the settings of a workspace's runs as top-level `caches`, `labels`
 //! and `timeout`, each as in a check.
 
@@ -32,6 +35,10 @@ use app::domain::run::RunSettings;
 use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
+
+mod write;
+
+pub use write::{WrittenCheck, write_checks};
 
 /// Where a repository keeps its check definitions.
 const FILE: &str = ".codehub/checks.toml";

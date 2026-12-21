@@ -1,0 +1,137 @@
+//! The routes of teams, public repositories and proposal refs (ADR 0105).
+
+#[cfg(test)]
+pub mod common;
+
+use axum::http::{Method, StatusCode};
+use common::Api;
+use serde_json::json;
+
+#[tokio::test]
+async fn a_team_grant_given_over_the_api_lets_its_member_read() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "d", "src/a.txt", "one\n").await;
+    api.land(&ada, "acme", "d").await;
+    let file = "/v1/orgs/acme/repos/app/files/src/a.txt";
+    let member = api
+        .put(
+            "/v1/orgs/acme/members",
+            &ada,
+            json!({"principal": api.principal_id("bob").await, "role": "member"}),
+        )
+        .await;
+    assert_eq!(member.status, StatusCode::NO_CONTENT, "{}", member.body);
+    // Control: a member with no grant does not see the repository.
+    assert_eq!(api.get(file, &bob).await.status, StatusCode::NOT_FOUND);
+
+    let created = api
+        .send(Method::PUT, "/v1/orgs/acme/teams/web", Some(&ada), None)
+        .await;
+    assert_eq!(created.status, StatusCode::NO_CONTENT, "{}", created.body);
+    let joined = api
+        .put(
+            "/v1/orgs/acme/teams/web/members",
+            &ada,
+            json!({"principal": api.principal_id("bob").await}),
+        )
+        .await;
+    assert_eq!(joined.status, StatusCode::NO_CONTENT, "{}", joined.body);
+    let granted = api
+        .put(
+            "/v1/orgs/acme/repos/app/teams/web/grants",
+            &ada,
+            json!({"prefix": "src", "access": "read"}),
+        )
+        .await;
+    assert_eq!(granted.status, StatusCode::NO_CONTENT, "{}", granted.body);
+
+    assert_eq!(api.get(file, &bob).await.status, StatusCode::OK);
+    // A team the organisation does not have is 404, and a member may not administer teams.
+    let missing = api
+        .put(
+            "/v1/orgs/acme/teams/ops/members",
+            &ada,
+            json!({"principal": api.principal_id("bob").await}),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+    let refused = api
+        .send(Method::PUT, "/v1/orgs/acme/teams/ops", Some(&bob), None)
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn a_public_repository_is_read_by_a_principal_that_is_no_member() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let eve = api.token("eve");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "d", "a.txt", "one\n").await;
+    api.land(&ada, "acme", "d").await;
+    let file = "/v1/orgs/acme/repos/app/files/a.txt";
+    let public = "/v1/orgs/acme/repos/app/public";
+    assert_eq!(api.get(file, &eve).await.status, StatusCode::NOT_FOUND);
+
+    let made = api.send(Method::PUT, public, Some(&ada), None).await;
+    assert_eq!(made.status, StatusCode::NO_CONTENT, "{}", made.body);
+    assert_eq!(api.get(file, &eve).await.status, StatusCode::OK);
+
+    let unmade = api.send(Method::DELETE, public, Some(&ada), None).await;
+    assert_eq!(unmade.status, StatusCode::NO_CONTENT, "{}", unmade.body);
+    assert_eq!(api.get(file, &eve).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn creates_lists_and_deletes_a_proposal_ref_of_a_draft() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "seed", "a.txt", "one\n").await;
+    let landed = api.land(&ada, "acme", "seed").await;
+    let main = landed.body["changeset"].as_str().unwrap().to_owned();
+    api.stage(&ada, "acme", "fix", "a.txt", "two\n").await;
+    let uri = "/v1/orgs/acme/repos/app/refs/proposal/fix/one";
+
+    let created = api
+        .put(uri, &ada, json!({"draft": "fix", "message": "fix it"}))
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let proposed = created.body["changeset"].as_str().unwrap().to_owned();
+    assert_eq!(created.body["name"], "proposal/fix/one");
+    assert_ne!(proposed, main);
+    let listed = api.get("/v1/orgs/acme/repos/app/refs", &ada).await;
+    assert_eq!(
+        listed.body,
+        json!({"refs": [
+            {"name": "main", "changeset": main},
+            {"name": "last-green", "changeset": main},
+            {"name": "proposal/fix/one", "changeset": proposed},
+        ]})
+    );
+    // Created again, it is not as expected.
+    let again = api.put(uri, &ada, json!({"draft": "fix"})).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+
+    let deleted = api
+        .send(
+            Method::DELETE,
+            &format!("{uri}?expected={proposed}"),
+            Some(&ada),
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    let gone = api
+        .send(
+            Method::DELETE,
+            &format!("{uri}?expected={proposed}"),
+            Some(&ada),
+            None,
+        )
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.body);
+}

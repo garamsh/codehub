@@ -1,6 +1,7 @@
 //! The agent's side of the job API under `/v1/job/`: describe, upload, report, each made again
 //! where it failed in a way another attempt may not.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
@@ -147,9 +148,9 @@ impl JobApi {
     }
 
     /// Uploads the objects among `objects` that the object store lacks, each once.
-    async fn upload(&self, objects: &[(Address, &[u8])]) -> Result<(), ApiError> {
+    async fn upload(&self, objects: &[(Address, Cow<'_, [u8]>)]) -> Result<(), ApiError> {
         let mut seen = HashSet::new();
-        let objects: Vec<&(Address, &[u8])> = objects
+        let objects: Vec<&(Address, Cow<'_, [u8]>)> = objects
             .iter()
             .filter(|(address, _)| seen.insert(address.to_string()))
             .collect();
@@ -255,6 +256,7 @@ fn produced_of(files: &[ProducedFile]) -> Vec<WireProduced> {
             path: file.path.to_string(),
             address: file.address.to_string(),
             executable: file.executable,
+            chunked: file.chunked(),
         })
         .collect()
 }
@@ -276,32 +278,41 @@ fn change_of(change: &Change) -> RunChange {
                 ChangeKind::Regular
             },
             address: Some(file.address.to_string()),
+            chunked: file.chunked(),
         },
         Change::Deleted(path) => RunChange {
             path: path.to_string(),
             kind: ChangeKind::Deleted,
             address: None,
+            chunked: false,
         },
     }
 }
 
-/// Every object a report names, with its bytes.
-fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<(Address, &'a [u8])> {
-    let mut objects: Vec<(Address, &[u8])> = produced
+/// Every object a report names, with its bytes: a chunked file's chunks and their list.
+fn objects_of<'a>(
+    produced: &'a Produced,
+    run: Option<&'a RunOutcome>,
+) -> Vec<(Address, Cow<'a, [u8]>)> {
+    let changed = run
+        .iter()
+        .flat_map(|run| &run.changes)
+        .filter_map(|change| match change {
+            Change::Written(file) => Some(file),
+            Change::Deleted(_) => None,
+        });
+    let mut objects: Vec<(Address, Cow<'a, [u8]>)> = produced
         .outputs
         .iter()
         .chain(&produced.caches)
-        .map(|file| (file.address, file.bytes.as_slice()))
+        .chain(changed)
+        .flat_map(ProducedFile::objects)
         .collect();
-    if let Some(run) = run {
-        for stream in run.stdout.iter().chain(&run.stderr) {
-            objects.push((stream.address, stream.bytes.as_slice()));
-        }
-        for change in &run.changes {
-            if let Change::Written(file) = change {
-                objects.push((file.address, file.bytes.as_slice()));
-            }
-        }
+    for stream in run
+        .iter()
+        .flat_map(|run| run.stdout.iter().chain(&run.stderr))
+    {
+        objects.push((stream.address, Cow::Borrowed(stream.bytes.as_slice())));
     }
     objects
 }

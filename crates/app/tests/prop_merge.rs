@@ -33,7 +33,11 @@ fn content() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn version() -> impl Strategy<Value = FileVersion> {
-    (kind(), content()).prop_map(|(kind, content)| FileVersion { kind, content })
+    (kind(), content()).prop_map(|(kind, content)| FileVersion {
+        kind,
+        chunked: false,
+        content,
+    })
 }
 
 fn maybe_version() -> impl Strategy<Value = Option<FileVersion>> {
@@ -112,6 +116,7 @@ fn text(edits: &[Edit], name: &str) -> Vec<u8> {
 
 fn plain(content: Vec<u8>) -> FileVersion {
     FileVersion {
+        chunked: false,
         kind: FileKind::Regular,
         content,
     }
@@ -205,14 +210,17 @@ proptest! {
     ) {
         let ours: Vec<Edit> = edits.iter().map(|(ours, _)| *ours).collect();
         let base = FileVersion {
+            chunked: false,
             kind: FileKind::Regular,
             content: text(&vec![Edit::Keep; edits.len()], ""),
         };
         let theirs = FileVersion {
+            chunked: false,
             kind: FileKind::Regular,
             content: text(&ours, "ours"),
         };
         let kind_side = FileVersion {
+            chunked: false,
             kind: ours_kind,
             content: base.content.clone(),
         };

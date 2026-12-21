@@ -16,6 +16,7 @@ use crate::domain::draft::{Draft, DraftId, Edit, Precondition};
 use crate::domain::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
+use crate::domain::proposal::ProposalName;
 use crate::domain::release::{ReleaseName, ReleaseRef};
 use crate::domain::repository::RepositoryId;
 use crate::observability;
@@ -30,13 +31,17 @@ use crate::port::driven::object_store::{Grant, ObjectStore};
 use crate::port::driven::release_refs::ReleaseRefs;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
     DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
-    WorkspaceError,
+    ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
+    Walk, Workspace, WorkspaceError,
 };
-use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
+use crate::use_case::access::{
+    allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
+    require_paths,
+};
 use crate::use_case::blame::file_blame;
 use crate::use_case::close::{CloseError, close};
 use crate::use_case::history::history;
@@ -44,8 +49,10 @@ use crate::use_case::land::land;
 use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::landing_gates::LandingGates;
 use crate::use_case::list_files::files_under;
+use crate::use_case::proposal_refs::Proposing;
 use crate::use_case::read_file::read_file;
 use crate::use_case::release_refs::Releasing;
+use crate::use_case::stored_file::chunk_downloads;
 use crate::use_case::upload::request_upload;
 use crate::use_case::workspace::{
     changed, diffs, record_if, record_now, require_uploaded, workspace,
@@ -156,9 +163,12 @@ pub struct SourceControlService<P = NoAfterLanding> {
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     max_upload_size: u64,
+    max_file_size: u64,
     attempts: LandingAttempts,
     /// How long a workspace is held without a record; `None` where it never expires.
     idle_expiry: Option<Duration>,
+    /// Whether `propose` lets a caller that may not write work in its draft (ADR 0105).
+    proposers_draft: bool,
     after_landing: P,
     /// One gate per repository, held while a landing of it rebases and swaps: the landings of one
     /// repository wait for one another within this service, and not across server processes.
@@ -192,8 +202,10 @@ impl SourceControlService {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
             idle_expiry: None,
+            proposers_draft: false,
             after_landing: NoAfterLanding,
             gates: LandingGates::new(),
         }
@@ -208,12 +220,33 @@ impl<P> SourceControlService<P> {
         Self { attempts, ..self }
     }
 
+    /// This source control recording files of at most `max_file_size` bytes.
+    #[must_use]
+    pub fn with_max_file_size(self, max_file_size: u64) -> Self {
+        Self {
+            max_file_size,
+            ..self
+        }
+    }
+
     /// This source control telling each workspace that it expires after `idle` without a record,
     /// or never where `idle` is `None`, which is what it tells until this is called.
     #[must_use]
     pub fn with_idle_expiry(self, idle: Option<Duration>) -> Self {
         Self {
             idle_expiry: idle,
+            ..self
+        }
+    }
+
+    /// This source control letting a caller that holds `propose` and may not write work in its
+    /// draft on the paths it may read, where `enabled` (ADR 0105). Until this is called, a draft
+    /// asks `write` alone, which is what a decision point that does not know `propose` needs:
+    /// asking it there would fail every denied write as a server error (ADR 0033).
+    #[must_use]
+    pub fn with_proposers_drafting(self, enabled: bool) -> Self {
+        Self {
+            proposers_draft: enabled,
             ..self
         }
     }
@@ -232,8 +265,10 @@ impl<P> SourceControlService<P> {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size,
             attempts,
             idle_expiry,
+            proposers_draft,
             gates,
             after_landing: _,
         } = self;
@@ -248,8 +283,10 @@ impl<P> SourceControlService<P> {
             directory,
             authorisation,
             max_upload_size,
+            max_file_size,
             attempts,
             idle_expiry,
+            proposers_draft,
             after_landing,
             gates,
         }
@@ -289,6 +326,27 @@ impl<P> SourceControlService<P> {
             repository,
             access,
             [path],
+        )
+        .await
+    }
+
+    /// Requires that `caller` may change every one of `paths` in its own draft of `repository`
+    /// (ADR 0105).
+    async fn require_draft_paths<'p>(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        paths: impl IntoIterator<Item = &'p Path>,
+    ) -> Result<(), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require_draft_paths(
+            &*self.authorisation,
+            self.proposers_draft,
+            caller.principal(),
+            &organisation,
+            &name,
+            repository,
+            paths,
         )
         .await
     }
@@ -336,6 +394,35 @@ impl<P> SourceControlService<P> {
             },
         )
         .await
+    }
+
+    /// Requires that `caller` may `propose` on `repository`, which it may read, and returns the
+    /// organisation of `repository` and its name there.
+    async fn require_propose(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(OrganisationName, RepositoryName), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::Propose,
+            &Resource::Repository {
+                organisation: organisation.clone(),
+                name: name.clone(),
+                repository,
+            },
+        )
+        .await?;
+        Ok((organisation, name))
+    }
+
+    fn proposing(&self) -> Proposing<'_> {
+        Proposing {
+            log: &*self.log,
+            derived: &*self.derived,
+        }
     }
 
     fn releasing(&self) -> Releasing<'_> {
@@ -395,10 +482,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         size: u64,
     ) -> Result<Grant, SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -425,12 +512,12 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         change: Change,
         preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
-        self.require_path(caller, repository, Access::Write, &path)
+        self.require_draft_paths(caller, repository, [&path])
             .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
         let edits = BTreeMap::from([(path, Edit::Record(change))]);
-        require_uploaded(&*self.objects, repository, &edits).await?;
+        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
         let draft = draft_id(caller, draft);
         let base = self
             .log
@@ -460,10 +547,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         draft: &DraftName,
     ) -> Result<Workspace, SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation: organisation.clone(),
                 name: name.clone(),
@@ -509,10 +596,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         description: String,
     ) -> Result<(), SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -535,10 +622,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         version: u64,
     ) -> Result<(), SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -595,20 +682,11 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         edits: BTreeMap<Path, Edit>,
         preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
-        let (organisation, name) = self.names(caller, repository).await?;
-        require_paths(
-            &*self.authorisation,
-            caller.principal(),
-            &organisation,
-            &name,
-            repository,
-            Access::Write,
-            edits.keys(),
-        )
-        .await?;
+        self.require_draft_paths(caller, repository, edits.keys())
+            .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
-        require_uploaded(&*self.objects, repository, &edits).await?;
+        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
         record_if(
             &*self.drafts,
             &*self.derived,
@@ -628,8 +706,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         draft: &DraftName,
         path: &Path,
     ) -> Result<(), SourceControlError> {
-        self.require_path(caller, repository, Access::Write, path)
-            .await?;
+        self.require_draft_paths(caller, repository, [path]).await?;
         record_now(
             &*self.drafts,
             repository,
@@ -705,10 +782,14 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             listed.push(ListedFile {
                 path,
                 kind: file.kind,
+                chunked: file.chunked,
                 content: file.content,
                 download: self
                     .objects
                     .download_grant(repository, file.content)
+                    .await
+                    .map_err(ListFilesError::from)?,
+                chunks: chunk_downloads(&*self.objects, repository, file)
                     .await
                     .map_err(ListFilesError::from)?,
             });
@@ -882,11 +963,13 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         });
         let main = self.log.read_ref(repository, Ref::Main).await;
         let last_green = self.log.read_ref(repository, Ref::LastGreen).await;
+        let proposals = self.log.proposal_refs(repository).await;
         Ok(Refs {
             main: main.map_err(ReleaseError::from)?,
             last_green: last_green.map_err(ReleaseError::from)?,
             folders,
             releases,
+            proposals: proposals.map_err(ReleaseError::from)?,
         })
     }
 
@@ -910,5 +993,64 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
     ) -> Result<(), SourceControlError> {
         self.require_release(caller, repository).await?;
         Ok(self.releasing().delete(repository, name, expected).await?)
+    }
+
+    async fn put_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        draft: &DraftName,
+        expected: Option<Address>,
+        landing: Landing,
+    ) -> Result<Address, SourceControlError> {
+        let (organisation, repository_name) = self.require_propose(caller, repository).await?;
+        let staged = self
+            .drafts
+            .get(repository, &draft_id(caller, draft))
+            .await
+            .map_err(ProposalError::from)?;
+        // What the proposal shows, its readers may read too: the proposer reads every path it
+        // puts forward.
+        require_paths(
+            &*self.authorisation,
+            caller.principal(),
+            &organisation,
+            &repository_name,
+            repository,
+            Access::Read,
+            staged.changes.keys(),
+        )
+        .await?;
+        let landing = if landing.message.is_empty() {
+            Landing {
+                message: staged.description.clone(),
+                ..landing
+            }
+        } else {
+            landing
+        };
+        Ok(self
+            .proposing()
+            .put(
+                repository,
+                name,
+                caller.principal().identity(),
+                staged,
+                landing,
+                expected,
+            )
+            .await?)
+    }
+
+    async fn delete_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        expected: Address,
+    ) -> Result<(), SourceControlError> {
+        self.require_propose(caller, repository).await?;
+        Ok(self.proposing().delete(repository, name, expected).await?)
     }
 }

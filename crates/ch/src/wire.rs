@@ -70,6 +70,9 @@ pub enum Access {
     ImagePush,
     /// Create, move and delete release refs; the whole repository only.
     Release,
+    /// Create, move and delete proposal refs, and work in a draft on the paths the member may
+    /// read; the whole repository only.
+    Propose,
 }
 
 /// A principal and its role in an organisation.
@@ -133,6 +136,15 @@ pub struct TransferGrant {
     pub expires_at: i64,
 }
 
+/// One chunk of a chunked file, with the permission to download it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FileChunk {
+    /// The address of the chunk's bytes.
+    pub address: String,
+    /// Where they can be downloaded.
+    pub download: TransferGrant,
+}
+
 /// The kind of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -159,6 +171,9 @@ impl Kind {
 pub struct StagedFile {
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
     pub content: String,
     /// What must hold for the file to be staged (ADR 0103); left out where empty.
@@ -184,7 +199,10 @@ pub enum Precondition {
 pub struct PathEntry {
     /// The kind of the file.
     pub kind: Kind,
-    /// The address of its bytes.
+    /// Whether the file is stored as chunks, `content` then being its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
+    /// The address of its bytes, or of its chunk list.
     pub content: String,
 }
 
@@ -207,8 +225,14 @@ pub struct Landed {
 pub struct File {
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks, `download` then granting their list.
+    #[serde(default)]
+    pub chunked: bool,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// One version of a file.
@@ -220,6 +244,9 @@ pub struct Version {
     pub path: String,
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
     pub content: String,
     /// The changesets this version follows.
@@ -539,11 +566,17 @@ pub struct ChangedPath {
     pub status: Status,
     /// The file mode; a deleted path's is the base's.
     pub kind: Kind,
+    /// Whether the content is stored as chunks, `download` then granting their list.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of an added or modified path's bytes; absent for a deleted one.
     #[serde(default)]
     pub content: Option<String>,
     /// Where an added or modified path's bytes can be downloaded; absent for a deleted one.
     pub download: Option<TransferGrant>,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// A workspace: a draft with its base and description.
@@ -582,6 +615,9 @@ pub enum SnapshotChange {
         path: String,
         /// The kind of the file.
         kind: Kind,
+        /// Whether `content` is a chunk list's address.
+        #[serde(default)]
+        chunked: bool,
         /// The address of its bytes.
         content: String,
     },
@@ -659,10 +695,16 @@ pub struct ListedFile {
     pub path: String,
     /// The kind of the file.
     pub kind: Kind,
+    /// Whether the content is stored as chunks: `content` is then its chunk list's address.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of its bytes.
     pub content: String,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// The files of a changeset's tree.
@@ -739,6 +781,9 @@ pub struct RunChange {
     pub path: String,
     /// The file's kind, or that it was deleted.
     pub kind: RunChangeKind,
+    /// Whether `address` is a chunk list's.
+    #[serde(default)]
+    pub chunked: bool,
     /// The address of the file's bytes; null where it was deleted.
     pub address: Option<String>,
 }
@@ -864,10 +909,16 @@ pub struct RunFile {
     pub path: String,
     /// The address of its bytes.
     pub address: String,
+    /// Whether `address` is a chunk list's.
+    #[serde(default)]
+    pub chunked: bool,
     /// Whether it has the executable bit.
     pub executable: bool,
     /// Where its bytes can be downloaded.
     pub download: TransferGrant,
+    /// A download grant for each chunk, in list order; none for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
 }
 
 /// The files of a run's output tree.

@@ -61,6 +61,32 @@ impl ObjectCache {
         Ok(true)
     }
 
+    /// The bytes of the object at `address`, counted as used; `None` where the cache does not
+    /// hold it. As with [`take`](Self::take), an object whose bytes no longer hash to its address
+    /// is removed, not served.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error other than the object being absent.
+    pub fn read(&self, address: Address) -> io::Result<Option<Vec<u8>>> {
+        let source = self.path_of(address);
+        let bytes = match fs::read(&source) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if Address::of(&bytes) != address {
+            remove_if_present(&source)?;
+            return Ok(None);
+        }
+        match touch(&source) {
+            // Another process evicted the object after it was read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+        Ok(Some(bytes))
+    }
+
     /// Adds the file at `from`, whose bytes the caller has checked against `address`.
     ///
     /// # Errors

@@ -1,5 +1,5 @@
-//! Names the outside chooses: organisations, repositories and drafts. Each is parsed once and
-//! trusted after.
+//! Names the outside chooses: organisations, repositories, drafts and teams. Each is parsed once
+//! and trusted after.
 
 use std::fmt;
 use std::str::FromStr;
@@ -95,6 +95,11 @@ name! {
 name! {
     /// The name a principal gives a draft; the form of an [`OrganisationName`].
     DraftName
+}
+
+name! {
+    /// The name of a team inside its organisation; the form of an [`OrganisationName`].
+    TeamName
 }
 
 name! {

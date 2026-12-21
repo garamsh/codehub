@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use app::domain::address::Address;
 use app::domain::check::{CheckDefinition, Command, Timeout};
+use app::domain::file::{File, FileKind};
 use app::domain::job::{JobId, JobState};
 use app::domain::name::Label;
 use app::domain::path::{Component, Path, Prefix};
@@ -283,6 +284,7 @@ pub(crate) const fn access_column(access: Access) -> &'static str {
         Access::ImagePull => "image_pull",
         Access::ImagePush => "image_push",
         Access::Release => "release",
+        Access::Propose => "propose",
     }
 }
 
@@ -295,6 +297,7 @@ pub(crate) fn access(text: &str) -> Result<Access, String> {
         "image_pull" => Ok(Access::ImagePull),
         "image_push" => Ok(Access::ImagePush),
         "release" => Ok(Access::Release),
+        "propose" => Ok(Access::Propose),
         other => Err(format!("a stored access is unknown: {other:?}")),
     }
 }
@@ -315,6 +318,32 @@ fn split(bytes: &[u8]) -> Result<Vec<Component>, String> {
                 .map_err(|error| format!("a stored component is invalid: {error}"))
         })
         .collect()
+}
+
+/// The `kind` column of a stored file: its mode and whether it is chunked.
+pub(crate) const fn file_kind_column(file: File) -> &'static str {
+    match (file.kind, file.chunked) {
+        (FileKind::Regular, false) => "regular",
+        (FileKind::Executable, false) => "executable",
+        (FileKind::Regular, true) => "chunked",
+        (FileKind::Executable, true) => "chunked_executable",
+    }
+}
+
+/// The file stored with the `kind` column `kind` and the content `content`.
+pub(crate) fn file(kind: &str, content: Address) -> Result<File, String> {
+    let (kind, chunked) = match kind {
+        "regular" => (FileKind::Regular, false),
+        "executable" => (FileKind::Executable, false),
+        "chunked" => (FileKind::Regular, true),
+        "chunked_executable" => (FileKind::Executable, true),
+        other => return Err(format!("a stored file has the unknown kind {other:?}")),
+    };
+    Ok(File {
+        kind,
+        chunked,
+        content,
+    })
 }
 
 #[cfg(test)]
@@ -344,6 +373,7 @@ mod tests {
             Access::ImagePull,
             Access::ImagePush,
             Access::Release,
+            Access::Propose,
         ] {
             assert_eq!(access(access_column(held)), Ok(held));
         }

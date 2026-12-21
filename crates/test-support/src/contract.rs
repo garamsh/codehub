@@ -18,6 +18,7 @@ pub mod landing;
 mod merged;
 pub mod object_store;
 pub mod outbox;
+pub mod permissions;
 pub mod principals;
 mod recorded_derived;
 pub mod registry_token;
@@ -60,6 +61,7 @@ use app::port::driven::release_refs::ReleaseRefs;
 use app::port::driven::repository_directory::RepositoryDirectory;
 use app::port::driven::runner_registry::RunnerRegistry;
 use app::port::driving::authentication::Authentication;
+use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::port::driving::repositories::Repositories;
 use app::port::driving::source_control::Landing;
 use app::port::driving::source_control::{SourceControl, SourceControlError};
@@ -187,6 +189,7 @@ pub trait Deployment: Sized + Send + Sync {
             administration: Administration::BuiltIn,
             retention: Retention::default(),
             max_upload_size: MAX_UPLOAD_SIZE,
+            max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
             lease: LEASE,
             idle_expiry: None,
@@ -228,6 +231,7 @@ pub trait Deployment: Sized + Send + Sync {
             },
             assembly.max_upload_size,
         )
+        .with_proposers_drafting(assembly.administration == Administration::BuiltIn)
     }
 
     /// The identity `name` of the deployment's issuer.
@@ -444,6 +448,7 @@ impl<H: Deployment> Repo<'_, H> {
         for (path, content) in files {
             let content = self.upload(content).await;
             let file = File {
+                chunked: false,
                 kind: FileKind::Regular,
                 content,
             };

@@ -51,7 +51,7 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **Organisations and repositories** are created, deleted to a tombstone that holds the name, and undeleted, through `/v1/orgs/…` (`crates/adapter-http/src/lib.rs`) and `crates/app/src/use_case/repositories.rs`; the retention is `CODEHUB_DELETION_RETENTION_SECONDS`, 7 days by default (`crates/app/src/domain/deletion.rs`).
 - **The repository directory** in PostgreSQL (`crates/adapter-postgres/src/repository_directory.rs`) and in memory; a repository's id is the identity column of its row (`crates/adapter-postgres/migrations/0001_initial.sql`).
-- **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam-directory`).
+- **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam`, with the `codehub` package's `garam` feature, `garam.md`).
 - **Export and import of a full bundle**: `codehub bundle export|import` (`crates/codehub/src/bundle.rs`) over `crates/app/src/use_case/export_bundle.rs` and `crates/app/src/use_case/import_bundle.rs`, the layout in `crates/adapter-oci`, and the bundle stores in `crates/adapter-filesystem` and `crates/adapter-s3/src/bundle_store.rs`, the latter under `bundles/`.
 
 ## Decided, not built

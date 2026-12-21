@@ -112,6 +112,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 - **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--object-cache-size`, `--job-server-url`, `--job-token-file`, a token file or client credentials, `check-executor`, and `--name`, `--max-jobs` and `--drain-timeout` (ADR 0080). For each claim it starts the job agent in an environment of its own through the host driver and heartbeats the lease, keeping one claim outstanding while it holds fewer than `--max-jobs` jobs; it reports a job only where the agent ended without reporting it, and never calls the job API (ADR 0096). On `SIGTERM` it drains, and releases the jobs left when the drain times out; under an isolating driver it sweeps at start and once a minute, asking `held` (`crates/codehub-runner/src/core.rs`). The name is only logged until the server records instances.
 - **The job agent `job-agent`** (`crates/job-agent`): describes its job through the job API, fetches and checks the files, runs the command, uploads what the object store lacks through granted URLs and reports, with `CODEHUB_SERVER`, `CODEHUB_JOB`, `CODEHUB_JOB_TOKEN_FILE` or `CODEHUB_JOB_TOKEN`, and `CODEHUB_CACHE_DIR` (issue #447 items 17 to 19); it depends on `api-spec`'s `job` module, not on `codehub-runner`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
+- **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the job agent (`crates/job-agent/src/local.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/job-agent/src/job.rs`) and uploaded as its chunks and their list; the runner itself never reads the job API (ADR 0096).
 
 ## Decided, not built
 
@@ -119,7 +120,6 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 - **The release of a job whose environment did not start within its driver's start timeout** (ADR 0080), which needs the driver port's start apart from its wait; the host driver starts at once.
 - **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait and stop as operations of their own, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
-- **Chunked files** sent to and left by a job (ADR 0082).
 
 ## Rationale
 

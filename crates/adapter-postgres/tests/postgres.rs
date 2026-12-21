@@ -253,6 +253,7 @@ async fn a_repository_reads_nothing_another_repository_wrote() {
         changeset: id,
         path: path.clone(),
         file: File {
+            chunked: false,
             kind: FileKind::Regular,
             content: Address::of(b"content"),
         },

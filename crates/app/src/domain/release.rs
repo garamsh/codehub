@@ -6,12 +6,12 @@ use std::str::FromStr;
 use crate::domain::address::Address;
 use crate::domain::path::Path;
 
-/// The longest release name, in bytes, its separators included.
+/// The longest release or proposal name, in bytes, its separators included.
 const MAX_LEN: usize = 100;
 
-/// Why text is not a release name.
+/// Why text is not the name of a release or a proposal ref.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ReleaseNameError {
+pub enum RefNameError {
     /// The name is empty or longer than 100 bytes; carries its length.
     Length(usize),
     /// A segment between `/` is empty.
@@ -20,23 +20,42 @@ pub enum ReleaseNameError {
     InvalidByte(u8),
 }
 
-impl fmt::Display for ReleaseNameError {
+impl fmt::Display for RefNameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Length(length) => {
-                write!(f, "a release name is 1 to {MAX_LEN} bytes, not {length}")
+                write!(f, "a ref name is 1 to {MAX_LEN} bytes, not {length}")
             }
-            Self::EmptySegment => f.write_str("a release name has no empty segment"),
+            Self::EmptySegment => f.write_str("a ref name has no empty segment"),
             Self::InvalidByte(byte) => write!(
                 f,
-                "a release name holds ASCII letters, digits, '.', '_', '-' and '/', not byte \
+                "a ref name holds ASCII letters, digits, '.', '_', '-' and '/', not byte \
                  {byte:#04x}"
             ),
         }
     }
 }
 
-impl std::error::Error for ReleaseNameError {}
+impl std::error::Error for RefNameError {}
+
+/// Checks `text` as the `<name>` of `release/<name>` or `proposal/<name>`.
+pub(crate) fn check_ref_name(text: &str) -> Result<(), RefNameError> {
+    if text.is_empty() || text.len() > MAX_LEN {
+        return Err(RefNameError::Length(text.len()));
+    }
+    for segment in text.split('/') {
+        if segment.is_empty() {
+            return Err(RefNameError::EmptySegment);
+        }
+        if let Some(byte) = segment
+            .bytes()
+            .find(|byte| !(byte.is_ascii_alphanumeric() || b"._-".contains(byte)))
+        {
+            return Err(RefNameError::InvalidByte(byte));
+        }
+    }
+    Ok(())
+}
 
 /// The `<name>` of `release/<name>`: one or more segments separated by `/`, each non-empty and of
 /// ASCII letters, digits, `.`, `_` and `-`, at most 100 bytes in all.
@@ -52,23 +71,10 @@ impl ReleaseName {
 }
 
 impl FromStr for ReleaseName {
-    type Err = ReleaseNameError;
+    type Err = RefNameError;
 
-    fn from_str(text: &str) -> Result<Self, ReleaseNameError> {
-        if text.is_empty() || text.len() > MAX_LEN {
-            return Err(ReleaseNameError::Length(text.len()));
-        }
-        for segment in text.split('/') {
-            if segment.is_empty() {
-                return Err(ReleaseNameError::EmptySegment);
-            }
-            if let Some(byte) = segment
-                .bytes()
-                .find(|byte| !(byte.is_ascii_alphanumeric() || b"._-".contains(byte)))
-            {
-                return Err(ReleaseNameError::InvalidByte(byte));
-            }
-        }
+    fn from_str(text: &str) -> Result<Self, RefNameError> {
+        check_ref_name(text)?;
         Ok(Self(text.to_owned()))
     }
 }
@@ -107,10 +113,10 @@ mod tests {
 
     #[test]
     fn an_empty_or_overlong_name_is_refused() {
-        assert_eq!("".parse::<ReleaseName>(), Err(ReleaseNameError::Length(0)));
+        assert_eq!("".parse::<ReleaseName>(), Err(RefNameError::Length(0)));
         assert_eq!(
             "a".repeat(101).parse::<ReleaseName>(),
-            Err(ReleaseNameError::Length(101))
+            Err(RefNameError::Length(101))
         );
     }
 
@@ -119,7 +125,7 @@ mod tests {
         for name in ["/v1", "v1/", "api//v1"] {
             assert_eq!(
                 name.parse::<ReleaseName>(),
-                Err(ReleaseNameError::EmptySegment),
+                Err(RefNameError::EmptySegment),
                 "{name}"
             );
         }
@@ -129,11 +135,11 @@ mod tests {
     fn another_byte_is_refused() {
         assert_eq!(
             "v 1".parse::<ReleaseName>(),
-            Err(ReleaseNameError::InvalidByte(b' '))
+            Err(RefNameError::InvalidByte(b' '))
         );
         assert_eq!(
             "v1@x".parse::<ReleaseName>(),
-            Err(ReleaseNameError::InvalidByte(b'@'))
+            Err(RefNameError::InvalidByte(b'@'))
         );
     }
 }

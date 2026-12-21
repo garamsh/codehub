@@ -224,6 +224,7 @@ mod tests {
             changeset: Address::of(b"changeset"),
             path: "bin/run".parse().unwrap(),
             file: File {
+                chunked: false,
                 kind: FileKind::Executable,
                 content: Address::of(b"#!/bin/sh\n"),
             },
@@ -243,13 +244,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_deletion_a_directory_and_the_reserved_chunked_file_as_content() {
+    fn rejects_a_deletion_a_directory_and_an_unknown_kind_as_content() {
         let bytes = hex(ENCODED);
         // The content's entry kind: after the header, the changeset address and "bin/run".
         let at = 2 + 37 + 4 + 7 + 7;
         assert_eq!(bytes[at], 0x02);
         assert!(FileVersionNode::decode(&bytes).is_ok());
-        for code in [0x00, 0x03, 0x04] {
+        for code in [0x04, 0x05] {
+            let mut bytes = bytes.clone();
+            bytes[at] = code;
+            let node = FileVersionNode::decode(&bytes).expect("a chunked kind is content");
+            assert_eq!(node.encode(), Ok(bytes));
+        }
+        for code in [0x00, 0x03, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(
@@ -340,6 +347,7 @@ mod tests {
 
     fn write(content: &str) -> Change {
         Change::File(File {
+            chunked: false,
             kind: FileKind::Regular,
             content: Address::of(content.as_bytes()),
         })
