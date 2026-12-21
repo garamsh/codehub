@@ -21,6 +21,7 @@ const fn action(access: Access) -> Action {
         Access::ImagePull => Action::ImagePull,
         Access::ImagePush => Action::ImagePush,
         Access::Release => Action::Release,
+        Access::Propose => Action::Propose,
     }
 }
 
@@ -164,4 +165,73 @@ pub(crate) async fn allowed_paths<'p>(
     .filter(|(_, decision)| *decision == Decision::Allow)
     .map(|(path, _)| path.clone())
     .collect())
+}
+
+/// Requires that `subject` may work in its own draft of the repository `resource`: `write` on it,
+/// or `propose` (ADR 0105).
+pub(crate) async fn require_drafting(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Principal,
+    resource: &Resource,
+) -> Result<(), AccessError> {
+    if allowed(authorisation, subject, Action::Write, resource).await?
+        || allowed(authorisation, subject, Action::Propose, resource).await?
+    {
+        Ok(())
+    } else {
+        Err(AccessError::Denied(Action::Write))
+    }
+}
+
+/// Requires that `subject` may change every one of `paths` in its own draft of `repository`:
+/// `write` on each, or, where it holds `propose` on the repository, `read` on each, since what it
+/// changes there reaches `main` only through someone who may write it (ADR 0105). Names every
+/// path denied, with `write`, or with `read` where it holds `propose`.
+pub(crate) async fn require_draft_paths<'p>(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Principal,
+    organisation: &OrganisationName,
+    name: &RepositoryName,
+    repository: RepositoryId,
+    paths: impl IntoIterator<Item = &'p Path>,
+) -> Result<(), AccessError> {
+    let unwritable: BTreeSet<Path> = decide_paths(
+        authorisation,
+        subject,
+        organisation,
+        name,
+        repository,
+        Access::Write,
+        paths,
+    )
+    .await?
+    .into_iter()
+    .filter(|(_, decision)| *decision == Decision::Deny)
+    .map(|(path, _)| path.clone())
+    .collect();
+    if unwritable.is_empty() {
+        return Ok(());
+    }
+    let resource = Resource::Repository {
+        organisation: organisation.clone(),
+        name: name.clone(),
+        repository,
+    };
+    if allowed(authorisation, subject, Action::Propose, &resource).await? {
+        require_paths(
+            authorisation,
+            subject,
+            organisation,
+            name,
+            repository,
+            Access::Read,
+            &unwritable,
+        )
+        .await
+    } else {
+        Err(AccessError::PathsDenied {
+            access: Access::Write,
+            paths: unwritable,
+        })
+    }
 }

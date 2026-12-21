@@ -18,6 +18,7 @@ pub mod landing;
 mod merged;
 pub mod object_store;
 pub mod outbox;
+pub mod permissions;
 pub mod principals;
 mod recorded_derived;
 pub mod registry_token;

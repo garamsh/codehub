@@ -17,6 +17,7 @@ use app::domain::merge::FileConflict;
 use app::domain::name::DraftName;
 use app::domain::path::Path;
 use app::domain::principal::{Caller, Principal};
+use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::port::driven::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -248,6 +249,13 @@ impl ChangesetLog for RivalsLandFirst {
         repository: RepositoryId,
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.inner.folder_refs(repository).await
+    }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.inner.proposal_refs(repository).await
     }
 }
 
@@ -576,6 +584,13 @@ impl ChangesetLog for CountsLandingsInFlight {
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.inner.folder_refs(repository).await
     }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.inner.proposal_refs(repository).await
+    }
 }
 
 /// Lands the draft of each of `landings` at once through one source control, and returns the most
@@ -811,6 +826,13 @@ impl ChangesetLog for CountsReads {
         repository: RepositoryId,
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.inner.folder_refs(repository).await
+    }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.inner.proposal_refs(repository).await
     }
 }
 

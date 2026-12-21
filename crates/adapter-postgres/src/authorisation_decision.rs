@@ -15,9 +15,11 @@ use crate::database::Database;
 use crate::statements::Statements;
 
 /// The ADR 0021 policy evaluated over the memberships of [`crate::PostgresMembership`]: an admin
-/// may take every action in its organisation; a member's grants allow `read` and `write` on the
-/// paths they cover, and a member holding any grant on a repository may read, write or run it, or pull or push its images,
-/// as a whole as that grant allows; `run` and the image actions are asked of a repository only (ADR 0051, 0053).
+/// may take every action in its organisation; a member's grants, its own and those of the teams it
+/// is in, allow `read` and `write` on the paths they cover, and a member holding any grant on a
+/// repository may take on it as a whole what that grant allows; `run`, the image actions,
+/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Every
+/// principal may read a public repository (ADR 0105).
 pub struct PostgresAuthorisationDecision {
     pool: PgPool,
     statements: Statements,
@@ -38,53 +40,27 @@ fn backend(error: impl ToString) -> AuthorisationError {
     AuthorisationError::Backend(error.to_string())
 }
 
+/// Whether a grant of `held` allows `asked`: `write` includes `read`, and every other access allows
+/// only its own action (ADR 0021, ADR 0105).
 const fn covers(held: Access, asked: Action) -> bool {
-    match (held, asked) {
-        (Access::Write, Action::Read | Action::Write)
-        | (Access::Read, Action::Read)
-        | (Access::Run, Action::Run)
-        | (Access::ImagePull, Action::ImagePull)
-        | (Access::ImagePush, Action::ImagePush)
-        | (Access::Release, Action::Release) => true,
-        (
-            Access::Write
-            | Access::Read
-            | Access::Run
-            | Access::ImagePull
-            | Access::ImagePush
-            | Access::Release,
-            Action::CreateOrganisation
-            | Action::CreateRepository
-            | Action::AdministerMembers
-            | Action::AdministerRunners
-            | Action::DeleteOrganisation
-            | Action::DeleteRepository,
-        )
-        | (
-            Access::Read,
-            Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
-        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush | Action::Release)
-        | (
-            Access::Run,
-            Action::Read | Action::Write | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
-        | (
-            Access::ImagePull,
-            Action::Read | Action::Write | Action::Run | Action::ImagePush | Action::Release,
-        )
-        | (
-            Access::ImagePush,
-            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::Release,
-        )
-        | (
-            Access::Release,
-            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush,
-        ) => false,
+    match asked {
+        Action::Read => matches!(held, Access::Read | Access::Write),
+        Action::Write => matches!(held, Access::Write),
+        Action::Propose => matches!(held, Access::Propose),
+        Action::Run => matches!(held, Access::Run),
+        Action::ImagePull => matches!(held, Access::ImagePull),
+        Action::ImagePush => matches!(held, Access::ImagePush),
+        Action::Release => matches!(held, Access::Release),
+        Action::CreateOrganisation
+        | Action::CreateRepository
+        | Action::AdministerMembers
+        | Action::AdministerRunners
+        | Action::DeleteOrganisation
+        | Action::DeleteRepository => false,
     }
 }
 
-/// The grants a member holds in the repository the resource is in.
+/// The grants a member holds in the repository the resource is in, its own and its teams'.
 type Grants = Vec<(Prefix, Access)>;
 
 fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> bool {
@@ -108,6 +84,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::ImagePush
                     | Action::DeleteRepository
                     | Action::Release
+                    | Action::Propose
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -118,7 +95,11 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
         (Role::Member, Resource::Path { path, .. }) => {
             !matches!(
                 action,
-                Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
+                Action::Run
+                    | Action::ImagePull
+                    | Action::ImagePush
+                    | Action::Release
+                    | Action::Propose
             ) && grants
                 .iter()
                 .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
@@ -126,9 +107,12 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
     }
 }
 
-/// What a member holds in one repository, or in none: its role and grants, or nothing for a
-/// principal that is no member.
-type Held = Option<(Role, Grants)>;
+/// What a principal holds in one repository, or in none: whether the repository is public, and
+/// its role and grants, or nothing for a principal that is no member.
+struct Held {
+    public: bool,
+    member: Option<(Role, Grants)>,
+}
 
 /// The organisation a resource is in and, for one in a repository, the repository's stored
 /// identifier. An identifier outside the stored range was never assigned, so no grant is on it.
@@ -163,30 +147,47 @@ const fn unconditional(action: Action, resource: &Resource) -> Option<Decision> 
 }
 
 fn verdict(held: &Held, action: Action, resource: &Resource) -> Decision {
-    match held {
+    // Every principal reads a public repository (ADR 0105); an organisation is never public.
+    let reads_public =
+        held.public && action == Action::Read && !matches!(resource, Resource::Organisation(_));
+    if reads_public {
+        return Decision::Allow;
+    }
+    match &held.member {
         Some((role, grants)) if permits(*role, grants, action, resource) => Decision::Allow,
         Some(_) | None => Decision::Deny,
     }
 }
 
 impl PostgresAuthorisationDecision {
-    /// The role `subject`, by its id, holds in `organisation` and its grants in `repository`.
+    /// Whether `repository` is public, and the role `subject`, by its id, holds in
+    /// `organisation` with its grants and its teams' in `repository`.
     async fn held(
         &self,
         subject: &Principal,
         organisation: &OrganisationName,
         repository: Option<i64>,
     ) -> Result<Held, AuthorisationError> {
-        // One statement reads the role and the grants from one snapshot; a member with no grants
-        // there yields its role alone, with null grant columns.
+        // One statement reads the publicity, the role and the grants from one snapshot. It yields
+        // one row at least: a principal that is no member has a null role, and a member with no
+        // grants there yields its role alone, with null grant columns.
         let rows = self
             .statements
-            .query_as::<(String, Option<Vec<u8>>, Option<String>)>(
-                "select m.role, g.prefix, g.access from members m \
-             left join grants g \
-             on g.organisation = m.organisation and g.principal = m.principal \
-             and g.repository = $3 \
-             where m.organisation = $1 and m.principal = $2::uuid",
+            .query_as::<(bool, Option<String>, Option<Vec<u8>>, Option<String>)>(
+                "select exists (select 1 from public_repositories where repository = $3), \
+                 m.role, g.prefix, g.access \
+             from (select 1) one \
+             left join members m on m.organisation = $1 and m.principal = $2::uuid \
+             left join lateral ( \
+                 select prefix, access from grants \
+                 where organisation = m.organisation and principal = m.principal \
+                 and repository = $3 \
+                 union all \
+                 select tg.prefix, tg.access from team_grants tg \
+                 join team_members tm on tm.organisation = tg.organisation and tm.team = tg.team \
+                 where tm.organisation = m.organisation and tm.principal = m.principal \
+                 and tg.repository = $3 \
+             ) g on true",
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(subject.id()))
@@ -194,12 +195,16 @@ impl PostgresAuthorisationDecision {
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?;
-        let Some((role, ..)) = rows.first() else {
-            return Ok(None);
+        let public = rows.first().is_some_and(|(public, ..)| *public);
+        let Some((_, Some(role), ..)) = rows.first() else {
+            return Ok(Held {
+                public,
+                member: None,
+            });
         };
         let role = conversion::role(role).map_err(AuthorisationError::Backend)?;
         let mut grants = Grants::new();
-        for (_, prefix, access) in &rows {
+        for (_, _, prefix, access) in &rows {
             if let (Some(prefix), Some(access)) = (prefix, access) {
                 grants.push((
                     conversion::prefix(prefix).map_err(AuthorisationError::Backend)?,
@@ -207,7 +212,10 @@ impl PostgresAuthorisationDecision {
                 ));
             }
         }
-        Ok(Some((role, grants)))
+        Ok(Held {
+            public,
+            member: Some((role, grants)),
+        })
     }
 }
 

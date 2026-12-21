@@ -1,5 +1,6 @@
 //! The refs of a repository as a list, and the release refs among them: created, moved and deleted
-//! under the `release` action (ADR 0074).
+//! under the `release` action (ADR 0074). The proposal refs are listed here too, and changed in
+//! [`crate::proposals`].
 
 use std::sync::Arc;
 
@@ -57,10 +58,19 @@ impl From<Refs> for RefsBody {
                 changeset: target.to_string(),
                 folder: None,
             });
+        let proposals = refs
+            .proposals
+            .into_iter()
+            .map(|(proposal, target)| ListedRefBody {
+                name: format!("proposal/{proposal}"),
+                changeset: target.to_string(),
+                folder: None,
+            });
         Self {
             refs: moved_by_the_server
                 .chain(folders)
                 .chain(refs.releases.into_iter().map(ListedRefBody::from))
+                .chain(proposals)
                 .collect(),
         }
     }
@@ -96,7 +106,7 @@ impl PutReleaseBody {
 
 #[derive(Deserialize)]
 pub struct ExpectedQuery {
-    expected: String,
+    pub(crate) expected: String,
 }
 
 pub async fn list(

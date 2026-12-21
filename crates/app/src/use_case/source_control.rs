@@ -16,6 +16,7 @@ use crate::domain::draft::{Draft, DraftId, Edit, Precondition};
 use crate::domain::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
+use crate::domain::proposal::ProposalName;
 use crate::domain::release::{ReleaseName, ReleaseRef};
 use crate::domain::repository::RepositoryId;
 use crate::observability;
@@ -34,10 +35,13 @@ use crate::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source_control::{
     DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
-    WorkspaceError,
+    ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
+    Walk, Workspace, WorkspaceError,
 };
-use crate::use_case::access::{allowed_paths, readable_repository, require, require_paths};
+use crate::use_case::access::{
+    allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
+    require_paths,
+};
 use crate::use_case::blame::file_blame;
 use crate::use_case::close::{CloseError, close};
 use crate::use_case::history::history;
@@ -45,6 +49,7 @@ use crate::use_case::land::land;
 use crate::use_case::landing_attempts::LandingAttempts;
 use crate::use_case::landing_gates::LandingGates;
 use crate::use_case::list_files::files_under;
+use crate::use_case::proposal_refs::Proposing;
 use crate::use_case::read_file::read_file;
 use crate::use_case::release_refs::Releasing;
 use crate::use_case::stored_file::chunk_downloads;
@@ -308,6 +313,26 @@ impl<P> SourceControlService<P> {
         .await
     }
 
+    /// Requires that `caller` may change every one of `paths` in its own draft of `repository`
+    /// (ADR 0105).
+    async fn require_draft_paths<'p>(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        paths: impl IntoIterator<Item = &'p Path>,
+    ) -> Result<(), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require_draft_paths(
+            &*self.authorisation,
+            caller.principal(),
+            &organisation,
+            &name,
+            repository,
+            paths,
+        )
+        .await
+    }
+
     /// Requires that `caller` may read every path `preconditions` name, so that a precondition
     /// is refused as reading its path would be and tells nothing the caller could not read
     /// (ADR 0103).
@@ -351,6 +376,35 @@ impl<P> SourceControlService<P> {
             },
         )
         .await
+    }
+
+    /// Requires that `caller` may `propose` on `repository`, which it may read, and returns the
+    /// organisation of `repository` and its name there.
+    async fn require_propose(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(OrganisationName, RepositoryName), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::Propose,
+            &Resource::Repository {
+                organisation: organisation.clone(),
+                name: name.clone(),
+                repository,
+            },
+        )
+        .await?;
+        Ok((organisation, name))
+    }
+
+    fn proposing(&self) -> Proposing<'_> {
+        Proposing {
+            log: &*self.log,
+            derived: &*self.derived,
+        }
     }
 
     fn releasing(&self) -> Releasing<'_> {
@@ -410,10 +464,9 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         size: u64,
     ) -> Result<Grant, SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -440,7 +493,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         change: Change,
         preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
-        self.require_path(caller, repository, Access::Write, &path)
+        self.require_draft_paths(caller, repository, [&path])
             .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
@@ -475,10 +528,9 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         draft: &DraftName,
     ) -> Result<Workspace, SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation: organisation.clone(),
                 name: name.clone(),
@@ -524,10 +576,9 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         description: String,
     ) -> Result<(), SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -550,10 +601,9 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         version: u64,
     ) -> Result<(), SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        require(
+        require_drafting(
             &*self.authorisation,
             caller.principal(),
-            Action::Write,
             &Resource::Repository {
                 organisation,
                 name,
@@ -610,17 +660,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         edits: BTreeMap<Path, Edit>,
         preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
-        let (organisation, name) = self.names(caller, repository).await?;
-        require_paths(
-            &*self.authorisation,
-            caller.principal(),
-            &organisation,
-            &name,
-            repository,
-            Access::Write,
-            edits.keys(),
-        )
-        .await?;
+        self.require_draft_paths(caller, repository, edits.keys())
+            .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
         require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
@@ -643,8 +684,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         draft: &DraftName,
         path: &Path,
     ) -> Result<(), SourceControlError> {
-        self.require_path(caller, repository, Access::Write, path)
-            .await?;
+        self.require_draft_paths(caller, repository, [path]).await?;
         record_now(
             &*self.drafts,
             repository,
@@ -901,11 +941,13 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         });
         let main = self.log.read_ref(repository, Ref::Main).await;
         let last_green = self.log.read_ref(repository, Ref::LastGreen).await;
+        let proposals = self.log.proposal_refs(repository).await;
         Ok(Refs {
             main: main.map_err(ReleaseError::from)?,
             last_green: last_green.map_err(ReleaseError::from)?,
             folders,
             releases,
+            proposals: proposals.map_err(ReleaseError::from)?,
         })
     }
 
@@ -929,5 +971,64 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
     ) -> Result<(), SourceControlError> {
         self.require_release(caller, repository).await?;
         Ok(self.releasing().delete(repository, name, expected).await?)
+    }
+
+    async fn put_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        draft: &DraftName,
+        expected: Option<Address>,
+        landing: Landing,
+    ) -> Result<Address, SourceControlError> {
+        let (organisation, repository_name) = self.require_propose(caller, repository).await?;
+        let staged = self
+            .drafts
+            .get(repository, &draft_id(caller, draft))
+            .await
+            .map_err(ProposalError::from)?;
+        // What the proposal shows, its readers may read too: the proposer reads every path it
+        // puts forward.
+        require_paths(
+            &*self.authorisation,
+            caller.principal(),
+            &organisation,
+            &repository_name,
+            repository,
+            Access::Read,
+            staged.changes.keys(),
+        )
+        .await?;
+        let landing = if landing.message.is_empty() {
+            Landing {
+                message: staged.description.clone(),
+                ..landing
+            }
+        } else {
+            landing
+        };
+        Ok(self
+            .proposing()
+            .put(
+                repository,
+                name,
+                caller.principal().identity(),
+                staged,
+                landing,
+                expected,
+            )
+            .await?)
+    }
+
+    async fn delete_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        expected: Address,
+    ) -> Result<(), SourceControlError> {
+        self.require_propose(caller, repository).await?;
+        Ok(self.proposing().delete(repository, name, expected).await?)
     }
 }
