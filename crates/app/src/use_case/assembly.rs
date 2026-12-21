@@ -166,6 +166,7 @@ impl Assembly {
         .with_landing_attempts(self.attempts)
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
+        .with_proposers_drafting(self.administration == Administration::BuiltIn)
         .with_after_landing(self.post_land_checks())
     }
 

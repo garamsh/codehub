@@ -35,7 +35,7 @@ Alternatives not taken:
 
 **`propose` and proposal refs**
 - `propose` is a new action and access, granted for the whole repository only. It includes no other action, and none includes it; an admin may take it.
-- A principal holding `propose` may work in its own draft on the paths it may read: opening, describing, discarding, uploading to and staging in a draft ask `write`, and where `write` is denied, `propose` on the repository with `read` on each path changed. Landing still asks `write` on every path the draft changes.
+- A principal holding `propose` may work in its own draft on the paths it may read: opening, describing, discarding, uploading to and staging in a draft ask `write`, and where `write` is denied, `propose` on the repository with `read` on each path changed. Landing still asks `write` on every path the draft changes. This holds with the self-managed authorisation; under an outside decision point a draft asks `write` alone, since one that does not know `propose` fails the decision, and a failure refuses the call (ADR 0033), so asking it on every denied write would turn each denial into a server error.
 - The ref namespace gains `proposal/<name>`, `<name>` of the form of a release name. A proposal ref points at a changeset made of its proposer's draft: the draft's changes on the draft's base as one changeset, authored by the proposer, appended to the log without moving `main`. The draft stays open.
 - Creating, moving and deleting a proposal ref asks `propose` on the repository, and creating or moving one asks `read` on every path the draft changes. Each is a compare-and-swap on that ref alone (ADR 0012). A principal who may `read` the repository may read the proposal refs.
 - The plain AuthZEN profile names the action `propose`, and the `grn` profile `codehub:repo.propose` (ADR 0043).
@@ -47,7 +47,7 @@ Alternatives not taken:
 - A principal that may read a repository and holds `propose` can put a change forward without being able to land it; someone holding `write` lands it, through a review that garam keeps.
 - A proposal's changeset is in the log but on no first-parent chain of `main`, so object collection (ADR 0083) has to keep what a proposal ref reaches.
 - Proposal refs are kept in the same table as `main` and `last-green`, so a repository's purge removes them with its refs. A repository bundle carries `main` and `last-green` only (ADR 0071), and so carries no proposal ref, as it carries no release ref.
-- The decision point of a `grn`-profile install has to allow `codehub:repo.propose` before anyone proposes there; whether garam's does is garam's to settle.
+- The decision point of a `grn`-profile install has to allow `codehub:repo.propose` before anyone proposes there; whether garam's does is garam's to settle. Until it is decided how a proposer drafts under an outside decision point, only a principal that may write a path drafts it there.
 
 ## Signs the decision was wrong
 

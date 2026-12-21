@@ -231,6 +231,7 @@ pub trait Deployment: Sized + Send + Sync {
             },
             assembly.max_upload_size,
         )
+        .with_proposers_drafting(assembly.administration == Administration::BuiltIn)
     }
 
     /// The identity `name` of the deployment's issuer.

@@ -167,6 +167,8 @@ pub struct SourceControlService<P = NoAfterLanding> {
     attempts: LandingAttempts,
     /// How long a workspace is held without a record; `None` where it never expires.
     idle_expiry: Option<Duration>,
+    /// Whether `propose` lets a caller that may not write work in its draft (ADR 0105).
+    proposers_draft: bool,
     after_landing: P,
     /// One gate per repository, held while a landing of it rebases and swaps: the landings of one
     /// repository wait for one another within this service, and not across server processes.
@@ -203,6 +205,7 @@ impl SourceControlService {
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
             idle_expiry: None,
+            proposers_draft: false,
             after_landing: NoAfterLanding,
             gates: LandingGates::new(),
         }
@@ -236,6 +239,18 @@ impl<P> SourceControlService<P> {
         }
     }
 
+    /// This source control letting a caller that holds `propose` and may not write work in its
+    /// draft on the paths it may read, where `enabled` (ADR 0105). Until this is called, a draft
+    /// asks `write` alone, which is what a decision point that does not know `propose` needs:
+    /// asking it there would fail every denied write as a server error (ADR 0033).
+    #[must_use]
+    pub fn with_proposers_drafting(self, enabled: bool) -> Self {
+        Self {
+            proposers_draft: enabled,
+            ..self
+        }
+    }
+
     /// This source control running `after_landing` after each landing.
     #[must_use]
     pub fn with_after_landing<N>(self, after_landing: N) -> SourceControlService<N> {
@@ -253,6 +268,7 @@ impl<P> SourceControlService<P> {
             max_file_size,
             attempts,
             idle_expiry,
+            proposers_draft,
             gates,
             after_landing: _,
         } = self;
@@ -270,6 +286,7 @@ impl<P> SourceControlService<P> {
             max_file_size,
             attempts,
             idle_expiry,
+            proposers_draft,
             after_landing,
             gates,
         }
@@ -324,6 +341,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_draft_paths(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
             &organisation,
             &name,
@@ -466,6 +484,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
             &Resource::Repository {
                 organisation,
@@ -530,6 +549,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -578,6 +598,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
             &Resource::Repository {
                 organisation,
@@ -603,6 +624,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_drafting(
             &*self.authorisation,
+            self.proposers_draft,
             caller.principal(),
             &Resource::Repository {
                 organisation,
