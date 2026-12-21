@@ -1,6 +1,5 @@
 //! The HTTP adapter of the job source port.
 
-use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,23 +8,19 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::config::ExecutorKind;
-use crate::executor::ObjectCounts;
 use crate::job_source::{
-    Address, Change, Download, Heartbeat, Job, JobFile, JobId, JobSource, Produced, ProducedFile,
-    Report, RunCache, RunOutcome, RunWork, SourceError, Status, StopReason, Stream,
+    Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
 };
 use crate::token::TokenSource;
 
 /// How long a claim may take. The server holds it, so this exceeds any hold.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long the upload of one file may take.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-
 /// How long any other request may take. A heartbeat that waits longer than the server's lease
 /// would let the job be handed to another runner while this one still runs it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A check's job, as far as the runner reads it.
 #[derive(Deserialize)]
 struct WireJob {
     id: u64,
@@ -34,7 +29,23 @@ struct WireJob {
     changeset: String,
     check: WireCheck,
     heartbeat_interval: u64,
-    files: Vec<WireFile>,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct WireCheck {
+    id: String,
+}
+
+/// A run's job, as far as the runner reads it.
+#[derive(Deserialize)]
+struct WireRunJob {
+    id: u64,
+    organisation: String,
+    repository_id: u64,
+    draft: String,
+    heartbeat_interval: u64,
+    token: String,
 }
 
 /// What a claim answers: a run when it names a draft, a check job otherwise.
@@ -43,27 +54,6 @@ struct WireJob {
 enum WireClaim {
     Run(WireRunJob),
     Check(WireJob),
-}
-
-#[derive(Deserialize)]
-struct WireRunJob {
-    id: u64,
-    organisation: String,
-    repository_id: u64,
-    draft: String,
-    command: String,
-    add: Vec<String>,
-    outputs: Vec<String>,
-    env: BTreeMap<String, String>,
-    heartbeat_interval: u64,
-    files: Vec<WireFile>,
-    caches: Vec<WireRunCache>,
-}
-
-#[derive(Deserialize)]
-struct WireRunCache {
-    path: String,
-    files: Vec<WireFile>,
 }
 
 #[derive(Serialize)]
@@ -75,39 +65,11 @@ struct WireClaimRequest {
 }
 
 #[derive(Deserialize)]
-struct WireCheck {
-    id: String,
-    folder: String,
-    command: String,
-    outputs: Vec<String>,
-    caches: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct WireFile {
-    path: String,
-    address: String,
-    executable: bool,
-    download: WireGrant,
-}
-
-#[derive(Deserialize)]
-struct WireGrant {
-    url: String,
-    headers: Vec<WireHeader>,
-}
-
-#[derive(Deserialize)]
-struct WireHeader {
-    name: String,
-    value: String,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum WireHeartbeat {
     Continue,
     Stop { reason: WireReason },
+    Ended,
 }
 
 #[derive(Deserialize)]
@@ -120,276 +82,42 @@ enum WireReason {
 #[derive(Serialize)]
 struct WireResult<'a> {
     status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exit_code: Option<i32>,
     output_tail: &'a str,
-    outputs: Vec<WireProduced>,
-    caches: Vec<WireProduced>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    objects: Option<WireObjects>,
+    outputs: [(); 0],
+    caches: [(); 0],
 }
 
 #[derive(Serialize)]
 struct WireObjects {
-    downloaded: usize,
-    from_cache: usize,
-}
-
-impl WireObjects {
-    fn of(counts: Option<ObjectCounts>) -> Self {
-        let counts = counts.unwrap_or_default();
-        Self {
-            downloaded: counts.downloaded,
-            from_cache: counts.cached,
-        }
-    }
+    downloaded: u64,
+    from_cache: u64,
 }
 
 #[derive(Serialize)]
 struct WireRunReport {
     outcome: &'static str,
     exit_code: Option<i32>,
-    stdout: Option<WireStream>,
-    stderr: Option<WireStream>,
+    stdout: Option<()>,
+    stderr: Option<()>,
     objects: WireObjects,
-    outputs: Vec<WireProduced>,
-    caches: Vec<WireProduced>,
-    changes: Vec<WireChange>,
-    refused: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct WireStream {
-    address: String,
-    cut: bool,
-}
-
-impl WireStream {
-    fn of(stream: Option<&Stream>) -> Option<Self> {
-        stream.map(|stream| Self {
-            address: stream.address.to_string(),
-            cut: stream.cut,
-        })
-    }
-}
-
-#[derive(Serialize)]
-struct WireChange {
-    path: String,
-    kind: &'static str,
-    address: Option<String>,
-}
-
-impl WireChange {
-    fn of(change: &Change) -> Self {
-        match change {
-            Change::Written(file) => Self {
-                path: file.path.to_string(),
-                kind: if file.executable {
-                    "executable"
-                } else {
-                    "regular"
-                },
-                address: Some(file.address.to_string()),
-            },
-            Change::Deleted(path) => Self {
-                path: path.to_string(),
-                kind: "deleted",
-                address: None,
-            },
-        }
-    }
-}
-
-/// How the run ended, from its status and whether its command ran to an exit code.
-const fn outcome_name(status: Status, exit_code: Option<i32>) -> &'static str {
-    match (status, exit_code) {
-        (Status::TimedOut, _) => "timed_out",
-        (Status::Cancelled, _) => "cancelled",
-        (_, Some(_)) => "exited",
-        (_, None) => "executor_failed",
-    }
-}
-
-#[derive(Serialize)]
-struct WireProduced {
-    path: String,
-    address: String,
-    executable: bool,
-}
-
-impl WireProduced {
-    fn of(files: &[ProducedFile]) -> Vec<Self> {
-        files
-            .iter()
-            .map(|file| Self {
-                path: file.path.to_string(),
-                address: file.address.to_string(),
-                executable: file.executable,
-            })
-            .collect()
-    }
-}
-
-#[derive(Serialize)]
-struct WireUploads {
-    files: Vec<WireUpload>,
-}
-
-#[derive(Serialize)]
-struct WireUpload {
-    address: String,
-    size: usize,
-}
-
-#[derive(Deserialize)]
-struct WireUploadGrants {
-    grants: Vec<WireUploadGrant>,
-}
-
-#[derive(Deserialize)]
-struct WireUploadGrant {
-    address: String,
-    grant: WireGrant,
-}
-
-fn address(text: &str) -> Result<Address, SourceError> {
-    text.parse()
-        .map_err(|error| SourceError::Malformed(format!("{text:?}: {error}")))
-}
-
-fn wire_files(files: Vec<WireFile>) -> Result<Vec<JobFile>, SourceError> {
-    files
-        .into_iter()
-        .map(|file| {
-            Ok(JobFile {
-                path: file
-                    .path
-                    .parse()
-                    .map_err(|error| SourceError::Malformed(format!("{:?}: {error}", file.path)))?,
-                address: address(&file.address)?,
-                executable: file.executable,
-                download: Download {
-                    url: file.download.url,
-                    headers: file
-                        .download
-                        .headers
-                        .into_iter()
-                        .map(|header| (header.name, header.value))
-                        .collect(),
-                },
-            })
-        })
-        .collect()
-}
-
-fn wire_paths(texts: Vec<String>) -> Result<Vec<crate::job_source::RelativePath>, SourceError> {
-    texts
-        .into_iter()
-        .map(|text| {
-            text.parse()
-                .map_err(|error| SourceError::Malformed(format!("{text:?}: {error}")))
-        })
-        .collect()
-}
-
-impl WireRunJob {
-    fn into_job(self) -> Result<Job, SourceError> {
-        // A workspace with no base has no changeset; the zero address stands for it.
-        let changeset = match self.env.get("CODEHUB_CHANGESET") {
-            Some(text) => address(text)?,
-            None => Address::new([0; 32]),
-        };
-        let caches = self
-            .caches
-            .into_iter()
-            .map(|cache| {
-                Ok(RunCache {
-                    path: cache.path.parse().map_err(|error| {
-                        SourceError::Malformed(format!("{:?}: {error}", cache.path))
-                    })?,
-                    files: wire_files(cache.files)?,
-                })
-            })
-            .collect::<Result<Vec<_>, SourceError>>()?;
-        let run = RunWork {
-            draft: self.draft,
-            add: wire_paths(self.add)?,
-            env: self.env.into_iter().collect(),
-            caches,
-        };
-        let cache_paths = run.caches.iter().map(|cache| cache.path.clone()).collect();
-        Ok(Job {
-            id: JobId::new(self.id),
-            organisation: self.organisation,
-            repository: self.repository_id,
-            changeset,
-            check: String::new(),
-            folder: String::new(),
-            outputs: wire_paths(self.outputs)?,
-            caches: cache_paths,
-            command: self.command,
-            heartbeat_interval: Duration::from_secs(self.heartbeat_interval),
-            files: wire_files(self.files)?,
-            run: Some(run),
-        })
-    }
-}
-
-impl WireJob {
-    fn into_job(self) -> Result<Job, SourceError> {
-        let files = self
-            .files
-            .into_iter()
-            .map(|file| {
-                Ok(JobFile {
-                    path: file.path.parse().map_err(|error| {
-                        SourceError::Malformed(format!("{:?}: {error}", file.path))
-                    })?,
-                    address: address(&file.address)?,
-                    executable: file.executable,
-                    download: Download {
-                        url: file.download.url,
-                        headers: file
-                            .download
-                            .headers
-                            .into_iter()
-                            .map(|header| (header.name, header.value))
-                            .collect(),
-                    },
-                })
-            })
-            .collect::<Result<_, SourceError>>()?;
-        let paths = |texts: Vec<String>| {
-            texts
-                .into_iter()
-                .map(|text| {
-                    text.parse()
-                        .map_err(|error| SourceError::Malformed(format!("{text:?}: {error}")))
-                })
-                .collect::<Result<Vec<_>, SourceError>>()
-        };
-        Ok(Job {
-            id: JobId::new(self.id),
-            organisation: self.organisation,
-            repository: self.repository_id,
-            changeset: address(&self.changeset)?,
-            check: self.check.id,
-            folder: self.check.folder,
-            outputs: paths(self.check.outputs)?,
-            caches: paths(self.check.caches)?,
-            command: self.check.command,
-            heartbeat_interval: Duration::from_secs(self.heartbeat_interval),
-            files,
-            run: None,
-        })
-    }
+    outputs: [(); 0],
+    caches: [(); 0],
+    changes: [(); 0],
+    refused: [(); 0],
 }
 
 const fn status_name(status: Status) -> &'static str {
     match status {
-        Status::Passed => "passed",
         Status::Failed => "failed",
+        Status::TimedOut => "timed_out",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+/// How a run ended where its agent did not report it.
+const fn outcome_name(status: Status) -> &'static str {
+    match status {
+        Status::Failed => "executor_failed",
         Status::TimedOut => "timed_out",
         Status::Cancelled => "cancelled",
     }
@@ -482,81 +210,6 @@ impl HttpJobSource {
             status => Err(SourceError::Status(status.as_u16())),
         }
     }
-
-    /// Uploads the objects among `objects` that the server's object store lacks, each once.
-    async fn upload(&self, job: JobId, objects: &[(Address, &[u8])]) -> Result<(), SourceError> {
-        let mut seen = HashSet::new();
-        let objects: Vec<&(Address, &[u8])> = objects
-            .iter()
-            .filter(|(address, _)| seen.insert(address.to_string()))
-            .collect();
-        if objects.is_empty() {
-            return Ok(());
-        }
-        let request = WireUploads {
-            files: objects
-                .iter()
-                .map(|(address, bytes)| WireUpload {
-                    address: address.to_string(),
-                    size: bytes.len(),
-                })
-                .collect(),
-        };
-        let granted: WireUploadGrants = self
-            .post(
-                &format!("/v1/runner/jobs/{job}/uploads"),
-                self.call_timeout,
-                Some(&request),
-            )
-            .await?
-            .json()
-            .await
-            .map_err(|error| SourceError::Malformed(error.to_string()))?;
-        for grant in granted.grants {
-            let wanted = address(&grant.address)?;
-            let Some((_, bytes)) = objects.iter().find(|(address, _)| *address == wanted) else {
-                continue;
-            };
-            let mut put = self
-                .http
-                .put(&grant.grant.url)
-                .timeout(UPLOAD_TIMEOUT)
-                .body(bytes.to_vec());
-            for header in grant.grant.headers {
-                put = put.header(header.name, header.value);
-            }
-            let response = put
-                .send()
-                .instrument(tracing::info_span!("upload", otel.kind = "client"))
-                .await
-                .map_err(|error| SourceError::Transport(error.without_url().to_string()))?;
-            if !response.status().is_success() {
-                return Err(SourceError::Status(response.status().as_u16()));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Every object a report names, with its bytes.
-fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<(Address, &'a [u8])> {
-    let mut objects: Vec<(Address, &[u8])> = produced
-        .outputs
-        .iter()
-        .chain(&produced.caches)
-        .map(|file| (file.address, file.bytes.as_slice()))
-        .collect();
-    if let Some(run) = run {
-        for stream in run.stdout.iter().chain(&run.stderr) {
-            objects.push((stream.address, stream.bytes.as_slice()));
-        }
-        for change in &run.changes {
-            if let Change::Written(file) = change {
-                objects.push((file.address, file.bytes.as_slice()));
-            }
-        }
-    }
-    objects
 }
 
 #[async_trait]
@@ -565,7 +218,6 @@ impl JobSource for HttpJobSource {
         let body = self.executor.map(|executor| {
             let (executor, isolation) = match executor {
                 ExecutorKind::Host => ("host", "none"),
-                ExecutorKind::Gaon => ("gaon", "vm"),
             };
             WireClaimRequest {
                 executor,
@@ -583,11 +235,27 @@ impl JobSource for HttpJobSource {
             .json()
             .await
             .map_err(|error| SourceError::Malformed(error.to_string()))?;
-        match wire {
-            WireClaim::Run(run) => run.into_job(),
-            WireClaim::Check(check) => check.into_job(),
-        }
-        .map(Some)
+        Ok(Some(match wire {
+            WireClaim::Run(run) => Job {
+                id: JobId::new(run.id),
+                token: run.token,
+                heartbeat_interval: Duration::from_secs(run.heartbeat_interval),
+                organisation: run.organisation,
+                repository: run.repository_id,
+                kind: JobKind::Run { draft: run.draft },
+            },
+            WireClaim::Check(check) => Job {
+                id: JobId::new(check.id),
+                token: check.token,
+                heartbeat_interval: Duration::from_secs(check.heartbeat_interval),
+                organisation: check.organisation,
+                repository: check.repository_id,
+                kind: JobKind::Check {
+                    check: check.check.id,
+                    changeset: check.changeset,
+                },
+            },
+        }))
     }
 
     async fn heartbeat(&self, job: JobId) -> Result<Heartbeat, SourceError> {
@@ -610,60 +278,41 @@ impl JobSource for HttpJobSource {
             WireHeartbeat::Stop {
                 reason: WireReason::TimedOut,
             } => Heartbeat::Stop(StopReason::TimedOut),
+            WireHeartbeat::Ended => Heartbeat::Ended,
         })
     }
 
-    async fn report(&self, job: JobId, report: &Report) -> Result<(), SourceError> {
-        let objects = objects_of(&report.produced, report.run.as_ref());
-        let uploaded = self.upload(job, &objects).await;
-        if let Err(error) = &uploaded {
-            eprintln!("job {job}: uploading its files failed: {error}");
-        }
-        // A run that could not store what it names reports no object, so the report never
-        // names one the store may lack.
-        let failed;
-        let report = if uploaded.is_err() && report.run.is_some() {
-            failed = Report {
-                status: Status::Failed,
-                exit_code: None,
-                output: String::new(),
-                produced: Produced::default(),
-                objects: report.objects,
-                run: Some(RunOutcome::default()),
-            };
-            &failed
-        } else {
-            report
+    async fn report(&self, job: &Job, report: &Report) -> Result<(), SourceError> {
+        let path = format!("/v1/runner/jobs/{}/result", job.id);
+        let sent = match job.kind {
+            JobKind::Run { .. } => {
+                let body = WireRunReport {
+                    outcome: outcome_name(report.status),
+                    exit_code: None,
+                    stdout: None,
+                    stderr: None,
+                    objects: WireObjects {
+                        downloaded: 0,
+                        from_cache: 0,
+                    },
+                    outputs: [],
+                    caches: [],
+                    changes: [],
+                    refused: [],
+                };
+                self.post(&path, self.call_timeout, Some(&body)).await
+            }
+            JobKind::Check { .. } => {
+                let body = WireResult {
+                    status: status_name(report.status),
+                    output_tail: &report.output,
+                    outputs: [],
+                    caches: [],
+                };
+                self.post(&path, self.call_timeout, Some(&body)).await
+            }
         };
-        let path = format!("/v1/runner/jobs/{job}/result");
-        if let Some(run) = &report.run {
-            let body = WireRunReport {
-                outcome: outcome_name(report.status, report.exit_code),
-                exit_code: report.exit_code,
-                stdout: WireStream::of(run.stdout.as_ref()),
-                stderr: WireStream::of(run.stderr.as_ref()),
-                objects: WireObjects::of(report.objects),
-                outputs: WireProduced::of(&report.produced.outputs),
-                caches: WireProduced::of(&report.produced.caches),
-                changes: run.changes.iter().map(WireChange::of).collect(),
-                refused: run.refused.clone(),
-            };
-            return self
-                .post(&path, self.call_timeout, Some(&body))
-                .await
-                .map(|_| ());
-        }
-        let body = WireResult {
-            status: status_name(report.status),
-            exit_code: report.exit_code,
-            output_tail: &report.output,
-            outputs: WireProduced::of(&report.produced.outputs),
-            caches: WireProduced::of(&report.produced.caches),
-            objects: report.objects.map(|counts| WireObjects::of(Some(counts))),
-        };
-        self.post(&path, self.call_timeout, Some(&body))
-            .await
-            .map(|_| ())
+        sent.map(|_| ())
     }
 }
 

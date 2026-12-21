@@ -5,9 +5,10 @@ use std::fmt;
 
 use crate::domain::name::{Label, OrganisationName, RepositoryName};
 use crate::domain::pool::{InstanceRecord, Isolation, Pool, PoolKinds, PoolName};
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::domain::runner::{Registration, RegistrationId};
 use crate::port::driven::job_queue::JobQueueError;
+use crate::port::driven::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::repository_directory::DirectoryError;
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
@@ -54,14 +55,16 @@ pub trait Runners: Send + Sync {
     ///
     /// [`RunnersError::Access`] where `caller` may not administer the runners of `organisation`,
     /// [`RunnersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where
-    /// `organisation` holds no such repository, and [`RunnersError::Registry`] with
-    /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`].
+    /// `organisation` holds no such repository, [`RunnersError::Registry`] with
+    /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`], and
+    /// [`RunnersError::Principals`] with [`PrincipalDirectoryError::UnknownPrincipal`] where no
+    /// principal has the id `principal`.
     async fn register(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
         scope: &Scope,
-        principal: &Principal,
+        principal: PrincipalId,
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError>;
 
@@ -167,6 +170,8 @@ pub enum RunnersError {
     Registry(RunnerRegistryError),
     /// The job queue, which holds the instances, failed.
     Queue(JobQueueError),
+    /// The principal directory refused or failed.
+    Principals(PrincipalDirectoryError),
 }
 
 impl fmt::Display for RunnersError {
@@ -176,6 +181,7 @@ impl fmt::Display for RunnersError {
             Self::Directory(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
             Self::Queue(error) => write!(f, "{error}"),
+            Self::Principals(error) => write!(f, "{error}"),
         }
     }
 }
@@ -187,6 +193,7 @@ impl std::error::Error for RunnersError {
             Self::Directory(error) => Some(error),
             Self::Registry(error) => Some(error),
             Self::Queue(error) => Some(error),
+            Self::Principals(error) => Some(error),
         }
     }
 }
@@ -212,5 +219,11 @@ impl From<RunnerRegistryError> for RunnersError {
 impl From<JobQueueError> for RunnersError {
     fn from(error: JobQueueError) -> Self {
         Self::Queue(error)
+    }
+}
+
+impl From<PrincipalDirectoryError> for RunnersError {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        Self::Principals(error)
     }
 }

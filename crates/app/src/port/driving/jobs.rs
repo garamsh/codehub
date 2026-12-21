@@ -15,6 +15,7 @@ use crate::port::driven::derived_data::DerivedDataError;
 use crate::port::driven::draft_store::DraftStoreError;
 use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::ObjectStoreError;
+use crate::port::driven::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::runner_registry::RunnerRegistryError;
 use crate::port::driving::access::AccessError;
 pub use crate::port::driving::job_files::{
@@ -196,6 +197,8 @@ pub enum JobsError {
     Access(AccessError),
     /// The draft store failed.
     Drafts(DraftStoreError),
+    /// The principal directory could not name the identity a run's principal is decided by.
+    Principals(PrincipalDirectoryError),
     /// The caller reported a run's result for a check's job, or a check's result for a run.
     WrongKind(JobId),
     /// A run's report names changes to paths the run was neither sent nor allowed to add, or under
@@ -225,6 +228,7 @@ impl fmt::Display for JobsError {
             Self::Revert(error) => write!(f, "{error}"),
             Self::Access(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
+            Self::Principals(error) => write!(f, "{error}"),
             Self::WrongKind(job) => write!(f, "the report does not fit the kind of job {job}"),
             Self::UnboundChanges(paths) => write!(
                 f,
@@ -259,6 +263,7 @@ impl std::error::Error for JobsError {
             Self::Revert(error) => Some(error),
             Self::Access(error) => Some(error),
             Self::Drafts(error) => Some(error),
+            Self::Principals(error) => Some(error),
         }
     }
 }
@@ -343,5 +348,11 @@ impl From<DraftStoreError> for JobsError {
 impl From<RevertError> for JobsError {
     fn from(error: RevertError) -> Self {
         Self::Revert(error)
+    }
+}
+
+impl From<PrincipalDirectoryError> for JobsError {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        Self::Principals(error)
     }
 }

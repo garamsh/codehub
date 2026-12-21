@@ -14,7 +14,8 @@ Exit codes:
   2  Usage
   3  Not logged in, or the server answered 401
   4  Landing rejected: 409 or 403 on land; or checks --wait ended with a blocking check
-     that did not pass, or timed out
+     that did not pass, or timed out; or a write refused because a precondition it
+     carried no longer held: 409 on edit's stage. Read it by the verb that ran
   5  Denied or not found on any other operation: 403 or 404
 
 `run` exits with the command's own code, or with:
@@ -257,6 +258,25 @@ pub enum Command {
     /// Show the check results of a changeset of the selected repository, and `last-green`; or, with
     /// `plan`, what landing a draft would do about each check.
     Checks(Checks),
+    /// Create or move the release ref `release/<name>` of the selected repository, or delete it.
+    Release(Release),
+    /// List the refs of the selected repository: name, changeset and, where it names one, folder.
+    Refs,
+}
+
+/// Arguments of `release`.
+#[derive(Debug, Args)]
+pub struct Release {
+    /// The name after `release/`; may hold `/`.
+    pub name: String,
+    /// The changeset to point at; where absent, `last-green`, or that of the ref's folder.
+    pub changeset: Option<String>,
+    /// When creating the ref, bound it by this folder's last-green.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    /// Delete the ref.
+    #[arg(long, conflicts_with_all = ["changeset", "folder"])]
+    pub delete: bool,
 }
 
 /// Arguments of `checks`.
@@ -302,11 +322,8 @@ pub enum ChecksCommand {
 pub enum RunnerCommand {
     /// Register a principal as a runner of the organisation, and print the registration's id.
     Register {
-        /// The runner's subject.
-        subject: String,
-        /// The runner's issuer.
-        #[arg(long)]
-        issuer: String,
+        /// The runner's principal id, which `ch login` prints for the runner's own identity.
+        principal: String,
         /// A label the runner offers; a job runs only on a runner offering all of its labels.
         #[arg(long = "label")]
         labels: Vec<String>,
@@ -317,7 +334,7 @@ pub enum RunnerCommand {
         #[arg(long)]
         pool: Option<String>,
     },
-    /// List the organisation's runners: id, scope, issuer, subject and labels.
+    /// List the organisation's runners: id, scope, principal id and labels.
     List,
     /// Remove a registration.
     Remove {
@@ -552,11 +569,8 @@ pub enum Role {
 pub enum MemberCommand {
     /// Make a principal a member of the organisation, and grant it access to the repository.
     Add {
-        /// The member's subject.
-        subject: String,
-        /// The member's issuer; defaults to your own.
-        #[arg(long)]
-        issuer: Option<String>,
+        /// The member's principal id, which `ch login` prints for the member's own identity.
+        principal: String,
         /// The role in the organisation.
         #[arg(long, value_enum, default_value = "member")]
         role: Role,
@@ -578,14 +592,15 @@ pub enum MemberCommand {
         /// repository only.
         #[arg(long)]
         image_push: bool,
+        /// Grant the right to create, move and delete the repository's release refs; for the
+        /// whole repository only.
+        #[arg(long)]
+        release: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {
-        /// The member's subject.
-        subject: String,
-        /// The member's issuer; defaults to your own.
-        #[arg(long)]
-        issuer: Option<String>,
+        /// The member's principal id.
+        principal: String,
         /// A read grant to remove.
         #[arg(long)]
         read: Vec<String>,
@@ -679,10 +694,30 @@ mod tests {
     }
 
     #[test]
+    fn takes_the_release_grant_as_a_flag_for_the_whole_repository() {
+        let cli = parse(&["member", "add", "bob", "--release"]).unwrap();
+        let Command::Member {
+            command: MemberCommand::Add { release, run, .. },
+        } = cli.command
+        else {
+            panic!("not member add");
+        };
+        assert!(release && !run);
+        assert!(parse(&["member", "add", "bob", "--release", "src"]).is_err());
+    }
+
+    #[test]
     fn takes_repeated_labels_and_one_repository_to_register_a_runner() {
         let cli = parse(&[
-            "runner", "register", "r1", "--issuer", "http://i", "--label", "a", "--label", "b",
-            "--repo", "app",
+            "runner",
+            "register",
+            "0195f0d0-0000-7000-8000-000000000001",
+            "--label",
+            "a",
+            "--label",
+            "b",
+            "--repo",
+            "app",
         ])
         .unwrap();
         let Command::Runner {
@@ -695,7 +730,7 @@ mod tests {
         };
         assert_eq!(labels, ["a", "b"]);
         assert_eq!(repository.as_deref(), Some("app"));
-        assert!(parse(&["runner", "register", "r1"]).is_err());
+        assert!(parse(&["runner", "register"]).is_err());
     }
 
     #[test]

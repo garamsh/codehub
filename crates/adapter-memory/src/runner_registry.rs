@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use app::domain::name::{Label, OrganisationName};
 use app::domain::pool::{Pool, PoolId, PoolName, PoolRules};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::runner::{NewRegistration, Registration, RegistrationId};
 use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 
@@ -13,7 +13,7 @@ struct Member {
     id: RegistrationId,
     pool: PoolId,
     organisation: OrganisationName,
-    principal: Principal,
+    principal: PrincipalId,
     labels: BTreeSet<Label>,
 }
 
@@ -59,7 +59,7 @@ impl Registrations {
                 Some(Registration {
                     id: member.id,
                     organisation: member.organisation.clone(),
-                    principal: member.principal.clone(),
+                    principal: member.principal,
                     labels: member.labels.clone(),
                     pool: pool.clone(),
                 })
@@ -196,8 +196,8 @@ impl RunnerRegistry for MemoryRunnerRegistry {
 
     async fn of_principal(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<Vec<Registration>, RunnerRegistryError> {
-        Ok(lock(&self.registrations).registrations(|member| member.principal == *principal))
+        Ok(lock(&self.registrations).registrations(|member| member.principal == principal))
     }
 }

@@ -1,6 +1,6 @@
 # ADR 0065: Every deployment runs its identity provider and decision point outside codehub, which states what each must offer and takes its token rules from RFCs
 
-> Status: accepted
+> Status: accepted; "no codehub artefact contains or starts an identity provider" superseded by ADR-0092
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

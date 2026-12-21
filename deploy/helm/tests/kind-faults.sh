@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fault runs of the codehub chart in a kind cluster (ADR 0057): builds the cluster, installs
-# CloudNativePG, distributed MinIO, Dex and the chart, and runs the five scenarios with the load of
-# crates/loadtest. Each scenario passes where no acknowledged landing is lost and landings succeed
+# CloudNativePG, RustFS, Dex and the chart, and runs the five scenarios with the load of
+# loadtest/. Each scenario passes where no acknowledged landing is lost and landings succeed
 # again within its stated time. The steps are straight-line; every wait is a `kubectl wait`.
 #
 # Needs kind, kubectl, helm, docker, openssl, aws, crane and cargo, and the images codehub/server:dev
@@ -68,10 +68,10 @@ server="http://$node:30080"
 realm="http://${node//./-}.nip.io:30080/v1/registry/token"
 
 say "secrets"
-openssl rand -hex 16 | tr -d '\n' >"$work/minio-password"
+openssl rand -hex 16 | tr -d '\n' >"$work/rustfs-password"
 openssl rand -hex 16 | tr -d '\n' >"$work/pg-password"
 openssl rand -hex 32 | tr -d '\n' >"$work/registry-http"
-k create secret generic minio-credentials --from-literal=rootUser=codehub --from-file=rootPassword="$work/minio-password"
+k create secret generic rustfs-credentials --from-literal=RUSTFS_ACCESS_KEY=codehub --from-file=RUSTFS_SECRET_KEY="$work/rustfs-password"
 k create secret generic registry-http --from-file=http-secret="$work/registry-http"
 k create secret generic pg-app-user --type=kubernetes.io/basic-auth --from-literal=username=codehub --from-file=password="$work/pg-password"
 pg_password=$(cat "$work/pg-password")
@@ -82,18 +82,18 @@ k create secret generic pg-url-direct --from-file=url="$work/url-direct"
 k create secret generic pg-url-pooler --from-file=url="$work/url-pooler"
 k create secret generic pg-url-restored --from-file=url="$work/url-restored"
 # The registry's signing key (ES256, PKCS#8), its id and the JWKS the registry trusts it by are the
-# check environment's own (the e2e example garam_keys, which `make e2e` uses).
+# check environment's own (the e2e harness e2e-stack, which `make e2e` runs the tests under).
 mkdir "$work/keys"
-(cd "$root" && cargo run --locked -q -p e2e --example garam_keys -- "$work/keys")
+(cd "$root" && cargo run --locked -q -p e2e --bin e2e-stack -- keys "$work/keys")
 registry_kid=$(cat "$work/keys/registry.kid")
 k create secret generic registry-key --from-file=signing.pem="$work/keys/registry.pem" --from-file=jwks.json="$work/keys/registry-jwks.json"
 
 say "operators and services"
 kubectl --context "kind-$cluster" apply --server-side -f "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v$cnpg_version/cnpg-$cnpg_version.yaml"
 kubectl --context "kind-$cluster" -n cnpg-system wait --for=condition=Available deployment/cnpg-controller-manager --timeout=180s
-k apply -f "$here/minio.yaml"
-k rollout status statefulset/minio --timeout=300s
-k wait --for=condition=Complete job/minio-buckets --timeout=300s
+k apply -f "$here/rustfs.yaml"
+k rollout status statefulset/rustfs --timeout=300s
+k wait --for=condition=Complete job/rustfs-buckets --timeout=300s
 sed "s|^issuer:.*|issuer: $issuer|" "$root/dev/dex/config.yaml" >"$work/dex-config.yaml"
 k create configmap dex-config --from-file=config.yaml="$work/dex-config.yaml"
 k apply -f "$here/dex.yaml"
@@ -198,7 +198,7 @@ if has restore; then
 	load before-backup 30
 	k apply -f "$here/backup.yaml"
 	k wait --for=jsonpath='{.status.phase}'=completed backup/pg-drill --timeout=10m
-	export AWS_ACCESS_KEY_ID=codehub AWS_SECRET_ACCESS_KEY=$(cat "$work/minio-password") AWS_DEFAULT_REGION=us-east-1
+	export AWS_ACCESS_KEY_ID=codehub AWS_SECRET_ACCESS_KEY=$(cat "$work/rustfs-password") AWS_DEFAULT_REGION=us-east-1
 	# The objects are copied after the database backup, so they are a superset of what it refers to.
 	aws --endpoint-url "$s3_endpoint" s3 sync s3://codehub s3://codehub-backup --only-show-errors
 	load after-backup 30

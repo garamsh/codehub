@@ -7,7 +7,7 @@ use app::domain::job::{
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::pool::{InstanceName, InstanceRecord};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
@@ -907,7 +907,7 @@ impl JobQueue for PostgresJobQueue {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
@@ -925,7 +925,7 @@ impl JobQueue for PostgresJobQueue {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError> {

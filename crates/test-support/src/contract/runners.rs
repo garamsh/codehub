@@ -28,7 +28,7 @@ pub async fn an_administrator_registers_lists_and_removes_a_runner<H: RunnerDepl
             &ada,
             &acme,
             &Scope::Organisation,
-            &H::principal("bot"),
+            harness.principal_id("bot").await,
             labels(&["linux"]),
         )
         .await
@@ -36,7 +36,7 @@ pub async fn an_administrator_registers_lists_and_removes_a_runner<H: RunnerDepl
     let listed = harness.runners().list(&ada, &acme).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
-    assert_eq!(listed[0].principal, H::principal("bot"));
+    assert_eq!(listed[0].principal, harness.principal_id("bot").await);
     assert_eq!(listed[0].labels, labels(&["linux"]));
 
     let bot = harness.caller("bot").await;
@@ -69,7 +69,7 @@ pub async fn each_registration_gets_its_own_identifier<H: RunnerDeployment>() {
             &ada,
             &acme,
             &Scope::Organisation,
-            &H::principal("one"),
+            harness.principal_id("one").await,
             labels(&[]),
         )
         .await
@@ -80,7 +80,7 @@ pub async fn each_registration_gets_its_own_identifier<H: RunnerDeployment>() {
             &ada,
             &acme,
             &Scope::Organisation,
-            &H::principal("two"),
+            harness.principal_id("two").await,
             labels(&[]),
         )
         .await
@@ -100,7 +100,7 @@ pub async fn a_caller_who_does_not_administer_may_not_manage_runners<H: RunnerDe
             &ada,
             &acme,
             &Scope::Organisation,
-            &H::principal("bot"),
+            harness.principal_id("bot").await,
             labels(&[]),
         )
         .await
@@ -113,7 +113,7 @@ pub async fn a_caller_who_does_not_administer_may_not_manage_runners<H: RunnerDe
             &eve,
             &acme,
             &Scope::Organisation,
-            &H::principal("eve"),
+            harness.principal_id("eve").await,
             labels(&[]),
         )
         .await;
@@ -217,7 +217,7 @@ pub async fn a_runner_claims_only_jobs_within_its_scope<H: RunnerDeployment>() {
             &ada,
             &acme,
             &Scope::Repository(other.clone()),
-            &H::principal("scoped"),
+            harness.principal_id("scoped").await,
             labels(&[]),
         )
         .await
@@ -316,7 +316,7 @@ pub async fn an_administrator_manages_pools<H: RunnerDeployment>() {
             &ada,
             &acme,
             &Scope::Pool(name.clone()),
-            &H::principal("bot"),
+            harness.principal_id("bot").await,
             labels(&[]),
         )
         .await
@@ -330,7 +330,7 @@ pub async fn an_administrator_manages_pools<H: RunnerDeployment>() {
             &ada,
             &acme,
             &Scope::Organisation,
-            &H::principal("bot"),
+            harness.principal_id("bot").await,
             labels(&[]),
         )
         .await;
@@ -370,7 +370,7 @@ pub async fn a_pool_routes_by_kind_repository_and_isolation<H: RunnerDeployment>
             &ada,
             &acme,
             &Scope::Pool(name.clone()),
-            &H::principal("bot"),
+            harness.principal_id("bot").await,
             labels(&[]),
         )
         .await

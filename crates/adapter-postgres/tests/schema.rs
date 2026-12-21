@@ -108,22 +108,22 @@ async fn refuses_a_running_job_that_holds_no_lease() {
     ] {
         run(&mut connection, statement).await.unwrap();
     }
-    let job = |state: &str, lease: &str, deadline: &str| {
+    let job = |name: &str, state: &str, lease: &str, deadline: &str| {
         format!(
             "insert into jobs (organisation, repository, changeset, check_name, command, \
              check_labels, blocking, timeout_seconds, state, runner, lease_expires_at, deadline) \
              values ('acme', (select id from repositories), decode(repeat('00', 32), 'hex'), \
-             'unit', 'run', '{{}}', true, 600, '{state}', null, {lease}, {deadline})"
+             '{name}', 'run', '{{}}', true, 600, '{state}', null, {lease}, {deadline})"
         )
     };
 
-    run(&mut connection, &job("queued", "null", "null"))
+    run(&mut connection, &job("queued", "queued", "null", "null"))
         .await
         .unwrap();
-    run(&mut connection, &job("running", "30", "630"))
+    run(&mut connection, &job("running", "running", "30", "630"))
         .await
         .unwrap();
-    let refused = run(&mut connection, &job("running", "null", "630"))
+    let refused = run(&mut connection, &job("no-lease", "running", "null", "630"))
         .await
         .unwrap_err();
 

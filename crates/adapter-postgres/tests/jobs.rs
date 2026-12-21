@@ -51,13 +51,13 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
     let new = NewRegistration {
         organisation: "acme".parse().unwrap(),
         placement: Placement::Organisation,
-        principal: Harness::principal("bot"),
+        principal: harness.principal_id("bot").await,
         labels: BTreeSet::<Label>::new(),
     };
     harness.registry.register(new.clone()).await.unwrap();
     let registration = harness
         .registry
-        .of_principal(&new.principal)
+        .of_principal(new.principal)
         .await
         .unwrap()
         .remove(0);

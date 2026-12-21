@@ -6,14 +6,16 @@ use std::sync::Arc;
 
 use crate::domain::name::{Label, OrganisationName};
 use crate::domain::pool::{Pool, PoolName, PoolRepositories, PoolRules};
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::domain::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use crate::port::driven::authorisation_decision::{Action, AuthorisationDecision, Resource};
 use crate::port::driven::job_queue::JobQueue;
+use crate::port::driven::principal_directory::PrincipalDirectory;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use crate::port::driving::runners::{PoolRequest, PoolRunner, Runners, RunnersError, Scope};
 use crate::use_case::access::require;
+use crate::use_case::principals::known_principal;
 
 /// The driven ports the runners are built over.
 pub struct RunnersAdapters {
@@ -25,6 +27,8 @@ pub struct RunnersAdapters {
     pub directory: Arc<dyn RepositoryDirectory>,
     /// Says what callers may do.
     pub authorisation: Arc<dyn AuthorisationDecision>,
+    /// Keeps the principals a registration may name.
+    pub principals: Arc<dyn PrincipalDirectory>,
 }
 
 /// Runners kept in the registry the composition site passes to it, administered by the callers
@@ -34,6 +38,7 @@ pub struct RunnersService {
     queue: Arc<dyn JobQueue>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
+    principals: Arc<dyn PrincipalDirectory>,
 }
 
 impl RunnersService {
@@ -44,12 +49,14 @@ impl RunnersService {
             queue,
             directory,
             authorisation,
+            principals,
         } = adapters;
         Self {
             registry,
             queue,
             directory,
             authorisation,
+            principals,
         }
     }
 }
@@ -101,7 +108,7 @@ impl Runners for RunnersService {
         caller: &Caller,
         organisation: &OrganisationName,
         scope: &Scope,
-        principal: &Principal,
+        principal: PrincipalId,
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
@@ -112,12 +119,13 @@ impl Runners for RunnersService {
                 Placement::Repository(self.directory.find_repository(organisation, name).await?)
             }
         };
+        known_principal(&*self.principals, principal).await?;
         Ok(self
             .registry
             .register(NewRegistration {
                 organisation: organisation.clone(),
                 placement,
-                principal: principal.clone(),
+                principal,
                 labels,
             })
             .await?)

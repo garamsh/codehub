@@ -42,6 +42,7 @@ fn documents_the_exit_codes_in_help() -> io::Result<()> {
     for line in [
         "3  Not logged in, or the server answered 401",
         "4  Landing rejected: 409 or 403 on land",
+        "carried no longer held: 409 on edit's stage",
         "5  Denied or not found on any other operation: 403 or 404",
     ] {
         assert!(help.contains(line), "{line}");
@@ -71,10 +72,10 @@ fn describes_the_runner_and_checks_verbs_in_help() -> io::Result<()> {
         assert!(runner.contains(verb), "{verb}");
     }
     let register = help(&["runner", "register", "--help"])?;
-    for flag in ["--issuer", "--label", "--repo"] {
+    for flag in ["--label", "--repo"] {
         assert!(register.contains(flag), "{flag}");
     }
-    assert!(register.contains("<SUBJECT>"));
+    assert!(register.contains("<PRINCIPAL>"));
 
     let checks = help(&["checks", "--help"])?;
     for flag in ["--wait", "--timeout", "[CHANGESET]", "head of `main`"] {

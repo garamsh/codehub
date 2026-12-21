@@ -1,5 +1,5 @@
 use app::domain::name::OrganisationName;
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::port::driven::membership::{Grant, Membership, MembershipError, Role};
 use sqlx::PgPool;
 
@@ -37,17 +37,16 @@ impl Membership for PostgresMembership {
     async fn grant_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembershipError> {
         self.statements
             .query(
-                "insert into members (organisation, issuer, subject, role) values ($1, $2, $3, $4) \
-             on conflict (organisation, issuer, subject) do update set role = excluded.role",
+                "insert into members (organisation, principal, role) values ($1, $2::uuid, $3) \
+             on conflict (organisation, principal) do update set role = excluded.role",
             )
             .bind(organisation.as_str())
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(conversion::principal_column(principal))
             .bind(conversion::role_column(role))
             .execute(&self.pool)
             .await
@@ -58,20 +57,19 @@ impl Membership for PostgresMembership {
     async fn revoke_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembershipError> {
         let removed = self
             .statements
-            .query("delete from members where organisation = $1 and issuer = $2 and subject = $3")
+            .query("delete from members where organisation = $1 and principal = $2::uuid")
             .bind(organisation.as_str())
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(conversion::principal_column(principal))
             .execute(&self.pool)
             .await
             .map_err(backend)?
             .rows_affected();
         if removed == 0 {
-            return Err(MembershipError::NotAMember(principal.clone()));
+            return Err(MembershipError::NotAMember(principal));
         }
         Ok(())
     }
@@ -79,39 +77,49 @@ impl Membership for PostgresMembership {
     async fn add_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: Grant,
     ) -> Result<(), MembershipError> {
-        self.statements
-            .query(
-                "insert into grants (organisation, issuer, subject, repository, prefix, access) \
-             values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+        // The grant is written only for a member; the select reports whether there was one. A
+        // member removed meanwhile fails the foreign key to its row instead.
+        let member = self
+            .statements
+            .query_scalar::<bool>(
+                "with member as ( \
+                 select 1 from members where organisation = $1 and principal = $2::uuid \
+             ), inserted as ( \
+                 insert into grants (organisation, principal, repository, prefix, access) \
+                 select $1, $2::uuid, $3, $4, $5 from member on conflict do nothing \
+             ) \
+             select exists (select 1 from member)",
             )
             .bind(organisation.as_str())
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(conversion::principal_column(principal))
             .bind(repository_column(&grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
-            .execute(&self.pool)
+            .fetch_one(&self.pool)
             .await
             .map_err(|error| {
                 let not_a_member = error.as_database_error().is_some_and(|error| {
                     error.is_foreign_key_violation() && error.constraint() == Some("grants_member")
                 });
                 if not_a_member {
-                    MembershipError::NotAMember(principal.clone())
+                    MembershipError::NotAMember(principal)
                 } else {
                     backend(error)
                 }
             })?;
+        if !member {
+            return Err(MembershipError::NotAMember(principal));
+        }
         Ok(())
     }
 
     async fn remove_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: &Grant,
     ) -> Result<(), MembershipError> {
         // The delete runs whether or not the member exists; the select reports which.
@@ -120,17 +128,15 @@ impl Membership for PostgresMembership {
             .query_scalar::<bool>(
                 "with removed as ( \
                  delete from grants \
-                 where organisation = $1 and issuer = $2 and subject = $3 \
-                 and repository = $4 and prefix = $5 and access = $6 \
+                 where organisation = $1 and principal = $2::uuid \
+                 and repository = $3 and prefix = $4 and access = $5 \
              ) \
              select exists ( \
-                 select 1 from members \
-                 where organisation = $1 and issuer = $2 and subject = $3 \
+                 select 1 from members where organisation = $1 and principal = $2::uuid \
              )",
             )
             .bind(organisation.as_str())
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(conversion::principal_column(principal))
             .bind(repository_column(grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
@@ -138,7 +144,7 @@ impl Membership for PostgresMembership {
             .await
             .map_err(backend)?;
         if !member {
-            return Err(MembershipError::NotAMember(principal.clone()));
+            return Err(MembershipError::NotAMember(principal));
         }
         Ok(())
     }

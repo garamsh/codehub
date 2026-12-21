@@ -1,23 +1,18 @@
-//! The wire types of `ch` against the schemas of `crates/adapter-http/openapi.json`.
+//! The wire types of `ch` against the schemas of the codehub API document of `api-spec`.
 
 use std::collections::BTreeSet;
 
 use ch::wire::{
     Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History,
-    Kind, Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role,
-    Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Kind, Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal, Problem,
+    Ref, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 #[cfg(test)]
 fn schemas() -> Value {
-    let path = format!(
-        "{}/../adapter-http/openapi.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = std::fs::read_to_string(&path).unwrap();
-    let document: Value = serde_json::from_str(&text).unwrap();
+    let document: Value = serde_json::from_str(api_spec::OPENAPI).unwrap();
     document["components"]["schemas"].clone()
 }
 
@@ -44,6 +39,17 @@ fn address() -> String {
 }
 
 #[cfg(test)]
+fn precondition() -> Precondition {
+    Precondition::Path {
+        path: "a".to_owned(),
+        entry: Some(PathEntry {
+            kind: Kind::Regular,
+            content: address(),
+        }),
+    }
+}
+
+#[cfg(test)]
 fn grant() -> TransferGrant {
     TransferGrant {
         url: "http://s".to_owned(),
@@ -59,8 +65,7 @@ fn grant() -> TransferGrant {
 #[test]
 fn has_the_fields_of_every_schema() {
     let schemas = schemas();
-    let who = || ("https://id.test".to_owned(), "ada".to_owned());
-    let (issuer, subject) = who();
+    let id = "01234567-89ab-7def-8123-456789abcdef".to_owned();
 
     assert_fields(
         &NewName { name: "a".into() },
@@ -82,16 +87,16 @@ fn has_the_fields_of_every_schema() {
     );
     assert_fields(
         &Principal {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            id: id.clone(),
+            issuer: "https://id.test".to_owned(),
+            subject: "ada".to_owned(),
         },
         &schemas["Principal"],
         "Principal",
     );
     assert_fields(
         &Member {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            principal: id.clone(),
             role: Role::Admin,
         },
         &schemas["Member"],
@@ -99,8 +104,7 @@ fn has_the_fields_of_every_schema() {
     );
     assert_fields(
         &Grant {
-            issuer,
-            subject,
+            principal: id,
             prefix: String::new(),
             access: Access::Write,
         },
@@ -119,6 +123,7 @@ fn has_the_fields_of_every_schema() {
         &StagedFile {
             kind: Kind::Regular,
             content: address(),
+            preconditions: vec![precondition()],
         },
         &schemas["StagedFile"],
         "StagedFile",
@@ -231,6 +236,7 @@ fn has_the_values_of_the_enumerations() {
         Access::Run,
         Access::ImagePull,
         Access::ImagePush,
+        Access::Release,
     ];
     let access = &schemas["Grant"]["properties"]["access"];
     assert_eq!(allowed(access), written(&accesses));
@@ -242,12 +248,10 @@ fn has_the_values_of_the_enumerations() {
 #[test]
 fn has_the_fields_of_the_runner_and_check_schemas() {
     let schemas = schemas();
-    let issuer = "https://id.test".to_owned();
-    let subject = "r1".to_owned();
+    let principal = "01234567-89ab-7def-8123-456789abcdef".to_owned();
     assert_fields(
         &NewRunner {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            principal: principal.clone(),
             labels: vec![],
             repository: Some("app".into()),
             pool: Some("builders".into()),
@@ -261,8 +265,7 @@ fn has_the_fields_of_the_runner_and_check_schemas() {
             organisation: "acme".into(),
             pool: "default".into(),
             repository_id: None,
-            issuer,
-            subject,
+            principal,
             labels: vec![],
         },
         &schemas["Runner"],
@@ -409,6 +412,7 @@ fn has_the_fields_of_the_workspace_schemas() {
     assert_fields(&description, &schemas["Description"], "Description");
     let snapshot = Snapshot {
         changes: Vec::new(),
+        preconditions: vec![precondition()],
     };
     assert_fields(&snapshot, &schemas["Snapshot"], "Snapshot");
     let path_diff = PathDiff {
@@ -459,6 +463,50 @@ fn has_the_fields_of_the_workspace_schemas() {
         .map(|change| keys(serde_json::to_value(change).unwrap().as_object().unwrap()))
         .collect();
     assert_eq!(keys_written, branches);
+}
+
+/// A precondition has the keys of the one branch of its schema, its entry those of `PathEntry`
+/// and, where the draft holds nothing, `null`; a stage or a snapshot without one leaves `if` out
+/// (ADR 0103).
+#[test]
+fn has_the_fields_of_the_precondition_schemas() {
+    use ch::wire::Snapshot;
+    let schemas = schemas();
+    let branches: Vec<BTreeSet<String>> = schemas["Precondition"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|branch| keys(branch["properties"].as_object().unwrap()))
+        .collect();
+    let written = serde_json::to_value(precondition()).unwrap();
+    assert_eq!(branches, [keys(written.as_object().unwrap())]);
+    assert_eq!(written["type"], "path");
+    assert_fields(
+        &PathEntry {
+            kind: Kind::Executable,
+            content: address(),
+        },
+        &schemas["PathEntry"],
+        "PathEntry",
+    );
+    let nothing = serde_json::to_value(Precondition::Path {
+        path: "a".to_owned(),
+        entry: None,
+    })
+    .unwrap();
+    assert_eq!(nothing["entry"], Value::Null);
+
+    let plain = StagedFile {
+        kind: Kind::Regular,
+        content: address(),
+        preconditions: Vec::new(),
+    };
+    assert!(serde_json::to_value(&plain).unwrap().get("if").is_none());
+    let snapshot = Snapshot {
+        changes: Vec::new(),
+        preconditions: Vec::new(),
+    };
+    assert!(serde_json::to_value(&snapshot).unwrap().get("if").is_none());
 }
 
 #[test]

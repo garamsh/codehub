@@ -3,35 +3,24 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use std::net::SocketAddr;
-
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
-/// The default bound of the object cache in bytes, 10 GiB.
-pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
+/// Where a job's environment holds its job token, where no other place is given.
+pub const DEFAULT_JOB_TOKEN_FILE: &str = "/run/codehub/job-token";
 
-/// The label every object the gaon driver creates carries, with the runner's name as its value.
-pub const RUNNER_LABEL: &str = "runner.codehub.garam.sh/name";
+/// The job agent's program, where no other is given: `job-agent` on the `PATH`.
+pub const DEFAULT_JOB_AGENT_COMMAND: &str = "job-agent";
 
 /// Where the runner runs a job's command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub enum ExecutorKind {
     /// As a process of this machine.
     Host,
-    /// In a MicroVM on gaon.
-    Gaon,
 }
 
 /// What the runner does instead of claiming jobs.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Runs the one job a file describes and posts its end to the runner that wrote the file; the
-    /// gaon driver runs this inside a MicroVM.
-    RunJob {
-        /// The job description.
-        #[arg(long)]
-        job: PathBuf,
-    },
     /// Runs one job with no files and a given command through the configured executor, with no
     /// server, and exits with the command's code.
     CheckExecutor(Box<CheckExecutor>),
@@ -57,14 +46,13 @@ pub struct CheckExecutor {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The most bytes of objects the runner keeps between jobs under the work directory, for the
-    /// host executor; the least recently used are removed after each job.
+    /// The job agent's program, which the host driver starts in each job's directory.
     #[arg(
         long,
-        env = "CODEHUB_RUNNER_OBJECT_CACHE_SIZE",
-        default_value_t = DEFAULT_OBJECT_CACHE_SIZE
+        env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
+        default_value = DEFAULT_JOB_AGENT_COMMAND
     )]
-    pub object_cache_size: u64,
+    pub job_agent_command: String,
 
     /// Where the job's command runs.
     #[arg(
@@ -74,161 +62,6 @@ pub struct CheckExecutor {
         default_value = "host"
     )]
     pub executor: ExecutorKind,
-
-    /// The gaon driver's settings.
-    #[command(flatten)]
-    pub gaon: GaonConfig,
-}
-
-/// The gaon driver's settings, each required where the executor is `gaon`.
-#[derive(Args, Debug)]
-pub struct GaonConfig {
-    /// The gaon API server's root URL: `https://`, ending in `/apis/compute.gaon.garam.sh/v1alpha1`.
-    #[arg(
-        long = "gaon-url",
-        env = "CODEHUB_RUNNER_GAON_URL",
-        value_parser = https_url,
-        required_if_eq("executor", "gaon")
-    )]
-    pub url: Option<String>,
-
-    /// The PEM file of the certificate authority that signed the API server's certificate.
-    #[arg(
-        long = "gaon-ca-file",
-        env = "CODEHUB_RUNNER_GAON_CA_FILE",
-        required_if_eq("executor", "gaon")
-    )]
-    pub ca_file: Option<PathBuf>,
-
-    /// A file holding the gaon service-account token, read again before each request.
-    #[arg(
-        id = "gaon_token_file",
-        long = "gaon-token-file",
-        env = "CODEHUB_RUNNER_GAON_TOKEN_FILE",
-        required_if_eq("executor", "gaon")
-    )]
-    pub token_file: Option<PathBuf>,
-
-    /// The image jobs run in, `<repository>@sha256:<digest>`.
-    #[arg(
-        long = "gaon-image",
-        env = "CODEHUB_RUNNER_GAON_IMAGE",
-        value_parser = image_by_digest,
-        required_if_eq("executor", "gaon")
-    )]
-    pub image: Option<String>,
-
-    /// The address the runner listens on for the results of jobs.
-    #[arg(
-        long = "gaon-result-listen",
-        env = "CODEHUB_RUNNER_GAON_RESULT_LISTEN",
-        required_if_eq("executor", "gaon")
-    )]
-    pub result_listen: Option<SocketAddr>,
-
-    /// The URL a job reaches the result listener at.
-    #[arg(
-        long = "gaon-result-url",
-        env = "CODEHUB_RUNNER_GAON_RESULT_URL",
-        value_parser = http_url,
-        required_if_eq("executor", "gaon")
-    )]
-    pub result_url: Option<String>,
-
-    /// The name that labels what this runner creates on gaon: a valid label value, unique among
-    /// the runners of one gaon cluster.
-    #[arg(
-        long = "gaon-runner-name",
-        env = "CODEHUB_RUNNER_GAON_RUNNER_NAME",
-        value_parser = label_value,
-        required_if_eq("executor", "gaon")
-    )]
-    pub runner_name: Option<String>,
-
-    /// The numeric `uid:gid` a job's MicroVM runs as: it owns the description file, and must be
-    /// the user of the image.
-    #[arg(
-        long = "gaon-job-user",
-        env = "CODEHUB_RUNNER_GAON_JOB_USER",
-        default_value = "10001:10001"
-    )]
-    pub job_user: JobUser,
-}
-
-/// A numeric `uid:gid`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JobUser(String);
-
-impl JobUser {
-    /// The text gaon takes as `spec.user`.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::str::FromStr for JobUser {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, String> {
-        let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-        match text.split_once(':') {
-            Some((uid, gid)) if numeric(uid) && numeric(gid) => Ok(Self(text.to_owned())),
-            _ => Err("a job user is a numeric <uid>:<gid>, as 10001:10001".to_owned()),
-        }
-    }
-}
-
-fn https_url(text: &str) -> Result<String, String> {
-    if text.starts_with("https://") {
-        Ok(text.to_owned())
-    } else {
-        Err("a bearer token goes only over https".to_owned())
-    }
-}
-
-fn http_url(text: &str) -> Result<String, String> {
-    if text.starts_with("http://") || text.starts_with("https://") {
-        Ok(text.to_owned())
-    } else {
-        Err("a URL starts with http:// or https://".to_owned())
-    }
-}
-
-fn image_by_digest(text: &str) -> Result<String, String> {
-    match text.rsplit_once("@sha256:") {
-        Some((repository, hex))
-            if !repository.is_empty()
-                && hex.len() == 64
-                && hex.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            Ok(text.to_owned())
-        }
-        _ => Err("an image is <repository>@sha256:<64 hex digits>".to_owned()),
-    }
-}
-
-/// An instance name as the server takes one.
-fn instance_name(text: &str) -> Result<String, String> {
-    if !text.is_empty() && text.len() <= 253 && text.bytes().all(|b| b.is_ascii_graphic()) {
-        Ok(text.to_owned())
-    } else {
-        Err("an instance name is 1 to 253 printable ASCII bytes with no space".to_owned())
-    }
-}
-
-/// A gaon label value, not empty: at most 63 characters of alphanumerics, `-`, `_` and `.`,
-/// beginning and ending with an alphanumeric.
-fn label_value(text: &str) -> Result<String, String> {
-    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-    let body = text
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if text.len() <= 63 && body && edge(text.chars().next()) && edge(text.chars().next_back()) {
-        Ok(text.to_owned())
-    } else {
-        Err("a runner name is 1 to 63 alphanumerics, '-', '_' or '.', beginning and ending with an alphanumeric".to_owned())
-    }
 }
 
 /// The runner's settings.
@@ -276,14 +109,26 @@ pub struct Config {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The most bytes of objects the runner keeps between jobs under the work directory, for the
-    /// host executor; the least recently used are removed after each job.
+    /// The job agent's program, which the host driver starts in each job's directory.
     #[arg(
         long,
-        env = "CODEHUB_RUNNER_OBJECT_CACHE_SIZE",
-        default_value_t = DEFAULT_OBJECT_CACHE_SIZE
+        env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
+        default_value = DEFAULT_JOB_AGENT_COMMAND
     )]
-    pub object_cache_size: u64,
+    pub job_agent_command: String,
+
+    /// The server's base URL as a job's environment reaches it; `--server` where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_JOB_SERVER_URL")]
+    pub job_server_url: Option<String>,
+
+    /// Where a job's environment holds its job token; empty, the token goes in the variable
+    /// `CODEHUB_JOB_TOKEN` instead.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_JOB_TOKEN_FILE",
+        default_value = DEFAULT_JOB_TOKEN_FILE
+    )]
+    pub job_token_file: String,
 
     /// Claim once, run the job it returns, and exit.
     #[arg(long)]
@@ -302,10 +147,15 @@ pub struct Config {
     /// name where absent.
     #[arg(long, env = "CODEHUB_RUNNER_NAME", value_parser = instance_name)]
     pub name: Option<String>,
+}
 
-    /// The gaon driver's settings.
-    #[command(flatten)]
-    pub gaon: GaonConfig,
+/// An instance name as the server takes one.
+fn instance_name(text: &str) -> Result<String, String> {
+    if !text.is_empty() && text.len() <= 253 && text.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(text.to_owned())
+    } else {
+        Err("an instance name is 1 to 253 printable ASCII bytes with no space".to_owned())
+    }
 }
 
 impl fmt::Debug for Config {
@@ -318,11 +168,12 @@ impl fmt::Debug for Config {
             client_id,
             client_secret_env,
             work_dir,
-            object_cache_size,
+            job_agent_command,
+            job_server_url,
+            job_token_file,
             once,
             executor,
             name,
-            gaon,
         } = self;
         f.debug_struct("Config")
             .field("command", command)
@@ -332,11 +183,12 @@ impl fmt::Debug for Config {
             .field("client_id", client_id)
             .field("client_secret_env", client_secret_env)
             .field("work_dir", work_dir)
-            .field("object_cache_size", object_cache_size)
+            .field("job_agent_command", job_agent_command)
+            .field("job_server_url", job_server_url)
+            .field("job_token_file", job_token_file)
             .field("once", once)
             .field("executor", executor)
             .field("name", name)
-            .field("gaon", gaon)
             .finish()
     }
 }
@@ -413,122 +265,48 @@ mod tests {
         assert!(parse(&both).is_err());
     }
 
-    const IMAGE: &str =
-        "r.example/runner@sha256:0000000000000000000000000000000000000000000000000000000000000000";
-
-    /// The gaon options and their values, in the order of the flags.
-    fn gaon() -> Vec<(&'static str, &'static str)> {
-        vec![
-            (
-                "--gaon-url",
-                "https://gaon/apis/compute.gaon.garam.sh/v1alpha1",
-            ),
-            ("--gaon-ca-file", "/ca.pem"),
-            ("--gaon-token-file", "/gaon-token"),
-            ("--gaon-image", IMAGE),
-            ("--gaon-result-listen", "0.0.0.0:8090"),
-            ("--gaon-result-url", "http://runner:8090"),
-            ("--gaon-runner-name", "runner-a"),
-        ]
-    }
-
-    fn with_gaon(options: &[(&str, &str)]) -> Result<Config, clap::Error> {
-        let mut args = vec![
+    #[test]
+    fn the_host_executor_is_the_default_and_the_only_one_known() {
+        let config = parse(&["--server", "http://s", "--token-file", "/t"]).unwrap();
+        assert_eq!(config.executor, ExecutorKind::Host);
+        let unknown = [
             "--server",
             "http://s",
             "--token-file",
             "/t",
             "--executor",
-            "gaon",
+            "x",
         ];
-        for (flag, value) in options {
-            args.extend([*flag, *value]);
-        }
-        parse(&args)
+        assert!(parse(&unknown).is_err());
     }
 
     #[test]
-    fn the_host_executor_is_the_default_and_needs_no_gaon_setting() {
+    fn the_job_agent_is_started_as_job_agent_with_its_token_in_the_contract_file() {
         let config = parse(&["--server", "http://s", "--token-file", "/t"]).unwrap();
-        assert_eq!(config.executor, ExecutorKind::Host);
-        assert!(config.gaon.url.is_none());
+        assert_eq!(config.job_agent_command, "job-agent");
+        assert_eq!(config.job_server_url, None);
+        assert_eq!(config.job_token_file, "/run/codehub/job-token");
+        let config = parse(&[
+            "--server",
+            "http://s",
+            "--token-file",
+            "/t",
+            "--job-agent-command",
+            "/opt/job-agent",
+            "--job-server-url",
+            "http://inside",
+            "--job-token-file",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(config.job_agent_command, "/opt/job-agent");
+        assert_eq!(config.job_server_url.as_deref(), Some("http://inside"));
+        assert_eq!(config.job_token_file, "");
     }
 
     #[test]
-    fn the_gaon_executor_takes_all_its_settings() {
-        let config = with_gaon(&gaon()).unwrap();
-        assert_eq!(config.executor, ExecutorKind::Gaon);
-        assert_eq!(config.gaon.runner_name.as_deref(), Some("runner-a"));
-        assert_eq!(config.gaon.image.as_deref(), Some(IMAGE));
-        assert_eq!(config.gaon.token_file, Some(PathBuf::from("/gaon-token")));
-    }
-
-    #[test]
-    fn the_gaon_executor_is_refused_without_any_one_of_its_settings() {
-        for missing in 0..gaon().len() {
-            let mut options = gaon();
-            let (flag, _) = options.remove(missing);
-            let error = with_gaon(&options).unwrap_err().to_string();
-            assert!(error.contains(flag), "{flag} is named: {error}");
-        }
-    }
-
-    #[test]
-    fn a_gaon_url_not_over_https_an_image_not_by_digest_and_a_bad_name_are_refused() {
-        let refused = |flag: &str, value: &'static str| {
-            let mut options = gaon();
-            for option in &mut options {
-                if option.0 == flag {
-                    option.1 = value;
-                }
-            }
-            with_gaon(&options).is_err()
-        };
-        let long = "a".repeat(64).leak();
-        assert!(refused("--gaon-url", "http://gaon/apis"));
-        assert!(refused("--gaon-image", "r.example/runner:latest"));
-        assert!(refused("--gaon-image", "r.example/runner@sha256:abc"));
-        assert!(refused("--gaon-runner-name", "-edge"));
-        assert!(refused("--gaon-runner-name", "has space"));
-        assert!(refused("--gaon-runner-name", long));
-        assert!(!refused("--gaon-runner-name", "ok.name_1-b"));
-    }
-
-    #[test]
-    fn the_job_user_defaults_to_the_image_user_and_takes_only_a_numeric_uid_and_gid() {
-        let config = with_gaon(&gaon()).unwrap();
-        assert_eq!(config.gaon.job_user.as_str(), "10001:10001");
-        let with_user = |user: &'static str| {
-            let mut options = gaon();
-            options.push(("--gaon-job-user", user));
-            with_gaon(&options)
-        };
-        assert_eq!(
-            with_user("1000:2000").unwrap().gaon.job_user.as_str(),
-            "1000:2000"
-        );
-        for refused in [
-            "root",
-            "root:root",
-            "1000",
-            "1000:",
-            ":1000",
-            "1000:wheel",
-            "-1:0",
-        ] {
-            assert!(with_user(refused).is_err(), "{refused} is refused");
-        }
-    }
-
-    #[test]
-    fn run_job_needs_neither_a_server_nor_credentials() {
-        let config = parse(&["run-job", "--job", "/j.json"]).unwrap();
-        assert!(matches!(
-            config.command,
-            Some(Command::RunJob { job }) if job.as_os_str() == "/j.json"
-        ));
-        assert!(config.server.is_none());
-        assert!(parse(&["run-job"]).is_err(), "the job file is required");
+    fn run_job_is_no_longer_a_mode_of_the_runner() {
+        assert!(parse(&["run-job", "--server", "http://s", "--job", "7"]).is_err());
     }
 
     #[test]
@@ -546,23 +324,5 @@ mod tests {
             "the command is required"
         );
         assert!(parse(&["check-executor", "--command", "x", "--timeout", "0"]).is_err());
-    }
-
-    #[test]
-    fn check_executor_on_gaon_is_refused_without_any_one_of_its_settings() {
-        let with = |options: &[(&str, &str)]| {
-            let mut args = vec!["check-executor", "--command", "x", "--executor", "gaon"];
-            for (flag, value) in options {
-                args.extend([*flag, *value]);
-            }
-            parse(&args)
-        };
-        assert!(with(&gaon()).is_ok());
-        for missing in 0..gaon().len() {
-            let mut options = gaon();
-            let (flag, _) = options.remove(missing);
-            let error = with(&options).unwrap_err().to_string();
-            assert!(error.contains(flag), "{flag} is named: {error}");
-        }
     }
 }

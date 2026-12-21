@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Server, TestDatabase, TokenUser, binary, keycloak_token, unique};
+use common::{Server, TestDatabase, TokenUser, binary, keycloak_token, principal_id, unique};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -98,10 +96,8 @@ impl World {
         alice.ok(&["land", "-m", "base"]).await;
 
         let scratch = Scratch::new();
-        let (subject, issuer) = identity(&scratch, "bob").await;
-        alice
-            .ok(&["runner", "register", &subject, "--issuer", &issuer])
-            .await;
+        let bob = identity(&server, &scratch, "bob").await;
+        alice.ok(&["runner", "register", &bob]).await;
         // `cargo` writes where it is told to: the target directory of this test's build would
         // take the job's `target` away from the cache paths.
         let runner = tokio::process::Command::new(binary("codehub-runner"))
@@ -109,6 +105,8 @@ impl World {
             .arg(scratch.join("token-bob"))
             .arg("--work-dir")
             .arg(scratch.join("work"))
+            .arg("--job-agent-command")
+            .arg(binary("job-agent"))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_TARGET_DIR")
             .stdin(Stdio::null())
@@ -163,18 +161,13 @@ impl World {
     }
 }
 
-/// The subject and issuer of Keycloak's `user`, whose token is written to `token-<user>` in
-/// `scratch`.
+/// The id of the principal of Keycloak's `user` at `server`, whose token is written to
+/// `token-<user>` in `scratch`.
 #[cfg(test)]
-async fn identity(scratch: &Scratch, user: &str) -> (String, String) {
+async fn identity(server: &Server, scratch: &Scratch, user: &str) -> String {
     let token = keycloak_token("TEST", user).await;
-    let payload = token.split('.').nth(1).unwrap();
-    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
     std::fs::write(scratch.join(&format!("token-{user}")), &token).unwrap();
-    (
-        claims["sub"].as_str().unwrap().to_owned(),
-        claims["iss"].as_str().unwrap().to_owned(),
-    )
+    principal_id(&server.base, &token).await
 }
 
 /// The object counts of a run as `ch run --json` prints it: downloaded and from the cache.
@@ -364,12 +357,10 @@ async fn a_second_build_downloads_fewer_objects_and_the_binary_it_built_runs() {
 #[tokio::test]
 async fn refuses_a_member_without_run_with_a_403_and_exit_125() {
     let world = World::new().await;
-    let (subject, issuer) = identity(&world.scratch, "carol").await;
+    let carol_id = identity(&world.server, &world.scratch, "carol").await;
     world
         .alice
-        .ok(&[
-            "member", "add", &subject, "--issuer", &issuer, "--read", "", "--write", "",
-        ])
+        .ok(&["member", "add", &carol_id, "--read", "", "--write", ""])
         .await;
     let carol = TokenUser::with_token(
         &world.server,
@@ -400,10 +391,7 @@ async fn refuses_a_member_without_run_with_a_403_and_exit_125() {
     assert_eq!(direct, StatusCode::FORBIDDEN);
 
     // The control: granted `run`, carol's same command runs, so the refusal was the missing grant.
-    world
-        .alice
-        .ok(&["member", "add", &subject, "--issuer", &issuer, "--run"])
-        .await;
+    world.alice.ok(&["member", "add", &carol_id, "--run"]).await;
     let allowed = carol.ch_in(&view, &["run", "--", "true"]).await;
     eprintln!(
         "step 6 control: with `run` granted, exit {:?}",

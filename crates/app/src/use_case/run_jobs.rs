@@ -22,6 +22,7 @@ use crate::port::driven::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
 use crate::port::driven::membership::Access;
 use crate::port::driven::object_store::ObjectStore;
+use crate::port::driven::principal_directory::PrincipalDirectory;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::jobs::{ClaimedCache, ClaimedFile, ClaimedRun, JobsError};
@@ -29,6 +30,7 @@ use crate::use_case::access::require_paths;
 use crate::use_case::cache_refs::{CacheOutcome, move_workspace_cache_refs};
 use crate::use_case::jobs::{claimed_file, covered, relative, store_tree, walk_tree};
 use crate::use_case::list_files::files_under;
+use crate::use_case::principals::known_principal;
 use crate::use_case::runs::workspace_files;
 
 /// Hands out the jobs of runs and ends them.
@@ -40,9 +42,14 @@ pub(crate) struct RunJobs {
     drafts: Arc<dyn DraftStore>,
     authorisation: Arc<dyn AuthorisationDecision>,
     directory: Arc<dyn RepositoryDirectory>,
+    principals: Arc<dyn PrincipalDirectory>,
 }
 
 impl RunJobs {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the one caller passes each port once, taken apart from the jobs' adapters"
+    )]
     pub(crate) fn new(
         queue: Arc<dyn JobQueue>,
         cache_refs: Arc<dyn CacheRefs>,
@@ -51,6 +58,7 @@ impl RunJobs {
         drafts: Arc<dyn DraftStore>,
         authorisation: Arc<dyn AuthorisationDecision>,
         directory: Arc<dyn RepositoryDirectory>,
+        principals: Arc<dyn PrincipalDirectory>,
     ) -> Self {
         Self {
             queue,
@@ -60,6 +68,7 @@ impl RunJobs {
             drafts,
             authorisation,
             directory,
+            principals,
         }
     }
 
@@ -310,7 +319,7 @@ impl RunJobs {
     /// The workspace of `held`'s principal, where it is still the instance `held` started in.
     async fn open_draft(&self, held: &Run) -> Result<Option<Draft>, JobsError> {
         let id = DraftId {
-            principal: held.request.principal.clone(),
+            principal: held.request.principal,
             name: held.request.draft.clone(),
         };
         match self.drafts.get(held.request.repository, &id).await {
@@ -345,9 +354,10 @@ impl RunJobs {
         else {
             return Err(AccessError::RepositoryNotFound(repository).into());
         };
+        let principal = known_principal(&*self.principals, request.principal).await?;
         match require_paths(
             &*self.authorisation,
-            &request.principal,
+            &principal,
             &organisation,
             &name,
             repository,
@@ -376,7 +386,7 @@ impl RunJobs {
             edits.insert(path.clone(), edit);
         }
         let id = DraftId {
-            principal: request.principal.clone(),
+            principal: request.principal,
             name: request.draft.clone(),
         };
         match self

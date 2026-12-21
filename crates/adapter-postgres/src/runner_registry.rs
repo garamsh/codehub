@@ -1,6 +1,6 @@
 use app::domain::name::OrganisationName;
 use app::domain::pool::{Pool, PoolId, PoolName, PoolRepositories, PoolRules};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use sqlx::PgPool;
@@ -73,8 +73,7 @@ fn repositories_column(
 struct Row {
     id: i64,
     organisation: String,
-    issuer: String,
-    subject: String,
+    principal: String,
     labels: Vec<String>,
     pool: i64,
     name: String,
@@ -87,7 +86,7 @@ fn registration(row: Row) -> Result<Registration, RunnerRegistryError> {
     Ok(Registration {
         id: conversion::registration(row.id).map_err(backend)?,
         organisation: row.organisation.parse().map_err(backend)?,
-        principal: Principal::new(&row.issuer, &row.subject).map_err(backend)?,
+        principal: conversion::principal(&row.principal).map_err(backend)?,
         labels: conversion::labels(&row.labels).map_err(backend)?,
         pool: pool((
             row.pool,
@@ -102,7 +101,8 @@ fn registration(row: Row) -> Result<Registration, RunnerRegistryError> {
 macro_rules! registrations {
     ($filter:literal) => {
         concat!(
-            "select r.id, r.organisation, r.issuer, r.subject, r.labels, p.id as pool, p.name, \
+            "select r.id, r.organisation, r.principal::text as principal, r.labels, p.id as pool, \
+             p.name, \
              p.repositories, p.kinds, p.isolation \
              from runner_registrations r join runner_pools p on p.id = r.pool where ",
             $filter,
@@ -118,17 +118,13 @@ impl RunnerRegistry for PostgresRunnerRegistry {
         registration: NewRegistration,
     ) -> Result<RegistrationId, RunnerRegistryError> {
         let organisation = registration.organisation.as_str();
-        let principal = &registration.principal;
+        let principal = conversion::principal_column(registration.principal);
         let (name, _) = registration.placement.target();
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         // Registrations of one principal are serialised, so two cannot put it in two pools.
         self.statements
             .query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!(
-                "runner {organisation} {} {}",
-                principal.issuer(),
-                principal.subject()
-            ))
+            .bind(format!("runner {organisation} {principal}"))
             .execute(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -159,13 +155,12 @@ impl RunnerRegistry for PostgresRunnerRegistry {
         let elsewhere = self
             .statements
             .query_scalar::<bool>(
-                "select count(*) > 0 and count(*) filter (where p.name = $4) = 0 \
+                "select count(*) > 0 and count(*) filter (where p.name = $3) = 0 \
                  from runner_registrations r join runner_pools p on p.id = r.pool \
-                 where r.organisation = $1 and r.issuer = $2 and r.subject = $3",
+                 where r.organisation = $1 and r.principal = $2::uuid",
             )
             .bind(organisation)
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(&principal)
             .bind(name.as_str())
             .fetch_one(&mut *transaction)
             .await
@@ -177,13 +172,12 @@ impl RunnerRegistry for PostgresRunnerRegistry {
             .statements
             .query_scalar::<i64>(
                 "insert into runner_registrations \
-                 (organisation, repository, issuer, subject, labels, pool) \
-                 values ($1, $2, $3, $4, $5, $6) returning id",
+                 (organisation, repository, principal, labels, pool) \
+                 values ($1, $2, $3::uuid, $4, $5) returning id",
             )
             .bind(organisation)
             .bind(repository)
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(&principal)
             .bind(conversion::labels_column(&registration.labels))
             .bind(named)
             .fetch_one(&mut *transaction)
@@ -334,12 +328,11 @@ impl RunnerRegistry for PostgresRunnerRegistry {
 
     async fn of_principal(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<Vec<Registration>, RunnerRegistryError> {
         self.statements
-            .query_as::<Row>(registrations!("r.issuer = $1 and r.subject = $2"))
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .query_as::<Row>(registrations!("r.principal = $1::uuid"))
+            .bind(conversion::principal_column(principal))
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?

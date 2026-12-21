@@ -28,6 +28,7 @@ const GRACE: Duration = Duration::from_secs(60);
 /// A process whose clock is `ahead` seconds past the system's, which the entries are written by.
 struct Ahead(i64);
 
+#[cfg(test)]
 impl BackgroundEnvironment for Ahead {
     fn now(&self) -> i64 {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();

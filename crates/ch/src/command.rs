@@ -21,11 +21,12 @@ use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
     Access, Blame, Check, Grant, Kind, Member, NewPool, NewRunner, Plan, PlanOutcome, PlanReason,
-    PoolRules, Principal, ReasonKind, Revert, Role, Runner, StagedFile, Upload,
+    PoolRules, ReasonKind, Revert, Role, Runner, StagedFile, Upload,
 };
 
 mod edit;
 mod find;
+mod release;
 mod run;
 mod workspace;
 
@@ -93,6 +94,8 @@ pub async fn execute(
         Command::Run(arguments) => run::run(context, &arguments, json, out, err).await,
         Command::Fetch(arguments) => run::fetch(context, &arguments).await,
         Command::Checks(arguments) => checks(context, &arguments, json, out).await,
+        Command::Release(arguments) => release::release(context, &arguments, json, out).await,
+        Command::Refs => release::refs(context, json, out).await,
     }
 }
 
@@ -200,8 +203,8 @@ async fn log_in(
     } else {
         writeln!(
             out,
-            "logged in as {} at {}",
-            principal.subject, principal.issuer
+            "logged in as {} at {}, principal {}",
+            principal.subject, principal.issuer, principal.id
         )?;
         Ok(())
     }
@@ -262,6 +265,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
                     Kind::Regular
                 },
                 content: upload.address,
+                preconditions: Vec::new(),
             };
             api.stage(repository, &arguments.draft, &arguments.path, &staged)
                 .await
@@ -542,26 +546,12 @@ async fn undelete_repository(
     }
 }
 
-/// The issuer `--issuer` names, or else the caller's own.
-async fn issuer(api: &Api<'_>, given: Option<String>) -> Result<String, Failure> {
-    match given {
-        Some(issuer) => Ok(issuer),
-        None => Ok(api.principal().await?.issuer),
-    }
-}
-
 /// The grants the `--read` and `--write` prefixes name, and one on the whole repository for each
 /// access of `whole`.
-fn grants(
-    principal: &Principal,
-    read: Vec<String>,
-    write: Vec<String>,
-    whole: &[Access],
-) -> Vec<Grant> {
+fn grants(principal: &str, read: Vec<String>, write: Vec<String>, whole: &[Access]) -> Vec<Grant> {
     let named = |prefixes: Vec<String>, access: Access| {
         prefixes.into_iter().map(move |prefix| Grant {
-            issuer: principal.issuer.clone(),
-            subject: principal.subject.clone(),
+            principal: principal.to_owned(),
             prefix,
             access,
         })
@@ -582,22 +572,17 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
     let api = session.api(context);
     match command {
         MemberCommand::Add {
-            subject,
-            issuer: given,
+            principal,
             role,
             read,
             write,
             run,
             image_pull,
             image_push,
+            release,
         } => {
-            let principal = Principal {
-                issuer: issuer(&api, given).await?,
-                subject,
-            };
             let member = Member {
-                issuer: principal.issuer.clone(),
-                subject: principal.subject.clone(),
+                principal: principal.clone(),
                 role: match role {
                     CliRole::Admin => Role::Admin,
                     CliRole::Member => Role::Member,
@@ -608,6 +593,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
                 (run, Access::Run),
                 (image_pull, Access::ImagePull),
                 (image_push, Access::ImagePush),
+                (release, Access::Release),
             ]
             .into_iter()
             .filter_map(|(held, access)| held.then_some(access))
@@ -618,15 +604,10 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             Ok(())
         }
         MemberCommand::Remove {
-            subject,
-            issuer: given,
+            principal,
             read,
             write,
         } => {
-            let principal = Principal {
-                issuer: issuer(&api, given).await?,
-                subject,
-            };
             if read.is_empty() && write.is_empty() {
                 return api
                     .delete_member(&repository.organisation, &principal)
@@ -718,15 +699,13 @@ async fn runner(
     let api = session.api(context);
     match command {
         RunnerCommand::Register {
-            subject,
-            issuer,
+            principal,
             labels,
             repository,
             pool,
         } => {
             let new = NewRunner {
-                issuer,
-                subject,
+                principal,
                 labels,
                 repository,
                 pool,
@@ -752,11 +731,10 @@ async fn runner(
                 };
                 writeln!(
                     out,
-                    "{} {} {} {} {labels}",
+                    "{} {} {} {labels}",
                     runner.id,
                     scope(runner),
-                    runner.issuer,
-                    runner.subject
+                    runner.principal
                 )?;
             }
             Ok(())

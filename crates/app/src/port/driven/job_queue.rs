@@ -13,7 +13,7 @@ use crate::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Resolution};
 use crate::domain::job_token::JobTokenHash;
 use crate::domain::name::{DraftName, OrganisationName};
 use crate::domain::pool::{InstanceName, InstanceRecord};
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 use crate::domain::revert::Revert;
 use crate::domain::run::{NewRun, Run, RunId, RunResult};
@@ -226,7 +226,7 @@ pub trait JobQueue: Send + Sync {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError>;
@@ -240,7 +240,7 @@ pub trait JobQueue: Send + Sync {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError>;

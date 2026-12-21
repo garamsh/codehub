@@ -19,6 +19,10 @@ const BEFORE: &str = "create table organisations (name text primary key); \
     insert into runner_registrations (organisation, repository, issuer, subject, labels) \
     values ('acme', null, 'i', 'wide', '{}'), ('acme', 7, 'i', 'one', '{}');";
 
+/// A registration's subject beside its pool's name, repositories, kinds and isolation.
+#[cfg(test)]
+type Joined = (String, String, Option<Vec<i64>>, String, String);
+
 #[tokio::test]
 async fn existing_registrations_of_both_kinds_join_pools() {
     let database = TestDatabase::new().await;
@@ -38,7 +42,7 @@ async fn existing_registrations_of_both_kinds_join_pools() {
     .await
     .unwrap();
 
-    let joined: Vec<(String, String, Option<Vec<i64>>, String, String)> = sqlx::query_as(
+    let joined: Vec<Joined> = sqlx::query_as(
         "select r.subject, p.name, p.repositories, p.kinds, p.isolation \
          from runner_registrations r join runner_pools p on p.id = r.pool order by r.id",
     )

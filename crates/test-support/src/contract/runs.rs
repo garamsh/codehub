@@ -83,12 +83,17 @@ pub async fn expiry_spares_a_workspace_with_a_run_in_progress<H: RunnerDeploymen
     let kept = workspace(&harness, &repo, &ada).await;
     let idle = i64::try_from(IDLE.as_secs()).unwrap();
 
-    sweep(&harness, harness.drafts().clone(), i64::MAX - idle).await;
+    sweep(
+        &harness,
+        harness.drafts().clone(),
+        kept.recorded_at + idle + 1,
+    )
+    .await;
 
     assert_eq!(workspace(&harness, &repo, &ada).await, kept);
     // Control: the sweep closed the workspace without a run.
     let other = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: draft("other"),
     };
     assert!(harness.drafts().get(repo.id, &other).await.is_err());
@@ -148,13 +153,13 @@ pub async fn starting_a_run_needs_the_run_action<H: RunnerDeployment>() {
     // The refusal queued nothing: it took no identifier.
     assert_eq!(run.id, RunId::new(first.id.value() + 1));
     assert_eq!(run.state, RunState::Queued);
-    assert_eq!(run.request.principal, *bob.principal());
+    assert_eq!(run.request.principal, bob.principal().id());
     let held = harness
         .drafts()
         .get(
             repo.id,
             &DraftId {
-                principal: bob.principal().clone(),
+                principal: bob.principal().id(),
                 name: draft("work"),
             },
         )
@@ -335,7 +340,7 @@ async fn workspace_cache_ref<H: RunnerDeployment>(
         .get(
             repo.id,
             &DraftId {
-                principal: caller.principal().clone(),
+                principal: caller.principal().id(),
                 name: draft("work"),
             },
         )
@@ -548,7 +553,7 @@ async fn workspace<H: RunnerDeployment>(harness: &H, repo: &Repo<'_, H>, caller:
         .get(
             repo.id,
             &DraftId {
-                principal: caller.principal().clone(),
+                principal: caller.principal().id(),
                 name: draft("work"),
             },
         )
@@ -1366,14 +1371,14 @@ pub async fn the_lowest_registration_takes_a_job<H: RunnerDeployment>() {
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
-    let bot = H::principal("bot");
+    let bot = harness.principal_id("bot").await;
     let lowest = harness
         .runners()
         .register(
             &ada,
             &organisation("acme"),
             &Scope::Organisation,
-            &bot,
+            bot,
             BTreeSet::new(),
         )
         .await
@@ -1384,7 +1389,7 @@ pub async fn the_lowest_registration_takes_a_job<H: RunnerDeployment>() {
             &ada,
             &organisation("acme"),
             &Scope::Organisation,
-            &bot,
+            bot,
             BTreeSet::new(),
         )
         .await

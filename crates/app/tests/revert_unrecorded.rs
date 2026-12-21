@@ -16,7 +16,7 @@ use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
 use app::domain::pool::{InstanceName, InstanceRecord};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
@@ -125,7 +125,7 @@ impl JobQueue for RecordRefusingQueue {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError> {
@@ -229,7 +229,7 @@ impl JobQueue for RecordRefusingQueue {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
@@ -383,6 +383,7 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
             drafts: harness.drafts.clone(),
             authorisation: harness.authorisation.clone(),
             directory: harness.directory.clone(),
+            principals: harness.principals.clone(),
         },
         checks,
         30,

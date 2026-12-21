@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::path::Prefix;
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::port::driven::authorisation_decision::{Action, AuthorisationDecision, Resource};
 use crate::port::driven::membership::{Access, Grant, Membership, Role};
+use crate::port::driven::principal_directory::PrincipalDirectory;
 use crate::port::driven::repository_directory::RepositoryDirectory;
 use crate::port::driving::members::{Members, MembersError};
 use crate::use_case::access::require;
 use crate::use_case::administration::Administration;
+use crate::use_case::principals::known_principal;
 
 /// The driven ports the members are built over.
 pub struct MembersAdapters {
@@ -21,6 +23,8 @@ pub struct MembersAdapters {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Keeps members and their grants.
     pub membership: Arc<dyn Membership>,
+    /// Keeps the principals a member may be.
+    pub principals: Arc<dyn PrincipalDirectory>,
 }
 
 /// Members kept in the membership the composition site passes to it, administered by the callers
@@ -29,6 +33,7 @@ pub struct MembersService {
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     membership: Arc<dyn Membership>,
+    principals: Arc<dyn PrincipalDirectory>,
     administration: Administration,
 }
 
@@ -40,11 +45,13 @@ impl MembersService {
             directory,
             authorisation,
             membership,
+            principals,
         } = adapters;
         Self {
             directory,
             authorisation,
             membership,
+            principals,
             administration,
         }
     }
@@ -77,7 +84,10 @@ impl MembersService {
         prefix: Prefix,
         access: Access,
     ) -> Result<Grant, MembersError> {
-        let whole_only = matches!(access, Access::Run | Access::ImagePull | Access::ImagePush);
+        let whole_only = matches!(
+            access,
+            Access::Run | Access::ImagePull | Access::ImagePush | Access::Release
+        );
         if whole_only && prefix != Prefix::whole() {
             return Err(MembersError::WholeRepositoryGrantOnPrefix);
         }
@@ -98,10 +108,11 @@ impl Members for MembersService {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembersError> {
         self.require_admin(caller, organisation).await?;
+        known_principal(&*self.principals, principal).await?;
         Ok(self
             .membership
             .grant_role(organisation, principal, role)
@@ -112,7 +123,7 @@ impl Members for MembersService {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembersError> {
         self.require_admin(caller, organisation).await?;
         Ok(self.membership.revoke_role(organisation, principal).await?)
@@ -122,7 +133,7 @@ impl Members for MembersService {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         repository: &RepositoryName,
         prefix: Prefix,
         access: Access,
@@ -139,7 +150,7 @@ impl Members for MembersService {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         repository: &RepositoryName,
         prefix: Prefix,
         access: Access,

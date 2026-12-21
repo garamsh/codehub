@@ -33,8 +33,7 @@ pub struct RegistrationBody {
     pool: String,
     /// The pool's repository where it admits exactly one.
     repository_id: Option<u64>,
-    issuer: String,
-    subject: String,
+    principal: String,
     labels: Vec<String>,
 }
 
@@ -56,8 +55,7 @@ impl From<Registration> for RegistrationBody {
             organisation: registration.organisation.to_string(),
             pool: registration.pool.name.to_string(),
             repository_id,
-            issuer: registration.principal.issuer().to_owned(),
-            subject: registration.principal.subject().to_owned(),
+            principal: registration.principal.to_string(),
             labels: registration
                 .labels
                 .iter()
@@ -204,7 +202,7 @@ pub async fn register(
     let scope = scope(new.pool.as_deref(), new.repository.as_deref())?;
     let id = ports
         .runners
-        .register(&caller, &name, &scope, &principal, labels)
+        .register(&caller, &name, &scope, principal, labels)
         .await?;
     let registration = ports
         .runners
