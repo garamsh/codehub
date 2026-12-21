@@ -24,7 +24,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
   - `land` in a view takes the description when `--message` is absent, closes the view, and a later command in it is refused and names `ch open`;
   - `discard` in a view closes the workspace and the view without sending the view's edits, and a view remembers its workspace's instance, so one whose workspace expired or was closed elsewhere is refused the same way (ADR 0075).
 - **The CLI keeps three items of local state**: the server URL, the token and the selected `<org>/<repo>`, in `$XDG_CONFIG_HOME/ch/` with mode 0600 (ADR 0025), and a fourth item, a view's state, in the view (ADR 0048). Its object cache is not state (ADR 0084). Its output is human text by default and JSON with `--json`. It holds no PostgreSQL or S3 driver and moves object bytes with plain HTTP to presigned URLs (ADR 0025).
-- **The server tells a caller who it is** (ADR 0085): `GET /v1/principal` answers the caller's principal `id` (ADR 0091) beside the `issuer` and `subject` the server verified the bearer token to be. `ch` reads no token: `login` asks this before it saves anything, so a login the server does not accept stores nothing, and prints the id. The member API, `member add` and `member remove`, runner registration and `runner register` name a principal by its id.
+- **The server tells a caller who it is** (ADR 0085): `GET /v1/principal` answers the caller's principal `id` (ADR 0091) beside the `issuer` and `subject` the server verified the bearer token to be, and the `actor`, its `issuer` and `subject`, where the token names a bot that acts for the principal (ADR 0101); `ch` then shows the caller as the principal's bot. `ch` reads no token: `login` asks this before it saves anything, so a login the server does not accept stores nothing, and prints the id. The member API, `member add` and `member remove`, runner registration and `runner register` name a principal by its id.
 - **The API is versioned in the path and described by OpenAPI 3.1** (ADR 0024). Its prefix is `/v1`, resources are under `/v1/orgs/{org}/repos/{repo}/…`, errors are RFC 9457 problem details, and callers present bearer tokens, except on the two probes and the metrics route below and the registry token endpoint, which also takes Basic.
 - **Two probes sit outside `/v1` and need no token** (ADR 0045): `GET /healthz`, 200 while the process serves, and `GET /readyz`, 200 where PostgreSQL answers with a schema at least as new as the binary's latest migration and, in a role that holds one, the object store answers, each within 2 seconds, and otherwise 503 as a problem detail naming the dependency or the schema (ADR 0052). Every role that serves answers both, the worker included. Both are in the OpenAPI document.
 - **`GET /metrics` sits outside `/v1` and needs no token** (ADR 0056): the Prometheus text format of the request, landing gate, outbound call, queue and database pool metrics, on every role that serves, the worker included. Routes are labelled by template, never by path. It is in the OpenAPI document.
@@ -91,13 +91,14 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 - **`ch refs`, `ch release <name> [<changeset>] [--folder <folder>]` and `ch release --delete <name>`** (ADR 0074); pull request #418 is open.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
+- **The `actor` in `GET /v1/principal`** and `ch` showing the caller as a principal's bot (ADR 0101).
 
 ## Rationale
 
 - Why two first-class interfaces over server-side work: ADR 0010; why neither is an MCP server: ADR 0026.
 - Why `ch` is released as an image to copy from: ADR 0086.
 - The token sources and exchange of `ch`: ADR 0031.
-- Why `ch` learns who it is from the server and not from a token: ADR 0085. Why the answer and the member API carry the principal's id: ADR 0091.
+- Why `ch` learns who it is from the server and not from a token: ADR 0085. Why the answer and the member API carry the principal's id: ADR 0091. Why it names the acting bot beside the principal and not as a principal: ADR 0101.
 - Why `find` matches paths in the client and `edit` replaces exact text: ADR 0062.
 - Why the probes sit outside `/v1` and need no token: ADR 0045.
 - Why interfaces are adapters over shared ports: ADR 0001 and `structure.md`.
