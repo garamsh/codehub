@@ -34,6 +34,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - its base is fixed at `main` when it is opened, and is absent where `main` is unset, and it carries a description that a landing without a message takes as its message;
   - it closes when it lands, and one workspace serves one task, so following `main` within a task is not provided;
   - its changes are recorded path by path or as one snapshot of several paths applied together, and a restore removes a path's change;
+  - a stage or a snapshot may carry preconditions, `if`, each tagged by its `type`, all checked against the version the change is recorded at, so that nothing is recorded where one fails; the first type, `path`, holds where the draft holds the path as the given kind and content, or holds nothing there, and a server refuses a type it does not know (ADR 0103);
   - the server answers what it changes against its base, as statuses and as a line diff;
   - it has a version, 0 when it opens and one more each time its changes are recorded (a snapshot, a `put`, a restore or a write-back), and setting the description does not change it; each opening is an instance, which landing closes, so reopening the name starts a new instance at version 0 (ADR 0051);
   - it also closes when its principal discards it at the version it expects, and when the `worker` role finds it not recorded into for `CODEHUB_WORKSPACE_IDLE_DAYS` (30 by default, `0` for never) with no run of it under way; the three closings are one state (ADR 0075).
@@ -190,6 +191,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Chunked files** above 8 MiB, entry kinds `0x04` and `0x05` and the chunk list (ADR 0082); pull request #425 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
+- **Preconditions on a stage and a snapshot**, the `path` type, and `ch edit` sending the entry it read (ADR 0103, issue #369).
 
 ## Rationale
 
@@ -201,6 +203,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - The project-defined encoding and the changeset identifier are ADR 0016: one encoding per value, because an address is a hash of bytes; the identifier as the address, so a changeset is checked like any other object and is named before it is appended. Deterministic CBOR and an identifier assigned by the log were not taken.
 - PostgreSQL for the metadata, the log and the refs, and the object store for blobs, are ADR 0013. SQLite behind a single writer, a distributed SQL database now, and log segments in the object store were not taken.
 - Why a draft is a workspace snapshotted by `ch` rather than staged file by file, and why the diff is the server's: ADR 0048. A lazy filesystem view, a syncing daemon, landing part of a workspace and a client-side diff were not taken.
+- Preconditions as a list of typed objects checked in the draft's compare-and-swap, over the draft's version, an `If-Match` ETag and a re-read in `ch`: ADR 0103.
 - Why a listing omits the paths its caller may not read rather than refusing the whole listing: ADR 0064.
 - Why a command runs against the workspace on a runner, why its changes are written back only to an unchanged workspace, and why `run` is apart from `write`: ADR 0051. A remote shell, streamed output, writing back every new file and merging a write-back were not taken.
 - Where derived data and drafts live, how PostgreSQL is run, and what a lost landing leaves: ADR 0022. A shared schema was taken over a schema per organisation, and the object store for derived data was not taken.
