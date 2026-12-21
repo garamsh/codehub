@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_distribution::{DistributionImages, InvalidSettings, Settings};
-use adapter_registry_jwt::{Es256RegistryTokenIssuance, InvalidKey};
+use adapter_distribution_token::{Es256RegistryTokenIssuance, InvalidKey};
 use app::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use app::port::driven::registry::repository_images::RepositoryImages;
 use clap::Args;

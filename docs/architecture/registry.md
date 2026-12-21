@@ -19,7 +19,7 @@ The registry of images and packages: what holds them, how a client is authorised
 
 The registry that runs is CNCF Distribution v3 under ADR 0053 and ADR 0073, which ADR 0097 replaces.
 
-- **The token service**: `GET /v1/registry/token` (`crates/adapter-http/src/registry.rs`, `crates/app/src/use_case/registry/registry_token.rs`), its settings (`crates/codehub/src/registry.rs`) and its ES256 tokens (`crates/adapter-registry-jwt`).
+- **The token service**: `GET /v1/registry/token` (`crates/adapter-http/src/registry.rs`, `crates/app/src/use_case/registry/registry_token.rs`), its settings (`crates/codehub/src/registry.rs`) and its ES256 tokens (`crates/adapter-distribution-token`).
 - **Distribution v3 holds the images** on S3-compatible storage, in a bucket or prefix of its own apart from the source objects, run beside codehub from the upstream image (ADR 0053; `deploy/helm/codehub/templates/registry.yaml`). Nothing stores under `oci/`.
 - **It runs with `storage.delete.enabled`** (ADR 0073), without which Distribution answers a manifest delete 405 `UNSUPPORTED`. The image's own default configuration enables it, so every deployment states it. Deleting by tag removes the tag only; the manifest goes when it is deleted by digest or collected.
 - **The purge of a repository's images** is `purge_repository(org, repo)` on the format-neutral port (`crates/app/src/port/driven/registry/repository_images.rs`), safe to repeat; a failure keeps the repository's name held until a later turn finishes it. Its adapter, `crates/adapter-distribution`, finds the names under `<org>/<repo>/` through `/v2/_catalog` and deletes by digest every manifest a tag points at, with tokens it has the token service sign and hands to the registry alone. **It is temporary: bundle O of issue #446 removes it when `adapter-zot` takes its place.**
@@ -32,7 +32,7 @@ The registry that runs is CNCF Distribution v3 under ADR 0053 and ADR 0073, whic
 ## Decided, not built
 
 - **The zot adapter** behind `purge_repository`, with its end-to-end test, the npm adapter and the proxy of outside registries (ADR 0097, issue #447 items 6, 14 and 20).
-- **The renames** of `adapter-oci` to `adapter-oci-layout` and `adapter-registry-jwt` to `adapter-distribution-token`, and the cleanup of the chart's registry and its collection script (bundle O of issue #446).
+- **The cleanup** of the chart's registry and its collection script (bundle O of issue #446).
 - **A bot at the token endpoint** (ADR 0102): a token with `act` is taken only when bound by mutual TLS, since a registry client sends no DPoP proof; its scope narrows `image_pull` and `image_push`, and the registry token lasts no longer than the bot's token has left.
 
 ## Rationale

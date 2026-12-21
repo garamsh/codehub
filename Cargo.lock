@@ -41,6 +41,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-distribution-token"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "aws-lc-rs",
+ "jsonwebtoken",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "adapter-filesystem"
 version = "0.0.0"
 dependencies = [
@@ -124,7 +138,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapter-oci"
+name = "adapter-oci-layout"
 version = "0.0.0"
 dependencies = [
  "app",
@@ -163,20 +177,6 @@ dependencies = [
  "log",
  "sqlx",
  "test-support",
- "tokio",
-]
-
-[[package]]
-name = "adapter-registry-jwt"
-version = "0.0.0"
-dependencies = [
- "app",
- "async-trait",
- "aws-lc-rs",
- "jsonwebtoken",
- "rcgen",
- "serde",
- "serde_json",
  "tokio",
 ]
 
@@ -632,15 +632,15 @@ version = "0.0.0"
 dependencies = [
  "adapter-authzen",
  "adapter-distribution",
+ "adapter-distribution-token",
  "adapter-filesystem",
  "adapter-garam",
  "adapter-http",
  "adapter-introspection",
  "adapter-memory",
- "adapter-oci",
+ "adapter-oci-layout",
  "adapter-oidc",
  "adapter-postgres",
- "adapter-registry-jwt",
  "adapter-s3",
  "adapter-toml",
  "app",
