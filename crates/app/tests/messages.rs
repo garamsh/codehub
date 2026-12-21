@@ -153,6 +153,10 @@ fn an_encoding_error_says_what_is_wrong_with_the_bytes() {
         "5 exceeds the u32 length prefix"
     );
     assert_eq!(
+        EncodeError::ChunkedSymlink.to_string(),
+        "a symbolic link has no chunked form"
+    );
+    assert_eq!(
         DecodeError::UnexpectedEnd.to_string(),
         "input ends inside a field"
     );
@@ -210,6 +214,10 @@ fn a_refused_merge_counts_its_paths_and_says_why_each_conflicts() {
     assert_eq!(
         FileConflict::Kind.to_string(),
         "the file kind set differently on both sides"
+    );
+    assert_eq!(
+        FileConflict::Symlink.to_string(),
+        "a symbolic link would take a target none of its versions held"
     );
 }
 

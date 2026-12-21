@@ -356,9 +356,15 @@ impl JobsService {
         produced: &Produced,
     ) -> Result<bool, JobsError> {
         for file in produced.outputs.iter().chain(&produced.caches) {
-            if defect(&*self.objects, repository, file.file, self.max_file_size)
-                .await?
-                .is_some()
+            if defect(
+                &*self.objects,
+                repository,
+                &file.path,
+                file.file,
+                self.max_file_size,
+            )
+            .await?
+            .is_some()
             {
                 return Ok(false);
             }

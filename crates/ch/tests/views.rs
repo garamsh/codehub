@@ -131,6 +131,48 @@ async fn edits_a_view_with_the_file_system_and_lands_it() {
 }
 
 #[tokio::test]
+async fn lands_a_link_made_in_a_view_and_lays_it_out_in_the_next_one() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    base(&ada, &[("lib/a.txt", "a\n")]).await;
+
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    std::os::unix::fs::symlink("a.txt", view.join("lib/now")).unwrap();
+    std::os::unix::fs::symlink("../../outside", view.join("lib/out")).unwrap();
+    // A link that climbs out of the repository is refused, and nothing of the snapshot recorded.
+    let refused = at(&ada, view.path(), &["status"]).await;
+    assert_ne!(refused.code, Some(0));
+    assert!(
+        refused.stderr.contains("climbs above the repository root"),
+        "{}",
+        refused.stderr
+    );
+    std::fs::remove_file(view.join("lib/out")).unwrap();
+
+    let json = ok_at(&ada, view.path(), &["--json", "status"]).await;
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        json["changes"],
+        serde_json::json!([{"path": "lib/now", "status": "added", "kind": "symlink"}])
+    );
+    ok_at(&ada, view.path(), &["land", "-m", "link"]).await;
+    // `read` gives a link's content, its target, and not the file it names.
+    assert_eq!(ada.ok(&["read", "lib/now"]).await, "a.txt");
+
+    let next = Scratch::new();
+    open(&ada, &next).await;
+    assert_eq!(
+        std::fs::read_link(next.join("lib/now")).unwrap(),
+        Path::new("a.txt")
+    );
+    assert_eq!(read(&next, "lib/now"), "a\n");
+    // The control: a view laid out with the link holds nothing to snapshot.
+    assert_eq!(ok_at(&ada, next.path(), &["status"]).await, "");
+}
+
+#[tokio::test]
 async fn refuses_put_inside_a_view_with_exit_2_and_puts_outside_it() {
     let server = serve().await;
     let ada = server.user("ada");

@@ -131,6 +131,8 @@ impl From<(Path, Change)> for ChangeBody {
                 match file.kind {
                     FileKind::Regular => "regular",
                     FileKind::Executable => "executable",
+                    // A run writes back only regular files (ADR 0051), so no record holds a link.
+                    FileKind::Symlink => "symlink",
                 },
                 file.chunked,
                 Some(file.content.to_string()),

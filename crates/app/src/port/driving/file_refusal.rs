@@ -1,8 +1,10 @@
-//! Why the server refuses a file's content in a change, a write-back or an output tree (ADR 0082).
+//! Why the server refuses a file's content in a change, a write-back or an output tree (ADR 0082,
+//! ADR 0107).
 
 use std::fmt;
 
 pub use chunking::ListError;
+pub use link_target::TargetError;
 
 use crate::domain::address::Address;
 
@@ -20,6 +22,10 @@ pub enum FileRefusal {
     InvalidList(ListError),
     /// The chunk stored under this address is not of the length the list states for it.
     ChunkLengthMismatch(Address),
+    /// A symbolic link is named as chunked; its target is always stored whole.
+    ChunkedSymlink,
+    /// A symbolic link's target breaks the rule a target keeps.
+    SymlinkTarget(TargetError),
 }
 
 impl fmt::Display for FileRefusal {
@@ -31,6 +37,8 @@ impl fmt::Display for FileRefusal {
             Self::ChunkLengthMismatch(chunk) => {
                 write!(f, "chunk {chunk} is not of the length its list states")
             }
+            Self::ChunkedSymlink => f.write_str("a symbolic link's target is stored whole"),
+            Self::SymlinkTarget(error) => write!(f, "{error}"),
         }
     }
 }
