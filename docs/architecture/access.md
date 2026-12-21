@@ -61,7 +61,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 ## Built
 
 - **Identity verification**: an OIDC JWT verified offline (`crates/adapter-oidc`) or RFC 7662 introspection (`crates/adapter-introspection`), one selected by configuration; the identity a token was verified as is resolved on every request to a principal named by an opaque UUIDv7 id (`crates/app/src/domain/principal.rs`, ADR 0091), a new identity getting a new principal that holds no grant. Grants and memberships, runner registrations, workspaces, runs, rate limit buckets and who deleted an organisation or a repository are stored by the id (migration `0028_principal_ids.sql`, which keeps the old issuer and subject columns filled by triggers until issue #455 drops them). The AuthZEN adapter still sends the identity (issue #437).
-- **Authorisation**: grants and memberships in PostgreSQL (`crates/adapter-postgres/src/authorisation_decision.rs`, `crates/adapter-postgres/src/membership.rs`), and AuthZEN in the plain and `grn` profiles with Access Evaluations and per-organisation `private_key_jwt` tokens (`crates/adapter-authzen`, `crates/oauth-client`). The actions are those of `crates/app/src/port/driven/authorisation_decision.rs`: creating an organisation and a repository, administering members and runners, `read`, `write`, `run`, `image_pull`, `image_push` and the two deletions.
+- **Authorisation**: grants and memberships in PostgreSQL (`crates/adapter-postgres/src/authorisation_decision.rs`, `crates/adapter-postgres/src/membership.rs`), and AuthZEN in the plain and `grn` profiles with Access Evaluations and per-organisation `private_key_jwt` tokens (`crates/adapter-authzen`, `crates/oauth-client`). The actions are those of `crates/app/src/port/driven/authorisation_decision.rs`: creating an organisation and a repository, administering members and runners, `read`, `write`, `run`, `image_pull`, `image_push`, `release` and the two deletions. `release` is granted for the whole repository only and neither includes nor is included by another action; the `grn` profile names it `codehub:repo.release` (ADR 0074).
 - **Signing**: a key file or an OpenBao Transit key (`crates/jwt-signer`), its public keys at `/.well-known/jwks.json` (`crates/adapter-http/src/jwks.rs`); registry tokens in ES256 (`crates/adapter-registry-jwt`).
 - **Directory changes** to garam through `ApplyEntityChanges` (`crates/adapter-garam-directory`).
 
@@ -73,7 +73,6 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 - **The checks on a token with `act`, its scope narrowing the actions, `context.actor` in the AuthZEN adapter, narrowings in the default adapter, mutual TLS binding on the registry, Git and npm routes, and DPoP proofs from `ch`** (ADR 0102).
 - **SPIFFE mTLS** on the four segments (ADR 0093).
 - **A check job's identity token** (ADR 0094).
-- **The `release` action** (ADR 0074); pull request #418 is open.
 - **Teams, public reading and the `propose` action** in the self-managed authorisation (issue #437 item 2, issue #447 item 13).
 - **garam's parts as one optional part**: the `grn` profile and `crates/adapter-garam-directory`, so that another system joins on the same terms (issue #437 item 3).
 
