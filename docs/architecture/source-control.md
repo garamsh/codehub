@@ -61,7 +61,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `caches`: paths kept between runs as cache refs (`execution.md`).
 
   A root check keeps its bare name; another is named `<folder>:<name>`. A file that does not parse, a `needs` naming no check, and a cycle of `needs` each count as one failed blocking check named for the file.
-- **GitHub Actions workflows are carried over by a separate tool, `actions-to-checks`** (ADR 0104), not by `ch` or the server. It prints a root `.codehub/checks.toml` from a folder's `.github/workflows/`: a job of a workflow run on `push` or `pull_request` becomes a check, its `run` steps one command, with `needs`, `timeout-minutes`, `continue-on-error`, path filters, `runs-on` labels, literal matrices, `actions/cache` and the artefact actions mapped; a job holding anything else, and the jobs that need it, is written commented out with its reasons, and the report lists them.
+- **GitHub Actions workflows are carried over by a separate tool, `actions-to-checks`** (ADR 0104), not by `ch` or the server. It prints a root `.codehub/checks.toml` from a folder's `.github/workflows/`: a job of a workflow run on `push` or `pull_request` becomes a check, its `run` steps one command, with `needs`, `timeout-minutes`, `continue-on-error`, path filters, `runs-on` labels, literal matrices, `actions/cache` and the artefact actions mapped; a job holding anything else, and the jobs that need it, is written commented out with its reasons, and the report lists them. A name cut for length or for a collision ends in `-` and the first 8 hex digits of the SHA-256 of `<file>/<job>[/<matrix values>]`, so the same workflows always print the same file. The tool takes a folder (the current one by default) and `--json`; the report names every `runs-on` label the carried checks need, since a label such as `ubuntu-latest` is GitHub's and runs nowhere until a person registers a runner offering it or changes it to one of their runners' labels.
 - **A check runs only when its key has not passed** (ADR 0049). The key is the check's definition, the paths and addresses of the files its `inputs` match, and the keys and output trees of the checks it needs. A key that passed is recorded as passed from the cache, with that run's output tree; a failed, timed-out or cancelled run is not cached. The result cache is per repository.
 - **Checks run in `needs` order** (ADR 0049). A check is queued once every check it needs has passed. When one fails, times out or is cancelled, the check is recorded as skipped: not passed, and reverting nothing.
 - **`last-green` moves forward only**, by compare-and-swap, to a changeset on `main` whose blocking checks have all passed; a changeset with no blocking checks passes on landing (ADR 0035).
@@ -186,6 +186,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Post-land checks**: `.codehub/checks.toml` read with `version = 1` required (`crates/adapter-toml`), `inputs`, `needs`, `outputs`, `caches` and the result cache, `last-green` and the automatic revert (`crates/app/src/use_case/post_land_checks.rs`, `crates/app/src/use_case/last_green.rs`).
 - **Workspaces**: drafts, snapshots, restore and diff (`crates/app/src/use_case/workspace.rs`), runs and their write-back (`crates/app/src/use_case/runs.rs`, `crates/app/src/use_case/run_jobs.rs`), discard (`crates/app/src/use_case/close.rs`) and the idle closing (`crates/app/src/use_case/expiry.rs`).
 - **Storage**: PostgreSQL behind `crates/adapter-postgres` with its forward-only migrations under `crates/adapter-postgres/migrations/`, primary discovery, retries and the read replica (ADR 0054); objects in S3 under `objects/<repository id>/<sha256 hex>` (`crates/adapter-s3/src/object_store.rs`).
+- **The `actions-to-checks` converter** (ADR 0104): the mapping in `crates/adapter-github-actions` (`src/job.rs` per job and step, `src/matrix.rs` for literal matrices, `src/name.rs` for check names), the writer `write_checks` in `crates/adapter-toml/src/write.rs`, whose output reads back to the same definitions, and the binary package `crates/actions-to-checks`, shipped at `/usr/local/bin/actions-to-checks` in the `codehub/ch` image (`deploy/ch.Dockerfile`).
 
 ## Decided, not built
 
@@ -193,7 +194,6 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
 - **Preconditions on a stage and a snapshot**, the `path` type, and `ch edit` sending the entry it read (ADR 0103, issue #369).
-- **The `actions-to-checks` converter** in `crates/adapter-github-actions`, writing check definitions in `crates/adapter-toml`, and its binary package, shipped in the `codehub/ch` image (ADR 0104, issue #446 bundle Q).
 
 ## Rationale
 

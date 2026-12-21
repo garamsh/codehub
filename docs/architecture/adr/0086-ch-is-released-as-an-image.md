@@ -30,3 +30,7 @@ Choices considered and not taken:
 ## Signs the decision was wrong
 
 - A consumer needs linux/arm64, or `ch` behaves differently under musl than under the tests.
+
+## Errata
+
+- 2026-12-21: "The image is `scratch` holding `ch` at `/usr/local/bin/ch`" no longer lists all it holds. ADR 0104 ships `actions-to-checks` beside `ch`, built and linked the same way, at `/usr/local/bin/actions-to-checks`; the image's entry point and `ch`'s path are unchanged, so a consumer that copies `ch` is unaffected. The decision stands.

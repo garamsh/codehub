@@ -88,6 +88,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 - **`ch`**: the verbs above (`crates/ch/src/cli.rs`), their exit codes, `ch run`'s included, listed by `ch --help`; views (`crates/ch/src/view.rs`); the object cache (`crates/ch/src/cache.rs`); token sources and the RFC 8693 exchange (`crates/ch/src/token.rs`); the device grant (`crates/ch/src/login.rs`).
 - **`ch` as a release image, `codehub/ch`** (ADR 0086): `deploy/ch.Dockerfile`, pushed by the release workflow `.github/workflows/release.yml` with the server and runner images; `docs/guide/deployment.md` says how another image copies it.
+- **`actions-to-checks`** (ADR 0104): `crates/actions-to-checks`, at `/usr/local/bin/actions-to-checks` in the `codehub/ch` image beside `ch`.
 - **The HTTP API**: the routes of `crates/adapter-http/src/lib.rs`, `/v1/registry/token`, `/healthz`, `/readyz`, `/metrics` and `/.well-known/jwks.json` among them, described by `crates/api-spec/openapi.json` and `crates/api-spec/job.json`.
 - **`GET /v1/principal`** answers `id`, `issuer` and `subject` (`crates/adapter-http/src/principal.rs`); the member API, runner registration and the verbs `member` and `runner register` name a principal by its id (ADR 0091).
 - **The server's roles** `api`, `runner-api`, `worker`, `migrate`, `bundle` and `all` (`crates/codehub/src/settings.rs`).

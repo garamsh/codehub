@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "actions-to-checks"
+version = "0.0.0"
+dependencies = [
+ "adapter-github-actions",
+ "adapter-toml",
+ "app",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "adapter-authzen"
 version = "0.0.0"
 dependencies = [
@@ -44,6 +56,16 @@ dependencies = [
  "serde_json",
  "test-support",
  "tokio",
+]
+
+[[package]]
+name = "adapter-github-actions"
+version = "0.0.0"
+dependencies = [
+ "adapter-toml",
+ "app",
+ "serde_norway",
+ "sha2",
 ]
 
 [[package]]
