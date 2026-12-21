@@ -105,6 +105,8 @@ impl World {
             .arg(scratch.join("token-bob"))
             .arg("--work-dir")
             .arg(scratch.join("work"))
+            .arg("--job-agent-command")
+            .arg(binary("job-agent"))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_TARGET_DIR")
             .stdin(Stdio::null())

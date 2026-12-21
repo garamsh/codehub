@@ -14,7 +14,8 @@ Exit codes:
   2  Usage
   3  Not logged in, or the server answered 401
   4  Landing rejected: 409 or 403 on land; or checks --wait ended with a blocking check
-     that did not pass, or timed out
+     that did not pass, or timed out; or a write refused because a precondition it
+     carried no longer held: 409 on edit's stage. Read it by the verb that ran
   5  Denied or not found on any other operation: 403 or 404
 
 `run` exits with the command's own code, or with:

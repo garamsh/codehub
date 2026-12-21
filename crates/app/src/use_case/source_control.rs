@@ -12,7 +12,7 @@ use tracing::Instrument;
 
 use crate::domain::address::Address;
 use crate::domain::changeset::Change;
-use crate::domain::draft::{Draft, DraftId, Edit};
+use crate::domain::draft::{Draft, DraftId, Edit, Precondition};
 use crate::domain::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
@@ -47,7 +47,9 @@ use crate::use_case::list_files::files_under;
 use crate::use_case::read_file::read_file;
 use crate::use_case::release_refs::Releasing;
 use crate::use_case::upload::request_upload;
-use crate::use_case::workspace::{changed, diffs, record_now, require_uploaded, workspace};
+use crate::use_case::workspace::{
+    changed, diffs, record_if, record_now, require_uploaded, workspace,
+};
 
 /// The driven ports source control is built over.
 pub struct SourceControlAdapters {
@@ -291,6 +293,31 @@ impl<P> SourceControlService<P> {
         .await
     }
 
+    /// Requires that `caller` may read every path `preconditions` name, so that a precondition
+    /// is refused as reading its path would be and tells nothing the caller could not read
+    /// (ADR 0103).
+    async fn require_readable(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        preconditions: &[Precondition],
+    ) -> Result<(), AccessError> {
+        if preconditions.is_empty() {
+            return Ok(());
+        }
+        let (organisation, name) = self.names(caller, repository).await?;
+        require_paths(
+            &*self.authorisation,
+            caller.principal(),
+            &organisation,
+            &name,
+            repository,
+            Access::Read,
+            preconditions.iter().map(Precondition::path),
+        )
+        .await
+    }
+
     /// Requires that `caller` may `release` on `repository`, which it may read.
     async fn require_release(
         &self,
@@ -396,8 +423,11 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         draft: &DraftName,
         path: Path,
         change: Change,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
         self.require_path(caller, repository, Access::Write, &path)
+            .await?;
+        self.require_readable(caller, repository, &preconditions)
             .await?;
         let edits = BTreeMap::from([(path, Edit::Record(change))]);
         require_uploaded(&*self.objects, repository, &edits).await?;
@@ -411,9 +441,15 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .open(repository, &draft, base)
             .await
             .map_err(WorkspaceError::from)?;
-        record_now(&*self.drafts, repository, &draft, edits)
-            .await
-            .map_err(WorkspaceError::from)?;
+        record_if(
+            &*self.drafts,
+            &*self.derived,
+            repository,
+            &draft,
+            &preconditions,
+            edits,
+        )
+        .await?;
         Ok(())
     }
 
@@ -557,6 +593,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         repository: RepositoryId,
         draft: &DraftName,
         edits: BTreeMap<Path, Edit>,
+        preconditions: Vec<Precondition>,
     ) -> Result<(), SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_paths(
@@ -569,10 +606,18 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             edits.keys(),
         )
         .await?;
+        self.require_readable(caller, repository, &preconditions)
+            .await?;
         require_uploaded(&*self.objects, repository, &edits).await?;
-        record_now(&*self.drafts, repository, &draft_id(caller, draft), edits)
-            .await
-            .map_err(WorkspaceError::from)?;
+        record_if(
+            &*self.drafts,
+            &*self.derived,
+            repository,
+            &draft_id(caller, draft),
+            &preconditions,
+            edits,
+        )
+        .await?;
         Ok(())
     }
 

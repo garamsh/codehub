@@ -13,7 +13,7 @@ TEST_ARGS ?=
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 BIN := $(CARGO_TARGET_DIR)/debug
 
-.PHONY: lint format test e2e e2e-garam test-pg-modes e2e-gaon loadtest loadtest-smoke build images ci mutants services services-down
+.PHONY: lint format test e2e e2e-garam test-pg-modes loadtest loadtest-smoke build images ci mutants services services-down
 
 lint:
 	CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
@@ -70,14 +70,6 @@ test-pg-modes: build services
 	$(E2E_STACK) pg-modes -- sh -c "\
 		cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and not test(pg_modes_failover)' && \
 		cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and test(pg_modes_failover)'"
-
-# The live tests of the gaon driver (crates/codehub-runner/tests/gaon_live.rs) against a gaon-apiserver
-# built from the commit pinned in dev/gaon/env.sh and run with etcd under RBAC: it builds the server
-# in a container, starts the stack, runs the tests and removes the stack at every exit. It needs
-# Docker and the two public images pinned there, and network access to fetch gaon; it is not part
-# of `ci`.
-e2e-gaon:
-	sh dev/gaon/run.sh
 
 # The load harness against two codehub replicas and the check services: a smoke run of every
 # scenario in the debug build, which fails on an unexpected status or a replica that dies. The

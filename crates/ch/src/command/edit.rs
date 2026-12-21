@@ -11,7 +11,7 @@ use crate::cli::Edit;
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
 use crate::view::View;
-use crate::wire::{Kind, StagedFile, Upload};
+use crate::wire::{Kind, PathEntry, Precondition, StagedFile, Upload};
 
 /// `edit --json`: what was staged.
 #[derive(Serialize)]
@@ -24,6 +24,8 @@ struct EditOutput<'a> {
 /// A file as the draft holds it.
 struct Held {
     kind: Kind,
+    /// The address of its bytes, as the server named it.
+    content: String,
     bytes: Vec<u8>,
 }
 
@@ -40,12 +42,14 @@ async fn held(
     let workspace = api.open_workspace(repository, draft).await?;
     if let Some(change) = workspace.changes.iter().find(|change| change.path == path) {
         let grant = change.download.as_ref().ok_or_else(missing)?;
+        let content = change.content.clone().ok_or_else(missing)?;
         return Ok(Held {
             kind: change.kind,
             bytes: context
                 .cache
-                .download(&context.http, grant, change.content.as_deref())
+                .download(&context.http, grant, Some(&content))
                 .await?,
+            content,
         });
     }
     let base = workspace.base.ok_or_else(missing)?;
@@ -56,6 +60,7 @@ async fn held(
         .ok_or_else(missing)?;
     Ok(Held {
         kind: file.kind,
+        content: file.content.clone(),
         bytes: context
             .cache
             .download(&context.http, &file.download, Some(&file.content))
@@ -110,9 +115,18 @@ pub(super) async fn edit(
     context.cache.keep(Address::of(&bytes), &bytes);
     let grant = api.request_upload(repository, &upload).await?;
     transfer(&context.http, &grant, bytes).await?;
+    // The stage is recorded only where the draft still holds the file as it was read, so a change
+    // recorded to it in between is refused, with exit 4, instead of overwritten (ADR 0103).
     let staged = StagedFile {
         kind: file.kind,
         content: upload.address,
+        preconditions: vec![Precondition::Path {
+            path: path.to_owned(),
+            entry: Some(PathEntry {
+                kind: file.kind,
+                content: file.content,
+            }),
+        }],
     };
     api.stage(repository, &arguments.draft, path, &staged)
         .await?;

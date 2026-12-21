@@ -474,6 +474,11 @@ impl From<WorkspaceError> for Problem {
             WorkspaceError::Log(error) => error.into(),
             WorkspaceError::Derived(error) => error.into(),
             WorkspaceError::Drafts(error) => error.into(),
+            WorkspaceError::PreconditionsFailed(paths) => Self::naming(
+                StatusCode::CONFLICT,
+                "the draft no longer holds these paths as the write's preconditions say",
+                paths.iter().map(ToString::to_string),
+            ),
         }
     }
 }

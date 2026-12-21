@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use ch::wire::{
     Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History,
-    Kind, Landed, Landing, Member, NewName, NewRunner, Principal, Problem, Ref, Revert, Role,
-    Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Kind, Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal, Problem,
+    Ref, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -36,6 +36,17 @@ fn assert_fields<T: Serialize>(value: &T, schema: &Value, name: &str) {
 #[cfg(test)]
 fn address() -> String {
     format!("sha256:{}", "0".repeat(64))
+}
+
+#[cfg(test)]
+fn precondition() -> Precondition {
+    Precondition::Path {
+        path: "a".to_owned(),
+        entry: Some(PathEntry {
+            kind: Kind::Regular,
+            content: address(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +123,7 @@ fn has_the_fields_of_every_schema() {
         &StagedFile {
             kind: Kind::Regular,
             content: address(),
+            preconditions: vec![precondition()],
         },
         &schemas["StagedFile"],
         "StagedFile",
@@ -398,6 +410,7 @@ fn has_the_fields_of_the_workspace_schemas() {
     assert_fields(&description, &schemas["Description"], "Description");
     let snapshot = Snapshot {
         changes: Vec::new(),
+        preconditions: vec![precondition()],
     };
     assert_fields(&snapshot, &schemas["Snapshot"], "Snapshot");
     let path_diff = PathDiff {
@@ -448,6 +461,50 @@ fn has_the_fields_of_the_workspace_schemas() {
         .map(|change| keys(serde_json::to_value(change).unwrap().as_object().unwrap()))
         .collect();
     assert_eq!(keys_written, branches);
+}
+
+/// A precondition has the keys of the one branch of its schema, its entry those of `PathEntry`
+/// and, where the draft holds nothing, `null`; a stage or a snapshot without one leaves `if` out
+/// (ADR 0103).
+#[test]
+fn has_the_fields_of_the_precondition_schemas() {
+    use ch::wire::Snapshot;
+    let schemas = schemas();
+    let branches: Vec<BTreeSet<String>> = schemas["Precondition"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|branch| keys(branch["properties"].as_object().unwrap()))
+        .collect();
+    let written = serde_json::to_value(precondition()).unwrap();
+    assert_eq!(branches, [keys(written.as_object().unwrap())]);
+    assert_eq!(written["type"], "path");
+    assert_fields(
+        &PathEntry {
+            kind: Kind::Executable,
+            content: address(),
+        },
+        &schemas["PathEntry"],
+        "PathEntry",
+    );
+    let nothing = serde_json::to_value(Precondition::Path {
+        path: "a".to_owned(),
+        entry: None,
+    })
+    .unwrap();
+    assert_eq!(nothing["entry"], Value::Null);
+
+    let plain = StagedFile {
+        kind: Kind::Regular,
+        content: address(),
+        preconditions: Vec::new(),
+    };
+    assert!(serde_json::to_value(&plain).unwrap().get("if").is_none());
+    let snapshot = Snapshot {
+        changes: Vec::new(),
+        preconditions: Vec::new(),
+    };
+    assert!(serde_json::to_value(&snapshot).unwrap().get("if").is_none());
 }
 
 #[test]

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse, parse_prefix};
 use crate::problem::Problem;
-use crate::source_control::{GrantBody, KindBody};
+use crate::source_control::{GrantBody, KindBody, PreconditionBody, preconditions};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -112,6 +112,9 @@ pub struct SnapshotChangeBody {
 #[derive(Deserialize)]
 pub struct SnapshotBody {
     changes: Vec<SnapshotChangeBody>,
+    /// What must hold for the snapshot to be applied (ADR 0103); absent for nothing.
+    #[serde(default, rename = "if")]
+    preconditions: Vec<PreconditionBody>,
 }
 
 #[derive(Deserialize)]
@@ -283,9 +286,10 @@ pub async fn snapshot(
             )));
         }
     }
+    let preconditions = preconditions(snapshot.preconditions)?;
     ports
         .source_control
-        .snapshot(&caller, repository, &draft, edits)
+        .snapshot(&caller, repository, &draft, edits, preconditions)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

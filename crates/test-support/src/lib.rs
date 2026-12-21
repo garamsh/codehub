@@ -58,3 +58,24 @@ pub fn unique(prefix: &str) -> String {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+/// The `job-agent` binary the workspace built beside the running test, which a runner's host
+/// driver starts in each job's directory (ADR 0096).
+///
+/// # Panics
+///
+/// Panics if it was not built; `make test` builds every binary of the workspace before any test
+/// runs.
+#[must_use]
+pub fn job_agent() -> std::path::PathBuf {
+    let test = std::env::current_exe().unwrap_or_default();
+    test.ancestors()
+        .map(|dir| dir.join("job-agent"))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no job-agent beside {}; build the workspace first, as `make test` does",
+                test.display()
+            )
+        })
+}

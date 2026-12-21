@@ -161,6 +161,31 @@ pub struct StagedFile {
     pub kind: Kind,
     /// The address of its bytes.
     pub content: String,
+    /// What must hold for the file to be staged (ADR 0103); left out where empty.
+    #[serde(rename = "if", default, skip_serializing_if = "Vec::is_empty")]
+    pub preconditions: Vec<Precondition>,
+}
+
+/// A condition a write to a draft states, tagged by its `type` (ADR 0103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Precondition {
+    /// The draft holds `path` as `entry`, or holds nothing there where `entry` is `None`.
+    Path {
+        /// The path.
+        path: String,
+        /// The file the draft holds there; serialised as `null` for none.
+        entry: Option<PathEntry>,
+    },
+}
+
+/// A file a `path` precondition states the draft holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathEntry {
+    /// The kind of the file.
+    pub kind: Kind,
+    /// The address of its bytes.
+    pub content: String,
 }
 
 /// The message a draft lands with.
@@ -577,6 +602,9 @@ pub enum SnapshotChange {
 pub struct Snapshot {
     /// The changes, at most one to a path.
     pub changes: Vec<SnapshotChange>,
+    /// What must hold for the changes to be recorded (ADR 0103); left out where empty.
+    #[serde(rename = "if", default, skip_serializing_if = "Vec::is_empty")]
+    pub preconditions: Vec<Precondition>,
 }
 
 /// How a path's content differs.
