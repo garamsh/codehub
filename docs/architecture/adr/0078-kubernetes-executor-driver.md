@@ -1,6 +1,6 @@
 # ADR 0078: The Kubernetes executor driver runs each job as a bare Pod in a namespace of its own, under the restricted Pod Security standard and a deny-by-default network policy
 
-> Status: accepted
+> Status: superseded by ADR-0096
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

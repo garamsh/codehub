@@ -8,7 +8,7 @@ use std::sync::Arc;
 use app::domain::credential::Credential;
 use app::domain::job_token::JobToken;
 use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, Principal};
+use app::domain::principal::{Caller, PrincipalId};
 use app::domain::repository::RepositoryId;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
@@ -32,7 +32,7 @@ impl FromRequestParts<Arc<ApiState>> for Authenticated {
         ports
             .limits
             .rate
-            .admit(caller.principal())
+            .admit(&caller.principal().id())
             .await
             .map_err(Problem::rate_limited)?;
         Ok(Self(caller))
@@ -181,17 +181,15 @@ pub fn parse_prefix(text: &str) -> Result<Prefix, Problem> {
     }
 }
 
-/// An issuer and a subject, as a request names a principal.
+/// A principal's id, as a request names a principal (ADR 0091).
 #[derive(Deserialize)]
 pub struct PrincipalBody {
-    issuer: String,
-    subject: String,
+    principal: String,
 }
 
 impl PrincipalBody {
     /// The principal named.
-    pub fn principal(&self) -> Result<Principal, Problem> {
-        Principal::new(&self.issuer, &self.subject)
-            .map_err(|error| Problem::bad_request(format!("not a principal: {error}")))
+    pub fn principal(&self) -> Result<PrincipalId, Problem> {
+        parse("principal id", &self.principal)
     }
 }

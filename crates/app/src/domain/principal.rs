@@ -1,18 +1,128 @@
-//! Who is calling: a principal named by its issuer and subject, and the caller the application
-//! established it for.
+//! Who is calling: a principal named by an opaque id, the identities linked to it, and the caller
+//! the application established it for (ADR 0091).
 
 use std::fmt;
+use std::str::FromStr;
 
-/// Why issuer and subject are not a principal.
+/// The opaque id codehub names a principal by: a UUIDv7 (RFC 9562, section 5.7). It carries no
+/// meaning a client may read, and stored references name a principal by it (ADR 0091).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct PrincipalId([u8; 16]);
+
+/// How many random bytes a new [`PrincipalId`] is drawn from: the 74 random bits of a UUIDv7
+/// and the 6 bits its version and variant overwrite.
+pub const PRINCIPAL_ID_RANDOM_BYTES: usize = 10;
+
+/// The largest millisecond a UUIDv7 holds: its timestamp field is 48 bits wide.
+const MAX_MILLIS: u64 = (1 << 48) - 1;
+
+impl PrincipalId {
+    /// The UUIDv7 of the Unix time `unix_millis`, in milliseconds since 1970-01-01T00:00:00Z,
+    /// and of `random`, which the caller draws at random. A time past the 48 bits of the field
+    /// keeps its low 48 bits.
+    #[must_use]
+    pub fn new_v7(unix_millis: u64, random: [u8; PRINCIPAL_ID_RANDOM_BYTES]) -> Self {
+        let [_, _, a, b, c, d, e, f] = (unix_millis & MAX_MILLIS).to_be_bytes();
+        let [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9] = random;
+        Self([
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            0x70 | (r0 & 0x0f),
+            r1,
+            0x80 | (r2 & 0x3f),
+            r3,
+            r4,
+            r5,
+            r6,
+            r7,
+            r8,
+            r9,
+        ])
+    }
+}
+
+/// Why a text is not a principal id.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PrincipalError {
+pub enum InvalidPrincipalId {
+    /// The text is not a UUID in its 36-character hyphenated form.
+    Form,
+    /// The UUID is not a version 7 UUID of the RFC 9562 variant.
+    Version,
+}
+
+impl fmt::Display for InvalidPrincipalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Form => f.write_str("a principal id is a UUID in its hyphenated form"),
+            Self::Version => f.write_str("a principal id is a version 7 UUID"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidPrincipalId {}
+
+/// Where the hyphens of a UUID's hyphenated form stand.
+const HYPHENS: [usize; 4] = [8, 13, 18, 23];
+
+impl FromStr for PrincipalId {
+    type Err = InvalidPrincipalId;
+
+    /// The id the hyphenated UUID `text` names, its hexadecimal digits in either case.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.len() != 36 {
+            return Err(InvalidPrincipalId::Form);
+        }
+        let mut digits = Vec::with_capacity(32);
+        for (position, character) in text.chars().enumerate() {
+            if HYPHENS.contains(&position) {
+                if character != '-' {
+                    return Err(InvalidPrincipalId::Form);
+                }
+            } else {
+                let digit = character.to_digit(16).ok_or(InvalidPrincipalId::Form)?;
+                digits.push(u8::try_from(digit).map_err(|_| InvalidPrincipalId::Form)?);
+            }
+        }
+        let mut bytes = [0; 16];
+        let (pairs, _) = digits.as_chunks::<2>();
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = (high << 4) | low;
+        }
+        let [_, _, _, _, _, _, six, _, eight, ..] = bytes;
+        if six >> 4 != 7 || eight >> 6 != 0b10 {
+            return Err(InvalidPrincipalId::Version);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+/// The lowercase hyphenated form, `xxxxxxxx-xxxx-7xxx-xxxx-xxxxxxxxxxxx`.
+impl fmt::Display for PrincipalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, byte) in self.0.iter().enumerate() {
+            if matches!(index, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Why issuer and subject are not an identity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InvalidIdentity {
     /// The issuer is empty or holds whitespace.
     Issuer,
     /// The subject is empty.
     Subject,
 }
 
-impl fmt::Display for PrincipalError {
+impl fmt::Display for InvalidIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Issuer => f.write_str("an issuer is not empty and holds no whitespace"),
@@ -21,28 +131,29 @@ impl fmt::Display for PrincipalError {
     }
 }
 
-impl std::error::Error for PrincipalError {}
+impl std::error::Error for InvalidIdentity {}
 
-/// An identity: the subject an issuer vouches for (ADR 0021).
+/// An identity a principal signs in with: the subject an issuer vouches for (ADR 0021). It is
+/// linked to at most one principal (ADR 0091).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Principal {
+pub struct Identity {
     issuer: String,
     subject: String,
 }
 
-impl Principal {
-    /// The principal `subject` of `issuer`.
+impl Identity {
+    /// The identity `subject` of `issuer`.
     ///
     /// # Errors
     ///
-    /// [`PrincipalError::Issuer`] where `issuer` is empty or holds whitespace, and
-    /// [`PrincipalError::Subject`] where `subject` is empty.
-    pub fn new(issuer: &str, subject: &str) -> Result<Self, PrincipalError> {
+    /// [`InvalidIdentity::Issuer`] where `issuer` is empty or holds whitespace, and
+    /// [`InvalidIdentity::Subject`] where `subject` is empty.
+    pub fn new(issuer: &str, subject: &str) -> Result<Self, InvalidIdentity> {
         if issuer.is_empty() || issuer.chars().any(char::is_whitespace) {
-            return Err(PrincipalError::Issuer);
+            return Err(InvalidIdentity::Issuer);
         }
         if subject.is_empty() {
-            return Err(PrincipalError::Subject);
+            return Err(InvalidIdentity::Subject);
         }
         Ok(Self {
             issuer: issuer.to_owned(),
@@ -63,11 +174,40 @@ impl Principal {
     }
 }
 
-/// The issuer, a space, then the subject: stable, and one text per principal because an issuer
+/// The issuer, a space, then the subject: stable, and one text per identity because an issuer
 /// holds no whitespace.
-impl fmt::Display for Principal {
+impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.issuer, self.subject)
+    }
+}
+
+/// A principal as a decision is asked for it: its id, and the identity it is known by, which for
+/// a caller is the one its credential was verified as. The default decision adapter decides by
+/// the id; the AuthZEN adapter sends the identity, as it did before principals had ids.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Principal {
+    id: PrincipalId,
+    identity: Identity,
+}
+
+impl Principal {
+    /// The principal `id`, known by `identity`.
+    #[must_use]
+    pub const fn new(id: PrincipalId, identity: Identity) -> Self {
+        Self { id, identity }
+    }
+
+    /// The principal's id.
+    #[must_use]
+    pub const fn id(&self) -> PrincipalId {
+        self.id
+    }
+
+    /// The identity the principal is known by.
+    #[must_use]
+    pub const fn identity(&self) -> &Identity {
+        &self.identity
     }
 }
 
@@ -94,20 +234,85 @@ impl Caller {
 mod tests {
     use super::*;
 
+    const ONES: [u8; PRINCIPAL_ID_RANDOM_BYTES] = [0xff; PRINCIPAL_ID_RANDOM_BYTES];
+    const ZEROS: [u8; PRINCIPAL_ID_RANDOM_BYTES] = [0; PRINCIPAL_ID_RANDOM_BYTES];
+
     #[test]
-    fn refuses_an_empty_or_spaced_issuer_and_an_empty_subject() {
-        assert_eq!(Principal::new("", "ada"), Err(PrincipalError::Issuer));
-        assert_eq!(Principal::new("a b", "ada"), Err(PrincipalError::Issuer));
+    fn issues_a_version_7_uuid_holding_the_millisecond_it_was_issued_at() {
+        let id = PrincipalId::new_v7(0x0123_4567_89ab, ONES);
+        // The first 48 bits are the millisecond, big-endian.
+        assert_eq!(id.to_string(), "01234567-89ab-7fff-bfff-ffffffffffff");
         assert_eq!(
-            Principal::new("https://id", ""),
-            Err(PrincipalError::Subject)
+            PrincipalId::new_v7(0, ZEROS).to_string(),
+            "00000000-0000-7000-8000-000000000000"
         );
     }
 
     #[test]
-    fn renders_distinct_principals_as_distinct_text() {
-        let one = Principal::new("https://id", "a b").unwrap();
-        let two = Principal::new("https://id", "a").unwrap();
+    fn keeps_the_random_bits_beside_the_version_and_the_variant() {
+        let id = PrincipalId::new_v7(1, [0xab, 0xcd, 0xff, 0x12, 0, 0, 0, 0, 0, 0x34]);
+        assert_eq!(id.to_string(), "00000000-0001-7bcd-bf12-000000000034");
+    }
+
+    #[test]
+    fn orders_ids_by_the_millisecond_they_were_issued_at() {
+        let earlier = PrincipalId::new_v7(1_766_000_000_000, ONES);
+        let later = PrincipalId::new_v7(1_766_000_000_001, ZEROS);
+        assert!(earlier < later);
+    }
+
+    #[test]
+    fn reads_back_the_text_it_writes_in_either_case() {
+        let id = PrincipalId::new_v7(1_766_000_000_000, [7; PRINCIPAL_ID_RANDOM_BYTES]);
+        let text = id.to_string();
+        assert_eq!(text.parse::<PrincipalId>(), Ok(id));
+        assert_eq!(text.to_uppercase().parse::<PrincipalId>(), Ok(id));
+    }
+
+    #[test]
+    fn refuses_a_uuid_of_another_version_or_variant_and_text_that_is_no_uuid() {
+        assert!(
+            "01234567-89ab-7def-8123-456789abcdef"
+                .parse::<PrincipalId>()
+                .is_ok()
+        );
+        assert_eq!(
+            "01234567-89ab-4def-8123-456789abcdef".parse::<PrincipalId>(),
+            Err(InvalidPrincipalId::Version)
+        );
+        assert_eq!(
+            "01234567-89ab-7def-c123-456789abcdef".parse::<PrincipalId>(),
+            Err(InvalidPrincipalId::Version)
+        );
+        assert_eq!(
+            "0123456789ab7def8123456789abcdef".parse::<PrincipalId>(),
+            Err(InvalidPrincipalId::Form)
+        );
+        assert_eq!(
+            "01234567-89ab-7def-8123-456789abcdeg".parse::<PrincipalId>(),
+            Err(InvalidPrincipalId::Form)
+        );
+        assert_eq!(
+            "01234567+89ab-7def-8123-456789abcdef".parse::<PrincipalId>(),
+            Err(InvalidPrincipalId::Form)
+        );
+    }
+
+    #[test]
+    fn refuses_an_empty_or_spaced_issuer_and_an_empty_subject() {
+        assert!(Identity::new("https://id", "ada").is_ok());
+        assert_eq!(Identity::new("", "ada"), Err(InvalidIdentity::Issuer));
+        assert_eq!(Identity::new("a b", "ada"), Err(InvalidIdentity::Issuer));
+        assert_eq!(
+            Identity::new("https://id", ""),
+            Err(InvalidIdentity::Subject)
+        );
+    }
+
+    #[test]
+    fn renders_distinct_identities_as_distinct_text() {
+        let one = Identity::new("https://id", "a b").unwrap();
+        let two = Identity::new("https://id", "a").unwrap();
         assert_eq!(one.to_string(), "https://id a b");
         assert_ne!(one.to_string(), two.to_string());
     }

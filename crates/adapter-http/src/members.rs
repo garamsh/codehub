@@ -57,7 +57,7 @@ pub async fn add_member(
     };
     ports
         .members
-        .add_member(&caller, &organisation, &member.principal.principal()?, role)
+        .add_member(&caller, &organisation, member.principal.principal()?, role)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -71,7 +71,7 @@ pub async fn remove_member(
     let organisation = parse("organisation name", &organisation)?;
     ports
         .members
-        .remove_member(&caller, &organisation, &member.principal()?)
+        .remove_member(&caller, &organisation, member.principal()?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -89,7 +89,7 @@ pub async fn add_grant(
         .add_grant(
             &caller,
             &organisation,
-            &grant.principal.principal()?,
+            grant.principal.principal()?,
             &repository,
             parse_prefix(&grant.prefix)?,
             access(&grant.access),
@@ -111,7 +111,7 @@ pub async fn remove_grant(
         .remove_grant(
             &caller,
             &organisation,
-            &grant.principal.principal()?,
+            grant.principal.principal()?,
             &repository,
             parse_prefix(&grant.prefix)?,
             access(&grant.access),

@@ -47,9 +47,6 @@ use crate::problem::Problem;
 
 pub use crate::overload::{Admission, InFlight, Limits};
 
-/// The OpenAPI 3.1 document of the API, served at `/v1/openapi.json`.
-pub const OPENAPI: &str = include_str!("../openapi.json");
-
 /// The dependencies the readiness probe asks about.
 #[async_trait]
 pub trait Readiness: Send + Sync {
@@ -209,9 +206,13 @@ routes! {
     "/v1/runner/jobs/{id}/uploads" => post(jobs::uploads);
     "/v1/runner/jobs/{id}/release" => post(jobs::release);
     "/v1/runner/jobs/held" => post(jobs::held);
-    "/v1/runner/job/{id}" => get(job_api::describe);
-    "/v1/runner/job/{id}/uploads" => post(job_api::uploads);
-    "/v1/runner/job/{id}/result" => post(job_api::report);
+}
+
+routes! {
+    JOB_ROUTES, job_routed, Arc<ApiState>;
+    "/v1/job/{id}" => get(job_api::describe);
+    "/v1/job/{id}/uploads" => post(job_api::uploads);
+    "/v1/job/{id}/result" => post(job_api::report);
 }
 
 routes! {
@@ -230,8 +231,13 @@ routes! {
     "/.well-known/jwks.json" => get(jwks::keys);
 }
 
+/// Serves the codehub API's document from `api-spec` (ADR 0090); the job API's document is
+/// published there and not served.
 async fn openapi() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "application/json")], OPENAPI)
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        api_spec::OPENAPI,
+    )
 }
 
 async fn no_route() -> Problem {
@@ -265,19 +271,22 @@ fn serve(routes: Router<Arc<ApiState>>, state: ApiState) -> Router {
         .merge(health_routed().with_state(readiness))
 }
 
-/// The largest body a runner route reads, in bytes, where the limit of the settings is lower: a
-/// runner's result and uploads list every file the job produced, and a refused one loses the job
-/// (ADR 0055).
+/// The largest body a runner or job route reads, in bytes, where the limit of the settings is
+/// lower: a result and its uploads list every file the job produced, and a refused one loses the
+/// job (ADR 0055).
 const RUNNER_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// The routes of [`RUNNER_ROUTES`], reading bodies up to [`RUNNER_BODY_BYTES`]. The layer is inner
-/// to the limit of the settings and so overrides it.
+/// The routes of [`RUNNER_ROUTES`] and [`JOB_ROUTES`], reading bodies up to
+/// [`RUNNER_BODY_BYTES`]. The layer is inner to the limit of the settings and so overrides it.
 fn runner_bounded() -> Router<Arc<ApiState>> {
-    runner_routed().layer(DefaultBodyLimit::max(RUNNER_BODY_BYTES))
+    runner_routed()
+        .merge(job_routed())
+        .layer(DefaultBodyLimit::max(RUNNER_BODY_BYTES))
 }
 
 /// The router serving the whole API over `state`: every route of [`ROUTES`], [`REGISTRY_ROUTES`],
-/// [`RUNNER_ROUTES`] and [`HEALTH_ROUTES`], and a fallback for a request no route matches.
+/// [`RUNNER_ROUTES`], [`JOB_ROUTES`] and [`HEALTH_ROUTES`], and a fallback for a request no route
+/// matches.
 pub fn router(state: ApiState) -> Router {
     serve(
         routed().merge(registry_routed()).merge(runner_bounded()),
@@ -286,13 +295,14 @@ pub fn router(state: ApiState) -> Router {
 }
 
 /// The router of the user and agent API: every route of [`ROUTES`], [`REGISTRY_ROUTES`] and
-/// [`HEALTH_ROUTES`], and a fallback for a request no route matches, which `/v1/runner/` is.
+/// [`HEALTH_ROUTES`], and a fallback for a request no route matches, which `/v1/runner/` and
+/// `/v1/job/` are.
 pub fn api_router(state: ApiState) -> Router {
     serve(routed().merge(registry_routed()), state)
 }
 
-/// The router of the runner API: every route of [`RUNNER_ROUTES`] and [`HEALTH_ROUTES`], and a
-/// fallback for a request no route matches.
+/// The router of the runner API and the job API: every route of [`RUNNER_ROUTES`], [`JOB_ROUTES`]
+/// and [`HEALTH_ROUTES`], and a fallback for a request no route matches.
 pub fn runner_router(state: ApiState) -> Router {
     serve(runner_bounded(), state)
 }

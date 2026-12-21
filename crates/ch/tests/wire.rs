@@ -1,4 +1,4 @@
-//! The wire types of `ch` against the schemas of `crates/adapter-http/openapi.json`.
+//! The wire types of `ch` against the schemas of the codehub API document of `api-spec`.
 
 use std::collections::BTreeSet;
 
@@ -12,12 +12,7 @@ use serde_json::Value;
 
 #[cfg(test)]
 fn schemas() -> Value {
-    let path = format!(
-        "{}/../adapter-http/openapi.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = std::fs::read_to_string(&path).unwrap();
-    let document: Value = serde_json::from_str(&text).unwrap();
+    let document: Value = serde_json::from_str(api_spec::OPENAPI).unwrap();
     document["components"]["schemas"].clone()
 }
 
@@ -59,8 +54,7 @@ fn grant() -> TransferGrant {
 #[test]
 fn has_the_fields_of_every_schema() {
     let schemas = schemas();
-    let who = || ("https://id.test".to_owned(), "ada".to_owned());
-    let (issuer, subject) = who();
+    let id = "01234567-89ab-7def-8123-456789abcdef".to_owned();
 
     assert_fields(
         &NewName { name: "a".into() },
@@ -82,16 +76,16 @@ fn has_the_fields_of_every_schema() {
     );
     assert_fields(
         &Principal {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            id: id.clone(),
+            issuer: "https://id.test".to_owned(),
+            subject: "ada".to_owned(),
         },
         &schemas["Principal"],
         "Principal",
     );
     assert_fields(
         &Member {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            principal: id.clone(),
             role: Role::Admin,
         },
         &schemas["Member"],
@@ -99,8 +93,7 @@ fn has_the_fields_of_every_schema() {
     );
     assert_fields(
         &Grant {
-            issuer,
-            subject,
+            principal: id,
             prefix: String::new(),
             access: Access::Write,
         },
@@ -243,12 +236,10 @@ fn has_the_values_of_the_enumerations() {
 #[test]
 fn has_the_fields_of_the_runner_and_check_schemas() {
     let schemas = schemas();
-    let issuer = "https://id.test".to_owned();
-    let subject = "r1".to_owned();
+    let principal = "01234567-89ab-7def-8123-456789abcdef".to_owned();
     assert_fields(
         &NewRunner {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
+            principal: principal.clone(),
             labels: vec![],
             repository: Some("app".into()),
         },
@@ -260,8 +251,7 @@ fn has_the_fields_of_the_runner_and_check_schemas() {
             id: 1,
             organisation: "acme".into(),
             repository_id: None,
-            issuer,
-            subject,
+            principal,
             labels: vec![],
         },
         &schemas["Runner"],

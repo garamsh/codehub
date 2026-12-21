@@ -1,6 +1,6 @@
 # ADR 0027: codehub knows one kind of principal, and how a token is obtained is the issuer's and the client's
 
-> Status: accepted
+> Status: accepted; a principal identified by issuer and subject superseded by ADR-0091
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

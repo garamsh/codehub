@@ -23,6 +23,12 @@ spec:
       backendRefs:
         - name: {{ include "codehub.fullname" . }}-runner-api
           port: {{ .Values.runnerApi.service.port }}
+    # The job API (ADR 0090), served by runner-api beside the runner API.
+    - matches:
+        - path: {type: PathPrefix, value: /v1/job/}
+      backendRefs:
+        - name: {{ include "codehub.fullname" . }}-runner-api
+          port: {{ .Values.runnerApi.service.port }}
     - matches:
         - path: {type: Exact, value: /.well-known/jwks.json}
       backendRefs:

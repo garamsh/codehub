@@ -10,8 +10,8 @@ use common::{Server, User, put, repository, serve};
 #[cfg(test)]
 async fn two_green(server: &Server, ada: &User) -> (String, String) {
     repository(ada).await;
-    ada.ok(&["runner", "register", "runner", "--issuer", Server::ISSUER])
-        .await;
+    let runner_id = server.principal_id("runner").await;
+    ada.ok(&["runner", "register", &runner_id]).await;
     let runner = server.token("runner");
     let mut landed = Vec::new();
     // Each landing defines its own check, so each queues a job to pass.

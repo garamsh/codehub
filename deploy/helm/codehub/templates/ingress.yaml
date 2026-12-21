@@ -27,6 +27,13 @@ spec:
               service:
                 name: {{ include "codehub.fullname" . }}-runner-api
                 port: {name: http}
+          # The job API (ADR 0090), served by runner-api beside the runner API.
+          - path: /v1/job/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "codehub.fullname" . }}-runner-api
+                port: {name: http}
           # The keys codehub signs with, public by ADR 0068: this exact path and nothing else
           # outside /v1/.
           - path: /.well-known/jwks.json

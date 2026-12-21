@@ -9,8 +9,8 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresMembership, PostgresOwedChecks, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::check::CheckDefinition;
@@ -43,6 +43,8 @@ pub struct Harness {
     pub outbox: Arc<PostgresDirectoryOutbox>,
     /// Identity verification, in memory.
     pub identity: Arc<MemoryIdentityVerification>,
+    /// The principal directory.
+    pub principals: Arc<PostgresPrincipalDirectory>,
     /// Organisation membership and grants.
     pub membership: Arc<PostgresMembership>,
     /// The authorisation decision.
@@ -90,6 +92,7 @@ impl Harness {
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             outbox: Arc::new(PostgresDirectoryOutbox::new(&database)),
             identity: Arc::new(MemoryIdentityVerification::default()),
+            principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
@@ -125,6 +128,7 @@ impl Deployment for Harness {
     type CacheRefs = PostgresCacheRefs;
     type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
+    type Principals = PostgresPrincipalDirectory;
 
     async fn start() -> Self {
         Self::new().await
@@ -156,6 +160,10 @@ impl Deployment for Harness {
 
     fn identity(&self) -> &Arc<MemoryIdentityVerification> {
         &self.identity
+    }
+
+    fn principals(&self) -> &Arc<PostgresPrincipalDirectory> {
+        &self.principals
     }
 
     fn membership(&self) -> &Arc<PostgresMembership> {

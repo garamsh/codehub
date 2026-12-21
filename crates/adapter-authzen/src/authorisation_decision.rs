@@ -234,15 +234,18 @@ impl AuthzenAuthorisationDecision {
         }
     }
 
-    /// The subject as the profile names it.
+    /// The subject as the profile names it: the identity the principal is known by, as before
+    /// principals had ids. What the `grn` profile sends for the principal's id is open on issue
+    /// #437, so neither profile sends the id yet.
     fn subject_value(&self, subject: &Principal) -> Value {
+        let identity = subject.identity();
         match self.profile {
             Profile::Plain => json!({
                 "type": "principal",
-                "id": subject.subject(),
-                "properties": {"issuer": subject.issuer()},
+                "id": identity.subject(),
+                "properties": {"issuer": identity.issuer()},
             }),
-            Profile::Grn => json!({"type": "grn", "id": subject.subject()}),
+            Profile::Grn => json!({"type": "grn", "id": identity.subject()}),
         }
     }
 

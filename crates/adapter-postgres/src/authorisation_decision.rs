@@ -170,7 +170,7 @@ fn verdict(held: &Held, action: Action, resource: &Resource) -> Decision {
 }
 
 impl PostgresAuthorisationDecision {
-    /// The role `subject` holds in `organisation` and its grants in `repository`.
+    /// The role `subject`, by its id, holds in `organisation` and its grants in `repository`.
     async fn held(
         &self,
         subject: &Principal,
@@ -184,13 +184,12 @@ impl PostgresAuthorisationDecision {
             .query_as::<(String, Option<Vec<u8>>, Option<String>)>(
                 "select m.role, g.prefix, g.access from members m \
              left join grants g \
-             on g.organisation = m.organisation and g.issuer = m.issuer \
-             and g.subject = m.subject and g.repository = $4 \
-             where m.organisation = $1 and m.issuer = $2 and m.subject = $3",
+             on g.organisation = m.organisation and g.principal = m.principal \
+             and g.repository = $3 \
+             where m.organisation = $1 and m.principal = $2::uuid",
             )
             .bind(organisation.as_str())
-            .bind(subject.issuer())
-            .bind(subject.subject())
+            .bind(conversion::principal_column(subject.id()))
             .bind(repository)
             .fetch_all(&self.pool)
             .await

@@ -4,8 +4,9 @@ use std::fmt;
 
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::path::Prefix;
-use crate::domain::principal::{Caller, Principal};
+use crate::domain::principal::{Caller, PrincipalId};
 use crate::port::driven::membership::{Access, MembershipError, Role};
+use crate::port::driven::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::repository_directory::DirectoryError;
 use crate::port::driving::access::AccessError;
 
@@ -18,12 +19,14 @@ pub trait Members: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`.
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Principals`] with [`PrincipalDirectoryError::UnknownPrincipal`] where no
+    /// principal has the id `principal`.
     async fn add_member(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembersError>;
 
@@ -38,7 +41,7 @@ pub trait Members: Send + Sync {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembersError>;
 
     /// Gives the member `principal` `access` on the paths under `prefix` in `repository`.
@@ -55,7 +58,7 @@ pub trait Members: Send + Sync {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         repository: &RepositoryName,
         prefix: Prefix,
         access: Access,
@@ -70,7 +73,7 @@ pub trait Members: Send + Sync {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         repository: &RepositoryName,
         prefix: Prefix,
         access: Access,
@@ -86,6 +89,8 @@ pub enum MembersError {
     Directory(DirectoryError),
     /// Membership refused or failed.
     Membership(MembershipError),
+    /// The principal directory refused or failed.
+    Principals(PrincipalDirectoryError),
     /// A `run`, `image_pull`, `image_push` or `release` grant names a prefix other than the
     /// whole repository (ADR 0051, 0053, 0074).
     WholeRepositoryGrantOnPrefix,
@@ -99,6 +104,7 @@ impl fmt::Display for MembersError {
             Self::Access(error) => write!(f, "{error}"),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Membership(error) => write!(f, "{error}"),
+            Self::Principals(error) => write!(f, "{error}"),
             Self::WholeRepositoryGrantOnPrefix => {
                 write!(
                     f,
@@ -118,6 +124,7 @@ impl std::error::Error for MembersError {
             Self::Access(error) => Some(error),
             Self::Directory(error) => Some(error),
             Self::Membership(error) => Some(error),
+            Self::Principals(error) => Some(error),
             Self::WholeRepositoryGrantOnPrefix | Self::ExternallyAdministered => None,
         }
     }
@@ -138,5 +145,11 @@ impl From<DirectoryError> for MembersError {
 impl From<MembershipError> for MembersError {
     fn from(error: MembershipError) -> Self {
         Self::Membership(error)
+    }
+}
+
+impl From<PrincipalDirectoryError> for MembersError {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        Self::Principals(error)
     }
 }

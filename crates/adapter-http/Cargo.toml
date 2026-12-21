@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+api-spec = { path = "../api-spec" }
 app = { path = "../app" }
 async-trait.workspace = true
 axum = { workspace = true, features = ["json", "matched-path", "query"] }

@@ -1,4 +1,4 @@
-//! garam's stack (the `garam` profile of `compose.yaml`, started by `make e2e-garam`) as the end-to-end tests meet it: its
+//! garam's stack (`compose.garam.yaml`, started by `make e2e-garam`) as the end-to-end tests meet it: its
 //! organisations and people, the tokens it issues, and the policies that make its decisions.
 //!
 //! garam's console and its platform write what these helpers write directly: a person's sign-in,
@@ -72,7 +72,7 @@ impl Garam {
         }
     }
 
-    /// A key file the e2e example `garam_keys` wrote: `codehub.pem`, which garam holds the public half of, or
+    /// A key file the e2e harness `e2e-stack` wrote: `codehub.pem`, which garam holds the public half of, or
     /// `other.pem`, which it does not.
     pub fn key(&self, name: &str) -> PathBuf {
         self.dir.join(name)
@@ -224,7 +224,7 @@ impl Garam {
         let out = bounded("docker")
             .args(["compose", "-f"])
             .arg(&self.compose)
-            .args(["-p", &self.project, "--profile", "garam"])
+            .args(["-p", &self.project])
             .args(["exec", "-T", service, "psql", "-U", "garam", "-d", database])
             .args(["-v", "ON_ERROR_STOP=1", "-tAc", sql])
             .output()

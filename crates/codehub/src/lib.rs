@@ -23,8 +23,9 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresRateAllowance,
-    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory,
+    PostgresRateAllowance, PostgresReleaseRefs, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::deletion::Retention;
@@ -292,6 +293,9 @@ fn verifier(
 /// The adapters the authorisation mode selects: the decision point, and where directory changes go.
 type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 
+/// The token client and the signer of its assertions, none where it authenticates by a secret.
+type TokenClientAndSigner = (Arc<TokenClient>, Option<Arc<dyn Signer>>);
+
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
@@ -304,7 +308,7 @@ fn token_client(
     authentication: ClientAuthentication,
     ca: Option<&PinnedCa>,
     timeout: Duration,
-) -> Result<(Arc<TokenClient>, Option<Arc<dyn Signer>>), Error> {
+) -> Result<TokenClientAndSigner, Error> {
     let (authentication, signer) = match authentication {
         ClientAuthentication::Secret {
             client_id,
@@ -407,9 +411,9 @@ fn authzen(
 /// Which routes a serving process answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routes {
-    /// `/v1` except `/v1/runner/`.
+    /// `/v1` except `/v1/runner/` and `/v1/job/`.
     Api,
-    /// `/v1/runner/`.
+    /// `/v1/runner/` and `/v1/job/`.
     RunnerApi,
     /// Every route, after migrating, with the directory outbox relayed in the same process.
     All,
@@ -754,7 +758,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 None,
             ),
             AuthorisationMode::Authzen(mode) => authzen(
-                mode,
+                *mode,
                 serving.client.authzen_audience.clone(),
                 serving.authorisation.authzen_evaluations,
                 timing.authzen_timeout(),
@@ -786,7 +790,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         changes,
         delivery: relay.clone(),
         identity,
-
+        principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
         administration,
         retention,
         max_upload_size: object_options.max_object_size,

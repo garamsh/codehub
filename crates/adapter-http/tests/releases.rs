@@ -20,9 +20,9 @@ async fn green(api: &Api, ada: &str) -> String {
     let landed = api.land(ada, "acme", "d").await;
     let changeset = landed.body["changeset"].as_str().unwrap().to_owned();
     let repository = api.repository_id("acme").await;
-    api.stores
-        .log()
-        .compare_and_swap(repository, Ref::LastGreen, None, changeset.parse().unwrap())
+    let log = api.stores.log();
+    let held = log.read_ref(repository, Ref::LastGreen).await.unwrap();
+    log.compare_and_swap(repository, Ref::LastGreen, held, changeset.parse().unwrap())
         .await
         .unwrap();
     changeset

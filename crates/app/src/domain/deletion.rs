@@ -1,6 +1,6 @@
 //! Deletion: what a tombstone records, and how long it is kept before the data is purged.
 
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 
 /// When something was deleted, and by whom.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -8,7 +8,7 @@ pub struct Deletion {
     /// Seconds since 1970-01-01T00:00:00Z.
     pub at: i64,
     /// Who deleted it.
-    pub by: Principal,
+    pub by: PrincipalId,
 }
 
 /// How long a deleted repository or organisation can be undeleted before its purge is due.

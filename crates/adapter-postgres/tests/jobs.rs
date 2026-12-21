@@ -51,7 +51,7 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
     let registered = NewRegistration {
         organisation: "acme".parse().unwrap(),
         repository: None,
-        principal: Harness::principal("bot"),
+        principal: harness.principal_id("bot").await,
         labels: BTreeSet::<Label>::new(),
     };
     let id = harness.registry.register(registered.clone()).await.unwrap();

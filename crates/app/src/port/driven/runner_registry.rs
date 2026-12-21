@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::domain::name::OrganisationName;
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::runner::{NewRegistration, Registration, RegistrationId};
 
 /// Holds the registrations. A principal may hold several.
@@ -47,7 +47,7 @@ pub trait RunnerRegistry: Send + Sync {
     /// [`RunnerRegistryError::Backend`] where the registry fails.
     async fn of_principal(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<Vec<Registration>, RunnerRegistryError>;
 }
 

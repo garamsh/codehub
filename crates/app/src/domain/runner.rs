@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::domain::job::Job;
 use crate::domain::name::{Label, OrganisationName};
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::NewRun;
 
@@ -44,7 +44,7 @@ pub struct NewRegistration {
     /// The one repository of the organisation it may take checks of; `None` for all of them.
     pub repository: Option<RepositoryId>,
     /// The runner.
-    pub principal: Principal,
+    pub principal: PrincipalId,
     /// What the runner offers; a check is taken only by a runner that offers all its labels.
     pub labels: BTreeSet<Label>,
 }
@@ -124,7 +124,7 @@ mod tests {
             registered: NewRegistration {
                 organisation: "acme".parse().unwrap(),
                 repository: repository.map(RepositoryId::new),
-                principal: Principal::new("https://id.test", "runner").unwrap(),
+                principal: PrincipalId::new_v7(1, [1; 10]),
                 labels: labels.iter().map(|l| l.parse().unwrap()).collect(),
             },
         }
@@ -150,7 +150,7 @@ mod tests {
         NewRun {
             organisation: organisation.parse().unwrap(),
             repository: RepositoryId::new(repository),
-            principal: Principal::new("https://id.test", "ada").unwrap(),
+            principal: PrincipalId::new_v7(1, [2; 10]),
             draft: "work".parse().unwrap(),
             instance: crate::domain::draft::Instance::new(1),
             version: 0,

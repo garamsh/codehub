@@ -228,17 +228,10 @@ impl<'a> Api<'a> {
     /// # Errors
     ///
     /// Fails where the request or the server's answer fails.
-    pub async fn delete_member(
-        &self,
-        organisation: &str,
-        member: &Principal,
-    ) -> Result<(), Failure> {
+    pub async fn delete_member(&self, organisation: &str, principal: &str) -> Result<(), Failure> {
         let path = format!("orgs/{}/members", encode(organisation));
-        self.delete_with_query(
-            &path,
-            &[("issuer", &member.issuer), ("subject", &member.subject)],
-        )
-        .await
+        self.delete_with_query(&path, &[("principal", principal)])
+            .await
     }
 
     /// Adds (`add`) or removes a grant on a repository.
@@ -265,8 +258,7 @@ impl<'a> Api<'a> {
                 Access::Release => "release",
             };
             let query = [
-                ("issuer", grant.issuer.as_str()),
-                ("subject", &grant.subject),
+                ("principal", grant.principal.as_str()),
                 ("prefix", &grant.prefix),
                 ("access", access),
             ];

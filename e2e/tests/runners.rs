@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Server, TestDatabase, TokenUser, binary, keycloak_token, unique};
+use common::{Server, TestDatabase, TokenUser, binary, keycloak_token, principal_id, unique};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -104,12 +102,11 @@ impl Runner {
     }
 }
 
-/// The token file and the identity of one Keycloak user as a runner.
+/// The token file of one Keycloak user as a runner, and the id of the principal it names.
 #[cfg(test)]
 struct Identity {
     token_file: PathBuf,
-    issuer: String,
-    subject: String,
+    principal: String,
 }
 
 /// One server, its organisation `acme` with the repository `app`, and alice, who administers it.
@@ -147,31 +144,21 @@ impl World {
         alice
     }
 
-    /// The token of `user` in a file of its own, and who it names.
+    /// The token of `user` in a file of its own, and the principal it names.
     async fn identity(&self, user: &str) -> Identity {
         let token = keycloak_token("TEST", user).await;
-        let payload = token.split('.').nth(1).unwrap();
-        let claims: Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
         let token_file = self.scratch.dir.join(format!("token-{user}"));
         std::fs::write(&token_file, &token).unwrap();
         Identity {
             token_file,
-            issuer: claims["iss"].as_str().unwrap().to_owned(),
-            subject: claims["sub"].as_str().unwrap().to_owned(),
+            principal: principal_id(&self.server.base, &token).await,
         }
     }
 
     /// Registers `runner` as a runner of the organisation `admin` has selected, with `labels`, and
     /// returns the registration's id.
     async fn register(&self, admin: &TokenUser, runner: &Identity, labels: &[&str]) -> String {
-        let mut arguments = vec![
-            "runner",
-            "register",
-            &runner.subject,
-            "--issuer",
-            &runner.issuer,
-        ];
+        let mut arguments = vec!["runner", "register", &runner.principal];
         for label in labels {
             arguments.extend(["--label", label]);
         }
@@ -222,10 +209,22 @@ impl World {
     }
 }
 
-/// `check` as the definition in `.codehub/checks.toml` that runs `command`, with `extra` lines.
+/// The `[[check]]` table of the check `name` that runs `command`, with `extra` lines.
+#[cfg(test)]
+fn check(name: &str, command: &str, extra: &str) -> String {
+    format!("[[check]]\nname = {name:?}\ncommand = {command:?}\n{extra}\n")
+}
+
+/// A `.codehub/checks.toml` of format version 1 holding the tables `checks`.
+#[cfg(test)]
+fn checks_file(checks: &[String]) -> String {
+    format!("version = 1\n\n{}", checks.concat())
+}
+
+/// A `.codehub/checks.toml` defining the one check `name` that runs `command`, with `extra` lines.
 #[cfg(test)]
 fn definition(name: &str, command: &str, extra: &str) -> String {
-    format!("[[check]]\nname = {name:?}\ncommand = {command:?}\n{extra}\n")
+    checks_file(&[check(name, command, extra)])
 }
 
 /// Lands `files` as one changeset for `user` and returns its identifier.
@@ -309,15 +308,7 @@ async fn registers_a_runner_and_lists_it() {
     let organisation = world.register(&world.alice, &bob, &["linux", "gpu"]).await;
     let repository = world
         .alice
-        .ok(&[
-            "runner",
-            "register",
-            &bob.subject,
-            "--issuer",
-            &bob.issuer,
-            "--repo",
-            "app",
-        ])
+        .ok(&["runner", "register", &bob.principal, "--repo", "app"])
         .await
         .trim()
         .to_owned();
@@ -333,22 +324,17 @@ async fn registers_a_runner_and_lists_it() {
     let line = found(&organisation).unwrap();
     assert!(line.contains(" organisation "), "{line}");
     assert!(
-        line.ends_with(&format!("{} {} gpu,linux", bob.issuer, bob.subject)),
+        line.ends_with(&format!("{} gpu,linux", bob.principal)),
         "{line}"
     );
     let line = found(&repository).unwrap();
     assert!(line.contains(" repository:"), "{line}");
-    assert!(
-        line.ends_with(&format!("{} {} -", bob.issuer, bob.subject)),
-        "{line}"
-    );
+    assert!(line.ends_with(&format!("{} -", bob.principal)), "{line}");
 
     // A registration is the administrator's to make: carol, who is not a member, may not.
     let carol = TokenUser::new(&world.server, "TEST", "carol").await;
     carol.ok(&["use", "acme/app"]).await;
-    let refused = carol
-        .ch(&["runner", "register", &bob.subject, "--issuer", &bob.issuer])
-        .await;
+    let refused = carol.ch(&["runner", "register", &bob.principal]).await;
     assert_eq!(refused.code, Some(5), "{}", refused.stderr);
     assert_eq!(world.alice.ok(&["runner", "list"]).await, listed);
 }
@@ -362,11 +348,10 @@ async fn a_landing_queues_its_checks() {
     let plain = land(alice, &[("a.txt", "a\n")]).await;
     assert_eq!(checks(alice, &plain).await["checks"], serde_json::json!([]));
 
-    let definitions = [
-        definition("unit", "true", "labels = [\"linux\"]"),
-        definition("lint", "true", "blocking = false"),
-    ]
-    .concat();
+    let definitions = checks_file(&[
+        check("unit", "true", "labels = [\"linux\"]"),
+        check("lint", "true", "blocking = false"),
+    ]);
     let landed = land_checks(alice, &definitions).await;
 
     let listed = checks(alice, &landed).await;
@@ -425,11 +410,7 @@ async fn last_green_moves_when_every_blocking_check_passes() {
     world.register(alice, &bob, &[]).await;
     let base = land(alice, &[("a.txt", "a\n")]).await;
     assert_eq!(checks(alice, &base).await["last_green"], base.as_str());
-    let definitions = [
-        definition("unit", "true", ""),
-        definition("lint", "true", ""),
-    ]
-    .concat();
+    let definitions = checks_file(&[check("unit", "true", ""), check("lint", "true", "")]);
     let landed = land_checks(alice, &definitions).await;
     assert_eq!(checks(alice, &landed).await["last_green"], base.as_str());
 

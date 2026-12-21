@@ -158,7 +158,7 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
         };
         let allowed = lock(&self.state)
             .members
-            .get(&(organisation.clone(), subject.clone()))
+            .get(&(organisation.clone(), subject.id()))
             .is_some_and(|member| permits(member, action, resource));
         Ok(if allowed {
             Decision::Allow

@@ -9,13 +9,13 @@ use super::changeset::Change;
 use super::file::File;
 use super::name::DraftName;
 use super::path::Path;
-use super::principal::Principal;
+use super::principal::PrincipalId;
 
 /// A draft inside its repository: a principal's draft of that name.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct DraftId {
     /// Whose draft it is.
-    pub principal: Principal,
+    pub principal: PrincipalId,
     /// What the principal calls it.
     pub name: DraftName,
 }

@@ -7,7 +7,8 @@ use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
     MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore,
     MemoryIdentityVerification, MemoryJobQueue, MemoryMembership, MemoryObjectStore,
-    MemoryOwedChecks, MemoryReleaseRefs, MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryOwedChecks, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
+    MemoryRunnerRegistry,
 };
 use app::domain::check::CheckDefinition;
 use app::domain::repository::RepositoryId;
@@ -113,6 +114,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub releases: Arc<MemoryReleaseRefs>,
     /// The check definitions.
     pub definitions: Arc<K::Adapter>,
+    /// The principal directory.
+    pub principals: Arc<MemoryPrincipalDirectory>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -131,6 +134,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             delivery: Arc::new(HeldRelay::new(directory.outbox())),
             directory: Arc::new(directory),
             identity: Arc::default(),
+            principals: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
             registry: Arc::default(),
@@ -159,6 +163,7 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type CacheRefs = MemoryCacheRefs;
     type Releases = MemoryReleaseRefs;
     type Definitions = K::Adapter;
+    type Principals = MemoryPrincipalDirectory;
 
     async fn start() -> Self {
         Self::default()
@@ -190,6 +195,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn identity(&self) -> &Arc<MemoryIdentityVerification> {
         &self.identity
+    }
+
+    fn principals(&self) -> &Arc<MemoryPrincipalDirectory> {
+        &self.principals
     }
 
     fn membership(&self) -> &Arc<MemoryMembership> {

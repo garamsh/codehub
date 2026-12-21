@@ -1,6 +1,6 @@
 # ADR 0079: The microVM executor driver runs each job as a naru Machine through the Machine API, and codehub drives no VMM
 
-> Status: accepted
+> Status: superseded by ADR-0096
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

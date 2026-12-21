@@ -78,10 +78,10 @@ To log in, open http://127.0.0.1:18080/dex/device and enter the code RLVT-BLNF
 Or open http://127.0.0.1:18080/dex/device?user_code=RLVT-BLNF
 ```
 
-Open the address in a browser, enter the code, and log in as `alice@example.test` with the password `CODEHUB_TEST_OIDC_PASSWORD_ALICE` holds in `dev/test.env` (the account is in `dev/dex/config.yaml`). The command then prints the subject and issuer of the principal, and exits 0:
+Open the address in a browser, enter the code, and log in as `alice@example.test` with the password `CODEHUB_TEST_OIDC_PASSWORD_ALICE` holds in `dev/test.env` (the account is in `dev/dex/config.yaml`). The command then prints the subject and issuer of the identity and the id of the principal it is linked to, which `ch member add` and `ch runner register` name, and exits 0 (the id below was written by hand when principal ids were added, ADR 0091, and differs per server):
 
 ```text
-logged in as CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMGExMWMSBWxvY2Fs at http://127.0.0.1:18080/dex
+logged in as CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMGExMWMSBWxvY2Fs at http://127.0.0.1:18080/dex, principal 019b3c1e-8a40-7c2d-9e51-3f0a6b2d4c71
 ```
 
 `ch` keeps the server, the token and the selected repository in `$XDG_CONFIG_HOME/ch/state.json` (`~/.config/ch/state.json` where the variable is unset), readable by you only.
@@ -299,13 +299,18 @@ The output below was produced on 2026-11-13 from the commit `76660678f22722c7910
 
 A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each command on this machine. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
 
-1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). Bob's subject and the issuer are in `dev/test.env`:
+1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). A registration names bob's principal by its id, which `GET /v1/principal` answers for a token of bob's, here one from the same password grant as step 2's (ADR 0091; the id below was written by hand when principal ids were added, and differs per server):
 
    ```console
-   $ ch runner register "$CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB" --issuer "$CODEHUB_TEST_KEYCLOAK_ISSUER"
+   $ bob_token=$(curl -s -u "$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_ID:$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_SECRET" \
+       -d grant_type=password -d username=bob \
+       --data-urlencode "password=$CODEHUB_TEST_KEYCLOAK_PASSWORD_BOB" \
+       "$CODEHUB_TEST_KEYCLOAK_ISSUER/protocol/openid-connect/token" | jq -r .access_token)
+   $ bob=$(curl -s -H "Authorization: Bearer $bob_token" http://127.0.0.1:8080/v1/principal | jq -r .id)
+   $ ch runner register "$bob"
    1
    $ ch runner list
-   1 organisation http://127.0.0.1:18081/realms/codehub 00000000-0000-4000-8000-0000000000b0 -
+   1 organisation 019b3c1e-9f02-7a11-8c3d-52e7f04a1b96 -
    ```
 
 2. Start `codehub-runner` in a third terminal, from the repository root, with bob's token in a file. It stays in the foreground and prints a line when a job starts and when it ends, for example `job 1 ended: Passed`. The token expires after a few minutes and the runner reads the file again before each request, so write the token again with the same `curl` when `ch checks` stops making progress:
@@ -321,10 +326,12 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE"
    ```
 
-3. In the second terminal, land a change with a `.codehub/checks.toml`. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
+3. In the second terminal, land a change with a `.codehub/checks.toml`. It opens with `version = 1`, the format version, which the server requires and refuses any other value of. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
 
    ```console
    $ cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"
@@ -361,6 +368,8 @@ A runner is a principal registered to claim the jobs of an organisation's checks
 
    ```sh
    cat > "$tmp/checks.toml" <<'EOF'
+   version = 1
+
    [[check]]
    name = "unit"
    command = "echo unit ok"
@@ -465,7 +474,7 @@ The end-to-end test also sets `CODEHUB_AUTHZEN_TOKEN_CA_FILE` and `CODEHUB_AUTHZ
 $ make e2e-garam
 ```
 
-The target starts garam's stack from the `garam` profile of `compose.yaml` (the server and policy images pinned by digest, two PostgreSQL containers and a Caddy gateway) with keys generated for the run, runs the tests of `e2e/tests/garam.rs` against the built `codehub` and `ch`, and removes the stack, its volumes and the keys at every exit. It needs the images in the local Docker image store (`pull_policy: never`), free host ports 28081 to 28083, and is not part of `make ci`. After the services of `compose.yaml` are healthy and the build is done, its output ends:
+The target starts garam's stack from `compose.garam.yaml` (the server and policy images pinned by digest, two PostgreSQL containers and a Caddy gateway) with keys generated for the run, runs the tests of `e2e/tests/garam.rs` against the built `codehub` and `ch`, and removes the stack, its volumes and the keys at every exit. It needs the images in the local Docker image store (`pull_policy: never`), free host ports 28081 to 28083, and is not part of `make ci`. After the services of `compose.yaml` are healthy and the build is done, its output ends:
 
 ```text
 policy feed started: 0 entities marked
