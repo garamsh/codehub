@@ -70,6 +70,9 @@ pub enum Access {
     ImagePush,
     /// Create, move and delete release refs; the whole repository only.
     Release,
+    /// Create, move and delete proposal refs, and work in a draft on the paths the member may
+    /// read; the whole repository only.
+    Propose,
 }
 
 /// A principal and its role in an organisation.

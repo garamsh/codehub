@@ -7,6 +7,7 @@ use crate::domain::address::Address;
 use crate::domain::changeset::Changeset;
 use crate::domain::encoding::EncodeError;
 use crate::domain::path::Path;
+use crate::domain::proposal::ProposalName;
 use crate::domain::repository::RepositoryId;
 
 /// A named ref of a repository.
@@ -20,6 +21,9 @@ pub enum Ref {
     /// The newest changeset on `main` at which the checks of this folder, and every check they
     /// need, have passed; it only moves forward along `main` (ADR 0074). The root has none.
     FolderLastGreen(Path),
+    /// `proposal/<name>`: a change put forward for review without landing it, which may point at
+    /// any changeset of the repository (ADR 0105).
+    Proposal(ProposalName),
 }
 
 /// Holds the changesets of each repository and moves its refs. Each operation reads or writes the
@@ -115,6 +119,16 @@ pub trait ChangesetLog: Send + Sync {
         &self,
         repository: RepositoryId,
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError>;
+
+    /// Every [`Ref::Proposal`] of the repository, with the changeset it points at.
+    ///
+    /// # Errors
+    ///
+    /// The log's [`ChangesetLogError`].
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError>;
 }
 
 /// Why the changeset log refused or did not answer.

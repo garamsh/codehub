@@ -1,7 +1,8 @@
-//! Members of an organisation and their grants.
+//! Members of an organisation, its teams, their grants, and which of its repositories are public.
 
 use std::sync::Arc;
 
+use app::domain::principal::Caller;
 use app::port::driven::membership::{Access, Role};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -27,6 +28,7 @@ pub enum AccessBody {
     ImagePull,
     ImagePush,
     Release,
+    Propose,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +36,12 @@ pub struct MemberBody {
     #[serde(flatten)]
     principal: PrincipalBody,
     role: RoleBody,
+}
+
+#[derive(Deserialize)]
+pub struct TeamGrantBody {
+    prefix: String,
+    access: AccessBody,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +128,143 @@ pub async fn remove_grant(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn create_team(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, team)): Params<(String, String)>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .create_team(&caller, &organisation, &team)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_team(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, team)): Params<(String, String)>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .delete_team(&caller, &organisation, &team)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn add_team_member(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, team)): Params<(String, String)>,
+    Body(member): Body<PrincipalBody>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .add_team_member(&caller, &organisation, &team, member.principal()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_team_member(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, team)): Params<(String, String)>,
+    Queried(member): Queried<PrincipalBody>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .remove_team_member(&caller, &organisation, &team, member.principal()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn add_team_grant(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, team)): Params<(String, String, String)>,
+    Body(grant): Body<TeamGrantBody>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let repository = parse("repository name", &repository)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .add_team_grant(
+            &caller,
+            &organisation,
+            &team,
+            &repository,
+            parse_prefix(&grant.prefix)?,
+            access(&grant.access),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_team_grant(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, team)): Params<(String, String, String)>,
+    Queried(grant): Queried<TeamGrantBody>,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let repository = parse("repository name", &repository)?;
+    let team = parse("team name", &team)?;
+    ports
+        .members
+        .remove_team_grant(
+            &caller,
+            &organisation,
+            &team,
+            &repository,
+            parse_prefix(&grant.prefix)?,
+            access(&grant.access),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Makes the repository public where `public`, and private again otherwise.
+async fn set_public(
+    ports: &ApiState,
+    caller: &Caller,
+    organisation: &str,
+    repository: &str,
+    public: bool,
+) -> Result<StatusCode, Problem> {
+    let organisation = parse("organisation name", organisation)?;
+    let repository = parse("repository name", repository)?;
+    ports
+        .members
+        .set_public(caller, &organisation, &repository, public)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn make_public(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+) -> Result<StatusCode, Problem> {
+    set_public(&ports, &caller, &organisation, &repository, true).await
+}
+
+pub async fn make_private(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+) -> Result<StatusCode, Problem> {
+    set_public(&ports, &caller, &organisation, &repository, false).await
+}
+
 const fn access(body: &AccessBody) -> Access {
     match body {
         AccessBody::Read => Access::Read,
@@ -128,5 +273,6 @@ const fn access(body: &AccessBody) -> Access {
         AccessBody::ImagePull => Access::ImagePull,
         AccessBody::ImagePush => Access::ImagePush,
         AccessBody::Release => Access::Release,
+        AccessBody::Propose => Access::Propose,
     }
 }

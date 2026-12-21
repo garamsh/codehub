@@ -897,7 +897,7 @@
             "description": "The grant was given."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push` or `release` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1008,7 +1008,8 @@
                 "run",
                 "image_pull",
                 "image_push",
-                "release"
+                "release",
+                "propose"
               ]
             }
           }
@@ -1049,6 +1050,745 @@
           },
           "404": {
             "description": "The repository does not exist, or the principal is not a member.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/teams/{team}": {
+      "put": {
+        "summary": "Add a team, with no member and no grant; a team that exists is kept as it is (ADR 0105).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The team exists."
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove a team, with its members' places in it and its grants.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The team was removed."
+          },
+          "400": {
+            "description": "A name, path, address or query parameter is malformed or missing.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation has no such team.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/teams/{team}/members": {
+      "put": {
+        "summary": "Put a member in a team, so that it holds the team's grants; a member already in it is not an error.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Principal"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The member is in the team."
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation has no such team, or the principal is not a member; the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Take a principal out of a team; one not in it is not an error.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "principal",
+            "in": "query",
+            "required": true,
+            "description": "The principal's id.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The principal is not in the team."
+          },
+          "400": {
+            "description": "A name, path, address or query parameter is malformed or missing.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation has no such team.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/teams/{team}/grants": {
+      "put": {
+        "summary": "Give a team a grant on the repository, which each of its members then holds (ADR 0105).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamGrant"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The grant is held."
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation holds no such repository, or has no such team; the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Take a grant from a team; a grant not held is not an error.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "description": "The team's name: 1 to 63 bytes of lowercase ASCII letters, digits and `-`, starting with a letter or a digit.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "required": true,
+            "description": "The directory covered; empty for the whole repository.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "access",
+            "in": "query",
+            "required": true,
+            "description": "What the grant allows.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write",
+                "run",
+                "image_pull",
+                "image_push",
+                "release",
+                "propose"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The grant is not held."
+          },
+          "400": {
+            "description": "A name, path, address or query parameter is malformed or missing, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation holds no such repository, or has no such team; the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/public": {
+      "put": {
+        "summary": "Make the repository public: every authenticated principal may read it (ADR 0105).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The repository is public."
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation holds no such repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Make the repository private again: only its members' grants let a principal read it.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The repository is private."
+          },
+          "400": {
+            "description": "A name, path, address or query parameter is malformed or missing.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation holds no such repository.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4157,7 +4897,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/refs": {
       "get": {
-        "summary": "List the refs the caller may read: `main`, `last-green`, the folder last-greens and the release refs.",
+        "summary": "List the refs the caller may read: `main`, `last-green`, the folder last-greens, the release refs and the proposal refs.",
         "parameters": [
           {
             "name": "org",
@@ -4435,6 +5175,240 @@
           },
           "403": {
             "description": "The caller may read the repository and holds no `release` on it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, the ref is unknown, or it is not set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ref points elsewhere.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/refs/proposal/{name}": {
+      "put": {
+        "summary": "Create or move a proposal ref to a changeset made of the caller's draft on the draft's base (ADR 0105). The draft stays open and `main` does not move.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The proposal ref's name, after `proposal/`; may hold `/`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProposalRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ref as it now is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListedRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `propose` on it, or may not read a path the draft changes; the detail names those paths.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, or the caller has no such draft.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ref is not as expected, or a file of the draft stands where a directory is or under a file; the detail names those paths.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a proposal ref.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The proposal ref's name, after `proposal/`; may hold `/`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "expected",
+            "in": "query",
+            "required": true,
+            "description": "Where the ref is expected to point.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The ref is deleted."
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `propose` on it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5121,9 +6095,10 @@
               "run",
               "image_pull",
               "image_push",
-              "release"
+              "release",
+              "propose"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull`, `image_push` and `release` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
           }
         }
       },
@@ -5854,7 +6829,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "`main`, `last-green`, `last-green/<folder>` or `release/<name>`."
+            "description": "`main`, `last-green`, `last-green/<folder>`, `release/<name>` or `proposal/<name>`."
           },
           "changeset": {
             "$ref": "#/components/schemas/Address"
@@ -7135,6 +8110,52 @@
                 }
               }
             }
+          }
+        }
+      },
+      "TeamGrant": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "access"
+        ],
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "description": "The directory the grant covers, components separated by `/`; empty for the whole repository."
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "run",
+              "image_pull",
+              "image_push",
+              "release",
+              "propose"
+            ],
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
+          }
+        }
+      },
+      "PutProposalRef": {
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "description": "The caller's draft whose changes the proposal holds."
+          },
+          "expected": {
+            "$ref": "#/components/schemas/Address",
+            "description": "Where the ref is expected to point; without it the ref is created, and it must not exist."
+          },
+          "message": {
+            "type": "string",
+            "description": "The changeset's message; empty or absent takes the draft's description."
           }
         }
       }

@@ -534,6 +534,7 @@ async fn names_every_action_on_the_wire() {
         Action::ImagePush,
         Action::DeleteOrganisation,
         Action::DeleteRepository,
+        Action::Propose,
     ] {
         adapter
             .decide(&subject, action, &org("acme"))
@@ -563,7 +564,8 @@ async fn names_every_action_on_the_wire() {
             "image_pull",
             "image_push",
             "delete_organisation",
-            "delete_repository"
+            "delete_repository",
+            "propose"
         ]
     );
 }
@@ -1996,6 +1998,7 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
         (Action::ImagePush, repository("acme", "app")),
         (Action::DeleteRepository, repository("acme", "app")),
         (Action::DeleteOrganisation, org("acme")),
+        (Action::Propose, repository("acme", "app")),
     ];
 
     for (action, resource) in &cases {
@@ -2042,6 +2045,7 @@ async fn sends_garams_json_for_each_action_in_the_grn_profile() {
             request("codehub:repo.image_push", &repository, None),
             request("codehub:repo.delete", &repository, None),
             request("codehub:org.delete", &organisation, None),
+            request("codehub:repo.propose", &repository, None),
         ]
     );
     assert_eq!(fixture.idp.rejections(), Vec::<String>::new());
@@ -2073,6 +2077,7 @@ async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
         (Action::ImagePull, repository("acme", "app")),
         (Action::ImagePush, repository("acme", "app")),
         (Action::Release, repository("acme", "app")),
+        (Action::Propose, repository("acme", "app")),
         (Action::DeleteRepository, repository("acme", "app")),
         (Action::DeleteOrganisation, org("acme")),
     ];

@@ -13,6 +13,7 @@ use app::domain::address::Address;
 use app::domain::changeset::Changeset;
 use app::domain::job::{JobResult, Outcome, Produced};
 use app::domain::path::Path;
+use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
@@ -114,6 +115,13 @@ impl ChangesetLog for LosingLog {
         repository: RepositoryId,
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.inner.folder_refs(repository).await
+    }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.inner.proposal_refs(repository).await
     }
 }
 

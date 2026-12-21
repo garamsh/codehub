@@ -589,6 +589,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             image_pull,
             image_push,
             release,
+            propose,
         } => {
             let member = Member {
                 principal: principal.clone(),
@@ -603,6 +604,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
                 (image_pull, Access::ImagePull),
                 (image_push, Access::ImagePush),
                 (release, Access::Release),
+                (propose, Access::Propose),
             ]
             .into_iter()
             .filter_map(|(held, access)| held.then_some(access))

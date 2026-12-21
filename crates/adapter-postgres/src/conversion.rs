@@ -284,6 +284,7 @@ pub(crate) const fn access_column(access: Access) -> &'static str {
         Access::ImagePull => "image_pull",
         Access::ImagePush => "image_push",
         Access::Release => "release",
+        Access::Propose => "propose",
     }
 }
 
@@ -296,6 +297,7 @@ pub(crate) fn access(text: &str) -> Result<Access, String> {
         "image_pull" => Ok(Access::ImagePull),
         "image_push" => Ok(Access::ImagePush),
         "release" => Ok(Access::Release),
+        "propose" => Ok(Access::Propose),
         other => Err(format!("a stored access is unknown: {other:?}")),
     }
 }
@@ -374,6 +376,7 @@ mod tests {
             Access::ImagePull,
             Access::ImagePush,
             Access::Release,
+            Access::Propose,
         ] {
             assert_eq!(access(access_column(held)), Ok(held));
         }

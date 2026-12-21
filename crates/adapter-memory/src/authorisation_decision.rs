@@ -1,18 +1,21 @@
 use std::sync::{Arc, Mutex};
 
-use app::domain::principal::Principal;
+use app::domain::name::OrganisationName;
+use app::domain::principal::{Principal, PrincipalId};
 use app::port::driven::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::membership::{Access, Role};
+use app::port::driven::membership::{Access, Grant, Role};
 
 use crate::lock;
-use crate::membership::{Member, Members};
+use crate::membership::Members;
 
 /// The ADR 0021 policy evaluated over the memberships of a [`crate::MemoryMembership`]: an admin
-/// may take every action in its organisation; a member's grants allow `read` and `write` on the
-/// paths they cover, and a member holding any grant on a repository may read, write or run it, or pull or push its images,
-/// as a whole as that grant allows; `run` and the image actions are asked of a repository only (ADR 0051, 0053).
+/// may take every action in its organisation; a member's grants, its own and those of the teams it
+/// is in, allow `read` and `write` on the paths they cover, and a member holding any grant on a
+/// repository may take on it as a whole what that grant allows; `run`, the image actions,
+/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Every
+/// principal may read a public repository (ADR 0105).
 /// [`MemoryAuthorisationDecision::answer`] fixes the decision for an
 /// action ahead of that policy, as an outside decision point that keeps its own entities would.
 pub struct MemoryAuthorisationDecision {
@@ -37,54 +40,30 @@ impl MemoryAuthorisationDecision {
     }
 }
 
+/// Whether a grant of `held` allows `asked`: `write` includes `read`, and every other access allows
+/// only its own action (ADR 0021, ADR 0105).
 const fn covers(held: Access, asked: Action) -> bool {
-    match (held, asked) {
-        (Access::Write, Action::Read | Action::Write)
-        | (Access::Read, Action::Read)
-        | (Access::Run, Action::Run)
-        | (Access::ImagePull, Action::ImagePull)
-        | (Access::ImagePush, Action::ImagePush)
-        | (Access::Release, Action::Release) => true,
-        (
-            Access::Write
-            | Access::Read
-            | Access::Run
-            | Access::ImagePull
-            | Access::ImagePush
-            | Access::Release,
-            Action::CreateOrganisation
-            | Action::CreateRepository
-            | Action::AdministerMembers
-            | Action::AdministerRunners
-            | Action::DeleteOrganisation
-            | Action::DeleteRepository,
-        )
-        | (
-            Access::Read,
-            Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
-        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush | Action::Release)
-        | (
-            Access::Run,
-            Action::Read | Action::Write | Action::ImagePull | Action::ImagePush | Action::Release,
-        )
-        | (
-            Access::ImagePull,
-            Action::Read | Action::Write | Action::Run | Action::ImagePush | Action::Release,
-        )
-        | (
-            Access::ImagePush,
-            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::Release,
-        )
-        | (
-            Access::Release,
-            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush,
-        ) => false,
+    match asked {
+        Action::Read => matches!(held, Access::Read | Access::Write),
+        Action::Write => matches!(held, Access::Write),
+        Action::Propose => matches!(held, Access::Propose),
+        Action::Run => matches!(held, Access::Run),
+        Action::ImagePull => matches!(held, Access::ImagePull),
+        Action::ImagePush => matches!(held, Access::ImagePush),
+        Action::Release => matches!(held, Access::Release),
+        Action::CreateOrganisation
+        | Action::CreateRepository
+        | Action::AdministerMembers
+        | Action::AdministerRunners
+        | Action::DeleteOrganisation
+        | Action::DeleteRepository => false,
     }
 }
 
-fn permits(member: &Member, action: Action, resource: &Resource) -> bool {
-    match (member.role, resource) {
+/// Whether a principal in `role` holding `grants`, its own and its teams', may take `action` on
+/// `resource`.
+fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -> bool {
+    match (role, resource) {
         (Role::Admin, Resource::Organisation(_)) => {
             matches!(
                 action,
@@ -104,12 +83,12 @@ fn permits(member: &Member, action: Action, resource: &Resource) -> bool {
                     | Action::ImagePush
                     | Action::DeleteRepository
                     | Action::Release
+                    | Action::Propose
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
         (Role::Member, Resource::Organisation(_)) => false,
-        (Role::Member, Resource::Repository { repository, .. }) => member
-            .grants
+        (Role::Member, Resource::Repository { repository, .. }) => grants
             .iter()
             .any(|grant| grant.repository == *repository && covers(grant.access, action)),
         (
@@ -120,14 +99,55 @@ fn permits(member: &Member, action: Action, resource: &Resource) -> bool {
         ) => {
             !matches!(
                 action,
-                Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
-            ) && member.grants.iter().any(|grant| {
+                Action::Run
+                    | Action::ImagePull
+                    | Action::ImagePush
+                    | Action::Release
+                    | Action::Propose
+            ) && grants.iter().any(|grant| {
                 grant.repository == *repository
                     && covers(grant.access, action)
                     && grant.prefix.covers(path)
             })
         }
     }
+}
+
+/// Whether `action` is reading a public repository, which every principal may (ADR 0105).
+fn reads_public(members: &Members, action: Action, resource: &Resource) -> bool {
+    let repository = match resource {
+        Resource::Organisation(_) => return false,
+        Resource::Repository { repository, .. } | Resource::Path { repository, .. } => repository,
+    };
+    action == Action::Read && members.public.contains(repository)
+}
+
+/// Whether `subject` may take `action` on `resource` in `organisation` under what `members` holds.
+fn allows(
+    members: &Members,
+    organisation: &OrganisationName,
+    subject: PrincipalId,
+    action: Action,
+    resource: &Resource,
+) -> bool {
+    if reads_public(members, action, resource) {
+        return true;
+    }
+    let Some(member) = members.members.get(&(organisation.clone(), subject)) else {
+        return false;
+    };
+    let grants: Vec<&Grant> = member
+        .grants
+        .iter()
+        .chain(
+            members
+                .teams
+                .iter()
+                .filter(|((of, _), team)| of == organisation && team.members.contains(&subject))
+                .flat_map(|(_, team)| &team.grants),
+        )
+        .collect();
+    permits(member.role, &grants, action, resource)
 }
 
 #[async_trait::async_trait]
@@ -156,10 +176,13 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
             | Resource::Repository { organisation, .. }
             | Resource::Path { organisation, .. } => organisation,
         };
-        let allowed = lock(&self.state)
-            .members
-            .get(&(organisation.clone(), subject.id()))
-            .is_some_and(|member| permits(member, action, resource));
+        let allowed = allows(
+            &lock(&self.state),
+            organisation,
+            subject.id(),
+            action,
+            resource,
+        );
         Ok(if allowed {
             Decision::Allow
         } else {

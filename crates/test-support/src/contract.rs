@@ -18,6 +18,7 @@ pub mod landing;
 mod merged;
 pub mod object_store;
 pub mod outbox;
+pub mod permissions;
 pub mod principals;
 mod recorded_derived;
 pub mod registry_token;
@@ -230,6 +231,7 @@ pub trait Deployment: Sized + Send + Sync {
             },
             assembly.max_upload_size,
         )
+        .with_proposers_drafting(assembly.administration == Administration::BuiltIn)
     }
 
     /// The identity `name` of the deployment's issuer.

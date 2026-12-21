@@ -1,6 +1,6 @@
 # ADR 0074: Release refs point at checked changesets on `main`, and each folder that declares checks has its own `last-green`
 
-> Status: accepted
+> Status: partly superseded; the closed ref namespace opened by ADR-0105 for proposal refs
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
