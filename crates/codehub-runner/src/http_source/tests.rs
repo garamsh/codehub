@@ -524,12 +524,12 @@ async fn a_run_report_names_its_streams_changes_and_refusals_and_uploads_each_ob
             "stdout": {"address": out.address.to_string(), "cut": false},
             "stderr": {"address": err.address.to_string(), "cut": true},
             "objects": {"downloaded": 2, "from_cache": 5},
-            "outputs": [{"path": "a.txt", "address": edited.address.to_string(), "executable": false}],
+            "outputs": [{"path": "a.txt", "address": edited.address.to_string(), "executable": false, "chunked": false}],
             "caches": [],
             "changes": [
-                {"path": "a.txt", "kind": "regular", "address": edited.address.to_string()},
-                {"path": "tool", "kind": "executable", "address": tool.address.to_string()},
-                {"path": "gone.txt", "kind": "deleted", "address": null},
+                {"path": "a.txt", "kind": "regular", "address": edited.address.to_string(), "chunked": false},
+                {"path": "tool", "kind": "executable", "address": tool.address.to_string(), "chunked": false},
+                {"path": "gone.txt", "kind": "deleted", "address": null, "chunked": false},
             ],
             "refused": ["link"],
         })
