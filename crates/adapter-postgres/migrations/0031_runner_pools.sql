@@ -72,5 +72,7 @@ create table runner_instances (
     primary key (registration, name)
 );
 
-alter table jobs add column instance text;
-alter table runs add column instance text;
+-- `runs.instance` is already the workspace instance a run belongs to, so the runner process that
+-- holds a job or a run is `runner_instance`.
+alter table jobs add column runner_instance text;
+alter table runs add column runner_instance text;

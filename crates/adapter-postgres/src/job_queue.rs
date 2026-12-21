@@ -761,9 +761,9 @@ impl JobQueue for PostgresJobQueue {
         let id = number(job)?;
         let runners = numbers(registrations)?;
         for statement in [
-            "update jobs set instance = $3 \
+            "update jobs set runner_instance = $3 \
              where id = $1 and state = 'running' and runner = any($2)",
-            "update runs set instance = $3 \
+            "update runs set runner_instance = $3 \
              where id = $1 and state = 'running' and runner = any($2)",
         ] {
             self.statements
@@ -788,11 +788,11 @@ impl JobQueue for PostgresJobQueue {
             .query(
                 "update runner_instances i set seen_at = $3 \
                  from ( \
-                     select runner, instance from jobs where id = $1 and runner = any($2) \
+                     select runner, runner_instance from jobs where id = $1 and runner = any($2) \
                      union all \
-                     select runner, instance from runs where id = $1 and runner = any($2) \
+                     select runner, runner_instance from runs where id = $1 and runner = any($2) \
                  ) held \
-                 where i.registration = held.runner and i.name = held.instance \
+                 where i.registration = held.runner and i.name = held.runner_instance \
                  and i.seen_at < $3",
             )
             .bind(number(job)?)
@@ -812,10 +812,10 @@ impl JobQueue for PostgresJobQueue {
             .query_as::<(i64, String, i64, Vec<i64>)>(
                 "select i.registration, i.name, i.seen_at, array( \
                      select id from jobs \
-                     where runner = i.registration and instance = i.name and state = 'running' \
+                     where runner = i.registration and runner_instance = i.name and state = 'running' \
                      union all \
                      select id from runs \
-                     where runner = i.registration and instance = i.name \
+                     where runner = i.registration and runner_instance = i.name \
                      and state in ('running', 'reporting') \
                      order by id) \
                  from runner_instances i where i.registration = any($1) \
