@@ -1,8 +1,8 @@
 name: release
 
 # A `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` tag publishes codehub/server, codehub/runner,
-# codehub/ch and the Helm chart codehub/charts/codehub, each tagged with the version without its
-# `v`, and no other tag does. A tag with a suffix makes a
+# codehub/ch (holding `ch` and `actions-to-checks`, ADR 0086 and 0104) and the Helm chart
+# codehub/charts/codehub, each tagged with the version without its `v`, and no other tag does. A tag with a suffix makes a
 # pre-release that is not marked latest. The
 # push role's trust policy admits only the subject refs/tags/v* of this repository, so no other
 # trigger gets a credential. Action pins take the form ci.yml states.

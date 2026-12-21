@@ -89,8 +89,8 @@ build:
 	cargo build --workspace --all-targets --locked
 
 # Builds the server, runner and ch images (deploy/), then runs each image's binary with --help and
-# checks that the image's user is not root. The ch image holds no libc, so its --help run also
-# fails where the binary is not statically linked. IMAGE_VERSION and IMAGE_REVISION are the
+# checks that the image's user is not root. The ch image holds no libc, so its --help runs, of ch
+# and of actions-to-checks beside it, also fail where a binary is not statically linked. IMAGE_VERSION and IMAGE_REVISION are the
 # image's version and revision labels.
 IMAGE_VERSION ?= dev
 IMAGE_REVISION ?= $(shell git rev-parse HEAD)
@@ -103,6 +103,7 @@ images:
 			--build-arg IMAGE_VERSION=$(IMAGE_VERSION) --build-arg IMAGE_REVISION=$(IMAGE_REVISION) \
 			-t $$image .; \
 		docker run --rm $$image --help; \
+		if test $$name = ch; then docker run --rm --entrypoint /usr/local/bin/actions-to-checks $$image --help; fi; \
 		configured=$$(docker image inspect --format '{{.Config.User}}' $$image); \
 		user=$${configured%%:*}; \
 		size=$$(docker image inspect --format '{{.Size}}' $$image); \
