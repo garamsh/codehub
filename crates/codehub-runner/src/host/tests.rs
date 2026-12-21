@@ -200,6 +200,21 @@ async fn an_environment_made_while_other_runners_clear_is_never_removed() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+#[test]
+fn a_directory_removed_between_its_opening_and_its_lock_is_not_claimed() {
+    let work = scratch();
+    let dir = work.join("codehub-env-job-7-0");
+    std::fs::create_dir(&dir).unwrap();
+    // The control: the same directory, still there, is claimed.
+    let there = lock_opened(File::open(&dir).unwrap(), &dir).unwrap();
+    assert!(there.is_some());
+    drop(there);
+    let opened = File::open(&dir).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    assert!(lock_opened(opened, &dir).unwrap().is_none());
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 #[tokio::test]
 async fn a_stop_asks_the_program_to_end_and_kills_it_after_the_grace() {
     let work = scratch();

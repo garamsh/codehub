@@ -303,6 +303,11 @@ fn lock(dir: &Path) -> std::io::Result<Option<File>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    lock_opened(file, dir)
+}
+
+/// Locks `file`, the directory `dir` opened, as [`lock`] does.
+fn lock_opened(file: File, dir: &Path) -> std::io::Result<Option<File>> {
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
