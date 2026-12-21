@@ -408,6 +408,7 @@ fn action_name(profile: Profile, action: Action) -> Result<&'static str, Authori
         (Profile::Plain, Action::DeleteOrganisation) => "delete_organisation",
         (Profile::Plain, Action::DeleteRepository) => "delete_repository",
         (Profile::Plain, Action::Release) => "release",
+        (Profile::Plain, Action::Propose) => "propose",
         (Profile::Grn, Action::CreateOrganisation) => "codehub:org.use",
         (Profile::Grn, Action::CreateRepository) => "codehub:repo.create",
         (Profile::Grn, Action::AdministerRunners) => "codehub:runner.administer",
@@ -419,6 +420,7 @@ fn action_name(profile: Profile, action: Action) -> Result<&'static str, Authori
         (Profile::Grn, Action::DeleteOrganisation) => "codehub:org.delete",
         (Profile::Grn, Action::DeleteRepository) => "codehub:repo.delete",
         (Profile::Grn, Action::Release) => "codehub:repo.release",
+        (Profile::Grn, Action::Propose) => "codehub:repo.propose",
         (Profile::Grn, Action::AdministerMembers) => {
             return Err(AuthorisationError::Backend(
                 "the grn profile has no action for administering members".to_owned(),

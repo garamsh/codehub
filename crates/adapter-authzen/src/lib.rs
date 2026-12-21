@@ -11,7 +11,7 @@
 //! | Application | AuthZEN |
 //! |---|---|
 //! | the principal | subject `{"type": "principal", "id": <subject>, "properties": {"issuer": <issuer>}}` |
-//! | the action | `{"name": <name>}`, one of `create_organisation`, `create_repository`, `administer_members`, `administer_runners`, `read`, `write` |
+//! | the action | `{"name": <name>}`, one of `create_organisation`, `create_repository`, `administer_members`, `administer_runners`, `read`, `write`, `run`, `image_pull`, `image_push`, `release`, `propose`, `delete_organisation`, `delete_repository` |
 //! | an organisation `o` | resource `{"type": "organisation", "id": o}` |
 //! | a repository | resource `{"type": "repository", "id": "<organisation>/<name>", "properties": {"organisation": <organisation>, "repository": <name>}}` |
 //! | a path in a repository | the repository resource with `"path": <path>` added to its properties |
@@ -25,7 +25,7 @@
 //! | Application | AuthZEN |
 //! |---|---|
 //! | the principal | subject `{"type": "grn", "id": <subject>}`, no properties |
-//! | the action | `codehub:org.use` (`CreateOrganisation`), `codehub:repo.create`, `codehub:repo.read`, `codehub:repo.write`, `codehub:runner.administer` |
+//! | the action | `codehub:org.use` (`CreateOrganisation`), `codehub:repo.create`, `codehub:repo.read`, `codehub:repo.write`, `codehub:repo.run`, `codehub:repo.image_pull`, `codehub:repo.image_push`, `codehub:repo.release`, `codehub:repo.propose`, `codehub:repo.delete`, `codehub:org.delete`, `codehub:runner.administer` |
 //! | an organisation `o` | resource `{"type": "grn", "id": "grn:root/iam/org/<o>"}` |
 //! | a repository or a path in one | resource `{"type": "grn", "id": "grn:<organisation>/codehub/repo/<id>"}`, by the repository's id in decimal, no properties |
 //! | a path, with `read` and `write` only | `"context": {"path": <path>}`, in an evaluations request on the entry of its resource |

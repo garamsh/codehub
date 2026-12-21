@@ -24,6 +24,7 @@ use app::port::driving::source_control::BlameError;
 use app::port::driving::source_control::HistoryError;
 use app::port::driving::source_control::LandError;
 use app::port::driving::source_control::ListFilesError;
+use app::port::driving::source_control::ProposalError;
 use app::port::driving::source_control::ReadFileError;
 use app::port::driving::source_control::ReleaseError;
 use app::port::driving::source_control::SourceControlError;
@@ -260,6 +261,9 @@ impl From<MembershipError> for Problem {
                 StatusCode::NOT_FOUND,
                 format!("{principal} is not a member"),
             ),
+            MembershipError::NoSuchTeam(team) => {
+                Self::new(StatusCode::NOT_FOUND, format!("there is no team {team}"))
+            }
             MembershipError::Backend(_) => Self::internal(),
         }
     }
@@ -294,6 +298,7 @@ impl From<AccessError> for Problem {
                     Access::ImagePull => "image_pull",
                     Access::ImagePush => "image_push",
                     Access::Release => "release",
+                    Access::Propose => "propose",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,
@@ -508,6 +513,25 @@ impl From<SourceControlError> for Problem {
             SourceControlError::ListFiles(error) => error.into(),
             SourceControlError::Discard(_) => Self::internal(),
             SourceControlError::Release(error) => error.into(),
+            SourceControlError::Proposal(error) => error.into(),
+        }
+    }
+}
+
+impl From<ProposalError> for Problem {
+    fn from(error: ProposalError) -> Self {
+        match error {
+            ProposalError::Moved { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
+            ProposalError::Missing(_) => Self::not_found(error.to_string()),
+            ProposalError::Drafts(error) => error.into(),
+            ProposalError::Changeset(LandError::Conflicts(conflicts)) => Self::naming(
+                StatusCode::CONFLICT,
+                "a file of the draft stands where a directory is, or under a file",
+                conflicts.keys().map(ToString::to_string),
+            ),
+            ProposalError::Changeset(error) => error.into(),
+            ProposalError::Log(error) => error.into(),
+            ProposalError::Derived(error) => error.into(),
         }
     }
 }
