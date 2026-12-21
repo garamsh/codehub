@@ -1,5 +1,5 @@
-//! `codehub-runner check-executor` end to end: the built binary runs one job through the host
-//! executor with no server and no credential, and exits with the command's code.
+//! `codehub-runner check-executor` end to end: the built binary starts the built job agent
+//! through the host driver with no server and no credential, and exits with the command's code.
 
 use std::process::{Command, Output};
 
@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 fn check(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_codehub-runner"))
         .arg("check-executor")
+        .arg("--job-agent-command")
+        .arg(test_support::job_agent())
         .args(args)
         .env_clear()
         .output()
@@ -41,7 +43,7 @@ fn the_timeout_stops_a_long_command_and_the_stop_is_named() {
 }
 
 #[test]
-fn an_executor_error_exits_125_with_the_error_on_standard_error() {
+fn a_driver_error_exits_125_with_the_error_on_standard_error() {
     let file = std::env::temp_dir().join(format!("check-executor-e2e-{}", std::process::id()));
     std::fs::write(&file, "a file, not a directory").unwrap();
     let under = file.join("under");
@@ -49,13 +51,5 @@ fn an_executor_error_exits_125_with_the_error_on_standard_error() {
     assert_eq!(output.status.code(), Some(125));
     assert_eq!(stdout(&output), "");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("the job's directory failed"), "{stderr}");
-}
-
-#[test]
-fn the_gaon_executor_is_refused_at_start_without_its_settings() {
-    let output = check(&["--command", "true", "--executor", "gaon"]);
-    assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--gaon-url"), "{stderr}");
+    assert!(stderr.contains("making the environment failed"), "{stderr}");
 }

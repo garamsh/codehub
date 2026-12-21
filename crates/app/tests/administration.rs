@@ -10,7 +10,7 @@ use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
 use app::domain::deletion::{Deletion, Retention};
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, Principal};
+use app::domain::principal::{Caller, Principal, PrincipalId};
 use app::domain::repository::RepositoryId;
 use app::port::driven::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -229,13 +229,14 @@ async fn every_members_operation(
     authorisation: Arc<dyn AuthorisationDecision>,
     administration: Administration,
     caller: &Caller,
-    member: &Principal,
+    member: PrincipalId,
 ) -> Vec<Result<(), MembersError>> {
     let members = MembersService::new(
         MembersAdapters {
             directory: harness.directory.clone(),
             authorisation,
             membership: harness.membership.clone(),
+            principals: harness.principals.clone(),
         },
         administration,
     );
@@ -263,7 +264,7 @@ async fn refuses_every_members_operation_in_external_mode_before_asking_the_deci
             Arc::new(Unreachable),
             administration,
             &ada,
-            bob.principal(),
+            bob.principal().id(),
         )
     };
 
@@ -293,7 +294,7 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
         harness.authorisation.clone(),
         Administration::External,
         &ada,
-        bob.principal(),
+        bob.principal().id(),
     )
     .await;
 
@@ -309,10 +310,16 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
             directory: harness.directory.clone(),
             authorisation: harness.authorisation.clone(),
             membership: harness.membership.clone(),
+            principals: harness.principals.clone(),
         },
         Administration::BuiltIn,
     )
-    .add_member(&ada, &organisation("acme"), bob.principal(), Role::Admin)
+    .add_member(
+        &ada,
+        &organisation("acme"),
+        bob.principal().id(),
+        Role::Admin,
+    )
     .await
     .unwrap();
     assert_eq!(
@@ -614,6 +621,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
                 drafts: harness.drafts.clone(),
                 cache_refs: harness.cache_refs.clone(),
                 queue: harness.queue.clone(),
+                releases: harness.releases.clone(),
                 directory: harness.directory.clone(),
                 authorisation: recording.clone(),
             },

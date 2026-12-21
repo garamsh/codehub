@@ -1,5 +1,5 @@
 use app::domain::name::OrganisationName;
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::runner::{NewRegistration, Registration, RegistrationId};
 use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use sqlx::PgPool;
@@ -30,10 +30,10 @@ fn backend(error: impl ToString) -> RunnerRegistryError {
     RunnerRegistryError::Backend(error.to_string())
 }
 
-type Row = (i64, String, Option<i64>, String, String, Vec<String>);
+type Row = (i64, String, Option<i64>, String, Vec<String>);
 
 fn registration(row: Row) -> Result<Registration, RunnerRegistryError> {
-    let (id, organisation, repository, issuer, subject, labels) = row;
+    let (id, organisation, repository, principal, labels) = row;
     Ok(Registration {
         id: conversion::registration(id).map_err(backend)?,
         registered: NewRegistration {
@@ -42,7 +42,7 @@ fn registration(row: Row) -> Result<Registration, RunnerRegistryError> {
                 .map(conversion::repository)
                 .transpose()
                 .map_err(backend)?,
-            principal: Principal::new(&issuer, &subject).map_err(backend)?,
+            principal: conversion::principal(&principal).map_err(backend)?,
             labels: conversion::labels(&labels).map_err(backend)?,
         },
     })
@@ -59,18 +59,19 @@ impl RunnerRegistry for PostgresRunnerRegistry {
             .map(conversion::repository_column)
             .transpose()
             .map_err(backend)?;
-        let id = self.statements.query_scalar::<i64>(
-            "insert into runner_registrations (organisation, repository, issuer, subject, labels) \
-             values ($1, $2, $3, $4, $5) returning id",
-        )
-        .bind(registration.organisation.as_str())
-        .bind(repository)
-        .bind(registration.principal.issuer())
-        .bind(registration.principal.subject())
-        .bind(conversion::labels_column(&registration.labels))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(backend)?;
+        let id = self
+            .statements
+            .query_scalar::<i64>(
+                "insert into runner_registrations (organisation, repository, principal, labels) \
+             values ($1, $2, $3::uuid, $4) returning id",
+            )
+            .bind(registration.organisation.as_str())
+            .bind(repository)
+            .bind(conversion::principal_column(registration.principal))
+            .bind(conversion::labels_column(&registration.labels))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(backend)?;
         conversion::registration(id).map_err(backend)
     }
 
@@ -100,7 +101,7 @@ impl RunnerRegistry for PostgresRunnerRegistry {
     ) -> Result<Vec<Registration>, RunnerRegistryError> {
         self.statements
             .query_as::<Row>(
-                "select id, organisation, repository, issuer, subject, labels \
+                "select id, organisation, repository, principal::text, labels \
              from runner_registrations where organisation = $1 order by id",
             )
             .bind(organisation.as_str())
@@ -114,15 +115,14 @@ impl RunnerRegistry for PostgresRunnerRegistry {
 
     async fn of_principal(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<Vec<Registration>, RunnerRegistryError> {
         self.statements
             .query_as::<Row>(
-                "select id, organisation, repository, issuer, subject, labels \
-             from runner_registrations where issuer = $1 and subject = $2 order by id",
+                "select id, organisation, repository, principal::text, labels \
+             from runner_registrations where principal = $1::uuid order by id",
             )
-            .bind(principal.issuer())
-            .bind(principal.subject())
+            .bind(conversion::principal_column(principal))
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?

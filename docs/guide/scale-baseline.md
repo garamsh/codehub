@@ -1,10 +1,10 @@
 # Scale baseline
 
-Throughput and latency of codehub at 200 concurrent agents, measured with `crates/loadtest` (`make loadtest`), and the commit and machine each figure holds for.
+Throughput and latency of codehub at 200 concurrent agents, measured with the load harness `loadtest/` (`make loadtest`; `crates/loadtest` before garamsh/codehub#446 bundle A), and the commit and machine each figure holds for.
 
 ## How it is measured
 
-- `make loadtest` builds the release binaries and runs `crates/loadtest` against two `codehub` replicas. The replicas share the PostgreSQL, MinIO, Keycloak and Cerbos services of `compose.yaml`.
+- `make loadtest` builds the release binaries and runs `loadtest/` against two `codehub` replicas. The replicas share the PostgreSQL, RustFS, Keycloak and Cerbos services of `compose.yaml`.
 - 200 agents drive the HTTP API for 60 seconds per scenario. A landing stages 20 paths.
 - The harness answers a 409 whose detail starts with "main moved" by landing the same draft again, and counts it as a lost swap. It answers any other 409 by staging again, and counts it as a conflict.
 - There is no fixed target. A figure is compared only with another taken on the same machine with the same harness.

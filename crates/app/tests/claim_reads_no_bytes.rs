@@ -110,6 +110,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
             definitions: harness.definitions.clone(),
+            owed: harness.owed.clone(),
         },
         LandingAttempts::default(),
     ));
@@ -124,6 +125,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
             drafts: harness.drafts.clone(),
             authorisation: harness.authorisation.clone(),
             directory: harness.directory.clone(),
+            principals: harness.principals.clone(),
         },
         checks,
         30,

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use app::domain::address::Address;
 use app::domain::name::{OrganisationName, RepositoryName};
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::port::driven::repository_directory::DirectoryError;
 use app::port::driving::repositories::{Repositories, RepositoriesError};
@@ -162,7 +163,7 @@ async fn add_member(api: &Api, admin: &str, org: &str, name: &str, role: &str) -
     api.put(
         &format!("/v1/orgs/{org}/members"),
         admin,
-        json!({"issuer": "https://id.test", "subject": name, "role": role}),
+        json!({"principal": api.principal_id(name).await, "role": role}),
     )
     .await
     .status
@@ -177,7 +178,8 @@ async fn delete(api: &Api, token: &str, uri: &str) -> Reply {
 async fn grant(api: &Api, method: Method, admin: &str, name: &str, prefix: &str) -> StatusCode {
     let path = "/v1/orgs/acme/repos/app/grants";
     if method == Method::DELETE {
-        let query = format!("issuer=https://id.test&subject={name}&prefix={prefix}&access=write");
+        let id = api.principal_id(name).await;
+        let query = format!("principal={id}&prefix={prefix}&access=write");
         return delete(api, admin, &format!("{path}?{query}")).await.status;
     }
     api.send(
@@ -185,8 +187,7 @@ async fn grant(api: &Api, method: Method, admin: &str, name: &str, prefix: &str)
         path,
         Some(admin),
         Some(json!({
-            "issuer": "https://id.test",
-            "subject": name,
+            "principal": api.principal_id(name).await,
             "prefix": prefix,
             "access": "write",
         })),
@@ -209,8 +210,7 @@ async fn refuses_a_run_grant_with_a_prefix_and_gives_one_for_the_whole_repositor
                 "/v1/orgs/acme/repos/app/grants",
                 Some(ada),
                 Some(json!({
-                    "issuer": "https://id.test",
-                    "subject": "bob",
+                    "principal": api.principal_id("bob").await,
                     "prefix": prefix,
                     "access": "run",
                 })),
@@ -240,8 +240,7 @@ async fn refuses_an_image_grant_with_a_prefix_and_gives_one_for_the_whole_reposi
                 "/v1/orgs/acme/repos/app/grants",
                 Some(ada),
                 Some(json!({
-                    "issuer": "https://id.test",
-                    "subject": "bob",
+                    "principal": api.principal_id("bob").await,
                     "prefix": prefix,
                     "access": access,
                 })),
@@ -448,7 +447,7 @@ async fn answers_the_identity_of_a_repository_it_creates_and_none_for_an_organis
 }
 
 #[tokio::test]
-async fn adds_and_removes_members_named_by_issuer_and_subject() {
+async fn adds_and_removes_members_named_by_principal_id() {
     let api = Api::new();
     let ada = api.token("ada");
     let bob = api.token("bob");
@@ -473,7 +472,8 @@ async fn adds_and_removes_members_named_by_issuer_and_subject() {
     let remove = |name: &'static str| {
         let (api, ada) = (&api, &ada);
         async move {
-            let uri = format!("/v1/orgs/acme/members?issuer=https://id.test&subject={name}");
+            let id = api.principal_id(name).await;
+            let uri = format!("/v1/orgs/acme/members?principal={id}");
             delete(api, ada, &uri).await
         }
     };
@@ -490,15 +490,17 @@ async fn rejects_a_removal_with_a_missing_or_malformed_query_parameter() {
     api.repository(&ada, "acme").await;
     add_member(&api, &ada, "acme", "bob", "member").await;
     let grants = "/v1/orgs/acme/repos/app/grants";
+    let bob = api.principal_id("bob").await;
     for uri in [
         "/v1/orgs/acme/members".to_owned(),
-        "/v1/orgs/acme/members?issuer=https://id.test".to_owned(),
-        "/v1/orgs/acme/members?subject=bob".to_owned(),
-        "/v1/orgs/acme/members?issuer=&subject=bob".to_owned(),
+        "/v1/orgs/acme/members?principal=".to_owned(),
+        "/v1/orgs/acme/members?principal=bob".to_owned(),
+        // A UUID of version 4 is no principal id.
+        "/v1/orgs/acme/members?principal=01234567-89ab-4def-8123-456789abcdef".to_owned(),
         grants.to_owned(),
-        format!("{grants}?issuer=https://id.test&subject=bob&prefix="),
-        format!("{grants}?issuer=https://id.test&subject=bob&access=write"),
-        format!("{grants}?issuer=https://id.test&subject=bob&prefix=&access=owner"),
+        format!("{grants}?principal={bob}&prefix="),
+        format!("{grants}?principal={bob}&access=write"),
+        format!("{grants}?principal={bob}&prefix=&access=owner"),
     ] {
         let reply = delete(&api, &ada, &uri).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
@@ -506,14 +508,14 @@ async fn rejects_a_removal_with_a_missing_or_malformed_query_parameter() {
     }
 
     // The control: the complete queries are served.
-    let grant = format!("{grants}?issuer=https://id.test&subject=bob&prefix=&access=write");
+    let grant = format!("{grants}?principal={bob}&prefix=&access=write");
     assert_eq!(
         delete(&api, &ada, &grant).await.status,
         StatusCode::NO_CONTENT
     );
-    let member = "/v1/orgs/acme/members?issuer=https://id.test&subject=bob";
+    let member = format!("/v1/orgs/acme/members?principal={bob}");
     assert_eq!(
-        delete(&api, &ada, member).await.status,
+        delete(&api, &ada, &member).await.status,
         StatusCode::NO_CONTENT
     );
 }
@@ -529,17 +531,18 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
     let api = Api::new();
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
+    let bob = api.principal_id("bob").await;
     let grant =
-        json!({"issuer": "https://id.test", "subject": "bob", "prefix": "", "access": "write"});
+        json!({"principal": api.principal_id("bob").await, "prefix": "", "access": "write"});
     let operations = [
         (
             Method::PUT,
             "/v1/orgs/acme/members".to_owned(),
-            Some(json!({"issuer": "https://id.test", "subject": "bob", "role": "member"})),
+            Some(json!({"principal": api.principal_id("bob").await, "role": "member"})),
         ),
         (
             Method::DELETE,
-            "/v1/orgs/acme/members?issuer=https://id.test&subject=bob".to_owned(),
+            format!("/v1/orgs/acme/members?principal={bob}"),
             None,
         ),
         (
@@ -549,8 +552,7 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
         ),
         (
             Method::DELETE,
-            "/v1/orgs/acme/repos/app/grants?issuer=https://id.test&subject=bob&prefix=&access=write"
-                .to_owned(),
+            format!("/v1/orgs/acme/repos/app/grants?principal={bob}&prefix=&access=write"),
             None,
         ),
     ];
@@ -694,8 +696,12 @@ async fn answers_a_backend_failure_with_500_and_no_internals() {
 
 #[cfg(test)]
 fn committed_document() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_str(api_spec::OPENAPI).unwrap()
+}
+
+#[cfg(test)]
+fn job_document() -> Value {
+    serde_json::from_str(api_spec::JOB_OPENAPI).unwrap()
 }
 
 #[tokio::test]
@@ -704,10 +710,14 @@ async fn answers_the_principal_its_token_identifies() {
     let token = api.token("ada");
     let reply = api.get("/v1/principal", &token).await;
     assert_eq!(reply.status, StatusCode::OK);
+    let id = reply.body["id"].as_str().unwrap().to_owned();
+    assert!(id.parse::<PrincipalId>().is_ok(), "{id}");
     assert_eq!(
         reply.body,
-        json!({"issuer": "https://id.test", "subject": "ada"})
+        json!({"id": id, "issuer": "https://id.test", "subject": "ada"})
     );
+    // The same identity is the same principal on every call.
+    assert_eq!(api.get("/v1/principal", &token).await.body["id"], id);
 
     // The control: a token the server does not know names no one.
     let refused = api.get("/v1/principal", "unknown").await;
@@ -723,10 +733,15 @@ async fn serves_the_committed_openapi_document() {
     assert_eq!(served.body["openapi"], "3.1.0");
 }
 
-/// The method and path template of each operation the document describes.
+/// The method and path template of each operation the codehub document describes.
 #[cfg(test)]
 fn documented() -> BTreeSet<(String, String)> {
-    let document = committed_document();
+    operations(&committed_document())
+}
+
+/// The method and path template of each operation `document` describes.
+#[cfg(test)]
+fn operations(document: &Value) -> BTreeSet<(String, String)> {
     let mut operations = BTreeSet::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for method in item.as_object().unwrap().keys() {
@@ -777,7 +792,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 5);
+    assert_eq!(deletes, 9);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -791,9 +806,12 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::METRICS_ROUTES)
         .chain(adapter_http::JWKS_ROUTES)
         .flat_map(|(path, methods)| {
-            methods
-                .iter()
-                .map(|method| ((*method).to_owned(), path.replace("{*path}", "{path}")))
+            methods.iter().map(|method| {
+                let path = path
+                    .replace("{*path}", "{path}")
+                    .replace("{*name}", "{name}");
+                ((*method).to_owned(), path)
+            })
         })
         .collect();
     let documented = documented();
@@ -839,6 +857,37 @@ async fn documents_every_route_and_routes_every_documented_operation() {
     let unknown = api.send(Method::GET, "/v1/nothing", None, None).await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
     assert_eq!(unknown.content_type, PROBLEM);
+}
+
+#[tokio::test]
+async fn documents_the_job_routes_under_v1_job_in_the_job_document_alone() {
+    let routed: BTreeSet<(String, String)> = adapter_http::JOB_ROUTES
+        .iter()
+        .flat_map(|(path, methods)| {
+            methods
+                .iter()
+                .map(|method| ((*method).to_owned(), (*path).to_owned()))
+        })
+        .collect();
+    let described = operations(&job_document());
+    assert_eq!(routed, described);
+    assert!(routed.is_disjoint(&documented()), "{routed:?}");
+    assert!(routed.iter().all(|(_, path)| path.starts_with("/v1/job/")));
+    assert_eq!(job_document()["info"]["title"], "codehub job API");
+
+    // Each is routed: the handler asks for the job token.
+    let api = Api::new();
+    for (method, template) in &described {
+        let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+        let uri = template.replace("{id}", "1");
+        let reply = api.send(method.clone(), &uri, None, None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    // The control: the job API is no longer under the runner API.
+    for uri in ["/v1/runner/job/1", "/v1/runner/job/1/uploads"] {
+        let before = api.send(Method::GET, uri, None, None).await;
+        assert_eq!(before.status, StatusCode::NOT_FOUND, "{uri}");
+    }
 }
 
 /// A scrape that renders a fixed text.
@@ -958,7 +1007,7 @@ async fn register_runner(api: &Api, ada: &str, name: &str, labels: &[&str]) -> S
         .post(
             "/v1/orgs/acme/runners",
             ada,
-            json!({"issuer": "https://id.test", "subject": name, "labels": labels}),
+            json!({"principal": api.principal_id(name).await, "labels": labels}),
         )
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
@@ -1014,7 +1063,7 @@ async fn registers_lists_and_removes_a_runner() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r1", "labels": ["linux"], "repository": "app"}),
+            json!({"principal": api.principal_id("r1").await, "labels": ["linux"], "repository": "app"}),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED);
@@ -1027,7 +1076,10 @@ async fn registers_lists_and_removes_a_runner() {
     assert_eq!(listed.status, StatusCode::OK);
     assert_eq!(listed.body["runners"].as_array().unwrap().len(), 1);
     assert_eq!(listed.body["runners"][0]["id"], id);
-    assert_eq!(listed.body["runners"][0]["subject"], "r1");
+    assert_eq!(
+        listed.body["runners"][0]["principal"],
+        api.principal_id("r1").await
+    );
 
     // Only an admin administers runners.
     let denied = api.get("/v1/orgs/acme/runners", &bob).await;
@@ -1037,7 +1089,7 @@ async fn registers_lists_and_removes_a_runner() {
         .post(
             "/v1/orgs/acme/runners",
             &ada,
-            json!({"issuer": "https://id.test", "subject": "r2", "labels": [], "repository": "nope"}),
+            json!({"principal": api.principal_id("r2").await, "labels": [], "repository": "nope"}),
         )
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -1566,6 +1618,115 @@ async fn answers_a_missing_workspace_with_404_and_a_bad_snapshot_with_its_reason
     assert_eq!(held.body["changes"].as_array().unwrap().len(), 1);
 }
 
+/// A stage and a snapshot carrying `if` are recorded only where every precondition holds; a
+/// failed one is 409 naming each failed path, an unknown type or a missing `entry` is 400, and a
+/// precondition on a path the caller may not read is refused as that read (ADR 0103).
+#[tokio::test]
+async fn stages_and_snapshots_only_where_their_preconditions_hold() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant(&api, Method::PUT, &ada, "bob", "src").await;
+    api.stage(&ada, "acme", "base", "a.txt", "one\n").await;
+    assert_eq!(api.land(&ada, "acme", "base").await.status, StatusCode::OK);
+
+    let one = api.upload(&ada, "acme", "one\n").await;
+    let two = api.upload(&ada, "acme", "two\n").await;
+    let three = api.upload(&ada, "acme", "three\n").await;
+    let holds = |path: &str, content: &str| json!({"type": "path", "path": path, "entry": {"kind": "regular", "content": content}});
+    let stage_uri = format!("{WORK}/files/a.txt");
+    let stage = |content: &str, preconditions: Value| {
+        let body = json!({"kind": "regular", "content": content, "if": preconditions});
+        let (api, ada, uri) = (&api, &ada, &stage_uri);
+        async move { api.put(uri, ada, body).await }
+    };
+    let held = || async { api.get(WORK, &ada).await.body["changes"].clone() };
+
+    // The draft opens on the base, whose a.txt the precondition names.
+    let staged = stage(&two, json!([holds("a.txt", &one)])).await;
+    assert_eq!(staged.status, StatusCode::NO_CONTENT);
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // The draft now holds two, so a stage computed from one is refused and records nothing.
+    let refused = stage(&three, json!([holds("a.txt", &one)])).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.content_type, PROBLEM);
+    assert_eq!(refused.body["paths"], json!(["a.txt"]));
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // A type the server does not know, and a `path` precondition without `entry`, are 400.
+    let unknown = stage(&three, json!([{"type": "ref", "ref": "main"}])).await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    let no_entry = stage(&three, json!([{"type": "path", "path": "a.txt"}])).await;
+    assert_eq!(no_entry.status, StatusCode::BAD_REQUEST);
+    assert_eq!(held().await[0]["content"], json!(two));
+
+    // A snapshot names every failed path at once and applies nothing.
+    let snapshot_uri = format!("{WORK}/snapshot");
+    let changes = json!([
+        {"path": "a.txt", "action": "file", "kind": "regular", "content": three},
+        {"path": "b.txt", "action": "file", "kind": "regular", "content": one},
+    ]);
+    let failed = api
+        .post(
+            &snapshot_uri,
+            &ada,
+            json!({"changes": changes, "if": [holds("a.txt", &one), holds("b.txt", &one)]}),
+        )
+        .await;
+    assert_eq!(failed.status, StatusCode::CONFLICT);
+    assert_eq!(failed.body["paths"], json!(["a.txt", "b.txt"]));
+    assert_eq!(held().await.as_array().unwrap().len(), 1);
+
+    // Control: what the draft holds, two at a.txt and nothing at b.txt, lets it through.
+    let applied = api
+        .post(
+            &snapshot_uri,
+            &ada,
+            json!({"changes": changes, "if": [
+                holds("a.txt", &two),
+                {"type": "path", "path": "b.txt", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(applied.status, StatusCode::NO_CONTENT);
+    let contents: Vec<Value> = held()
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["content"].clone())
+        .collect();
+    assert_eq!(contents, [json!(three), json!(one)]);
+
+    // bob may write src and not read docs: a precondition on docs is refused as reading it.
+    let bob_uri = "/v1/orgs/acme/repos/app/drafts/mine/files/src/a";
+    let x = api.upload(&bob, "acme", "x\n").await;
+    let hidden = api
+        .put(
+            bob_uri,
+            &bob,
+            json!({"kind": "regular", "content": x, "if": [
+                {"type": "path", "path": "docs/secret", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(hidden.status, StatusCode::FORBIDDEN);
+    assert_eq!(hidden.body["paths"], json!(["docs/secret"]));
+    let readable = api
+        .put(
+            bob_uri,
+            &bob,
+            json!({"kind": "regular", "content": x, "if": [
+                {"type": "path", "path": "src/b", "entry": null},
+            ]}),
+        )
+        .await;
+    assert_eq!(readable.status, StatusCode::NO_CONTENT);
+}
+
 #[tokio::test]
 async fn lists_the_files_of_a_changeset_that_the_caller_may_read() {
     let api = Api::new();
@@ -1709,8 +1870,7 @@ async fn grant_access(api: &Api, admin: &str, name: &str, access: &str) -> Statu
         "/v1/orgs/acme/repos/app/grants",
         Some(admin),
         Some(json!({
-            "issuer": "https://id.test",
-            "subject": name,
+            "principal": api.principal_id(name).await,
             "prefix": "",
             "access": access,
         })),
@@ -1784,15 +1944,15 @@ async fn hands_a_run_to_a_host_runner_which_reports_it_and_the_changes_are_writt
     assert_eq!(started.status, StatusCode::OK, "{}", started.body);
     let id = started.body["id"].as_u64().unwrap();
 
-    // A runner that states `gaon` is never handed it.
-    let gaon = api
+    // An executor the server does not know is refused, and the run stays queued for the next.
+    let unknown = api
         .post(
             "/v1/runner/jobs/claim",
             &runner,
-            json!({"executor": "gaon"}),
+            json!({"executor": "other"}),
         )
         .await;
-    assert_eq!(gaon.status, StatusCode::NO_CONTENT, "{}", gaon.body);
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
     let claimed = api
         .post(
             "/v1/runner/jobs/claim",
@@ -1967,7 +2127,7 @@ async fn refuses_an_exit_code_that_does_not_fit_the_outcome() {
 /// The three calls of the job API for `job`, made with `token`, each with a body it accepts.
 #[cfg(test)]
 async fn job_api_statuses(api: &Api, job: u64, token: &str) -> [StatusCode; 3] {
-    let base = format!("/v1/runner/job/{job}");
+    let base = format!("/v1/job/{job}");
     [
         api.get(&base, token).await.status,
         api.post(&format!("{base}/uploads"), token, json!({"files": []}))
@@ -2007,7 +2167,7 @@ async fn serves_a_job_to_its_token_until_the_first_report() {
     let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
     let (id, token) = claim_with_token(&api, &runner).await;
     assert_eq!(token.len(), 64);
-    let base = format!("/v1/runner/job/{id}");
+    let base = format!("/v1/job/{id}");
 
     let described = api.get(&base, &token).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
@@ -2067,7 +2227,7 @@ async fn refuses_the_job_api_to_every_other_token_and_the_job_token_elsewhere() 
     assert_eq!(elsewhere.status, StatusCode::UNAUTHORIZED);
 
     // The control: the job's own token is served.
-    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
@@ -2078,7 +2238,7 @@ async fn refuses_the_token_of_a_cancelled_job() {
     landed_with_a_check(&api, &ada).await;
     let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
     let (id, token) = claim_with_token(&api, &runner).await;
-    let base = format!("/v1/runner/job/{id}");
+    let base = format!("/v1/job/{id}");
     assert_eq!(api.get(&base, &token).await.status, StatusCode::OK);
 
     let cancel = format!("/v1/orgs/acme/repos/app/jobs/{id}/cancel");
@@ -2115,7 +2275,7 @@ async fn releases_a_held_job_and_refuses_its_token() {
     assert_eq!(again, id);
     assert_ne!(fresh, token);
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
-    let described = api.get(&format!("/v1/runner/job/{id}"), &fresh).await;
+    let described = api.get(&format!("/v1/job/{id}"), &fresh).await;
     assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
@@ -2135,9 +2295,9 @@ async fn takes_a_runs_report_from_its_agent_and_answers_ended() {
         .await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.body);
     let (id, token) = claim_with_token(&api, &runner).await;
-    let result = format!("/v1/runner/job/{id}/result");
+    let result = format!("/v1/job/{id}/result");
 
-    let described = api.get(&format!("/v1/runner/job/{id}"), &token).await;
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
     assert_eq!(described.body["kind"], "run", "{}", described.body);
     assert_eq!(described.body["env"]["CODEHUB_DRAFT"], "work");
 

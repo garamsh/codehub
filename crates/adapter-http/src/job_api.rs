@@ -1,5 +1,5 @@
-//! The job API (ADR 0077): what a job's own agent describes, uploads and reports its job with, to
-//! the job token its claim issued.
+//! The job API under `/v1/job/` (ADR 0077, ADR 0090): what a job's own agent describes, uploads
+//! and reports its job with, to the job token its claim issued.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

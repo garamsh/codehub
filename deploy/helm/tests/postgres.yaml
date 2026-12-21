@@ -27,10 +27,10 @@ spec:
   backup:
     barmanObjectStore:
       destinationPath: s3://cnpg-backups/
-      endpointURL: http://minio:9000
+      endpointURL: http://rustfs:9000
       s3Credentials:
-        accessKeyId: {name: minio-credentials, key: rootUser}
-        secretAccessKey: {name: minio-credentials, key: rootPassword}
+        accessKeyId: {name: rustfs-credentials, key: RUSTFS_ACCESS_KEY}
+        secretAccessKey: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}
       wal:
         compression: gzip
 ---

@@ -1,6 +1,6 @@
 # Deployment
 
-How to run the codehub server and runner images: what each image holds, what it is configured with, what it needs, and what to probe.
+How to run the codehub server and runner images and copy `ch` from its image: what each image holds, what it is configured with, what it needs, and what to probe.
 
 This file is the contract between codehub and whoever declares its deployment. Its two settings tables are compared with `codehub all --help` and `codehub-runner --help` by `crates/codehub/tests/deployment.rs` and `crates/codehub-runner/tests/deployment.rs`, and the Roles column of the server table with each role's own `--help`, so a setting added or removed in code, or moved between roles, fails the tests until this file says so.
 
@@ -13,7 +13,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Server settings
 - Runner options
 - Checking an executor
-- The runner on gaon
+- The job agent
 - What the server needs
 - Identity provider and decision point
 - PostgreSQL
@@ -23,20 +23,29 @@ This file is the contract between codehub and whoever declares its deployment. I
 
 ## Images
 
-A tag `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` of this repository publishes both images, tagged with the version (the tag without its `v`) and never `latest` (`.github/workflows/release.yml`). N is a positive number with no leading zero. A tag with a suffix makes a GitHub pre-release that is not marked latest; any other tag publishes nothing. Each is built from the repository root with the Dockerfile named below.
+A tag `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` of this repository publishes the three images below, tagged with the version (the tag without its `v`) and never `latest` (`.github/workflows/release.yml`). N is a positive number with no leading zero. A tag with a suffix makes a GitHub pre-release that is not marked latest; any other tag publishes nothing. Each is built from the repository root with the Dockerfile named below.
 
 | Image | Dockerfile | Entrypoint | Notes |
 |---|---|---|---|
 | `codehub/server:<version>` | `deploy/server.Dockerfile` | `/usr/local/bin/codehub` | Exposes port 8080. |
 | `codehub/runner:<version>` | `deploy/runner.Dockerfile` | `/usr/local/bin/codehub-runner` | Holds `/bin/sh` and coreutils, which the host driver runs a job's command under. |
+| `codehub/ch:<version>` | `deploy/ch.Dockerfile` | `/usr/local/bin/ch` | Holds only the statically linked `ch`, for other images to copy (below). |
+
+Another image takes `ch` by the digest the GitHub release names, from the registry of the images:
+
+```dockerfile
+COPY --from=<registry>/codehub/ch@sha256:<digest> /usr/local/bin/ch /usr/local/bin/ch
+```
+
+`ch` verifies TLS against the certificates of the image it runs in, so that image needs CA certificates, which `codehub/ch` does not hold. All three images are linux/amd64.
 
 The same tag publishes the Helm chart as an OCI artifact, `codehub/charts/codehub:<version>`, in the registry of the images, with the chart's `version` and `appVersion` set to the release version and its digest in the GitHub release. Pull it by that digest: the repository is tag-immutable, so a version is pushed once.
 
-- Both run as user 10001, not root, and are based on `debian:trixie-slim` with CA certificates.
-- Both carry `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels.
+- The server and runner images run as user 10001, not root, and are based on `debian:trixie-slim` with CA certificates. `codehub/ch` is based on `scratch`, with user 10001.
+- All three carry `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels.
 - No address, URL or secret is set at build time. Every setting comes from the variables below at run.
 - The container takes a role first (`api`, `runner-api`, `worker`, `migrate` or `all`), then that role's options, after the entrypoint; with no role it runs `all`.
-- A push that fails between the two images leaves only the server published. The repositories are tag-immutable, so a re-run cannot repair it and the repair is the next version.
+- A push that fails partway leaves the images pushed before it published, in the order server, runner, `ch`. The repositories are tag-immutable, so a re-run cannot repair it and the repair is the next version.
 
 ## Server roles
 
@@ -44,11 +53,11 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 
 | Role | Runs |
 |---|---|
-| `api` | The `/v1` API of users and agents, except `/v1/runner/`. |
-| `runner-api` | The `/v1/runner/` API runners call: claim, heartbeat, result and uploads. |
-| `worker` | The background work: delivering the directory outbox (ADR 0044). |
+| `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
+| `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
+| `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
-| `all` | Migrates, then serves every route and delivers the outbox, in one process. |
+| `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
@@ -65,7 +74,7 @@ codehub bundle export --organisation acme --repository widgets --to /var/backups
 codehub bundle import --from /var/backups/widgets --organisation acme --repository widgets-restored
 ```
 
-- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
+- `--to` and `--from` take a directory or `s3://bucket/prefix`. An `s3` layout is kept under `bundles/<prefix>` of the bucket, the namespace of bundles beside the object store's `objects/` (ADR 0088). An `s3` layout is reached with `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key` and `--bundle-s3-secret-key` (`CODEHUB_BUNDLE_S3_*`), each defaulting to the object store's setting.
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
@@ -80,7 +89,7 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`httpRoute.enabled`), both, or neither where the cluster routes by its own means. Each is off by default, and enabling both renders both.
 
 - **Choose `ingress`** where the cluster's entry is an ingress controller, and `httpRoute` where it is a Gateway (ADR 0058). Enable both only while moving from one to the other, on different hosts.
-- **Both split the same way:** `/v1/runner/` goes to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
+- **Both split the same way:** `/v1/runner/` and `/v1/job/` go to `runner-api`, the rest of `/v1/` and the exact path `/.well-known/jwks.json` (the public keys garam verifies codehub's assertions with, ADR 0068) to `api`; nothing else is routed, so `/healthz`, `/readyz` and `/metrics` stay inside the cluster (ADR 0060). The `HTTPRoute` takes `parentRefs` verbatim and `hostnames` from `httpRoute`.
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
@@ -103,7 +112,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `postgres.urlSecret` | `url` | The URL of the writable primary the roles connect to, a transaction-mode pooler's where one is used (ADR 0054). | PostgreSQL URL | `api`, `runner-api`, `worker`; `migrate` where `postgres.migrateUrlSecret` names none | yes |
 | `postgres.migrateUrlSecret` | `url` | A direct URL of the primary, which holds the advisory lock the migrations take. | PostgreSQL URL | `migrate` | no; `postgres.urlSecret` where it names none |
 | `postgres.readUrlSecret` | `url` | The URL of a read replica. | PostgreSQL URL | `api`, `runner-api` | no; reads go to the primary where it names none |
-| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api` | yes |
+| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker` | yes |
 | `registry.storage.secretKeySecret` | `secret-key` | The secret key the registry stores images with. | string | registry | where `registry.enabled` |
 | `registry.httpSecret` | `http-secret` | The `http.secret` the registry's replicas share. | random string | registry | where `registry.enabled` |
 | `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api` | where `registry.enabled` |
@@ -146,7 +155,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--postgres-statement-cache` | `CODEHUB_POSTGRES_STATEMENT_CACHE` | no | api, runner-api, worker, migrate, all | Prepared statements kept per connection, default 100. Behind a transaction-mode pooler it must be 1 or more and the pooler must track prepared statements (PgBouncer 1.21 or later, `max_prepared_statements` above it). 0 sends every statement unnamed, for a direct connection or a session-mode pooler; it fails behind a transaction pooler (ADR 0054). |
 | `--postgres-read-url` | `CODEHUB_POSTGRES_READ_URL` | yes | api, runner-api, all | A read replica; serves only immutable address-keyed reads, a miss is read from the primary. Unset serves every read from the primary. |
 | `--postgres-migrate-url` | `CODEHUB_POSTGRES_MIGRATE_URL` | yes | migrate, all | The URL migrations use, a direct connection to the primary where the main URL is a pooler (migrations take a session advisory lock). Unset uses `--postgres-url`. |
-| `--landing-attempts` | `CODEHUB_LANDING_ATTEMPTS` | no | api, runner-api, all | How often a landing is tried while `main` moves under it (ADR 0036). |
+| `--landing-attempts` | `CODEHUB_LANDING_ATTEMPTS` | no | api, runner-api, worker, all | How often a landing is tried while `main` moves under it (ADR 0036). |
+| `--owed-checks-grace-seconds` | `CODEHUB_OWED_CHECKS_GRACE_SECONDS` | no | worker, all | Seconds, 0 to 3600, default 60, a landing has to queue its checks itself before they are queued in the background (ADR 0076). |
 | `--deletion-retention-seconds` | `CODEHUB_DELETION_RETENTION_SECONDS` | no | api, worker, all | Seconds a deleted organisation or repository can be undeleted before its purge is due, default 604800 (7 days); a purge is never due sooner than 300 seconds after the deletion (ADR 0072). |
 | `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
 | `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
@@ -158,20 +168,20 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--request-timeout-seconds` | `CODEHUB_REQUEST_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request may take before 503, default 60, 1 to 3600; the claim and the landing are exempt. |
 | `--max-in-flight` | `CODEHUB_MAX_IN_FLIGHT` | no | api, runner-api, all | Requests served at once by a process, default 512; one more is answered 503 with `Retry-After`. |
 | `--identity-timeout-seconds` | `CODEHUB_IDENTITY_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request to the identity provider may take, default 10, 1 to 3600. |
-| `--s3-connect-timeout-seconds` | `CODEHUB_S3_CONNECT_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds connecting to the object store may take, default 3, 1 to 3600. |
-| `--s3-timeout-seconds` | `CODEHUB_S3_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request to the object store waits for its response to start and then for each next byte, default 10, 1 to 3600; a transfer as a whole has no bound. |
+| `--s3-connect-timeout-seconds` | `CODEHUB_S3_CONNECT_TIMEOUT_SECONDS` | no | api, runner-api, worker, all | Seconds connecting to the object store may take, default 3, 1 to 3600. |
+| `--s3-timeout-seconds` | `CODEHUB_S3_TIMEOUT_SECONDS` | no | api, runner-api, worker, all | Seconds a request to the object store waits for its response to start and then for each next byte, default 10, 1 to 3600; a transfer as a whole has no bound. |
 | `--authzen-timeout-seconds` | `CODEHUB_AUTHZEN_TIMEOUT_SECONDS` | no | api, runner-api, worker, all | Seconds a request to the decision point, garam or the token endpoint may take, default 10, 1 to 14 (four of them, one entry's delivery, stay inside the relay's lease of 60 s). |
 | `--shutdown-deadline-seconds` | `CODEHUB_SHUTDOWN_DEADLINE_SECONDS` | no | api, runner-api, worker, all | Seconds a stopping process lets requests in flight finish, default 25, 1 to 3600; then it drops them. Keep it under the pod's grace period. |
 | `--runner-claim-hold` | `CODEHUB_RUNNER_CLAIM_HOLD` | no | runner-api, all | Seconds a runner's claim waits for a job. |
 | `--runner-heartbeat-interval` | `CODEHUB_RUNNER_HEARTBEAT_INTERVAL` | no | runner-api, all | Seconds between the heartbeats runners are told to send. |
 | `--runner-lease` | `CODEHUB_RUNNER_LEASE` | no | runner-api, all | Seconds a claim or heartbeat holds a job; it must exceed the heartbeat interval or the server refuses to start. |
-| `--s3-endpoint` | `CODEHUB_S3_ENDPOINT` | no | api, runner-api, all | The URL of the S3-compatible object store. |
-| `--s3-region` | `CODEHUB_S3_REGION` | no | api, runner-api, all | The object store's region. |
-| `--s3-bucket` | `CODEHUB_S3_BUCKET` | no | api, runner-api, all | The bucket holding the objects. |
-| `--s3-access-key` | `CODEHUB_S3_ACCESS_KEY` | no | api, runner-api, all | The access key. |
-| `--s3-secret-key` | `CODEHUB_S3_SECRET_KEY` | yes | api, runner-api, all | The secret key. |
-| `--max-object-size` | `CODEHUB_MAX_OBJECT_SIZE` | no | api, runner-api, all | The largest upload, in bytes. |
-| `--grant-expiry-seconds` | `CODEHUB_GRANT_EXPIRY_SECONDS` | no | api, runner-api, all | How long an upload or download grant lasts. |
+| `--s3-endpoint` | `CODEHUB_S3_ENDPOINT` | no | api, runner-api, worker, all | The URL of the S3-compatible object store. |
+| `--s3-region` | `CODEHUB_S3_REGION` | no | api, runner-api, worker, all | The object store's region. |
+| `--s3-bucket` | `CODEHUB_S3_BUCKET` | no | api, runner-api, worker, all | The bucket holding the objects. |
+| `--s3-access-key` | `CODEHUB_S3_ACCESS_KEY` | no | api, runner-api, worker, all | The access key. |
+| `--s3-secret-key` | `CODEHUB_S3_SECRET_KEY` | yes | api, runner-api, worker, all | The secret key. |
+| `--max-object-size` | `CODEHUB_MAX_OBJECT_SIZE` | no | api, runner-api, worker, all | The largest upload, in bytes. |
+| `--grant-expiry-seconds` | `CODEHUB_GRANT_EXPIRY_SECONDS` | no | api, runner-api, worker, all | How long an upload or download grant lasts. |
 | `--identity` | `CODEHUB_IDENTITY` | no | api, runner-api, all | `oidc` (default) or `introspection`. |
 | `--oidc-issuer` | `CODEHUB_OIDC_ISSUER` | no | api, runner-api, all | The accepted issuer; required with `oidc`. |
 | `--oidc-audience` | `CODEHUB_OIDC_AUDIENCE` | no | api, runner-api, all | The accepted audience; required with `oidc`. |
@@ -223,33 +233,25 @@ The runner is configured by options, and by the variables where the table gives 
 | `--token-endpoint` | `CODEHUB_RUNNER_TOKEN_ENDPOINT` | no | The OAuth token endpoint for the client-credentials grant. |
 | `--client-id` | `CODEHUB_RUNNER_CLIENT_ID` | no | The OAuth client id. |
 | `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
-| `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's directory is made; the system's temporary directory where absent. |
-| `--object-cache-size` | `CODEHUB_RUNNER_OBJECT_CACHE_SIZE` | no | The most bytes of files the host executor keeps in `objects/` under the work directory between jobs, default 10737418240 (10 GiB); after each job the least recently used are removed until it fits. |
+| `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's environment directory is made, and the host driver's object cache, `objects/`, that its jobs' agents share; the system's temporary directory where absent. |
+| `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the host driver starts in each job's directory; `job-agent` on the `PATH` by default. |
+| `--job-server-url` | `CODEHUB_RUNNER_JOB_SERVER_URL` | no | The server's base URL as a job's environment reaches it, given to the job agent; `--server` where absent. |
+| `--job-token-file` | `CODEHUB_RUNNER_JOB_TOKEN_FILE` | no | Where a job's environment holds its job token, `/run/codehub/job-token` by default; the host driver puts it under the job's directory at that path. Empty, the token goes in a variable of the environment instead. |
 | `--once` | - | no | Claim once, run the job, and exit. |
 | `--max-jobs` | `CODEHUB_RUNNER_MAX_JOBS` | no | The most jobs run at once, 1 by default; the runner keeps one claim outstanding while it holds fewer. |
 | `--name` | `CODEHUB_RUNNER_NAME` | no | The name of this runner instance, the host name by default. |
-| `--drain-timeout` | `CODEHUB_RUNNER_DRAIN_TIMEOUT` | no | Seconds running jobs have to end after SIGTERM, 600 by default; the runner then stops those left, releases them to the queue and exits. Give the process manager longer than this before it kills the runner. |
-| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine, or `gaon`, a run-once MicroVM on gaon (ADR 0046). `gaon` needs the seven gaon options below, and the runner refuses to start without any one. |
-| `--gaon-url` | `CODEHUB_RUNNER_GAON_URL` | no | The gaon API server's root URL, `https://` and ending in `/apis/compute.gaon.garam.sh/v1alpha1`; the runner sends its token only over https. |
-| `--gaon-ca-file` | `CODEHUB_RUNNER_GAON_CA_FILE` | no | The PEM file of the certificate authority that signed the API server's certificate; it is the only authority the runner trusts for gaon. |
-| `--gaon-token-file` | `CODEHUB_RUNNER_GAON_TOKEN_FILE` | no | A file holding the gaon service-account token, read again before each request; the file's content is a secret. |
-| `--gaon-image` | `CODEHUB_RUNNER_GAON_IMAGE` | no | The image jobs run in, `<repository>@sha256:<digest>`: a digest, never a tag. It holds `codehub-runner` and what the jobs' commands need. |
-| `--gaon-result-listen` | `CODEHUB_RUNNER_GAON_RESULT_LISTEN` | no | The address the runner listens on, in plain HTTP, for the results of jobs, such as `0.0.0.0:8090`. |
-| `--gaon-result-url` | `CODEHUB_RUNNER_GAON_RESULT_URL` | no | The URL a job's MicroVM reaches that listener at. |
-| `--gaon-runner-name` | `CODEHUB_RUNNER_GAON_RUNNER_NAME` | no | The value of the label `runner.codehub.garam.sh/name` on every MicroVM and Secret this runner creates: 1 to 63 alphanumerics, `-`, `_` or `.`, beginning and ending with an alphanumeric, and unique among the runners of one gaon cluster. The runner deletes every object that carries it when it starts. |
-| `--gaon-job-user` | `CODEHUB_RUNNER_GAON_JOB_USER` | no | The numeric `uid:gid` a job's MicroVM runs as (`spec.user`), default `10001:10001`, the user of the runner image. The MicroVM's description file is owned by it; gaon makes a file without an owner root-owned, which the image's user could not read, and refuses a user given by name. |
-
-`codehub-runner run-job` is the mode a job's MicroVM runs under gaon: it takes the path of the job file, needs neither the server nor credentials, and is not for a person to run.
+| `--drain-timeout` | `CODEHUB_RUNNER_DRAIN_TIMEOUT` | no | Seconds running jobs have to end after `SIGTERM`, 600 by default; the runner then stops those left, releases them to the queue and exits. Give the process manager longer than this before it kills the runner. |
+| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine. |
 
 ## Checking an executor
 
-`codehub-runner check-executor --command <command> [--timeout <seconds>]` runs one job with no files and that command through the executor that `--executor` and its settings configure (`--work-dir` for `host`, the gaon options for `gaon`), and exits with the command's code. An operator runs it to check an executor's setup before registering a runner (ADR 0047). It contacts no codehub server, so it needs neither `--server` nor a token setting. It stops the job as timed out after `--timeout` seconds, 600 by default, prints one line naming how the job ended and then the output tail, and exits 1 for an end that is not a code from 0 to 255 and 125 for an executor error. With `--executor gaon` it removes the objects that carry `--gaon-runner-name` when it starts, as the runner does, so give it a name of its own and never a live runner's: that runner's job in flight would be deleted.
+`codehub-runner check-executor --command <command> [--timeout <seconds>]` runs one job with no files and that command through the driver that `--executor` and its settings configure (`--work-dir` and `--job-agent-command` for `host`), and exits with the command's code. An operator runs it to check an executor's setup before registering a runner (ADR 0047). It contacts no codehub server, so it needs neither `--server` nor a token setting: it places the job's description at `/run/codehub/job.json` in the environment and starts the job agent on it. It stops the job as timed out after `--timeout` seconds, 600 by default, prints one line naming how the job ended and then the end of the agent's output, and exits 1 for an end that is not a code from 0 to 255 and 125 where the driver could not make the environment or start the agent.
 
-## The runner on gaon
+## The job agent
 
-With `--executor gaon` the runner creates, reads, lists and deletes MicroVMs and Secrets of the group `compute.gaon.garam.sh` as the identity its token names. Give that identity a ClusterRole and a ClusterRoleBinding that allow `create`, `get`, `list` and `delete` on `microvms` and `secrets` in `compute.gaon.garam.sh`, each rule with a `labelSelector` on `runner.codehub.garam.sh/name` equal to the runner's `--gaon-runner-name`, so that the identity reaches only the objects of its own runner. The runner lists only with that selector.
+`job-agent` is its own binary, which every driver, host included, starts in a job's environment (ADR 0096); it is not for a person to run. The runner's host driver starts the program `--job-agent-command` names, so a host runner needs it installed beside `codehub-runner`. It reads the server's base URL from `CODEHUB_SERVER`, the job's number from `CODEHUB_JOB`, the job token from the file `CODEHUB_JOB_TOKEN_FILE` names or else from `CODEHUB_JOB_TOKEN`, and keeps the job's files in the object cache at `CODEHUB_CACHE_DIR`, at most 10 GiB of them between jobs; it refuses to run, naming what is missing, without the job or the token. It calls only the job API and the object store's granted URLs, and makes a failed call again for up to 30 seconds. It never contacts the runner. It exits with the command's code, 128 plus the signal's number where a signal ended it, 125 where the command did not run, 143 where it was stopped with `SIGTERM`, which ends the command and reports nothing, and 1 where it could not describe the job or report its end. A job token refused at the describe ends it before the command runs. The command is given the job's `CODEHUB_*` variables and none of the agent's own.
 
-Egress and ingress are the cluster's. A job's MicroVM must reach the object store's download URLs and the result URL, and the runner's own MicroVM must declare the port of `--gaon-result-listen` in its `spec.ports`, or the runner cannot receive a result. A job whose MicroVM cannot post its result ends as an executor error naming the MicroVM's final phase.
+With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the form the job API describes one, which `check-executor` places; the agent prints the end of the command's output on standard output and reports nothing.
 
 ## What the server needs
 
@@ -265,6 +267,7 @@ What the two services beside codehub must offer. No codehub artefact (server, ch
 An identity provider:
 
 - **Issues access tokens bound to the deployment's one audience**, the configured `CODEHUB_OIDC_AUDIENCE` or `CODEHUB_INTROSPECTION_AUDIENCE` in `aud` (ADR 0028, ADR 0065).
+- **May name an actor.** The caller is the token's `sub`; `act` is ignored and `cnf` is not required, so a garam bot's workspace token needs no setting of its own (ADR 0087).
 - **Is verified in one of two ways**, chosen by `CODEHUB_IDENTITY` for the whole deployment, not per request (ADR 0029, ADR 0065). Choose introspection where a revoked token must be refused at once.
   - `oidc`: OpenID Connect Discovery 1.0 naming exactly the configured issuer, and a JWKS (ADR 0065). The token is a JWT signed with RS256, PS256 or ES256, with a `kid` header and the claims `iss`, `sub`, `aud` and `exp` (`crates/adapter-oidc/src/identity_verification.rs`).
   - `introspection`: RFC 7662, with codehub authenticating by its client id and secret over HTTP Basic. A response is accepted only with `active: true`, the audience and `sub` (ADR 0029, `crates/adapter-introspection/src/identity_verification.rs`).
@@ -286,7 +289,7 @@ These are tested or reference implementations, not requirements; any service mee
 | Dex | identity provider, device grant and JWT | `compose.yaml`, `dev/dex/config.yaml`, `deploy/helm/tests/dex.yaml` |
 | Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
 | Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
-| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.yaml`, `e2e/tests/garam.rs` |
+| garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
 
@@ -299,10 +302,10 @@ Every role that serves (`api`, `runner-api`, `worker` and `all`) answers both pr
 | Probe | Path | Answers |
 |---|---|---|
 | Liveness | `GET /healthz` | 200 while the process serves requests; depends on nothing. |
-| Readiness | `GET /readyz` | 200 where PostgreSQL answers within 2 seconds with a schema at least as new as the binary's latest migration, and, for `api`, `runner-api` and `all`, the object store answers within 2 seconds; otherwise 503, with a problem detail naming the one that did not. PostgreSQL answers only where the server it uses is a writable primary, `pg_is_in_recovery()` false (ADR 0054), and a process that is stopping answers 503 for its drain notice (ADR 0055). `api`, `runner-api` and `worker` do not migrate, so on a database that `migrate` has not brought forward they stay not ready; a newer schema is accepted, so a rolling upgrade can run the old binary beside the new one. A missing bucket is not detected: the probe asks for an object, and a 404 for it is an answer whether the object or the bucket is missing. |
+| Readiness | `GET /readyz` | 200 where PostgreSQL answers within 2 seconds with a schema at least as new as the binary's latest migration, and the object store answers within 2 seconds; otherwise 503, with a problem detail naming the one that did not. PostgreSQL answers only where the server it uses is a writable primary, `pg_is_in_recovery()` false (ADR 0054), and a process that is stopping answers 503 for its drain notice (ADR 0055). `api`, `runner-api` and `worker` do not migrate, so on a database that `migrate` has not brought forward they stay not ready; a newer schema is accepted, so a rolling upgrade can run the old binary beside the new one. A missing bucket is not detected: the probe asks for an object, and a 404 for it is an answer whether the object or the bucket is missing. |
 | Metrics | `GET /metrics` | The Prometheus text format: request, landing gate, outbound call, queue and database pool metrics (ADR 0056). Unauthenticated and outside `/v1`; the queue and outbox gauges come from `worker` and `all` only. |
 
-With the host driver the runner serves no port; with the gaon driver it serves only the result listener, which is not a probe. Either way it has no probe.
+The runner serves no port and has no probe.
 
 ## Telemetry
 
@@ -310,4 +313,4 @@ Spans are exported only where the environment names an OTLP endpoint: `OTEL_EXPO
 
 ## How the runner reaches the server
 
-The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).
+The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` and `/v1/job/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's and the job's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).

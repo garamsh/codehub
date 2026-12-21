@@ -9,7 +9,7 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
@@ -48,7 +48,17 @@ impl Jobs {
         }
     }
 
+    /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
     fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
+        let held = self.held.values().find(|job| {
+            job.repository == new.repository
+                && job.changeset == new.changeset
+                && job.check.folder == new.check.folder
+                && job.check.name == new.check.name
+        });
+        if let Some(job) = held {
+            return job.clone();
+        }
         self.issued = self.issued.saturating_add(1);
         let job = Job {
             id: JobId::new(self.issued),
@@ -368,7 +378,7 @@ impl JobQueue for MemoryJobQueue {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
@@ -379,7 +389,7 @@ impl JobQueue for MemoryJobQueue {
             .find(|run| {
                 run.state.ended()
                     && run.request.repository == repository
-                    && run.request.principal == *principal
+                    && run.request.principal == principal
                     && run.request.draft == *draft
                     && run.request.instance == instance
             })
@@ -389,7 +399,7 @@ impl JobQueue for MemoryJobQueue {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError> {
@@ -399,7 +409,7 @@ impl JobQueue for MemoryJobQueue {
             .filter(|(_, run)| {
                 !run.state.ended()
                     && run.request.repository == repository
-                    && run.request.principal == *principal
+                    && run.request.principal == principal
                     && run.request.draft == *draft
                     && run.request.instance == instance
             })
@@ -550,7 +560,15 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     check.runner.map(|runner| (JobKind::Check, runner))
                 }
-                _ => None,
+                JobState::Waiting
+                | JobState::Queued
+                | JobState::Running { .. }
+                | JobState::Passed
+                | JobState::Failed
+                | JobState::TimedOut
+                | JobState::Cancelled
+                | JobState::Skipped
+                | JobState::Cached => None,
             },
             (None, Some(run)) => match run.state {
                 RunState::Running {
@@ -559,7 +577,12 @@ impl JobQueue for MemoryJobQueue {
                 } if lease_expires_at > now && deadline > now => {
                     run.runner.map(|runner| (JobKind::Run, runner))
                 }
-                _ => None,
+                RunState::Queued
+                | RunState::Running { .. }
+                | RunState::Reporting { .. }
+                | RunState::Cancelled
+                | RunState::TimedOut
+                | RunState::Finished => None,
             },
             (None, None) => None,
         };

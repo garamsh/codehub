@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use app::domain::credential::Credential;
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use serde::Deserialize;
 
@@ -76,7 +76,7 @@ impl IntrospectionIdentityVerification {
 
 #[async_trait::async_trait]
 impl IdentityVerification for IntrospectionIdentityVerification {
-    async fn verify(&self, credential: &Credential) -> Result<Principal, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
         let response = self
             .http
             .post(&self.endpoint)
@@ -102,7 +102,7 @@ impl IdentityVerification for IntrospectionIdentityVerification {
         }
         let subject = response.sub.ok_or(IdentityError::Rejected)?;
         let issuer = response.iss.as_deref().unwrap_or(&self.issuer);
-        Principal::new(issuer, &subject).map_err(|_| IdentityError::Rejected)
+        Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)
     }
 }
 

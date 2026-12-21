@@ -11,7 +11,7 @@ use crate::domain::file::File;
 use crate::domain::job::ProducedFile;
 use crate::domain::name::{DraftName, Label, OrganisationName};
 use crate::domain::path::{Path, Prefix};
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 use crate::domain::runner::RegistrationId;
 
@@ -70,7 +70,7 @@ pub struct NewRun {
     /// The repository.
     pub repository: RepositoryId,
     /// The principal who started it and the only one who may read it.
-    pub principal: Principal,
+    pub principal: PrincipalId,
     /// The workspace's name.
     pub draft: DraftName,
     /// The opening of the workspace the run is of.

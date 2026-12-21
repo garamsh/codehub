@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_oidc::OidcIdentityVerification;
 use app::domain::credential::Credential;
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -320,7 +320,7 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
         .verify(&credential(&key.sign(&good)))
         .await
         .unwrap();
-    assert_eq!(principal, Principal::new(&stub.issuer, "ada").unwrap());
+    assert_eq!(principal, Identity::new(&stub.issuer, "ada").unwrap());
     for (name, change) in cases {
         let mut claims = good.clone();
         claims
@@ -329,6 +329,43 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
             .extend(change.as_object().unwrap().clone());
         assert_eq!(
             verifier.verify(&credential(&key.sign(&claims))).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn verifies_a_bot_token_to_its_subject_and_not_its_actor() {
+    const BOT: &str = "grn:acme/iam/bot/declaration-1";
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    // The shape of a garam bot's workspace token: one audience, `act`, no `cnf`, one hour.
+    let issued = now();
+    let claims = json!({
+        "iss": stub.issuer,
+        "sub": BOT,
+        "aud": AUDIENCE,
+        "act": {"sub": "grn:acme/iam/project/site"},
+        "iat": issued,
+        "exp": issued + 3600,
+    });
+
+    let principal = verifier
+        .verify(&credential(&key.sign(&claims)))
+        .await
+        .unwrap();
+
+    assert_eq!(principal, Identity::new(&stub.issuer, BOT).unwrap());
+    for (name, claim, value) in [
+        ("wrong audience", "aud", json!("elsewhere")),
+        ("expired", "exp", json!(issued - 3600)),
+    ] {
+        let mut refused = claims.clone();
+        refused[claim] = value;
+        assert_eq!(
+            verifier.verify(&credential(&key.sign(&refused))).await,
             Err(IdentityError::Rejected),
             "{name}"
         );
@@ -534,7 +571,7 @@ async fn verifies_every_token_that_arrives_during_the_first_key_set_fetch() {
     let results = join_all((0..8).map(|_| verifier.verify(&token))).await;
 
     for result in results {
-        assert_eq!(result, Ok(Principal::new(&stub.issuer, "ada").unwrap()));
+        assert_eq!(result, Ok(Identity::new(&stub.issuer, "ada").unwrap()));
     }
     assert_eq!(stub.requests(), 1);
 }

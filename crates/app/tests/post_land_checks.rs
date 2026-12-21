@@ -16,7 +16,7 @@ use app::domain::job::{
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
@@ -53,7 +53,7 @@ impl JobQueue for RefusingQueue {
     async fn open_runs(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Vec<RunId>, JobQueueError> {
@@ -154,7 +154,7 @@ impl JobQueue for RefusingQueue {
     async fn latest_run(
         &self,
         repository: RepositoryId,
-        principal: &Principal,
+        principal: PrincipalId,
         draft: &DraftName,
         instance: Instance,
     ) -> Result<Option<Run>, JobQueueError> {
@@ -243,6 +243,7 @@ fn adapters(harness: &Harness, queue: Arc<dyn JobQueue>) -> PostLandChecksAdapte
         directory: harness.directory().clone(),
         queue,
         definitions: harness.definitions().clone(),
+        owed: harness.owed().clone(),
     }
 }
 
@@ -280,7 +281,7 @@ async fn claimed(harness: &Harness) -> HeldJob<'_> {
     let job = harness.jobs().claim(&bot, 0).await.unwrap().unwrap().job;
     let runners = harness
         .registry
-        .of_principal(bot.principal())
+        .of_principal(bot.principal().id())
         .await
         .unwrap()
         .iter()
@@ -523,7 +524,7 @@ async fn a_landing_whose_checks_cannot_be_queued_still_removes_the_workspaces_ca
     let name = draft("checks");
     repo.stage(&ada, &name, &[(&file, &body)]).await;
     let id = DraftId {
-        principal: ada.principal().clone(),
+        principal: ada.principal().id(),
         name: name.clone(),
     };
     let instance = harness.drafts().get(repo.id, &id).await.unwrap().instance;

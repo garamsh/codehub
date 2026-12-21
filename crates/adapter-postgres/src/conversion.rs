@@ -7,6 +7,7 @@ use app::domain::check::{CheckDefinition, Command, Timeout};
 use app::domain::job::{JobId, JobState};
 use app::domain::name::Label;
 use app::domain::path::{Component, Path, Prefix};
+use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::runner::RegistrationId;
@@ -21,6 +22,17 @@ pub(crate) fn repository_column(repository: RepositoryId) -> Result<i64, String>
 /// The repository stored as the `bigint` `value`.
 pub(crate) fn repository(value: i64) -> Result<RepositoryId, String> {
     unsigned(value, "repository").map(RepositoryId::new)
+}
+
+/// The text a principal's id is bound as; a statement casts it to `uuid`.
+pub(crate) fn principal_column(principal: PrincipalId) -> String {
+    principal.to_string()
+}
+
+/// The principal whose `uuid` was read back as the text `text`.
+pub(crate) fn principal(text: &str) -> Result<PrincipalId, String> {
+    text.parse()
+        .map_err(|error| format!("a stored principal id is invalid: {error}"))
 }
 
 /// The registration stored as the `bigint` `value`.
@@ -270,6 +282,7 @@ pub(crate) const fn access_column(access: Access) -> &'static str {
         Access::Run => "run",
         Access::ImagePull => "image_pull",
         Access::ImagePush => "image_push",
+        Access::Release => "release",
     }
 }
 
@@ -281,6 +294,7 @@ pub(crate) fn access(text: &str) -> Result<Access, String> {
         "run" => Ok(Access::Run),
         "image_pull" => Ok(Access::ImagePull),
         "image_push" => Ok(Access::ImagePush),
+        "release" => Ok(Access::Release),
         other => Err(format!("a stored access is unknown: {other:?}")),
     }
 }
@@ -329,6 +343,7 @@ mod tests {
             Access::Run,
             Access::ImagePull,
             Access::ImagePush,
+            Access::Release,
         ] {
             assert_eq!(access(access_column(held)), Ok(held));
         }

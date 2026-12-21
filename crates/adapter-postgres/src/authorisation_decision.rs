@@ -44,9 +44,15 @@ const fn covers(held: Access, asked: Action) -> bool {
         | (Access::Read, Action::Read)
         | (Access::Run, Action::Run)
         | (Access::ImagePull, Action::ImagePull)
-        | (Access::ImagePush, Action::ImagePush) => true,
+        | (Access::ImagePush, Action::ImagePush)
+        | (Access::Release, Action::Release) => true,
         (
-            Access::Write | Access::Read | Access::Run | Access::ImagePull | Access::ImagePush,
+            Access::Write
+            | Access::Read
+            | Access::Run
+            | Access::ImagePull
+            | Access::ImagePush
+            | Access::Release,
             Action::CreateOrganisation
             | Action::CreateRepository
             | Action::AdministerMembers
@@ -54,13 +60,27 @@ const fn covers(held: Access, asked: Action) -> bool {
             | Action::DeleteOrganisation
             | Action::DeleteRepository,
         )
-        | (Access::Read, Action::Write | Action::Run | Action::ImagePull | Action::ImagePush)
-        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush)
-        | (Access::Run, Action::Read | Action::Write | Action::ImagePull | Action::ImagePush)
-        | (Access::ImagePull, Action::Read | Action::Write | Action::Run | Action::ImagePush)
-        | (Access::ImagePush, Action::Read | Action::Write | Action::Run | Action::ImagePull) => {
-            false
-        }
+        | (
+            Access::Read,
+            Action::Write | Action::Run | Action::ImagePull | Action::ImagePush | Action::Release,
+        )
+        | (Access::Write, Action::Run | Action::ImagePull | Action::ImagePush | Action::Release)
+        | (
+            Access::Run,
+            Action::Read | Action::Write | Action::ImagePull | Action::ImagePush | Action::Release,
+        )
+        | (
+            Access::ImagePull,
+            Action::Read | Action::Write | Action::Run | Action::ImagePush | Action::Release,
+        )
+        | (
+            Access::ImagePush,
+            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::Release,
+        )
+        | (
+            Access::Release,
+            Action::Read | Action::Write | Action::Run | Action::ImagePull | Action::ImagePush,
+        ) => false,
     }
 }
 
@@ -87,6 +107,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::ImagePull
                     | Action::ImagePush
                     | Action::DeleteRepository
+                    | Action::Release
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -95,10 +116,12 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
             grants.iter().any(|(_, access)| covers(*access, action))
         }
         (Role::Member, Resource::Path { path, .. }) => {
-            !matches!(action, Action::Run | Action::ImagePull | Action::ImagePush)
-                && grants
-                    .iter()
-                    .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
+            !matches!(
+                action,
+                Action::Run | Action::ImagePull | Action::ImagePush | Action::Release
+            ) && grants
+                .iter()
+                .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
         }
     }
 }
@@ -147,7 +170,7 @@ fn verdict(held: &Held, action: Action, resource: &Resource) -> Decision {
 }
 
 impl PostgresAuthorisationDecision {
-    /// The role `subject` holds in `organisation` and its grants in `repository`.
+    /// The role `subject`, by its id, holds in `organisation` and its grants in `repository`.
     async fn held(
         &self,
         subject: &Principal,
@@ -161,13 +184,12 @@ impl PostgresAuthorisationDecision {
             .query_as::<(String, Option<Vec<u8>>, Option<String>)>(
                 "select m.role, g.prefix, g.access from members m \
              left join grants g \
-             on g.organisation = m.organisation and g.issuer = m.issuer \
-             and g.subject = m.subject and g.repository = $4 \
-             where m.organisation = $1 and m.issuer = $2 and m.subject = $3",
+             on g.organisation = m.organisation and g.principal = m.principal \
+             and g.repository = $3 \
+             where m.organisation = $1 and m.principal = $2::uuid",
             )
             .bind(organisation.as_str())
-            .bind(subject.issuer())
-            .bind(subject.subject())
+            .bind(conversion::principal_column(subject.id()))
             .bind(repository)
             .fetch_all(&self.pool)
             .await

@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use app::domain::principal::Principal;
+use app::domain::principal::PrincipalId;
 use app::port::driven::rate_allowance::{BucketShape, RateAllowance, RateAllowanceError, Share};
 
 use crate::lock;
@@ -13,14 +13,14 @@ use crate::lock;
 #[derive(Default)]
 pub struct MemoryRateAllowance {
     /// When each principal's bucket is full again.
-    full_at: Mutex<HashMap<Principal, Instant>>,
+    full_at: Mutex<HashMap<PrincipalId, Instant>>,
 }
 
 #[async_trait::async_trait]
 impl RateAllowance for MemoryRateAllowance {
     async fn take(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
         shape: BucketShape,
         wanted: NonZeroU32,
     ) -> Result<Share, RateAllowanceError> {
@@ -28,14 +28,14 @@ impl RateAllowance for MemoryRateAllowance {
         let rate = f64::from(shape.per_second.get());
         let burst = f64::from(shape.burst.get());
         let mut buckets = lock(&self.full_at);
-        let full_at = buckets.get(principal).map_or(now, |at| (*at).max(now));
+        let full_at = buckets.get(&principal).map_or(now, |at| (*at).max(now));
         let owed = full_at.duration_since(now).as_secs_f64() * rate;
         let available = (burst - owed).floor().max(0.0);
         let granted = NonZeroU32::new(f64::from(wanted.get()).min(available) as u32);
         Ok(match granted {
             Some(granted) => {
                 let spent = Duration::from_secs_f64(f64::from(granted.get()) / rate);
-                buckets.insert(principal.clone(), full_at + spent);
+                buckets.insert(principal, full_at + spent);
                 Share::Granted(granted)
             }
             None => Share::Exhausted(Duration::from_secs_f64(

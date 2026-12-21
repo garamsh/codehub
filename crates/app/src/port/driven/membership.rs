@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::domain::name::OrganisationName;
 use crate::domain::path::Prefix;
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 
 /// A principal's role in an organisation.
@@ -17,7 +17,8 @@ pub enum Role {
     Member,
 }
 
-/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull` and `ImagePush` include nothing else.
+/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull`, `ImagePush` and `Release`
+/// include nothing else.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Access {
     /// Read.
@@ -33,6 +34,9 @@ pub enum Access {
     /// Push the repository's images to the registry (ADR 0053); held for the whole repository
     /// only, and not including `ImagePull`.
     ImagePush,
+    /// Create, move and delete the repository's release refs (ADR 0074); held for the whole
+    /// repository only.
+    Release,
 }
 
 /// Permission for a member over the paths of one repository under a prefix.
@@ -57,7 +61,7 @@ pub trait Membership: Send + Sync {
     async fn grant_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         role: Role,
     ) -> Result<(), MembershipError>;
 
@@ -69,7 +73,7 @@ pub trait Membership: Send + Sync {
     async fn revoke_role(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
     ) -> Result<(), MembershipError>;
 
     /// Gives the member `principal` of `organisation` the grant `grant`.
@@ -80,7 +84,7 @@ pub trait Membership: Send + Sync {
     async fn add_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: Grant,
     ) -> Result<(), MembershipError>;
 
@@ -93,7 +97,7 @@ pub trait Membership: Send + Sync {
     async fn remove_grant(
         &self,
         organisation: &OrganisationName,
-        principal: &Principal,
+        principal: PrincipalId,
         grant: &Grant,
     ) -> Result<(), MembershipError>;
 }
@@ -102,7 +106,7 @@ pub trait Membership: Send + Sync {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MembershipError {
     /// The principal holds no role in the organisation.
-    NotAMember(Principal),
+    NotAMember(PrincipalId),
     /// The store failed; carries a description.
     Backend(String),
 }

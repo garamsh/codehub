@@ -1,15 +1,9 @@
 //! The job source port: the runner's conversation with a server about jobs.
 
 use std::fmt;
-use std::path::{Component, Path};
-use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-pub use object_cache::{Address, AddressError};
-use sha2::{Digest, Sha256};
-
-use crate::executor::ObjectCounts;
 
 /// Names a job on the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,198 +29,55 @@ impl fmt::Display for JobId {
     }
 }
 
-/// How a file is fetched: a URL and the headers its grant requires.
-#[derive(Clone, Debug)]
-pub struct Download {
-    /// Where to `GET` the bytes.
-    pub url: String,
-    /// The headers to send with the request.
-    pub headers: Vec<(String, String)>,
-}
-
-/// Why text is not a relative path.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RelativePathError;
-
-impl fmt::Display for RelativePathError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a file path is not empty, not absolute, and has only normal components")
-    }
-}
-
-impl std::error::Error for RelativePathError {}
-
-/// A path that stays inside the directory it is joined to: not empty, not absolute, made of
-/// normal components only.
+/// Whether a job is a check's or a run's, with what names it in the runner's log.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct RelativePath(String);
-
-impl RelativePath {
-    /// The path as a [`Path`], to join to a directory.
-    #[must_use]
-    pub fn as_path(&self) -> &Path {
-        Path::new(&self.0)
-    }
+pub enum JobKind {
+    /// A check of a changeset.
+    Check {
+        /// The check's name.
+        check: String,
+        /// The changeset's address.
+        changeset: String,
+    },
+    /// A run of a workspace.
+    Run {
+        /// The workspace's draft.
+        draft: String,
+    },
 }
 
-impl fmt::Display for RelativePath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for RelativePath {
-    type Err = RelativePathError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text.is_empty()
-            || !Path::new(text)
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-        {
-            return Err(RelativePathError);
-        }
-        Ok(Self(text.to_owned()))
-    }
-}
-
-/// One file of the changeset a job checks.
-#[derive(Clone, Debug)]
-pub struct JobFile {
-    /// Where the file sits in the tree, `/`-separated.
-    pub path: RelativePath,
-    /// What its bytes hash to.
-    pub address: Address,
-    /// Whether it is written executable.
-    pub executable: bool,
-    /// How to fetch it.
-    pub download: Download,
-}
-
-/// A file a command left under a path its check declares as an output or a cache.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ProducedFile {
-    /// Where the file sits in the tree, `/`-separated.
-    pub path: RelativePath,
-    /// What its bytes hash to.
-    pub address: Address,
-    /// Whether it is executable.
-    pub executable: bool,
-    /// Its bytes.
-    pub bytes: Vec<u8>,
-}
-
-/// The files a command left under the paths its check declares as outputs and as caches.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Produced {
-    /// The files under the check's outputs.
-    pub outputs: Vec<ProducedFile>,
-    /// The files under the check's caches.
-    pub caches: Vec<ProducedFile>,
-}
-
-/// A standard stream a run's command wrote: the last 64 MiB of it at most.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Stream {
-    /// What its bytes hash to.
-    pub address: Address,
-    /// Its bytes.
-    pub bytes: Vec<u8>,
-    /// Whether the start of the stream was dropped at the bound.
-    pub cut: bool,
-}
-
-impl Stream {
-    /// The stream of `bytes`, cut or not.
-    #[must_use]
-    pub fn new(bytes: Vec<u8>, cut: bool) -> Self {
-        Self {
-            address: Address::new(Sha256::digest(&bytes).into()),
-            bytes,
-            cut,
-        }
-    }
-}
-
-/// A path of a run's workspace the command changed.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Change {
-    /// The path holds a regular file whose content or executable bit differs from what was
-    /// sent, or which was added.
-    Written(ProducedFile),
-    /// The path was sent and is gone.
-    Deleted(RelativePath),
-}
-
-/// What a run's command left in its directory, apart from the files under outputs and caches.
-#[derive(Clone, PartialEq, Eq, Default, Debug)]
-pub struct RunOutcome {
-    /// What it wrote to standard output.
-    pub stdout: Option<Stream>,
-    /// What it wrote to standard error.
-    pub stderr: Option<Stream>,
-    /// The sent and `add` paths it changed.
-    pub changes: Vec<Change>,
-    /// The sent and `add` paths that hold something other than a regular file.
-    pub refused: Vec<String>,
-}
-
-/// A cache path of a run and the files of its cache ref's tree.
-#[derive(Clone, Debug)]
-pub struct RunCache {
-    /// The cache path, from the repository root.
-    pub path: RelativePath,
-    /// The tree's files, each at its path under the cache path.
-    pub files: Vec<JobFile>,
-}
-
-/// What a run's job has beyond a check's.
-#[derive(Clone, Debug)]
-pub struct RunWork {
-    /// The workspace.
-    pub draft: String,
-    /// The paths where the run's changes may add files.
-    pub add: Vec<RelativePath>,
-    /// The command's environment variables, in place of a check's.
-    pub env: Vec<(String, String)>,
-    /// The workspace's cache refs, by cache path.
-    pub caches: Vec<RunCache>,
-}
-
-/// A job a claim returned.
-///
-/// A run's job fills the check fields as far as they mean the same: `outputs` and `caches` are
-/// the run's output and cache paths, `files` the workspace's files, `check` and `folder` are
-/// empty, and `changeset` is the workspace's base, or the zero address where it has none.
-#[derive(Clone, Debug)]
+/// A job a claim handed to the runner: what the runner needs to start the job's agent and keep
+/// the job alive. The agent learns the rest from the job API.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Job {
     /// Names the job.
     pub id: JobId,
-    /// The organisation of the repository.
+    /// The job token of the claim, for the job's environment alone.
+    pub token: String,
+    /// How often the runner heartbeats.
+    pub heartbeat_interval: Duration,
+    /// The organisation the job belongs to.
     pub organisation: String,
     /// The repository's number.
     pub repository: u64,
-    /// The changeset the check runs against.
-    pub changeset: Address,
-    /// The check's identifier: `<folder>:<name>`, the bare name at the repository root.
-    pub check: String,
-    /// The folder the check is defined in, `/`-separated; empty for the repository root.
-    pub folder: String,
-    /// The paths the check declares as outputs, from the repository root.
-    pub outputs: Vec<RelativePath>,
-    /// The paths the check declares as caches, from the repository root.
-    pub caches: Vec<RelativePath>,
-    /// The command to run under `/bin/sh -c`.
-    pub command: String,
-    /// How often to heartbeat.
-    pub heartbeat_interval: Duration,
-    /// The files of the changeset.
-    pub files: Vec<JobFile>,
-    /// What makes the job a run's.
-    pub run: Option<RunWork>,
+    /// A check's or a run's.
+    pub kind: JobKind,
 }
 
-/// Why a runner is told to stop its job.
+impl fmt::Debug for Job {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Job")
+            .field("id", &self.id)
+            .field("token", &"<hidden>")
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("organisation", &self.organisation)
+            .field("repository", &self.repository)
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+/// Why the server asks the runner to stop a job.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StopReason {
     /// An administrator cancelled the job.
@@ -242,16 +93,14 @@ pub enum Heartbeat {
     Continue,
     /// Stop the job, and say why when reporting.
     Stop(StopReason),
-    /// The job has already ended on the server: remove its environment and report nothing.
+    /// The job's agent reported it: remove its environment and report nothing.
     Ended,
 }
 
-/// How a job ended.
+/// How a job ended, where the runner and not the job's agent reports it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
-    /// The command exited 0.
-    Passed,
-    /// The command exited otherwise, or could not run.
+    /// The environment ended without the agent reporting, or could not be started.
     Failed,
     /// The runner stopped the job because it ran too long.
     TimedOut,
@@ -259,21 +108,13 @@ pub enum Status {
     Cancelled,
 }
 
-/// What a runner reports when a job ends.
+/// What a runner reports when a job ends without its agent's report.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Report {
     /// How the job ended.
     pub status: Status,
-    /// The command's exit code, where it has one.
-    pub exit_code: Option<i32>,
-    /// The end of the output.
+    /// Why, for the job's output.
     pub output: String,
-    /// The files the command left under the check's outputs and caches; none unless it passed.
-    pub produced: Produced,
-    /// The objects the job's files took, where the executor counts them.
-    pub objects: Option<ObjectCounts>,
-    /// What a run left; `Some` for a run's job, whatever its end.
-    pub run: Option<RunOutcome>,
 }
 
 /// Why a conversation with the server failed.
@@ -323,16 +164,14 @@ pub trait JobSource: Send + Sync {
     /// server no longer holds the job for this runner.
     async fn heartbeat(&self, job: JobId) -> Result<Heartbeat, SourceError>;
 
-    /// Reports how `job` ended, which ends it on the server. Uploads the files of the report the
-    /// server lacks first; where that fails, reports anyway, and the server ends a passed job
-    /// whose files it lacks as failed.
+    /// Reports how `job` ended where its agent did not, which ends it on the server.
     ///
     /// # Errors
     ///
     /// A [`SourceError`] where the conversation failed.
-    async fn report(&self, job: JobId, report: &Report) -> Result<(), SourceError>;
+    async fn report(&self, job: &Job, report: &Report) -> Result<(), SourceError>;
 
-    /// Gives `job` back without an end, so that the server hands it out again.
+    /// Gives `job` back without an end, so that the server hands it out again (ADR 0080).
     ///
     /// # Errors
     ///
@@ -340,47 +179,11 @@ pub trait JobSource: Send + Sync {
     /// server no longer holds the job for this runner.
     async fn release(&self, job: JobId) -> Result<(), SourceError>;
 
-    /// Which of `jobs` some runner still holds.
+    /// Which of `jobs` some runner of this runner's organisations still holds, for the sweep
+    /// (ADR 0080).
     ///
     /// # Errors
     ///
     /// A [`SourceError`] where the conversation failed.
     async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_round_trips_through_its_text() {
-        let text = format!("sha256:{}", "0123456789abcdef".repeat(4));
-        let address: Address = text.parse().unwrap();
-        assert_eq!(address.to_string(), text);
-    }
-
-    #[test]
-    fn a_relative_path_stays_inside_its_directory() {
-        for text in ["../escape", "/abs", "", "a/../../b", "./a"] {
-            assert!(text.parse::<RelativePath>().is_err(), "{text:?}");
-        }
-        for text in ["a", "a/b", ".codehub/checks.toml"] {
-            assert_eq!(text.parse::<RelativePath>().unwrap().to_string(), text);
-        }
-    }
-
-    #[test]
-    fn refuses_text_that_is_not_an_address() {
-        let hex = "0".repeat(64);
-        for text in [
-            hex.clone(),
-            format!("sha1:{hex}"),
-            format!("sha256:{}", "0".repeat(63)),
-            format!("sha256:{}", "A".repeat(64)),
-            format!("sha256:{}", "g".repeat(64)),
-        ] {
-            assert!(text.parse::<Address>().is_err(), "{text}");
-        }
-        assert!(format!("sha256:{hex}").parse::<Address>().is_ok());
-    }
 }

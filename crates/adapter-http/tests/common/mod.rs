@@ -12,7 +12,7 @@ use app::domain::address::Address;
 use app::domain::check::{CheckDefinition, Command, Timeout};
 use app::domain::job::JobId;
 use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::Principal;
+use app::domain::principal::Identity;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::port::driven::job_queue::JobQueue;
@@ -184,18 +184,30 @@ impl Api {
         let token = format!("token-{name}");
         self.stores
             .identity
-            .register(&token.parse().unwrap(), Self::principal(name));
+            .register(&token.parse().unwrap(), Self::identity(name));
         token
     }
 
-    /// The principal the fixture names `name`.
+    /// The identity the fixture names `name`.
     ///
     /// # Panics
     ///
     /// Panics when `name` is not a valid principal subject.
     #[must_use]
-    pub fn principal(name: &str) -> Principal {
-        Principal::new("https://id.test", name).unwrap()
+    pub fn identity(name: &str) -> Identity {
+        Identity::new("https://id.test", name).unwrap()
+    }
+
+    /// The id of the principal `name`, as `GET /v1/principal` answers it for `name`'s token,
+    /// which gives the principal an id where it has none.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the server does not answer the id.
+    pub async fn principal_id(&self, name: &str) -> String {
+        let token = self.token(name);
+        let reply = self.get("/v1/principal", &token).await;
+        reply.body["id"].as_str().unwrap().to_owned()
     }
 
     /// Sends one request; `token` is its bearer token and `body` its JSON body.

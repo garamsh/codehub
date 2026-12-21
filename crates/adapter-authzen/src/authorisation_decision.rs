@@ -234,15 +234,18 @@ impl AuthzenAuthorisationDecision {
         }
     }
 
-    /// The subject as the profile names it.
+    /// The subject as the profile names it: the identity the principal is known by, as before
+    /// principals had ids. What the `grn` profile sends for the principal's id is open on issue
+    /// #437, so neither profile sends the id yet.
     fn subject_value(&self, subject: &Principal) -> Value {
+        let identity = subject.identity();
         match self.profile {
             Profile::Plain => json!({
                 "type": "principal",
-                "id": subject.subject(),
-                "properties": {"issuer": subject.issuer()},
+                "id": identity.subject(),
+                "properties": {"issuer": identity.issuer()},
             }),
-            Profile::Grn => json!({"type": "grn", "id": subject.subject()}),
+            Profile::Grn => json!({"type": "grn", "id": identity.subject()}),
         }
     }
 
@@ -404,6 +407,7 @@ fn action_name(profile: Profile, action: Action) -> Result<&'static str, Authori
         (Profile::Plain, Action::ImagePush) => "image_push",
         (Profile::Plain, Action::DeleteOrganisation) => "delete_organisation",
         (Profile::Plain, Action::DeleteRepository) => "delete_repository",
+        (Profile::Plain, Action::Release) => "release",
         (Profile::Grn, Action::CreateOrganisation) => "codehub:org.use",
         (Profile::Grn, Action::CreateRepository) => "codehub:repo.create",
         (Profile::Grn, Action::AdministerRunners) => "codehub:runner.administer",
@@ -414,6 +418,7 @@ fn action_name(profile: Profile, action: Action) -> Result<&'static str, Authori
         (Profile::Grn, Action::ImagePush) => "codehub:repo.image_push",
         (Profile::Grn, Action::DeleteOrganisation) => "codehub:org.delete",
         (Profile::Grn, Action::DeleteRepository) => "codehub:repo.delete",
+        (Profile::Grn, Action::Release) => "codehub:repo.release",
         (Profile::Grn, Action::AdministerMembers) => {
             return Err(AuthorisationError::Backend(
                 "the grn profile has no action for administering members".to_owned(),

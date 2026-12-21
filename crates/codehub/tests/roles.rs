@@ -65,6 +65,26 @@ async fn api_does_not_serve_the_runner_routes_that_runner_api_does() {
 }
 
 #[tokio::test]
+async fn api_does_not_serve_the_job_routes_that_runner_api_does() {
+    let database = TestDatabase::new().await;
+    migrate(&database);
+    let describe = "/v1/job/1";
+
+    let runner_api = Server::start_role("runner-api", &database, &[]);
+    // The control: runner-api routes the description, so it asks for the job token.
+    assert_eq!(
+        status(&runner_api, Method::GET, describe).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let api = Server::start_role("api", &database, &[]);
+    assert_eq!(
+        status(&api, Method::GET, describe).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn runner_api_does_not_serve_the_user_routes_that_api_does() {
     let database = TestDatabase::new().await;
     migrate(&database);
@@ -224,7 +244,9 @@ async fn a_role_lists_only_its_own_options_in_its_help() {
 
     let worker = help("worker");
     assert!(worker.contains("--directory-changes"), "{worker}");
-    assert!(!worker.contains("--s3-bucket"), "{worker}");
+    assert!(worker.contains("--s3-bucket"), "{worker}");
+    assert!(worker.contains("--owed-checks-grace-seconds"), "{worker}");
+    assert!(!worker.contains("--oidc-issuer"), "{worker}");
 
     let migrate = help("migrate");
     assert!(migrate.contains("--postgres-url"), "{migrate}");

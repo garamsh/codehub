@@ -172,6 +172,7 @@ async fn report(
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
             definitions: harness.definitions.clone(),
+            owed: harness.owed.clone(),
         },
         LandingAttempts::new(NonZeroU32::new(attempts).unwrap()),
     ));
@@ -186,6 +187,7 @@ async fn report(
             drafts: harness.drafts.clone(),
             authorisation: harness.authorisation.clone(),
             directory: harness.directory.clone(),
+            principals: harness.principals.clone(),
         },
         checks,
         30,

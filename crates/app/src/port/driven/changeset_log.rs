@@ -80,6 +80,9 @@ pub trait ChangesetLog: Send + Sync {
     /// Points `name` at `new` where it still points at `expected`, and leaves it unchanged
     /// otherwise.
     ///
+    /// A swap of [`Ref::Main`] lands `new`, and writes with it, both or neither, the entry of
+    /// the checks it owes, which [`OwedChecks`](super::owed_checks::OwedChecks) reads (ADR 0076).
+    ///
     /// # Errors
     ///
     /// [`ChangesetLogError::RefMoved`] where `name` no longer points at `expected`.

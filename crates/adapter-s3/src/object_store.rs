@@ -26,8 +26,11 @@ pub struct Timeouts {
     pub read: Duration,
 }
 
-/// Objects in one bucket of an S3-compatible store, each under `<repository id>/<sha256 hex>`.
-/// The store addresses the bucket by path.
+/// The namespace of source objects in the bucket, which other formats share (ADR 0088).
+const OBJECTS: &str = "objects";
+
+/// Objects in one bucket of an S3-compatible store, each under
+/// `objects/<repository id>/<sha256 hex>`. The store addresses the bucket by path.
 pub struct S3ObjectStore {
     bucket: Bucket,
     credentials: Credentials,
@@ -119,7 +122,7 @@ impl S3ObjectStore {
     }
 
     fn key(repository: RepositoryId, address: Address) -> String {
-        format!("{repository}/{}", hex(address))
+        format!("{OBJECTS}/{repository}/{}", hex(address))
     }
 
     fn grant(
@@ -299,10 +302,10 @@ mod tests {
     }
 
     #[test]
-    fn keys_an_object_under_its_repository_and_hex_digest() {
+    fn keys_an_object_under_the_objects_namespace_its_repository_and_hex_digest() {
         assert_eq!(
             S3ObjectStore::key(RepositoryId::new(7), Address::of(b"hello world")),
-            "7/b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+            "objects/7/b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
         );
     }
 
