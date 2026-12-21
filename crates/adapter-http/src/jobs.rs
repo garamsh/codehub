@@ -210,12 +210,15 @@ pub enum StatusBody {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorBody {
     Host,
-    Gaon,
 }
 
 /// What a runner says of itself when it claims; the body may be absent.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 pub struct ClaimRequest {
+    #[expect(
+        dead_code,
+        reason = "parsed to refuse an executor the server does not know"
+    )]
     executor: Option<ExecutorBody>,
 }
 
@@ -429,19 +432,15 @@ pub async fn claim(
     AuthenticatedRunner(caller): AuthenticatedRunner,
     Raw(body): Raw,
 ) -> Result<Response, Problem> {
-    let request: ClaimRequest = if body.is_empty() {
-        ClaimRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?
-    };
-    // A runner that states no executor takes it to be the host.
-    let takes_runs = !matches!(request.executor, Some(ExecutorBody::Gaon));
+    if !body.is_empty() {
+        serde_json::from_slice::<ClaimRequest>(&body)
+            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?;
+    }
     let settings = ports.settings;
     let mut waited = Duration::ZERO;
     loop {
         // A run has a person waiting for it, so it goes before a check's job.
-        if takes_runs && let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
+        if let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
             let body = RunJobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Run(Box::new(body))).into_response());
         }

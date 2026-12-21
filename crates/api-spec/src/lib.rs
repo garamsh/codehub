@@ -10,6 +10,8 @@ pub const OPENAPI: &str = include_str!("../openapi.json");
 /// job token, versioned apart from [`OPENAPI`].
 pub const JOB_OPENAPI: &str = include_str!("../job.json");
 
+pub mod job;
+
 #[cfg(test)]
 mod tests {
     use super::*;

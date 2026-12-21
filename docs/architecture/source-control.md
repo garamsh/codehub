@@ -61,6 +61,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `caches`: paths kept between runs as cache refs (`execution.md`).
 
   A root check keeps its bare name; another is named `<folder>:<name>`. A file that does not parse, a `needs` naming no check, and a cycle of `needs` each count as one failed blocking check named for the file.
+- **GitHub Actions workflows are carried over by a separate tool, `actions-to-checks`** (ADR 0104), not by `ch` or the server. It prints a root `.codehub/checks.toml` from a folder's `.github/workflows/`: a job of a workflow run on `push` or `pull_request` becomes a check, its `run` steps one command, with `needs`, `timeout-minutes`, `continue-on-error`, path filters, `runs-on` labels, literal matrices, `actions/cache` and the artefact actions mapped; a job holding anything else, and the jobs that need it, is written commented out with its reasons, and the report lists them.
 - **A check runs only when its key has not passed** (ADR 0049). The key is the check's definition, the paths and addresses of the files its `inputs` match, and the keys and output trees of the checks it needs. A key that passed is recorded as passed from the cache, with that run's output tree; a failed, timed-out or cancelled run is not cached. The result cache is per repository.
 - **Checks run in `needs` order** (ADR 0049). A check is queued once every check it needs has passed. When one fails, times out or is cancelled, the check is recorded as skipped: not passed, and reverting nothing.
 - **`last-green` moves forward only**, by compare-and-swap, to a changeset on `main` whose blocking checks have all passed; a changeset with no blocking checks passes on landing (ADR 0035).
@@ -192,6 +193,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Chunked files** above 8 MiB, entry kinds `0x04` and `0x05` and the chunk list (ADR 0082); pull request #425 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
+- **The `actions-to-checks` converter** in `crates/adapter-github-actions`, writing check definitions in `crates/adapter-toml`, and its binary package, shipped in the `codehub/ch` image (ADR 0104, issue #446 bundle Q).
 
 ## Rationale
 
@@ -214,6 +216,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - The required format version of `.codehub/checks.toml`, over an optional one and over a version in the file's name: ADR 0089.
 - Checks per folder with `inputs`, `needs`, `outputs` and `caches`, and the result cache, over Bazel-style targets, an external CI service, inferred dependencies, a `with` relation, default inputs per language and copy-on-write volumes: ADR 0049.
 - Release refs that move forward through checked changesets on `main` only, under their own action, and a `last-green` per folder beside the repository's, over release branches and a per-folder ref counting only the folder's own checks: ADR 0074.
+- Converting workflows with a separate tool, commenting out each job it cannot carry exactly, over a `ch` verb, conversion on the server, writing every job and leaving jobs out with a report only: ADR 0104.
 - Workspaces that close by discarding or after an idle time, over keeping them until they land and over a fixed lifetime: ADR 0075.
 - An outbox for owed checks in the swap's transaction, over accepting the loss and over a scan at server start: ADR 0076.
 - One eager jump pointer per changeset after Myers (1983), history through every previous version, and blame per file version through the landing merge's diff: ADR 0081.
