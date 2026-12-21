@@ -58,4 +58,4 @@ Alternatives not taken:
 
 ## Open questions
 
-- `context.actor` carries no device yet. Device conditions in policy are a later step, per the organisation's bot identity standard (`bot-identity/` in garamsh/specs).
+- `context.actor` carries no device yet. Device conditions in policy are a later step, per the organisation's bot identity standard (`specs/bot-identity/` in garamsh/garam, tag `specs/bot-identity/v0.1.0`: https://github.com/garamsh/garam/tree/specs/bot-identity/v0.1.0/specs/bot-identity).
