@@ -56,12 +56,12 @@ Declared in the application's terms (`docs/architecture/structure.md`); the adap
 ## Built
 
 - **Cache refs** of a folder and of a workspace (`crates/app/src/use_case/cache_refs.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
-- **The host driver** (`crates/codehub-runner/src/host.rs`), which runs the command in the runner's process and takes no job token; **the gaon driver** (`crates/codehub-runner/src/gaon.rs`), which starts `codehub-runner run-job` in a MicroVM and takes its end through a result listener; and `check-executor` (`crates/codehub-runner/src/check_executor.rs`). `--executor` takes `host` or `gaon`.
+- **The driver port in environment terms and the host driver** (`crates/codehub-runner/src/driver.rs`, `crates/codehub-runner/src/host.rs`), which starts the job agent as a process group in a directory of its own with the job token in a file there, and stops it with `SIGTERM`, then `SIGKILL`; **the job agent** (`crates/job-agent`); and `check-executor` (`crates/codehub-runner/src/check_executor.rs`). `--executor` takes `host`.
 - **The server's side of the job API**: describe, uploads and result under `/v1/job/{id}` with the claim's job token (`crates/adapter-http/src/job_api.rs`).
 
 ## Decided, not built
 
-- **Contract `executor/v2`, the driver port in environment terms and the host driver starting the job agent** (ADR 0096); the job agent `job-agent` and the crates `driver-host` and `driver-kubernetes` (issue #447 items 17 to 19); pull request #417 reworks `run-job` toward the agent and removes the gaon driver.
+- **The driver port's start, wait, stop, remove and list, and the crates `runner`, `driver-host` and `driver-kubernetes`** (ADR 0096, issue #447 items 17 and 18); pull request #416.
 - **The kubernetes driver** on the agent-sandbox `Sandbox` (ADR 0096) and the capabilities each isolation level maps to; issue #381.
 - **Job secrets** (ADR 0095).
 - **The removal of unused cache refs and outputs after the output retention** (ADR 0083).

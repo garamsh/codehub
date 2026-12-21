@@ -102,6 +102,8 @@ impl World {
             token.to_str().unwrap(),
             "--work-dir",
             work.to_str().unwrap(),
+            "--job-agent-command",
+            test_support::job_agent().to_str().unwrap(),
             "--once",
         ])
         .unwrap();
@@ -153,6 +155,53 @@ async fn wait_gone(pid: u32) -> bool {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     false
+}
+
+#[tokio::test]
+async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_is_taken() {
+    let world = World::new(&[]).await;
+    // The command passes only where the changeset's file was fetched, and the check passes only
+    // where the report was taken, which the server refuses unless each output was uploaded.
+    let definitions = "version = 1\n\n[[check]]\nname = \"unit\"\n\
+        command = \"mkdir out && cp .codehub/checks.toml out/copy\"\n\
+        timeout = 60\noutputs = [\"out\"]\n";
+    let changeset = world
+        .alice
+        .land_files(
+            "acme",
+            "app",
+            "work",
+            &[(".codehub/checks.toml", definitions)],
+        )
+        .await;
+    let bob = Client::new(&world.server.base, Some(world.bob_token.clone()));
+    let (status, job) = bob.send(Method::POST, "/v1/runner/jobs/claim", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let token_file = world.dir.join("job-token");
+    std::fs::write(&token_file, job["token"].as_str().unwrap()).unwrap();
+
+    let id = job["id"].as_u64().unwrap().to_string();
+    let work = world.dir.join("agent");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut agent = std::process::Command::new(test_support::job_agent());
+    agent
+        .current_dir(&work)
+        .env("CODEHUB_SERVER", &world.server.base)
+        .env("CODEHUB_JOB", &id)
+        .env("CODEHUB_JOB_TOKEN_FILE", &token_file)
+        .env("CODEHUB_CACHE_DIR", world.dir.join("cache"))
+        .env_remove("CODEHUB_JOB_TOKEN");
+    let status = tokio::time::timeout(
+        RUN_BOUND,
+        tokio::task::spawn_blocking(move || agent.status()),
+    )
+    .await
+    .expect("the agent did not finish in time")
+    .unwrap()
+    .unwrap();
+    assert!(status.success(), "the agent exited with {status}");
+
+    assert_eq!(world.check(&changeset).await["state"], "passed");
 }
 
 #[tokio::test]
@@ -237,7 +286,7 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     let changeset = world
         .land_check(
             &format!("sleep 300 & echo $! > {}; wait", pidfile.display()),
-            1,
+            3,
         )
         .await;
 
@@ -256,8 +305,8 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     );
 }
 
-/// Answers every request as `upstream` does, except that a claimed job's files carry another
-/// address than the one their bytes hash to. Returns the proxy's base URL.
+/// Answers every request as `upstream` does, except that the job API's description of a job gives
+/// its files another address than the one their bytes hash to. Returns the proxy's base URL.
 #[cfg(test)]
 async fn tampering_proxy(upstream: &str) -> String {
     async fn forward(State(upstream): State<String>, request: Request) -> impl IntoResponse {
@@ -275,7 +324,10 @@ async fn tampering_proxy(upstream: &str) -> String {
         let response = forwarded.send().await.unwrap();
         let status = response.status();
         let mut body = response.bytes().await.unwrap().to_vec();
-        if path.ends_with("/jobs/claim") && status == StatusCode::OK {
+        let describe = path
+            .strip_prefix("/v1/job/")
+            .is_some_and(|job| job.parse::<u64>().is_ok());
+        if describe && status == StatusCode::OK {
             let mut job: Value = serde_json::from_slice(&body).unwrap();
             for file in job["files"].as_array_mut().unwrap() {
                 file["address"] = json!(format!("sha256:{}", "0".repeat(64)));

@@ -1,24 +1,24 @@
-//! The executor driver port: runs one job in an environment the driver builds and removes.
+//! What running a job gives: how its command ended, its output and the files it left, and the
+//! stop request that ends it early.
 
 use std::fmt;
 
-use async_trait::async_trait;
 use tokio::sync::watch;
 
-use crate::job_source::{Job, Produced, RunOutcome, StopReason};
+use crate::job::{Produced, RunOutcome, StopReason};
 
 /// How the job's command ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum End {
     /// The command exited with this code.
     Exited(i32),
-    /// A signal ended the command.
-    Signalled,
+    /// The signal of this number ended the command.
+    Signalled(u8),
     /// The driver stopped the command because it was told to.
     Stopped(StopReason),
 }
 
-/// How many of a job's objects the runner downloaded and how many it took from the cache.
+/// How many of a job's objects the agent downloaded and how many it took from the cache.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct ObjectCounts {
     /// Objects fetched from the server.
@@ -70,22 +70,6 @@ pub enum ExecutorError {
         /// What went wrong.
         reason: String,
     },
-    /// The description of the job is larger than the orchestrator holds.
-    DescriptionTooLarge {
-        /// The description's size, with its key, in bytes.
-        size: usize,
-        /// The most the orchestrator holds, in bytes.
-        limit: usize,
-    },
-    /// The orchestrator could not be reached or refused a request.
-    Orchestrator(String),
-    /// The job ended on the orchestrator without posting a result.
-    NoResult {
-        /// The phase it ended in.
-        phase: String,
-        /// The reason the orchestrator gave, where it gave one.
-        reason: Option<String>,
-    },
 }
 
 impl fmt::Display for ExecutorError {
@@ -102,18 +86,6 @@ impl fmt::Display for ExecutorError {
                     f,
                     "reading {path}, which the command left, failed: {reason}"
                 )
-            }
-            Self::DescriptionTooLarge { size, limit } => write!(
-                f,
-                "the job's description is {size} bytes, over the {limit} the orchestrator holds"
-            ),
-            Self::Orchestrator(reason) => write!(f, "the orchestrator failed: {reason}"),
-            Self::NoResult { phase, reason } => {
-                write!(f, "the job ended {phase} without a result")?;
-                match reason {
-                    Some(reason) => write!(f, ": {reason}"),
-                    None => Ok(()),
-                }
             }
         }
     }
@@ -132,6 +104,7 @@ impl StopSignal {
 }
 
 /// The receiving half of a stop request, which an executor watches while it runs a job.
+#[derive(Clone)]
 pub struct Stop(watch::Receiver<Option<StopReason>>);
 
 impl Stop {
@@ -154,16 +127,4 @@ impl Stop {
             }
         }
     }
-}
-
-/// Runs a job's command with the changeset's files present.
-#[async_trait]
-pub trait Executor: Send + Sync {
-    /// Builds the environment for `job`, runs its command, and removes the environment. Where
-    /// `stop` requests one, ends the command and returns [`End::Stopped`].
-    ///
-    /// # Errors
-    ///
-    /// An [`ExecutorError`] where the environment could not be built or the command not started.
-    async fn run(&self, job: &Job, stop: Stop) -> Result<Execution, ExecutorError>;
 }
