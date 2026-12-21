@@ -13,7 +13,7 @@ TEST_ARGS ?=
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 BIN := $(CARGO_TARGET_DIR)/debug
 
-.PHONY: lint format test e2e e2e-garam test-pg-modes loadtest loadtest-smoke build images ci mutants services services-down
+.PHONY: lint format test without-garam e2e e2e-garam test-pg-modes loadtest loadtest-smoke build images ci mutants services services-down
 
 lint:
 	CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
@@ -28,6 +28,13 @@ format:
 test: services
 	cargo nextest run --workspace --locked --no-tests=fail $(TEST_ARGS)
 	cargo test --doc --workspace --locked
+
+# Builds the workspace without its default features, which only codehub's garam feature is
+# (ADR 0106), warnings denied, and runs codehub's own unit tests, among them the one that the grn
+# profile and the garam changes are refused there. The workspace stays selected, so the other
+# crates are the ones the test target built.
+without-garam:
+	CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --no-default-features --locked --no-tests=fail -E 'package(codehub) and kind(lib)'
 
 # The compose and environment files the e2e stacks and tests name.
 CODEHUB_E2E_COMPOSE := $(CURDIR)/compose.yaml
@@ -119,7 +126,7 @@ images:
 ci:
 	$(MAKE) -j2 services ci-compile
 	$(MAKE) helm-check
-	$(MAKE) test e2e test-pg-modes loadtest-smoke
+	$(MAKE) test without-garam e2e test-pg-modes loadtest-smoke
 
 # Lints the chart (deploy/helm/codehub), renders it for each set of values in its ci/ directory and
 # reports how many sets and objects (a set that renders no object fails), then asserts what the
