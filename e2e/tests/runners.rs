@@ -172,6 +172,8 @@ impl World {
             .arg(&runner.token_file)
             .arg("--work-dir")
             .arg(self.scratch.work())
+            .arg("--job-agent-command")
+            .arg(binary("job-agent"))
             .arg("--once")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

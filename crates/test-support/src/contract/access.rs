@@ -153,6 +153,7 @@ async fn try_stage<H: Deployment>(
                 kind: FileKind::Regular,
                 content,
             }),
+            Vec::new(),
         )
         .await
 }

@@ -12,7 +12,7 @@ use crate::content::{Remote, Store, receive};
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
 use crate::view::View;
-use crate::wire::{Kind, StagedFile};
+use crate::wire::{Kind, PathEntry, Precondition, StagedFile};
 
 /// `edit --json`: what was staged.
 #[derive(Serialize)]
@@ -25,6 +25,10 @@ struct EditOutput<'a> {
 /// A file as the draft holds it.
 struct Held {
     kind: Kind,
+    /// The address of its bytes, or of its chunk list where it is chunked, as the server named it.
+    content: String,
+    /// Whether the server keeps it as chunks.
+    chunked: bool,
     bytes: Vec<u8>,
     /// The chunks of those bytes the server keeps.
     chunks: BTreeSet<[u8; 32]>,
@@ -42,6 +46,8 @@ impl Held {
             .collect();
         Ok(Self {
             kind,
+            chunked: identity.chunked(),
+            content: identity.content,
             bytes,
             chunks,
         })
@@ -129,11 +135,22 @@ pub(super) async fn edit(
         api: &api,
         repository,
     };
+    // The stage is recorded only where the draft still holds the file as it was read, so a change
+    // recorded to it in between is refused, with exit 4, instead of overwritten (ADR 0103).
+    let read = PathEntry {
+        kind: file.kind,
+        chunked: file.chunked,
+        content: file.content.clone(),
+    };
     let identity = store.upload_bytes(&bytes, file.chunks).await?;
     let staged = StagedFile {
         kind: file.kind,
         chunked: identity.chunked(),
         content: identity.content,
+        preconditions: vec![Precondition::Path {
+            path: path.to_owned(),
+            entry: Some(read),
+        }],
     };
     api.stage(repository, &arguments.draft, path, &staged)
         .await?;

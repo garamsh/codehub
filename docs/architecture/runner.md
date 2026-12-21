@@ -77,13 +77,13 @@ The runner stops its job when a heartbeat answers stop.
 
 ### Object cache (ADR 0051)
 
-- Every job takes its files through the runner's object cache, a directory of files named by address under `--work-dir` (`objects/`).
+- Every job takes its files through an object cache, a directory of files named by address; on host it is `objects/` under the runner's `--work-dir`, which every job's agent shares.
 - The job agent uses it through `object-cache` at the directory the driver gives in `CODEHUB_CACHE_DIR`: on host the runner's cache directory, under kubernetes a volume. Jobs sharing it is safe because it is addressed by content (issue #447 item 19).
 - The cache is the `object-cache` library, which `ch`'s cache (ADR 0084) is built on too.
 - An object enters it only once its bytes match its address, and is copied into the job's directory, never linked.
-- An object enters it when the runner downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
-- It is bounded by `--object-cache-size`, 10 GiB by default; after each job the least recently used objects are removed until it is within the bound.
-- For each job the runner counts the objects it downloaded and those it took from the cache, logs both and reports them with the result.
+- An object enters it when the agent downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
+- It is bounded at 10 GiB: after each job its agent removes the least recently used objects until it is within the bound.
+- For each job the agent counts the objects it downloaded and those it took from the cache, logs both and reports them with the result.
 - A file above 8 MiB that a job leaves is uploaded as chunks with a chunk list, and a chunked file it is sent is assembled from its chunks (ADR 0082).
 
 ### Ports
@@ -108,15 +108,16 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **The runner API** `/v1/runner/jobs/claim`, `…/{id}/heartbeat`, `…/{id}/result`, `…/{id}/uploads`, `…/{id}/release` and `/v1/runner/jobs/held`, and **the job API** `/v1/job/{id}`, `…/uploads` and `…/result`, served by `runner-api` (`crates/adapter-http/src/lib.rs`, `crates/adapter-http/src/job_api.rs`); the claim issues the job token (`crates/app/src/domain/job_token.rs`), and `crates/api-spec/job.json` describes the job API.
 - **Registration** of a principal by its id (ADR 0091), for the organisation or one repository in it, with labels, and routing by those labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
-- **The job queue** with the result cache and revert reservations, and **cache refs**, in PostgreSQL and in memory (`crates/adapter-postgres/src/job_queue.rs`, `crates/adapter-postgres/src/cache_refs.rs`); runs go to every runner except one claiming with the `gaon` executor (`crates/adapter-http/src/jobs.rs`).
-- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--object-cache-size`, `--executor` `host` or `gaon`, a token file or client credentials, and `check-executor`. `run-job --job <file>` is the gaon form of ADR 0046, which posts its end to the runner; `codehub-runner` calls neither the job API nor `release` and `held`.
+- **The job queue** with the result cache and revert reservations, and **cache refs**, in PostgreSQL and in memory (`crates/adapter-postgres/src/job_queue.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
+- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--job-server-url`, `--job-token-file`, a token file or client credentials, and `check-executor`. For each claim it starts the job agent in an environment through the host driver and heartbeats the lease; it reports a job only where the agent ended without reporting it, and calls neither the job API nor `release` and `held` (ADR 0096).
+- **The job agent `job-agent`** (`crates/job-agent`): describes its job through the job API, fetches and checks the files, runs the command, uploads what the object store lacks through granted URLs and reports, with `CODEHUB_SERVER`, `CODEHUB_JOB`, `CODEHUB_JOB_TOKEN_FILE` or `CODEHUB_JOB_TOKEN`, and `CODEHUB_CACHE_DIR` (issue #447 items 17 to 19); it depends on `api-spec`'s `job` module, not on `codehub-runner`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
-- **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the host executor (`crates/codehub-runner/src/host.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/codehub-runner/src/job_source.rs`).
+- **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the job agent (`crates/job-agent/src/local.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/job-agent/src/job.rs`) and uploaded as its chunks and their list; the runner itself never reads the job API (ADR 0096).
 
 ## Decided, not built
 
 - **Pools and runner instances** (ADR 0080): `--name`, `--max-jobs`, `--drain-timeout`, release, drain and sweep in `codehub-runner`, pools on the server; pull requests #416 and #421 are open.
-- **The job agent `job-agent`** and the runner's crates `runner`, `driver-host` and `driver-kubernetes`, with the options and variables of issue #447 items 17 to 19 (ADR 0096); pull request #417 reworks `run-job` toward it.
+- **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait, stop, remove and list, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18); pull request #416.
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
 
 ## Rationale

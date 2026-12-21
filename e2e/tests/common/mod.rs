@@ -40,7 +40,7 @@ pub fn binary(name: &str) -> PathBuf {
         .find(|path| path.is_file());
     found.unwrap_or_else(|| {
         panic!(
-            "{name} is missing above {}; build it with `cargo build --locked -p codehub -p ch -p codehub-runner`",
+            "{name} is missing above {}; build it with `cargo build --locked -p codehub -p ch -p codehub-runner -p job-agent`",
             test.display()
         )
     })

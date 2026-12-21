@@ -131,3 +131,33 @@ async fn expiry_closes_a_workspace_once_it_has_been_idle() {
 async fn expiry_spares_a_workspace_recorded_into_during_the_sweep() {
     workspace::expiry_spares_a_workspace_recorded_into_during_the_sweep::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_snapshot_applies_only_where_its_preconditions_hold_and_names_every_failed_path() {
+    workspace::a_snapshot_applies_only_where_its_preconditions_hold_and_names_every_failed_path::<
+        Harness,
+    >()
+    .await;
+}
+
+#[tokio::test]
+async fn a_precondition_reads_a_path_the_draft_deletes_as_holding_nothing() {
+    workspace::a_precondition_reads_a_path_the_draft_deletes_as_holding_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_stage_with_a_precondition_is_recorded_only_where_it_holds() {
+    workspace::a_stage_with_a_precondition_is_recorded_only_where_it_holds::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_precondition_on_a_path_the_caller_may_not_read_is_refused_as_a_read() {
+    workspace::a_precondition_on_a_path_the_caller_may_not_read_is_refused_as_a_read::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn a_precondition_is_checked_again_after_another_record_moves_the_draft() {
+    workspace::a_precondition_is_checked_again_after_another_record_moves_the_draft::<Harness>()
+        .await;
+}

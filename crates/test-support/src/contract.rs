@@ -458,6 +458,7 @@ impl<H: Deployment> Repo<'_, H> {
                     draft,
                     path.parse().unwrap(),
                     Change::File(file),
+                    Vec::new(),
                 )
                 .await
                 .unwrap();

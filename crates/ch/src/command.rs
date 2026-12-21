@@ -270,6 +270,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
                 },
                 chunked: identity.chunked(),
                 content: identity.content,
+                preconditions: Vec::new(),
             };
             api.stage(repository, &arguments.draft, &arguments.path, &staged)
                 .await

@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::address::Address;
 use app::domain::changeset::Change;
+use app::domain::draft::Precondition;
 use app::domain::file::{File, FileKind};
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
@@ -107,6 +108,52 @@ pub struct StageBody {
     #[serde(default)]
     chunked: bool,
     content: String,
+    /// What must hold for the stage to be recorded (ADR 0103); absent for nothing.
+    #[serde(default, rename = "if")]
+    preconditions: Vec<PreconditionBody>,
+}
+
+/// A precondition of a write to a draft, tagged by its `type` (ADR 0103). A type the server does
+/// not know fails the body, so it is answered 400 and never ignored.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum PreconditionBody {
+    Path {
+        path: String,
+        /// Required, `null` for nothing at the path; `deserialize_with` keeps an absent field from
+        /// reading as `null`.
+        #[serde(deserialize_with = "Option::deserialize")]
+        entry: Option<EntryBody>,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct EntryBody {
+    kind: KindBody,
+    /// Whether the file is stored as chunks (ADR 0082); absent for a whole blob.
+    #[serde(default)]
+    chunked: bool,
+    content: String,
+}
+
+/// The preconditions `bodies` state.
+pub(crate) fn preconditions(bodies: Vec<PreconditionBody>) -> Result<Vec<Precondition>, Problem> {
+    bodies
+        .into_iter()
+        .map(|body| match body {
+            PreconditionBody::Path { path, entry } => Ok(Precondition::Path {
+                path: parse("path", &path)?,
+                entry: match entry {
+                    Some(entry) => Some(File {
+                        kind: entry.kind.into(),
+                        chunked: entry.chunked,
+                        content: parse("address", &entry.content)?,
+                    }),
+                    None => None,
+                },
+            }),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -220,7 +267,17 @@ pub async fn stage_file(
         chunked: file.chunked,
         content: parse("address", &file.content)?,
     });
-    stage(&ports, &caller, repository, &draft, &path, change).await
+    let preconditions = preconditions(file.preconditions)?;
+    stage(
+        &ports,
+        &caller,
+        repository,
+        &draft,
+        &path,
+        change,
+        preconditions,
+    )
+    .await
 }
 
 pub async fn stage_deletion(
@@ -229,7 +286,16 @@ pub async fn stage_deletion(
     Params((organisation, repository, draft, path)): Params<(String, String, String, String)>,
 ) -> Result<StatusCode, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
-    stage(&ports, &caller, repository, &draft, &path, Change::Deletion).await
+    stage(
+        &ports,
+        &caller,
+        repository,
+        &draft,
+        &path,
+        Change::Deletion,
+        Vec::new(),
+    )
+    .await
 }
 
 async fn stage(
@@ -239,6 +305,7 @@ async fn stage(
     draft: &str,
     path: &str,
     change: Change,
+    preconditions: Vec<Precondition>,
 ) -> Result<StatusCode, Problem> {
     ports
         .source_control
@@ -248,6 +315,7 @@ async fn stage(
             &parse("draft name", draft)?,
             parse("path", path)?,
             change,
+            preconditions,
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)

@@ -61,6 +61,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `caches`: paths kept between runs as cache refs (`execution.md`).
 
   A root check keeps its bare name; another is named `<folder>:<name>`. A file that does not parse, a `needs` naming no check, and a cycle of `needs` each count as one failed blocking check named for the file.
+- **GitHub Actions workflows are carried over by a separate tool, `actions-to-checks`** (ADR 0104), not by `ch` or the server. It prints a root `.codehub/checks.toml` from a folder's `.github/workflows/`: a job of a workflow run on `push` or `pull_request` becomes a check, its `run` steps one command, with `needs`, `timeout-minutes`, `continue-on-error`, path filters, `runs-on` labels, literal matrices, `actions/cache` and the artefact actions mapped; a job holding anything else, and the jobs that need it, is written commented out with its reasons, and the report lists them.
 - **A check runs only when its key has not passed** (ADR 0049). The key is the check's definition, the paths and addresses of the files its `inputs` match, and the keys and output trees of the checks it needs. A key that passed is recorded as passed from the cache, with that run's output tree; a failed, timed-out or cancelled run is not cached. The result cache is per repository.
 - **Checks run in `needs` order** (ADR 0049). A check is queued once every check it needs has passed. When one fails, times out or is cancelled, the check is recorded as skipped: not passed, and reverting nothing.
 - **`last-green` moves forward only**, by compare-and-swap, to a changeset on `main` whose blocking checks have all passed; a changeset with no blocking checks passes on landing (ADR 0035).
@@ -178,20 +179,21 @@ The ports below follow from the decisions, named for the conversation and in the
 ## Built
 
 - **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x05`: `crates/app/src/domain/encoding.rs`.
-- **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the runner; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0031_chunked_files.sql`.
+- **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the job agent; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0031_chunked_files.sql`.
 - **Derived data**: Merkle trees, file-version nodes, skip lists (`crates/app/src/domain/ancestry.rs`, migration `0019_changeset_skips.sql`), history through every previous version (`crates/app/src/use_case/history.rs`) and blame (`crates/app/src/domain/blame.rs`, migration `0027_blames.sql`).
 - **The refs `main`, `last-green` and `last-green/<folder>`**, read at `/v1/orgs/{org}/repos/{repo}/refs/{name}` and `…/refs/last-green/{*path}` (`crates/adapter-http/src/lib.rs`).
 - **Release refs** `release/<name>`, listed with the other refs at `/v1/orgs/{org}/repos/{repo}/refs` and created, moved and deleted at `…/refs/release/{*name}` under the `release` action (`crates/app/src/domain/release.rs`, `crates/app/src/use_case/release_refs.rs`, `crates/adapter-http/src/releases.rs`, migration `0030_release_refs.sql`).
 - **Landing**: the rebase and the landing merge (`crates/app/src/domain/merge/`, the Histogram diff in `crates/app/src/domain/diff.rs`), the retry of a lost swap, 32 by default (`crates/app/src/use_case/landing_attempts.rs`), the gate per process (`crates/app/src/use_case/landing_gates.rs`), and the owed-checks outbox (`crates/app/src/use_case/owed_checks_relay.rs`, migration `0026_owed_checks.sql`).
 - **Post-land checks**: `.codehub/checks.toml` read with `version = 1` required (`crates/adapter-toml`), `inputs`, `needs`, `outputs`, `caches` and the result cache, `last-green` and the automatic revert (`crates/app/src/use_case/post_land_checks.rs`, `crates/app/src/use_case/last_green.rs`).
 - **Workspaces**: drafts, snapshots, restore and diff (`crates/app/src/use_case/workspace.rs`), runs and their write-back (`crates/app/src/use_case/runs.rs`, `crates/app/src/use_case/run_jobs.rs`), discard (`crates/app/src/use_case/close.rs`) and the idle closing (`crates/app/src/use_case/expiry.rs`).
+- **Preconditions on a stage and a snapshot** (ADR 0103): the `path` type (`Precondition` in `crates/app/src/domain/draft.rs`), checked on each attempt of the record's compare-and-swap (`record_if` in `crates/app/src/use_case/workspace.rs`), `if` on the request bodies and 409 naming every failed path (`crates/adapter-http/src/source_control.rs`, `crates/adapter-http/src/workspace.rs`).
 - **Storage**: PostgreSQL behind `crates/adapter-postgres` with its forward-only migrations under `crates/adapter-postgres/migrations/`, primary discovery, retries and the read replica (ADR 0054); objects in S3 under `objects/<repository id>/<sha256 hex>` (`crates/adapter-s3/src/object_store.rs`).
 
 ## Decided, not built
 
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
-- **Preconditions on a stage and a snapshot**, the `path` type, and `ch edit` sending the entry it read (ADR 0103, issue #369).
+- **The `actions-to-checks` converter** in `crates/adapter-github-actions`, writing check definitions in `crates/adapter-toml`, and its binary package, shipped in the `codehub/ch` image (ADR 0104, issue #446 bundle Q).
 
 ## Rationale
 
@@ -214,6 +216,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - The required format version of `.codehub/checks.toml`, over an optional one and over a version in the file's name: ADR 0089.
 - Checks per folder with `inputs`, `needs`, `outputs` and `caches`, and the result cache, over Bazel-style targets, an external CI service, inferred dependencies, a `with` relation, default inputs per language and copy-on-write volumes: ADR 0049.
 - Release refs that move forward through checked changesets on `main` only, under their own action, and a `last-green` per folder beside the repository's, over release branches and a per-folder ref counting only the folder's own checks: ADR 0074.
+- Converting workflows with a separate tool, commenting out each job it cannot carry exactly, over a `ch` verb, conversion on the server, writing every job and leaving jobs out with a report only: ADR 0104.
 - Workspaces that close by discarding or after an idle time, over keeping them until they land and over a fixed lifetime: ADR 0075.
 - An outbox for owed checks in the swap's transaction, over accepting the loss and over a scan at server start: ADR 0076.
 - One eager jump pointer per changeset after Myers (1983), history through every previous version, and blame per file version through the landing merge's diff: ADR 0081.

@@ -81,7 +81,7 @@ pub async fn staging_a_file_whose_object_was_never_uploaded_is_rejected<H: Deplo
 
     assert_eq!(
         source_control
-            .stage(&ada, repo.id, &draft, path(), file)
+            .stage(&ada, repo.id, &draft, path(), file, Vec::new())
             .await,
         Err(SourceControlError::Workspace(
             WorkspaceError::ObjectMissing(content)
@@ -92,7 +92,7 @@ pub async fn staging_a_file_whose_object_was_never_uploaded_is_rejected<H: Deplo
     assert_eq!(other.upload("bytes").await, content);
     assert_eq!(
         source_control
-            .stage(&ada, repo.id, &draft, path(), file)
+            .stage(&ada, repo.id, &draft, path(), file, Vec::new())
             .await,
         Err(SourceControlError::Workspace(
             WorkspaceError::ObjectMissing(content)
@@ -101,7 +101,7 @@ pub async fn staging_a_file_whose_object_was_never_uploaded_is_rejected<H: Deplo
     assert_eq!(repo.upload("bytes").await, content);
     assert_eq!(
         source_control
-            .stage(&ada, repo.id, &draft, path(), file)
+            .stage(&ada, repo.id, &draft, path(), file, Vec::new())
             .await,
         Ok(())
     );
@@ -129,6 +129,7 @@ pub async fn staging_then_landing_then_reading_returns_the_download_grant_of_the
                 kind: FileKind::Executable,
                 content,
             }),
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -173,6 +174,7 @@ pub async fn a_staged_deletion_removes_the_file_when_it_lands<H: Deployment>() {
             &delete,
             "a".parse().unwrap(),
             Change::Deletion,
+            Vec::new(),
         )
         .await
         .unwrap();

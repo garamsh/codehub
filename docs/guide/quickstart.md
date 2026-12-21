@@ -297,7 +297,7 @@ exit 0
 
 The output below was produced on 2026-11-13 from the commit `76660678f22722c791083986a3b82208c5561ff8` plus this file's change, except step 6, produced on 2026-11-14 from the commit `972693a32fd6f8e3eb0f4e55878a295b4b8d35d7` plus this change; changeset identifiers contain a timestamp, so yours differ, and every other line is the same. Cerbos reads `dev/cerbos/policies` when it starts, so a `make services` started before the policy granted `administer_runners` answers `ch: the action is not allowed` to step 1 until the services are started again.
 
-A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each command on this machine. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
+A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
 
 1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). A registration names bob's principal by its id, which `GET /v1/principal` answers for a token of bob's, here one from the same password grant as step 2's (ADR 0091; the id below was written by hand when principal ids were added, and differs per server):
 
@@ -316,14 +316,15 @@ A runner is a principal registered to claim the jobs of an organisation's checks
 2. Start `codehub-runner` in a third terminal, from the repository root, with bob's token in a file. It stays in the foreground and prints a line when a job starts and when it ends, for example `job 1 ended: Passed`. The token expires after a few minutes and the runner reads the file again before each request, so write the token again with the same `curl` when `ch checks` stops making progress:
 
    ```sh
-   cargo build --locked -p codehub-runner
+   cargo build --locked -p codehub-runner -p job-agent
    set -a; . dev/test.env; set +a
    export RUNNER_TOKEN_FILE=$(mktemp)
    curl -s -u "$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_ID:$CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_SECRET" \
      -d grant_type=password -d username=bob \
      --data-urlencode "password=$CODEHUB_TEST_KEYCLOAK_PASSWORD_BOB" \
      "$CODEHUB_TEST_KEYCLOAK_ISSUER/protocol/openid-connect/token" | jq -r .access_token > "$RUNNER_TOKEN_FILE"
-   target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE"
+   target/debug/codehub-runner --server http://127.0.0.1:8080 --token-file "$RUNNER_TOKEN_FILE" \
+     --job-agent-command "$PWD/target/debug/job-agent"
    ```
 
 3. In the second terminal, land a change with a `.codehub/checks.toml`. It opens with `version = 1`, the format version, which the server requires and refuses any other value of. Each `[[check]]` is a job; a check blocks unless it says `blocking = false`:
@@ -410,28 +411,6 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    In a view, `ch checks plan` plans the view's draft after sending its edits.
 
 A blocking check that fails or times out has its changeset reverted as a new changeset; `ch checks` prints the revert next to the check, and `ch checks --wait` exits 4.
-
-### Run the gaon driver against a real gaon
-
-`codehub-runner --executor gaon` runs each job in a run-once MicroVM on gaon (ADR 0046). Its stub tests answer from a stand-in, so `make e2e-gaon` runs the driver against the real server: it fetches `garamsh/gaon` at the commit pinned in `dev/gaon/env.sh`, builds `gaon-apiserver` in a Go container, starts it with etcd under RBAC and ServiceAccount tokens, binds a ServiceAccount to the ClusterRole in `dev/gaon/runner-role.json`, runs `crates/codehub-runner/tests/gaon_live.rs` under that ServiceAccount's token, and removes the containers, the process and the temporary directory at every exit. It needs Docker, network access to GitHub and the two public images pinned in the same file, and no gaon checkout or credentials. The first run builds the server into `target/codehub-gaon-e2e/`; later runs reuse it. The output below was produced on 2026-11-13 from the commit `5f07a633af28f24acb1f229d83fbafdd69b70181` plus this change, after the first run had built the server:
-
-```console
-$ make e2e-gaon
-sh dev/gaon/run.sh
-e2e-gaon: gaon-apiserver built from garamsh/gaon ad26e9b7ffc9ab2446cb8c3ac4489aefec7b0438, etcd quay.io/coreos/etcd@sha256:a9c7cc12156f4b26ca41f0b57ba5b76c45037ff6c1e47ea3d68cb7908d48a965
-
-running 4 tests
-test the_service_account_is_refused_objects_without_the_runner_label ... ok
-test start_deletes_the_leftovers_of_its_label_and_no_other_runner_s ... ok
-test a_timeout_deletes_the_microvm_and_the_secret_and_a_labelled_list_shows_them_gone ... ok
-test a_succeeded_microvm_ends_the_job_with_the_result_posted_to_the_listener ... ok
-
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.12s
-
-test: 4 tests ran (-p codehub-runner --test gaon_live -- --ignored)
-```
-
-gaon has no scheduler or node agent here, so the tests bind a MicroVM and write its phase as the administrator, and post the result a MicroVM would post. The order of the driver's two deletes is not visible through the API, and only the stub tests check it. The `make ci` run skips these tests, which are ignored.
 
 ### Stop and clean up
 

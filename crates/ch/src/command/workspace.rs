@@ -189,6 +189,7 @@ pub(super) async fn snapshot(
     }
     let snapshot = Snapshot {
         changes: plan.changes,
+        preconditions: Vec::new(),
     };
     api.snapshot(&view.repository, &view.draft, &snapshot)
         .await?;
