@@ -144,9 +144,15 @@ pub struct Config {
     pub executor: ExecutorKind,
 
     /// This runner process's instance name, unique among the instances of its pool; the host
-    /// name where absent.
+    /// name where absent, and none where the host name does not have the form of one.
     #[arg(long, env = "CODEHUB_RUNNER_NAME", value_parser = instance_name)]
     pub name: Option<String>,
+}
+
+/// The instance name of a runner on the machine `host` that was given none: the host name, or
+/// `None` where the server would not take it as an instance name.
+pub(crate) fn default_name(host: &str) -> Option<String> {
+    instance_name(host).ok()
 }
 
 /// An instance name as the server takes one.
@@ -199,6 +205,14 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::try_parse_from(std::iter::once("codehub-runner").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn a_host_name_the_server_would_refuse_is_no_instance_name() {
+        assert_eq!(default_name("runner-1").as_deref(), Some("runner-1"));
+        for host in ["", "a b", "\u{b7ec}\u{b108}"] {
+            assert_eq!(default_name(host), None, "{host:?}");
+        }
     }
 
     #[test]

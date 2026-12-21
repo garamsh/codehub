@@ -87,17 +87,20 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         (None, None) => TokenSource::File(PathBuf::new()),
     };
     let server = config.server.ok_or(Error::Missing("--server"))?;
-    let name = config.name.unwrap_or_else(|| {
-        rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned()
+    let name = config.name.or_else(|| {
+        let host = rustix::system::uname();
+        let name = config::default_name(&host.nodename().to_string_lossy());
+        if name.is_none() {
+            eprintln!("the host name is not an instance name; claiming without one, see --name");
+        }
+        name
     });
-    let source: Arc<dyn JobSource> = Arc::new(
-        HttpJobSource::new(http.clone(), &server, tokens)
-            .with_executor(config.executor)
-            .with_instance(name),
-    );
+    let mut source =
+        HttpJobSource::new(http.clone(), &server, tokens).with_executor(config.executor);
+    if let Some(name) = name {
+        source = source.with_instance(name);
+    }
+    let source: Arc<dyn JobSource> = Arc::new(source);
     let mode = if config.once {
         Mode::Once
     } else {
