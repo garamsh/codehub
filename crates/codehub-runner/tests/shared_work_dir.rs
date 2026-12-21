@@ -16,13 +16,15 @@ fn runner(temporary: &Path) -> Command {
     command
 }
 
-/// A runner process holding one environment, whose agent runs until its files are removed.
+/// A runner process holding one environment, whose agent runs until its files are removed, or a
+/// minute at most, so that a failing test leaves nothing running.
 #[cfg(test)]
 fn holding(temporary: &Path, agent: &Path) -> Child {
     runner(temporary)
         .args(["check-executor", "--command", "true", "--job-agent-command"])
         .arg(agent)
         .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap()
 }
@@ -63,7 +65,8 @@ fn a_starting_runner_removes_a_dead_runners_environment_and_leaves_a_living_ones
     let agent = temporary.join("agent");
     std::fs::write(
         &agent,
-        "#!/bin/sh\n: > started\nwhile [ -e run/codehub/job.json ]; do sleep 0.05; done\n",
+        "#!/bin/sh\n: > started\ni=0\n\
+         while [ -e run/codehub/job.json ] && [ $i -lt 1200 ]; do i=$((i+1)); sleep 0.05; done\n",
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
