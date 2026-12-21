@@ -78,12 +78,14 @@ How versions of a repository's content are stored, changed, landed and queried.
   - renames are not detected: a rename is a deletion and an addition;
   - true conflicts are a deletion against a modification, an addition on both sides with different content, both sides changing overlapping base line ranges or inserting at the same base position differently, and both sides changing a binary path to different content;
   - identical changes on both sides, a deletion on both sides, and changes to disjoint line ranges of one text file, adjacent ones included, are clean.
-- **The file kind and a file against a directory** (ADR 0019):
-  - a path's kind, file or executable file, is merged 3-way apart from its content: a kind changed on one side is taken, and both sides setting it to different kinds is a conflict; where the content conflicts too, the content conflict is reported;
+- **The file kind and a file against a directory** (ADR 0019, ADR 0105):
+  - a path's kind, file, executable file or symbolic link, is merged 3-way apart from its content: a kind changed on one side is taken, and both sides setting it to different kinds is a conflict; where the content conflicts too, the content conflict is reported;
+  - a merge that makes a path a symbolic link keeps the target of a link among the path's versions, and otherwise reports the path as a conflict;
   - a delta that leaves a path holding a file while another path lies under it is rejected where the delta is applied to a tree, and the landing reports it as a conflict on the path holding the file; the per-path merge does not detect it.
 - **Landings of one repository pass a gate in each server process**, one at a time and in arrival order, after authorisation and the draft read; the gate is held for the landing's attempts at the swap. There is no lock across processes, and an automatic revert does not pass the gate (ADR 0039).
 - **There is no push.** A client uploads objects; the server creates the changeset.
-- **Git is imported from and exported to, read-only** (ADR 0098). A GitHub repository is imported into a new repository, asked as creating it, each commit a changeset with the same parents and tree, each keeping its commit's original hash as metadata. A repository's landed history is served to Git clients over smart HTTP, clone and fetch only, to a caller with `read` on the whole repository. Each changeset maps to one commit by a deterministic function of the changeset and its parents' commits: parents in order, the tree, the author, the message unchanged, the timestamp, a file or executable file as a blob with its mode, and a chunked file as one whole blob. The commits are derived data.
+- **A symbolic link's target stays inside the repository** (ADR 0105): it is a relative path in normal form, zero or more `..` parts then zero or more names, which does not climb above the root from the link's directory and is at most 4095 bytes; the server refuses a change recording any other, or a link named as chunked. `ch` and the job agent refuse to lay out a link breaking the rule and write no file through a link, so following links from inside the tree never leaves it.
+- **Git is imported from and exported to, read-only** (ADR 0098). A GitHub repository is imported into a new repository, asked as creating it, each commit a changeset with the same parents and tree, each keeping its commit's original hash as metadata. A repository's landed history is served to Git clients over smart HTTP, clone and fetch only, to a caller with `read` on the whole repository. Each changeset maps to one commit by a deterministic function of the changeset and its parents' commits: parents in order, the tree, the author, the message unchanged, the timestamp, a file or executable file as a blob with its mode, a symbolic link as a blob of its target with mode 120000, and a chunked file as one whole blob. The commits are derived data.
 - **PostgreSQL holds the metadata, the changeset log as a table, and the refs**, each behind a port (ADR 0013).
 - **Blobs are in the S3-compatible object store** (ADR 0013).
 - **The ports leave room for a distributed SQL store later:** they name no PostgreSQL feature (ADR 0013).
@@ -122,8 +124,9 @@ Entry kinds, one `u8`:
 | `0x03` | directory | the subtree's `address` | tree entry |
 | `0x04` | chunked file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0082) |
 | `0x05` | chunked executable file | the chunk list's `address` | changeset change, tree entry, file-version node (ADR 0082) |
+| `0x06` | symbolic link | the `address` of the blob holding its target | changeset change, tree entry, file-version node (ADR 0105) |
 
-The executable bit is the only file mode. Symbolic links are not represented in format version 1.
+The executable bit is the only file mode. A symbolic link is never chunked, and its target keeps the rule of §Current decisions.
 
 Changeset, fields in order:
 
@@ -132,12 +135,12 @@ Changeset, fields in order:
 3. Author: `text`.
 4. Timestamp: `i64`, seconds since 1970-01-01T00:00:00Z.
 5. Message: `text`.
-6. Changes: `list` of change, sorted by path, no path twice. A change is a `path`, an entry kind (`0x00`, `0x01`, `0x02`, `0x04` or `0x05`), and what that kind is followed by.
+6. Changes: `list` of change, sorted by path, no path twice. A change is a `path`, an entry kind (`0x00`, `0x01`, `0x02`, `0x04`, `0x05` or `0x06`), and what that kind is followed by.
 
 Tree, fields in order:
 
 1. Header, kind `0x02`.
-2. Entries: `list` of entry, sorted by name, no name twice. An entry is a name (`component`), an entry kind (`0x01` to `0x05`), and what that kind is followed by.
+2. Entries: `list` of entry, sorted by name, no name twice. An entry is a name (`component`), an entry kind (`0x01` to `0x06`), and what that kind is followed by.
 
 Only a root tree has no entries; a directory left with none is removed from its parent.
 
@@ -146,7 +149,7 @@ File-version node, fields in order:
 1. Header, kind `0x03`.
 2. Changeset: the `address` of the changeset that introduced this version.
 3. Path: `path`.
-4. Content: an entry kind (`0x01`, `0x02`, `0x04` or `0x05`) and what that kind is followed by.
+4. Content: an entry kind (`0x01`, `0x02`, `0x04`, `0x05` or `0x06`) and what that kind is followed by.
 5. Previous: `list<address>` of the file-version nodes of the same path in the parent changesets, in parent order; empty where no parent has the path.
 
 A deletion creates no file-version node.
@@ -162,6 +165,7 @@ Addresses:
 - An encoded object's address is the SHA-256 of all its encoded bytes, header included.
 - A blob's address is the SHA-256 of the file content as given; a blob has no header. A chunk is a blob.
 - A chunked file's content address is its chunk list's address.
+- A symbolic link's content address is the address of the blob holding its target.
 - A changeset's identifier is its address.
 
 ### Mapping onto the hexagon
@@ -178,7 +182,8 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Built
 
-- **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x05`: `crates/app/src/domain/encoding.rs`.
+- **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x06`: `crates/app/src/domain/encoding.rs`.
+- **Symbolic links** (ADR 0105): the target rule in `crates/link-target`, shared by the server, `ch` and the job agent; the server's check of a recorded link in `crates/app/src/use_case/stored_file.rs`; the merge's rule in `crates/app/src/domain/merge/file.rs`; the kind `symlink` in migration `0033_symlinks.sql`; a view's links in `crates/ch/src/view.rs` and a job's in `crates/job-agent/src/local.rs`.
 - **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the job agent; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0031_chunked_files.sql`.
 - **Derived data**: Merkle trees, file-version nodes, skip lists (`crates/app/src/domain/ancestry.rs`, migration `0019_changeset_skips.sql`), history through every previous version (`crates/app/src/use_case/history.rs`) and blame (`crates/app/src/domain/blame.rs`, migration `0027_blames.sql`).
 - **The refs `main`, `last-green` and `last-green/<folder>`**, read at `/v1/orgs/{org}/repos/{repo}/refs/{name}` and `…/refs/last-green/{*path}` (`crates/adapter-http/src/lib.rs`).
@@ -221,6 +226,7 @@ The ports below follow from the decisions, named for the conversation and in the
 - An outbox for owed checks in the swap's transaction, over accepting the loss and over a scan at server start: ADR 0076.
 - One eager jump pointer per changeset after Myers (1983), history through every previous version, and blame per file version through the landing merge's diff: ADR 0081.
 - FastCDC chunking above 8 MiB with a chunk list as the file's address, over fixed-size chunks, multipart upload and chunking every file: ADR 0082.
+- A symbolic link as entry kind `0x06` of format version 1 with a target in normal form that stays inside the repository, over format version 2, an inline target, any target and any target that stays inside from its own directory: ADR 0105.
 - History kept forever and everything else collected by a two-pass sweep serialised with references, over never deleting and over reference counts: ADR 0083.
 - A per-user object cache for `ch` from which views are copied, over no cache, a cache per repository and hard links: ADR 0084.
 - Tenancy that scopes the log to a repository is ADR 0004.
@@ -232,5 +238,5 @@ The ports below follow from the decisions, named for the conversation and in the
 Each is undecided; the recommendation is not a decision.
 
 - **Removing content from history**, such as a leaked secret, which collection never touches (ADR 0083). No option has been examined.
-- **Git content the changeset format cannot hold** (ADR 0098, raised on issue #434): submodules; and the email, committer and time zone of a commit, which a changeset's author and timestamp do not keep. Options: extend the format before operating data, with an entry kind for a symbolic link and the Git identity kept in the author text; keep them in the import metadata only, so the export cannot give them back; refuse or drop them at import. Recommendation: an entry kind for symbolic links now, submodules refused at import, `Name <email>` as the author text of an imported changeset, and the committer and time zone kept only beside the original hash.
+- **Git content the changeset format cannot hold** (ADR 0098, raised on issue #434): submodules; a symbolic link whose target breaks ADR 0105's rule, absolute or out of normal form such as `./b`; and the email, committer and time zone of a commit, which a changeset's author and timestamp do not keep. Options: extend the format before operating data, with the Git identity kept in the author text; keep them in the import metadata only, so the export cannot give them back; refuse or drop them at import. Recommendation: submodules and links breaking the rule refused at import, `Name <email>` as the author text of an imported changeset, and the committer and time zone kept only beside the original hash.
 - **The Git interchange's public surface** (ADR 0098, raised on issue #434): the export's route, the refs it exposes and their names (`main`, `last-green`, release refs), how a Git client authenticates, the Git object format, and how an import is asked and reaches a private GitHub repository. Recommendation: the export at `/v1/git/<org>/<repo>.git` on the `api` role, exposing `refs/heads/main` and each release ref as `refs/tags/<name>`, authenticated by HTTP Basic with a codehub token as the password as the registry token endpoint is (ADR 0053), in the SHA-1 object format most Git hosts and clients use; an import asked by an API call that carries a GitHub token used for that import and not kept.
