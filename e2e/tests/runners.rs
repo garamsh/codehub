@@ -306,11 +306,19 @@ fn sleeper(pid_file: &Path) -> String {
 async fn registers_a_runner_and_lists_it() {
     let world = World::new().await;
     let bob = world.identity("bob").await;
+    // A principal is in one pool of an organisation, so the repository's runner is another one.
+    let carol_runner = world.identity("carol").await;
 
     let organisation = world.register(&world.alice, &bob, &["linux", "gpu"]).await;
     let repository = world
         .alice
-        .ok(&["runner", "register", &bob.principal, "--repo", "app"])
+        .ok(&[
+            "runner",
+            "register",
+            &carol_runner.principal,
+            "--repo",
+            "app",
+        ])
         .await
         .trim()
         .to_owned();
@@ -324,14 +332,17 @@ async fn registers_a_runner_and_lists_it() {
             .find(|line| line.starts_with(&format!("{id} ")))
     };
     let line = found(&organisation).unwrap();
-    assert!(line.contains(" organisation "), "{line}");
+    assert!(line.contains(" pool:default "), "{line}");
     assert!(
         line.ends_with(&format!("{} gpu,linux", bob.principal)),
         "{line}"
     );
     let line = found(&repository).unwrap();
-    assert!(line.contains(" repository:"), "{line}");
-    assert!(line.ends_with(&format!("{} -", bob.principal)), "{line}");
+    assert!(line.contains(" pool:repository-"), "{line}");
+    assert!(
+        line.ends_with(&format!("{} -", carol_runner.principal)),
+        "{line}"
+    );
 
     // A registration is the administrator's to make: carol, who is not a member, may not.
     let carol = TokenUser::new(&world.server, "TEST", "carol").await;
