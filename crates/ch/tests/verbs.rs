@@ -241,6 +241,7 @@ async fn prints_json_for_land_read_log_and_create() {
             "changeset": changeset,
             "path": "tool.sh",
             "kind": "executable",
+            "chunked": false,
             "content": address("#!/bin/sh\n"),
             "previous": [],
             "message": "tool",

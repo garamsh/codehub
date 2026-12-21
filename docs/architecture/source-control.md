@@ -178,7 +178,8 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Built
 
-- **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x03`: `crates/app/src/domain/encoding.rs`.
+- **The object encoding** of a changeset, a tree and a file-version node, entry kinds `0x00` to `0x05`: `crates/app/src/domain/encoding.rs`.
+- **Chunked files** above 8 MiB (ADR 0082): the boundaries and the chunk-list object in `crates/chunking`, shared by the server, `ch` and the job agent; the server's checks of a stored file, chunked or whole, against `CODEHUB_MAX_FILE_SIZE` in `crates/app/src/use_case/stored_file.rs`; chunking and assembly in `ch` (`crates/ch/src/content.rs`); the kinds `chunked` and `chunked_executable` in migration `0031_chunked_files.sql`.
 - **Derived data**: Merkle trees, file-version nodes, skip lists (`crates/app/src/domain/ancestry.rs`, migration `0019_changeset_skips.sql`), history through every previous version (`crates/app/src/use_case/history.rs`) and blame (`crates/app/src/domain/blame.rs`, migration `0027_blames.sql`).
 - **The refs `main`, `last-green` and `last-green/<folder>`**, read at `/v1/orgs/{org}/repos/{repo}/refs/{name}` and `…/refs/last-green/{*path}` (`crates/adapter-http/src/lib.rs`).
 - **Release refs** `release/<name>`, listed with the other refs at `/v1/orgs/{org}/repos/{repo}/refs` and created, moved and deleted at `…/refs/release/{*name}` under the `release` action (`crates/app/src/domain/release.rs`, `crates/app/src/use_case/release_refs.rs`, `crates/adapter-http/src/releases.rs`, migration `0030_release_refs.sql`).
@@ -191,7 +192,6 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Decided, not built
 
-- **Chunked files** above 8 MiB, entry kinds `0x04` and `0x05` and the chunk list (ADR 0082); pull request #425 is open.
 - **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
 

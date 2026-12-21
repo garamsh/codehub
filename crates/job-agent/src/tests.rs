@@ -186,7 +186,7 @@ async fn the_command_runs_its_outputs_are_uploaded_and_its_end_is_reported() {
     assert_eq!(report["end"], json!({"kind": "exited", "code": 0}));
     assert_eq!(
         report["outputs"],
-        json!([{"path": "out/copy", "address": address_of(b"input bytes"), "executable": false}])
+        json!([{"path": "out/copy", "address": address_of(b"input bytes"), "executable": false, "chunked": false}])
     );
     assert_eq!(report["output_tail"], "done\n");
     std::fs::remove_dir_all(directory).unwrap();

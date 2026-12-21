@@ -44,6 +44,7 @@ fn precondition() -> Precondition {
         path: "a".to_owned(),
         entry: Some(PathEntry {
             kind: Kind::Regular,
+            chunked: false,
             content: address(),
         }),
     }
@@ -120,8 +121,17 @@ fn has_the_fields_of_every_schema() {
         "Upload",
     );
     assert_fields(
+        &ch::wire::FileChunk {
+            address: address(),
+            download: grant(),
+        },
+        &schemas["FileChunk"],
+        "FileChunk",
+    );
+    assert_fields(
         &StagedFile {
             kind: Kind::Regular,
+            chunked: false,
             content: address(),
             preconditions: vec![precondition()],
         },
@@ -144,8 +154,10 @@ fn has_the_fields_of_every_schema() {
     );
     assert_fields(
         &File {
+            chunked: false,
             kind: Kind::Regular,
             download: grant(),
+            chunks: Vec::new(),
         },
         &schemas["File"],
         "File",
@@ -155,6 +167,7 @@ fn has_the_fields_of_every_schema() {
             changeset: address(),
             path: "a".into(),
             kind: Kind::Regular,
+            chunked: false,
             content: address(),
             previous: vec![],
             message: "m".into(),
@@ -392,6 +405,8 @@ fn has_the_fields_of_the_workspace_schemas() {
         kind: Kind::Regular,
         content: Some(address()),
         download: Some(grant()),
+        chunked: false,
+        chunks: Vec::new(),
     };
     assert_fields(&changed, &schemas["ChangedPath"], "ChangedPath");
     let workspace = Workspace {
@@ -429,6 +444,8 @@ fn has_the_fields_of_the_workspace_schemas() {
         kind: Kind::Regular,
         content: address(),
         download: grant(),
+        chunked: false,
+        chunks: Vec::new(),
     };
     assert_fields(&listed, &schemas["ListedFile"], "ListedFile");
     assert_fields(&Files { files: Vec::new() }, &schemas["Files"], "Files");
@@ -447,6 +464,7 @@ fn has_the_fields_of_the_workspace_schemas() {
         SnapshotChange::File {
             path: "a".to_owned(),
             kind: Kind::Regular,
+            chunked: false,
             content: address(),
         },
         SnapshotChange::Delete {
@@ -482,6 +500,7 @@ fn has_the_fields_of_the_precondition_schemas() {
     assert_fields(
         &PathEntry {
             kind: Kind::Executable,
+            chunked: true,
             content: address(),
         },
         &schemas["PathEntry"],
@@ -496,6 +515,7 @@ fn has_the_fields_of_the_precondition_schemas() {
 
     let plain = StagedFile {
         kind: Kind::Regular,
+        chunked: false,
         content: address(),
         preconditions: Vec::new(),
     };
@@ -535,6 +555,7 @@ fn has_the_fields_and_values_of_the_run_schemas() {
     let change = RunChange {
         path: "a".to_owned(),
         kind: RunChangeKind::Regular,
+        chunked: false,
         address: None,
     };
     assert_fields(&change, &schemas["RunChange"], "RunChange");
@@ -574,6 +595,8 @@ fn has_the_fields_and_values_of_the_run_schemas() {
         address: address(),
         executable: false,
         download: grant(),
+        chunked: false,
+        chunks: Vec::new(),
     };
     assert_fields(&file, &schemas["RunFile"], "RunFile");
     assert_fields(

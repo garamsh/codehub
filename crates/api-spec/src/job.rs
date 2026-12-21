@@ -51,12 +51,27 @@ pub struct Header {
 pub struct JobFile {
     /// Where the file goes, relative to the job's directory.
     pub path: String,
-    /// The SHA-256 address of its bytes.
+    /// The SHA-256 address of its bytes, or of its chunk list where it is chunked.
     pub address: String,
     /// Its size in bytes.
     pub size: u64,
     /// Whether it is executable.
     pub executable: bool,
+    /// How to fetch the object at `address`.
+    pub download: TransferGrant,
+    /// Whether the file is stored as chunks (ADR 0082), `address` then being its chunk list's.
+    #[serde(default)]
+    pub chunked: bool,
+    /// The chunks of a chunked file, in file order; empty for a file stored whole.
+    #[serde(default)]
+    pub chunks: Vec<FileChunk>,
+}
+
+/// `FileChunk`: one chunk of a chunked file, with how to fetch it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct FileChunk {
+    /// The SHA-256 address of its bytes.
+    pub address: String,
     /// How to fetch its bytes.
     pub download: TransferGrant,
 }
@@ -167,10 +182,13 @@ pub enum End {
 pub struct ProducedFile {
     /// Where the file is in the repository, from the root.
     pub path: String,
-    /// Its address.
+    /// Its address: of its bytes, or of its chunk list where it is chunked.
     pub address: String,
     /// Whether it is executable.
     pub executable: bool,
+    /// Whether it is stored as chunks (ADR 0082).
+    #[serde(default)]
+    pub chunked: bool,
 }
 
 /// `RunStream`: one of a run's output streams, already uploaded.
@@ -191,6 +209,9 @@ pub struct RunChange {
     pub kind: ChangeKind,
     /// The new content's address; none where the file was deleted.
     pub address: Option<String>,
+    /// Whether the new content is stored as chunks (ADR 0082); false where the file was deleted.
+    #[serde(default)]
+    pub chunked: bool,
 }
 
 /// The kind of a [`RunChange`].
@@ -302,11 +323,17 @@ mod tests {
             size: 1,
             executable: false,
             download: grant(),
+            chunked: true,
+            chunks: vec![FileChunk {
+                address: "sha256:1".to_owned(),
+                download: grant(),
+            }],
         };
         let produced = ProducedFile {
             path: "a".to_owned(),
             address: "sha256:0".to_owned(),
             executable: true,
+            chunked: false,
         };
         let stream = RunStream {
             address: "sha256:0".to_owned(),
@@ -314,6 +341,7 @@ mod tests {
         };
         let cases = [
             ("TransferGrant", serde_json::to_value(grant()).unwrap()),
+            ("FileChunk", serde_json::to_value(&file.chunks[0]).unwrap()),
             ("JobFile", serde_json::to_value(&file).unwrap()),
             (
                 "RunCache",
@@ -347,6 +375,7 @@ mod tests {
                     path: "a".to_owned(),
                     kind: ChangeKind::Deleted,
                     address: None,
+                    chunked: false,
                 })
                 .unwrap(),
             ),

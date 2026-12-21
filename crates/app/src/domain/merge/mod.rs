@@ -113,6 +113,7 @@ mod tests {
     fn file(text: &str) -> FileVersion {
         FileVersion {
             kind: FileKind::Regular,
+            chunked: false,
             content: text.as_bytes().to_vec(),
         }
     }
@@ -124,6 +125,7 @@ mod tests {
     fn write_executable(text: &str) -> Change {
         Change::Write(FileVersion {
             kind: FileKind::Executable,
+            chunked: false,
             content: text.as_bytes().to_vec(),
         })
     }

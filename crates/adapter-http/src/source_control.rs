@@ -10,6 +10,7 @@ use app::domain::file::{File, FileKind};
 use app::domain::principal::Caller;
 use app::domain::repository::RepositoryId;
 use app::port::driven::object_store::{Grant, GrantMethod};
+use app::port::driving::chunk_download::ChunkDownload;
 use app::port::driving::source_control::{FileBlame, Landing, Walk};
 use axum::Json;
 use axum::extract::State;
@@ -77,6 +78,24 @@ impl From<Grant> for GrantBody {
     }
 }
 
+/// One chunk of a chunked file, with the permission to download it.
+#[derive(Serialize)]
+pub struct ChunkBody {
+    address: String,
+    download: GrantBody,
+}
+
+/// The bodies of `chunks`, in file order.
+pub(crate) fn chunk_bodies(chunks: Vec<ChunkDownload>) -> Vec<ChunkBody> {
+    chunks
+        .into_iter()
+        .map(|chunk| ChunkBody {
+            address: chunk.address.to_string(),
+            download: chunk.download.into(),
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 pub struct UploadBody {
     address: String,
@@ -86,6 +105,8 @@ pub struct UploadBody {
 #[derive(Deserialize)]
 pub struct StageBody {
     kind: KindBody,
+    #[serde(default)]
+    chunked: bool,
     content: String,
     /// What must hold for the stage to be recorded (ADR 0103); absent for nothing.
     #[serde(default, rename = "if")]
@@ -109,6 +130,9 @@ pub enum PreconditionBody {
 #[derive(Deserialize)]
 pub struct EntryBody {
     kind: KindBody,
+    /// Whether the file is stored as chunks (ADR 0082); absent for a whole blob.
+    #[serde(default)]
+    chunked: bool,
     content: String,
 }
 
@@ -122,6 +146,7 @@ pub(crate) fn preconditions(bodies: Vec<PreconditionBody>) -> Result<Vec<Precond
                 entry: match entry {
                     Some(entry) => Some(File {
                         kind: entry.kind.into(),
+                        chunked: entry.chunked,
                         content: parse("address", &entry.content)?,
                     }),
                     None => None,
@@ -145,7 +170,9 @@ pub struct LandedBody {
 #[derive(Serialize)]
 pub struct FileBody {
     kind: KindBody,
+    chunked: bool,
     download: GrantBody,
+    chunks: Vec<ChunkBody>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +188,7 @@ pub struct VersionBody {
     changeset: String,
     path: String,
     kind: KindBody,
+    chunked: bool,
     content: String,
     previous: Vec<String>,
     message: String,
@@ -236,6 +264,7 @@ pub async fn stage_file(
     let repository = find(&ports, &caller, &organisation, &repository).await?;
     let change = Change::File(File {
         kind: file.kind.into(),
+        chunked: file.chunked,
         content: parse("address", &file.content)?,
     });
     let preconditions = preconditions(file.preconditions)?;
@@ -324,7 +353,9 @@ pub async fn read_file(
         .await?;
     Ok(Json(FileBody {
         kind: content.kind.into(),
+        chunked: content.chunked,
         download: content.download.into(),
+        chunks: chunk_bodies(content.chunks),
     }))
 }
 
@@ -356,6 +387,7 @@ pub async fn history(
                 changeset: node.changeset.to_string(),
                 path: node.path.to_string(),
                 kind: node.file.kind.into(),
+                chunked: node.file.chunked,
                 content: node.file.content.to_string(),
                 previous: node.previous.iter().map(ToString::to_string).collect(),
                 message: node.message,

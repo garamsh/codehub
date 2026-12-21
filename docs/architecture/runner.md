@@ -112,13 +112,13 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 - **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--job-server-url`, `--job-token-file`, a token file or client credentials, and `check-executor`. For each claim it starts the job agent in an environment through the host driver and heartbeats the lease; it reports a job only where the agent ended without reporting it, and calls neither the job API nor `release` and `held` (ADR 0096).
 - **The job agent `job-agent`** (`crates/job-agent`): describes its job through the job API, fetches and checks the files, runs the command, uploads what the object store lacks through granted URLs and reports, with `CODEHUB_SERVER`, `CODEHUB_JOB`, `CODEHUB_JOB_TOKEN_FILE` or `CODEHUB_JOB_TOKEN`, and `CODEHUB_CACHE_DIR` (issue #447 items 17 to 19); it depends on `api-spec`'s `job` module, not on `codehub-runner`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
+- **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the job agent (`crates/job-agent/src/local.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/job-agent/src/job.rs`) and uploaded as its chunks and their list; the runner itself never reads the job API (ADR 0096).
 
 ## Decided, not built
 
 - **Pools and runner instances** (ADR 0080): `--name`, `--max-jobs`, `--drain-timeout`, release, drain and sweep in `codehub-runner`, pools on the server; pull requests #416 and #421 are open.
 - **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait, stop, remove and list, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18); pull request #416.
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
-- **Chunked files** sent to and left by a job (ADR 0082).
 
 ## Rationale
 

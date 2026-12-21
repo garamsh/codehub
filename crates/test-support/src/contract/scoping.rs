@@ -72,6 +72,7 @@ pub async fn staging_a_file_whose_object_was_never_uploaded_is_rejected<H: Deplo
     let draft = draft("draft");
     let content = Address::of(b"bytes");
     let file = Change::File(File {
+        chunked: false,
         kind: FileKind::Regular,
         content,
     });
@@ -124,6 +125,7 @@ pub async fn staging_then_landing_then_reading_returns_the_download_grant_of_the
             &draft,
             "bin/run".parse().unwrap(),
             Change::File(File {
+                chunked: false,
                 kind: FileKind::Executable,
                 content,
             }),

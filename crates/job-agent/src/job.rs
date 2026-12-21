@@ -1,9 +1,12 @@
 //! A job as its agent holds it: what the job API describes, and what running it leaves.
 
+use std::borrow::Cow;
 use std::fmt;
+use std::io;
 use std::path::{Component, Path};
 use std::str::FromStr;
 
+use chunking::{ChunkList, WHOLE_FILE_MAX};
 pub use object_cache::{Address, AddressError};
 use sha2::{Digest, Sha256};
 
@@ -91,10 +94,23 @@ impl FromStr for RelativePath {
 pub struct JobFile {
     /// Where the file sits in the tree, `/`-separated.
     pub path: RelativePath,
-    /// What its bytes hash to.
+    /// What its bytes hash to, or its chunk list's where it is chunked.
     pub address: Address,
     /// Whether it is written executable.
     pub executable: bool,
+    /// How to fetch the object at `address`.
+    pub download: Download,
+    /// Whether that object is a chunk list (ADR 0082), the file being its chunks.
+    pub chunked: bool,
+    /// The chunks to fetch, in list order; none for a file stored whole.
+    pub chunks: Vec<JobChunk>,
+}
+
+/// One chunk of a chunked file a job is sent.
+#[derive(Clone, Debug)]
+pub struct JobChunk {
+    /// What its bytes hash to.
+    pub address: Address,
     /// How to fetch it.
     pub download: Download,
 }
@@ -104,12 +120,65 @@ pub struct JobFile {
 pub struct ProducedFile {
     /// Where the file sits in the tree, `/`-separated.
     pub path: RelativePath,
-    /// What its bytes hash to.
+    /// Its content address: its bytes', or its chunk list's.
     pub address: Address,
     /// Whether it is executable.
     pub executable: bool,
     /// Its bytes.
     pub bytes: Vec<u8>,
+    /// Its chunk list, where it is stored as chunks (ADR 0082).
+    pub list: Option<ChunkList>,
+}
+
+impl ProducedFile {
+    /// The file of `bytes` at `path`, chunked where it is above the largest stored whole.
+    ///
+    /// # Errors
+    ///
+    /// The failure to chunk the bytes.
+    pub fn new(path: RelativePath, executable: bool, bytes: Vec<u8>) -> io::Result<Self> {
+        let list = if bytes.len() as u64 > WHOLE_FILE_MAX {
+            Some(ChunkList::of(bytes.as_slice())?)
+        } else {
+            None
+        };
+        let address = list.as_ref().map_or_else(
+            || Address::new(Sha256::digest(&bytes).into()),
+            |list| Address::new(Sha256::digest(list.encode()).into()),
+        );
+        Ok(Self {
+            path,
+            address,
+            executable,
+            bytes,
+            list,
+        })
+    }
+
+    /// Whether it is stored as chunks.
+    #[must_use]
+    pub const fn chunked(&self) -> bool {
+        self.list.is_some()
+    }
+
+    /// The objects the file is stored as, with their bytes: itself, or its chunks and then
+    /// their list.
+    #[must_use]
+    pub fn objects(&self) -> Vec<(Address, Cow<'_, [u8]>)> {
+        let Some(list) = &self.list else {
+            return vec![(self.address, Cow::Borrowed(self.bytes.as_slice()))];
+        };
+        let mut rest = self.bytes.as_slice();
+        let mut objects: Vec<(Address, Cow<'_, [u8]>)> = Vec::new();
+        for chunk in list.chunks() {
+            let length = usize::try_from(chunk.length).unwrap_or(usize::MAX);
+            let (bytes, tail) = rest.split_at(rest.len().min(length));
+            objects.push((Address::new(chunk.digest), Cow::Borrowed(bytes)));
+            rest = tail;
+        }
+        objects.push((self.address, Cow::Owned(list.encode())));
+        objects
+    }
 }
 
 /// The files a command left under the paths its check declares as outputs and as caches.

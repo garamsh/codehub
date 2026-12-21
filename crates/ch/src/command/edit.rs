@@ -1,17 +1,18 @@
 //! `edit`: replaces exact text in one file of a draft, for a caller without a view (ADR 0062).
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
-use object_cache::Address;
 use serde::Serialize;
 
-use super::{Context, Session, address, print_json};
-use crate::api::{Api, transfer};
+use super::{Context, Session, print_json};
+use crate::api::Api;
 use crate::cli::Edit;
+use crate::content::{Remote, Store, receive};
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
 use crate::view::View;
-use crate::wire::{Kind, PathEntry, Precondition, StagedFile, Upload};
+use crate::wire::{Kind, PathEntry, Precondition, StagedFile};
 
 /// `edit --json`: what was staged.
 #[derive(Serialize)]
@@ -24,9 +25,33 @@ struct EditOutput<'a> {
 /// A file as the draft holds it.
 struct Held {
     kind: Kind,
-    /// The address of its bytes, as the server named it.
+    /// The address of its bytes, or of its chunk list where it is chunked, as the server named it.
     content: String,
+    /// Whether the server keeps it as chunks.
+    chunked: bool,
     bytes: Vec<u8>,
+    /// The chunks of those bytes the server keeps.
+    chunks: BTreeSet<[u8; 32]>,
+}
+
+impl Held {
+    async fn receive(context: &Context, kind: Kind, remote: Remote<'_>) -> Result<Self, Failure> {
+        let mut bytes = Vec::new();
+        let identity = receive(&context.http, &context.cache, remote, &mut bytes).await?;
+        let chunks = identity
+            .list
+            .iter()
+            .flat_map(|list| list.chunks())
+            .map(|chunk| chunk.digest)
+            .collect();
+        Ok(Self {
+            kind,
+            chunked: identity.chunked(),
+            content: identity.content,
+            bytes,
+            chunks,
+        })
+    }
 }
 
 /// The file at `path` as `draft` holds it, opening the draft where it does not exist: the draft's
@@ -42,15 +67,13 @@ async fn held(
     let workspace = api.open_workspace(repository, draft).await?;
     if let Some(change) = workspace.changes.iter().find(|change| change.path == path) {
         let grant = change.download.as_ref().ok_or_else(missing)?;
-        let content = change.content.clone().ok_or_else(missing)?;
-        return Ok(Held {
-            kind: change.kind,
-            bytes: context
-                .cache
-                .download(&context.http, grant, Some(&content))
-                .await?,
-            content,
-        });
+        let remote = Remote {
+            download: grant,
+            content: change.content.as_deref(),
+            chunked: change.chunked,
+            chunks: &change.chunks,
+        };
+        return Held::receive(context, change.kind, remote).await;
     }
     let base = workspace.base.ok_or_else(missing)?;
     let listed = api.files(repository, &base, path).await?.files;
@@ -58,14 +81,13 @@ async fn held(
         .iter()
         .find(|file| file.path == path)
         .ok_or_else(missing)?;
-    Ok(Held {
-        kind: file.kind,
-        content: file.content.clone(),
-        bytes: context
-            .cache
-            .download(&context.http, &file.download, Some(&file.content))
-            .await?,
-    })
+    let remote = Remote {
+        download: &file.download,
+        content: Some(&file.content),
+        chunked: file.chunked,
+        chunks: &file.chunks,
+    };
+    Held::receive(context, file.kind, remote).await
 }
 
 /// `text` with `old` replaced by `new`, and how many occurrences were: exactly one, or with `all`
@@ -108,24 +130,26 @@ pub(super) async fn edit(
         .map_err(|_| Failure::Other(format!("{path} is not UTF-8 text")))?;
     let (edited, replacements) = replace(&text, &arguments.old, &arguments.new, arguments.all)?;
     let bytes = edited.into_bytes();
-    let upload = Upload {
-        address: address(&bytes),
-        size: bytes.len() as u64,
+    let store = Store {
+        context,
+        api: &api,
+        repository,
     };
-    context.cache.keep(Address::of(&bytes), &bytes);
-    let grant = api.request_upload(repository, &upload).await?;
-    transfer(&context.http, &grant, bytes).await?;
     // The stage is recorded only where the draft still holds the file as it was read, so a change
     // recorded to it in between is refused, with exit 4, instead of overwritten (ADR 0103).
+    let read = PathEntry {
+        kind: file.kind,
+        chunked: file.chunked,
+        content: file.content.clone(),
+    };
+    let identity = store.upload_bytes(&bytes, file.chunks).await?;
     let staged = StagedFile {
         kind: file.kind,
-        content: upload.address,
+        chunked: identity.chunked(),
+        content: identity.content,
         preconditions: vec![Precondition::Path {
             path: path.to_owned(),
-            entry: Some(PathEntry {
-                kind: file.kind,
-                content: file.content,
-            }),
+            entry: Some(read),
         }],
     };
     api.stage(repository, &arguments.draft, path, &staged)

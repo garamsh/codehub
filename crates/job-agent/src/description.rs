@@ -1,10 +1,12 @@
 //! A job as the job API describes it, which is also what a description file holds where the
 //! agent runs with no server.
 
-use api_spec::job::{JobDescription, JobFile as WireFile, RunCache as WireRunCache};
+use api_spec::job::{JobDescription, JobFile as WireFile, RunCache as WireRunCache, TransferGrant};
 
 use crate::api::ApiError;
-use crate::job::{Address, Download, Job, JobFile, JobId, RelativePath, RunCache, RunWork};
+use crate::job::{
+    Address, Download, Job, JobChunk, JobFile, JobId, RelativePath, RunCache, RunWork,
+};
 
 /// The job the description `bytes` holds. Its timeout is not read: the runner enforces it.
 pub(crate) fn parse(bytes: &[u8]) -> Result<Job, ApiError> {
@@ -70,23 +72,39 @@ fn paths(texts: Vec<String>) -> Result<Vec<RelativePath>, ApiError> {
     texts.iter().map(|text| path(text)).collect()
 }
 
+/// How to fetch what `grant` grants.
+fn download(grant: TransferGrant) -> Download {
+    Download {
+        url: grant.url,
+        headers: grant
+            .headers
+            .into_iter()
+            .map(|header| (header.name, header.value))
+            .collect(),
+    }
+}
+
 fn files_of(files: Vec<WireFile>) -> Result<Vec<JobFile>, ApiError> {
     files
         .into_iter()
         .map(|file| {
+            let chunks = file
+                .chunks
+                .into_iter()
+                .map(|chunk| {
+                    Ok(JobChunk {
+                        address: address(&chunk.address)?,
+                        download: download(chunk.download),
+                    })
+                })
+                .collect::<Result<_, ApiError>>()?;
             Ok(JobFile {
                 path: path(&file.path)?,
                 address: address(&file.address)?,
                 executable: file.executable,
-                download: Download {
-                    url: file.download.url,
-                    headers: file
-                        .download
-                        .headers
-                        .into_iter()
-                        .map(|header| (header.name, header.value))
-                        .collect(),
-                },
+                download: download(file.download),
+                chunked: file.chunked,
+                chunks,
             })
         })
         .collect()

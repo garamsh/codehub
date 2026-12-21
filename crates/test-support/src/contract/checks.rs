@@ -1404,6 +1404,7 @@ async fn produce<H: RunnerDeployment>(
     ProducedFile {
         path: path.parse().unwrap(),
         file: File {
+            chunked: false,
             kind: FileKind::Regular,
             content: harness
                 .objects()
@@ -1588,6 +1589,7 @@ pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>
     let never_uploaded = ProducedFile {
         path: "a/dist/lacking".parse().unwrap(),
         file: File {
+            chunked: false,
             kind: FileKind::Regular,
             content: lacking.address,
         },

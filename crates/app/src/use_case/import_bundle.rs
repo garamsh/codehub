@@ -19,6 +19,7 @@ use crate::port::driven::repository_directory::{DirectoryError, RepositoryDirect
 use crate::port::driving::source_control::LandError;
 use crate::use_case::ancestry;
 use crate::use_case::land::derive_trees;
+use crate::use_case::stored_file;
 
 /// What an import reads from and writes to.
 pub struct Import<'a> {
@@ -137,6 +138,7 @@ impl Import<'_> {
                 }
                 let changeset = Changeset::decode(&entry.bytes)?;
                 written.require(&changeset)?;
+                self.require_chunks(repository, &changeset, written).await?;
                 let trees = derive_trees(self.derived, repository, &changeset).await?;
                 self.derived
                     .put_trees(repository, entry.address, trees.value, trees.objects)
@@ -152,6 +154,23 @@ impl Import<'_> {
                 )
                 .await?;
                 written.changesets.insert(entry.address);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a changeset whose chunked file has a chunk not written before it.
+    async fn require_chunks(
+        &self,
+        repository: RepositoryId,
+        changeset: &Changeset,
+        written: &Written,
+    ) -> Result<(), ImportError> {
+        for change in changeset.changes.values() {
+            let Change::File(file) = change else { continue };
+            let chunks = stored_file::chunk_addresses(self.objects, repository, *file).await?;
+            if let Some(missing) = chunks.iter().find(|chunk| !written.objects.contains(chunk)) {
+                return Err(ImportError::Incomplete(*missing));
             }
         }
         Ok(())
