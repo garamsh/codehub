@@ -254,7 +254,8 @@ mod tests {
         for code in [0x04, 0x05, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
-            let node = FileVersionNode::decode(&bytes).expect("a chunked kind or a link is content");
+            let node =
+                FileVersionNode::decode(&bytes).expect("a chunked kind or a link is content");
             assert_eq!(node.encode(), Ok(bytes));
         }
         for code in [0x00, 0x03, 0x07] {

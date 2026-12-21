@@ -227,7 +227,8 @@ mod tests {
         for code in [0x04, 0x05, 0x06] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
-            let changeset = Changeset::decode(&bytes).expect("a chunked kind or a link is a change");
+            let changeset =
+                Changeset::decode(&bytes).expect("a chunked kind or a link is a change");
             assert_eq!(changeset.encode(), Ok(bytes));
         }
         for code in [0x03, 0x07] {

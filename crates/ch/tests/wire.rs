@@ -238,7 +238,7 @@ fn written<T: Serialize>(values: &[T]) -> BTreeSet<String> {
 #[test]
 fn has_the_values_of_the_enumerations() {
     let schemas = schemas();
-    let kinds = [Kind::Regular, Kind::Executable];
+    let kinds = [Kind::Regular, Kind::Executable, Kind::Symlink];
     assert_eq!(allowed(&schemas["Kind"]), written(&kinds));
     let roles = [Role::Admin, Role::Member];
     let role = &schemas["Member"]["properties"]["role"];

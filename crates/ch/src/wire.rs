@@ -150,6 +150,8 @@ pub enum Kind {
     Regular,
     /// A file with the executable bit.
     Executable,
+    /// A symbolic link, whose content is its target (ADR 0105).
+    Symlink,
 }
 
 impl Kind {
@@ -159,6 +161,7 @@ impl Kind {
         match self {
             Self::Regular => "regular",
             Self::Executable => "executable",
+            Self::Symlink => "symlink",
         }
     }
 }
