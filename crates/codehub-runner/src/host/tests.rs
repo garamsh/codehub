@@ -74,7 +74,7 @@ async fn a_file_lands_under_the_directory_and_the_variable_naming_it_names_where
         &environment(
             "case \"$CODEHUB_JOB_TOKEN_FILE\" in \"$PWD\"/run/codehub/job-token) echo inside;; esac; \
              cat \"$CODEHUB_JOB_TOKEN_FILE\"; echo; stat -c %a \"$CODEHUB_JOB_TOKEN_FILE\"; \
-             echo \"$CODEHUB_SERVER\"",
+             stat -c %a . run; echo \"$CODEHUB_SERVER\"",
             &[
                 ("CODEHUB_JOB_TOKEN_FILE", "/run/codehub/job-token"),
                 ("CODEHUB_SERVER", "http://server"),
@@ -83,7 +83,8 @@ async fn a_file_lands_under_the_directory_and_the_variable_naming_it_names_where
         ),
     )
     .await;
-    assert_eq!(ended.log, "inside\nsecret\n600\nhttp://server\n");
+    // The directory and the directories made for files are the runner's user's alone.
+    assert_eq!(ended.log, "inside\nsecret\n600\n700\n700\nhttp://server\n");
     std::fs::remove_dir_all(&work).unwrap();
 }
 
@@ -104,6 +105,43 @@ async fn the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_v
         ended.log,
         format!("{}|unset|path|7\n", work.join("objects").display())
     );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_cache_size_is_given_to_the_program_only_where_set() {
+    let work = scratch();
+    let script = environment("echo \"${CODEHUB_CACHE_MAX_BYTES-unset}\"", &[], Vec::new());
+    let sized = HostDriver::new(work.clone()).with_cache_size(1024);
+    assert_eq!(run(&sized, &script).await.log, "1024\n");
+    // The control: with no size, none is given and the agent keeps its default.
+    assert_eq!(
+        run(&HostDriver::new(work.clone()), &script).await.log,
+        "unset\n"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn clearing_removes_the_environments_a_killed_runner_left_and_nothing_else() {
+    let work = scratch();
+    std::fs::create_dir_all(work.join("codehub-env-job-3-00000000000000ff/run")).unwrap();
+    std::fs::write(
+        work.join("codehub-env-job-3-00000000000000ff/run/token"),
+        "x",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.join("objects")).unwrap();
+    let driver = HostDriver::new(work.clone());
+    assert_eq!(driver.clear().await.unwrap(), 1);
+    let left: Vec<_> = std::fs::read_dir(&work)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["objects"]);
+    // A work directory that is not there yet has nothing to clear.
+    let absent = HostDriver::new(work.join("absent"));
+    assert_eq!(absent.clear().await.unwrap(), 0);
     std::fs::remove_dir_all(&work).unwrap();
 }
 

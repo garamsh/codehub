@@ -43,6 +43,8 @@ pub enum Error {
     Telemetry(String),
     /// The runner could not listen for SIGTERM.
     Signal(std::io::Error),
+    /// The environments a killed runner left in the work directory could not be removed.
+    Leftovers(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -53,6 +55,10 @@ impl fmt::Display for Error {
             Self::Missing(flag) => write!(f, "{flag} is required"),
             Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
             Self::Signal(error) => write!(f, "listening for SIGTERM failed: {error}"),
+            Self::Leftovers(error) => write!(
+                f,
+                "removing the environments left in the work directory failed: {error}"
+            ),
         }
     }
 }
@@ -109,7 +115,11 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     let driver: Arc<dyn Driver> = match config.executor {
         ExecutorKind::Host => {
             let work_dir = config.work_dir.unwrap_or_else(std::env::temp_dir);
-            let host = HostDriver::new(work_dir);
+            let host = HostDriver::new(work_dir).with_cache_size(config.object_cache_size);
+            let removed = host.clear().await.map_err(Error::Leftovers)?;
+            if removed > 0 {
+                eprintln!("removed {removed} environments a previous runner left");
+            }
             Arc::new(match hidden {
                 Some(name) => host.hiding(name),
                 None => host,

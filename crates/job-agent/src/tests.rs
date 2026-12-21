@@ -146,6 +146,7 @@ fn settings(directory: &Path, server: Option<String>) -> Settings {
         token_file: Some(directory.join("token")),
         token: None,
         cache_dir: Some(directory.join("cache")),
+        cache_size: None,
         work_dir: directory.to_owned(),
     }
 }
@@ -327,6 +328,7 @@ fn the_settings_are_read_from_the_contract_variables_and_an_empty_one_is_absent(
         ("CODEHUB_JOB_TOKEN_FILE", ""),
         ("CODEHUB_JOB_TOKEN", "secret"),
         ("CODEHUB_CACHE_DIR", "/cache"),
+        ("CODEHUB_CACHE_MAX_BYTES", "1048576"),
     ];
     let settings = Settings::from(
         |name| {
@@ -342,6 +344,13 @@ fn the_settings_are_read_from_the_contract_variables_and_an_empty_one_is_absent(
     assert_eq!(settings.token_file, None);
     assert_eq!(settings.token.as_deref(), Some("secret"));
     assert_eq!(settings.cache_dir, Some(PathBuf::from("/cache")));
+    assert_eq!(settings.cache_size, Some(1_048_576));
+    // The control: a size that is not a number leaves the default.
+    let unreadable = Settings::from(
+        |name| (name == "CODEHUB_CACHE_MAX_BYTES").then(|| "ten".into()),
+        PathBuf::from("/work"),
+    );
+    assert_eq!(unreadable.cache_size, None);
 }
 
 #[tokio::test]

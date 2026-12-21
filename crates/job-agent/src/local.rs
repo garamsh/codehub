@@ -708,6 +708,13 @@ impl LocalExecutor {
     ) -> (Result<Execution, ExecutorError>, ObjectCounts) {
         let mut counts = ObjectCounts::default();
         let result = self.run_in_directory(job, &mut stop, &mut counts).await;
+        // Partial files a killed agent left go first, then the least recently used objects.
+        if let Err(error) = self.cached(ObjectCache::clean).await {
+            eprintln!(
+                "job {}: removing partial files from the object cache failed: {error}",
+                job.id
+            );
+        }
         if let Err(error) = self.cached(ObjectCache::evict).await {
             eprintln!(
                 "job {}: evicting from the object cache failed: {error}",

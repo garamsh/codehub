@@ -2,7 +2,7 @@
 //! process group of the runner's user started in it. It isolates nothing: a runner on it must be
 //! trusted with what its jobs run.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -12,10 +12,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustix::process::{Pid, Signal};
 use rustix::rand::{GetRandomFlags, getrandom};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::driver::{Driver, DriverError, End, Ended, Environment, Isolation, Stop};
+
+/// What the name of each environment's directory under the work directory starts with.
+const ENVIRONMENT_DIR_PREFIX: &str = "codehub-env-";
 
 /// How much of the program's output the log keeps.
 pub const LOG_LIMIT: usize = 64 * 1024;
@@ -31,6 +34,7 @@ const DRAIN_WAIT: Duration = Duration::from_secs(5);
 pub struct HostDriver {
     work_dir: PathBuf,
     cache_dir: PathBuf,
+    cache_size: Option<u64>,
     hidden: Vec<String>,
     grace: Duration,
 }
@@ -43,6 +47,7 @@ impl HostDriver {
     pub fn new(work_dir: PathBuf) -> Self {
         Self {
             cache_dir: work_dir.join("objects"),
+            cache_size: None,
             work_dir,
             hidden: Vec::new(),
             grace: STOP_GRACE,
@@ -55,6 +60,45 @@ impl HostDriver {
     pub fn hiding(mut self, name: String) -> Self {
         self.hidden.push(name);
         self
+    }
+
+    /// The same driver, giving every environment `size` in `CODEHUB_CACHE_MAX_BYTES` as the most
+    /// bytes the shared object cache keeps between jobs.
+    #[must_use]
+    pub const fn with_cache_size(mut self, size: u64) -> Self {
+        self.cache_size = Some(size);
+        self
+    }
+
+    /// Removes the environment directories a runner that was killed left under the work
+    /// directory, and returns how many. Called before the runner claims, it removes no
+    /// environment of its own; runners do not share a work directory.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error while listing the work directory or removing one.
+    pub async fn clear(&self) -> std::io::Result<usize> {
+        let mut entries = match tokio::fs::read_dir(&self.work_dir).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        let mut removed = 0;
+        while let Some(entry) = entries.next_entry().await? {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(ENVIRONMENT_DIR_PREFIX)
+            {
+                continue;
+            }
+            match tokio::fs::remove_dir_all(entry.path()).await {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(removed)
     }
 
     /// The same driver, giving a stopped program `grace` to end before it is killed.
@@ -76,16 +120,23 @@ impl HostDriver {
         for file in &environment.files {
             let at = dir.join(inside(&file.path));
             if let Some(parent) = at.parent() {
-                tokio::fs::create_dir_all(parent)
+                private_dir(parent, true)
                     .await
                     .map_err(DriverError::Environment)?;
             }
-            tokio::fs::write(&at, &file.bytes)
+            // The file has its mode from its creation, so no other user reads it meanwhile.
+            let mut written = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(file.mode)
+                .open(&at)
                 .await
                 .map_err(DriverError::Environment)?;
-            tokio::fs::set_permissions(&at, std::fs::Permissions::from_mode(file.mode))
+            written
+                .write_all(&file.bytes)
                 .await
                 .map_err(DriverError::Environment)?;
+            written.flush().await.map_err(DriverError::Environment)?;
             placed.push((file.path.display().to_string(), at.display().to_string()));
         }
         let Some((program, arguments)) = environment.command.split_first() else {
@@ -125,6 +176,9 @@ impl HostDriver {
             command.env(name, value);
         }
         command.env("CODEHUB_CACHE_DIR", &self.cache_dir);
+        if let Some(size) = self.cache_size {
+            command.env("CODEHUB_CACHE_MAX_BYTES", size.to_string());
+        }
         let mut child = command.spawn().map_err(DriverError::Start)?;
         let group = child
             .id()
@@ -185,11 +239,14 @@ impl Driver for HostDriver {
 
     async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError> {
         let dir = self.work_dir.join(format!(
-            "codehub-env-{}-{:016x}",
+            "{ENVIRONMENT_DIR_PREFIX}{}-{:016x}",
             environment.name,
             random().map_err(DriverError::Environment)?
         ));
-        tokio::fs::create_dir_all(&dir)
+        tokio::fs::create_dir_all(&self.work_dir)
+            .await
+            .map_err(DriverError::Environment)?;
+        private_dir(&dir, false)
             .await
             .map_err(DriverError::Environment)?;
         let result = self.run_in(&dir, environment, stop).await;
@@ -279,3 +336,16 @@ impl Tail {
 
 #[cfg(test)]
 mod tests;
+
+/// Makes `dir` readable by the runner's user only, with its missing parents where `parents`.
+async fn private_dir(dir: &Path, parents: bool) -> std::io::Result<()> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(parents)
+            .mode(0o700)
+            .create(&dir)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
