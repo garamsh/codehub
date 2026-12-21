@@ -286,7 +286,7 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     let changeset = world
         .land_check(
             &format!("sleep 300 & echo $! > {}; wait", pidfile.display()),
-            1,
+            3,
         )
         .await;
 
@@ -305,8 +305,8 @@ async fn a_check_that_outlives_its_timeout_is_stopped_with_its_process_group() {
     );
 }
 
-/// Answers every request as `upstream` does, except that a claimed job's files carry another
-/// address than the one their bytes hash to. Returns the proxy's base URL.
+/// Answers every request as `upstream` does, except that the job API's description of a job gives
+/// its files another address than the one their bytes hash to. Returns the proxy's base URL.
 #[cfg(test)]
 async fn tampering_proxy(upstream: &str) -> String {
     async fn forward(State(upstream): State<String>, request: Request) -> impl IntoResponse {
@@ -324,7 +324,10 @@ async fn tampering_proxy(upstream: &str) -> String {
         let response = forwarded.send().await.unwrap();
         let status = response.status();
         let mut body = response.bytes().await.unwrap().to_vec();
-        if path.ends_with("/jobs/claim") && status == StatusCode::OK {
+        let describe = path
+            .strip_prefix("/v1/job/")
+            .is_some_and(|job| job.parse::<u64>().is_ok());
+        if describe && status == StatusCode::OK {
             let mut job: Value = serde_json::from_slice(&body).unwrap();
             for file in job["files"].as_array_mut().unwrap() {
                 file["address"] = json!(format!("sha256:{}", "0".repeat(64)));
