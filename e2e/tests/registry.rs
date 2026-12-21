@@ -11,7 +11,7 @@
 pub mod common;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -26,7 +26,7 @@ use oci_client::{Client, Reference};
 use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 /// A person of Keycloak and the token codehub accepts for them: the principal id a grant names,
 /// and the token a registry client presents as the Basic password.
@@ -195,6 +195,16 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     let keys = PathBuf::from(env("CODEHUB_REGISTRY_E2E_DIR"));
     let database = TestDatabase::new().await;
     let server = Server::start_registry(&database, &keys);
+    let mut connection = PgConnection::connect(&database.url()).await.unwrap();
+    // The tests share one bucket, keyed by repository id, and step 8 removes a repository's
+    // objects: its ids are ones no other test's database gives out.
+    let first = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let first = i64::try_from(first.as_micros()).unwrap();
+    let restart = format!("alter table repositories alter column id restart with {first}");
+    sqlx::query(AssertSqlSafe(restart))
+        .execute(&mut connection)
+        .await
+        .unwrap();
     let alice = TokenUser::new(&server, "TEST", "alice").await;
     alice.ok(&["org", "create", "acme"]).await;
     alice.ok(&["repo", "create", "acme/app"]).await;
@@ -342,7 +352,11 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     push(&bob, "acme/app").await.unwrap();
     assert_eq!(pull(&bob, "acme/app").await.unwrap(), LAYER);
     alice.ok(&["repo", "delete", "acme/app"]).await;
-    let mut connection = PgConnection::connect(&database.url()).await.unwrap();
+    let lowest: i64 = sqlx::query_scalar("select min(id) from repositories")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(lowest, first);
     sqlx::query("update repositories set deleted_at = 0 where deleted_at is not null")
         .execute(&mut connection)
         .await

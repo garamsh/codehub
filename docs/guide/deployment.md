@@ -257,7 +257,8 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
-  The identity needs `s3:ListBucket` on the bucket as well as object access: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
+  Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
+  The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.
 
 ## Identity provider and decision point
