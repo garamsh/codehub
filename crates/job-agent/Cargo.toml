@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 api-spec = { path = "../api-spec" }
 chunking = { path = "../chunking" }
+link-target = { path = "../link-target" }
 object-cache = { path = "../object-cache" }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 rustix = { workspace = true, features = ["process", "rand", "std"] }

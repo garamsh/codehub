@@ -38,7 +38,8 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where a name's length or the entry count exceeds `u32`.
+    /// [`EncodeError::TooLong`] where a name's length or the entry count exceeds `u32`, and
+    /// [`EncodeError::ChunkedSymlink`] where it names a chunked symbolic link.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         let mut writer = Writer::new(TREE_KIND);
         writer.count(self.entries.len())?;
@@ -84,7 +85,7 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::TooLong`] where the tree has no encoding.
+    /// An [`EncodeError`] where the tree has no encoding.
     pub fn address(&self) -> Result<Address, EncodeError> {
         Ok(Address::of(&self.encode()?))
     }
@@ -379,7 +380,7 @@ mod tests {
         let at = 2 + 4 + 4 + 6;
         assert_eq!(bytes[at], 0x01);
         assert!(Tree::decode(&bytes).is_ok());
-        for code in [0x00, 0x06] {
+        for code in [0x00, 0x07] {
             let mut bytes = bytes.clone();
             bytes[at] = code;
             assert_eq!(
@@ -390,12 +391,12 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_kind_of_a_chunked_entry() {
-        for (code, whole) in [(0x04, 0x01), (0x05, 0x02)] {
+    fn keeps_the_kind_of_a_chunked_entry_and_of_a_symlink() {
+        for (code, whole) in [(0x04, 0x01), (0x05, 0x02), (0x06, 0x01)] {
             let mut bytes = hex(ENCODED);
             let at = 2 + 4 + 4 + 6;
             bytes[at] = code;
-            let tree = Tree::decode(&bytes).expect("a chunked kind is an entry");
+            let tree = Tree::decode(&bytes).expect("a chunked kind or a link is an entry");
             assert_eq!(tree.encode(), Ok(bytes.clone()));
             bytes[at] = whole;
             assert_ne!(Tree::decode(&bytes), Ok(tree));

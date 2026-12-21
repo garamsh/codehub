@@ -320,13 +320,15 @@ fn split(bytes: &[u8]) -> Result<Vec<Component>, String> {
         .collect()
 }
 
-/// The `kind` column of a stored file: its mode and whether it is chunked.
+/// The `kind` column of a stored file: its kind and whether it is chunked. A symbolic link is never
+/// chunked, and one named so keeps the column of a link: the server refuses it before it is stored.
 pub(crate) const fn file_kind_column(file: File) -> &'static str {
     match (file.kind, file.chunked) {
         (FileKind::Regular, false) => "regular",
         (FileKind::Executable, false) => "executable",
         (FileKind::Regular, true) => "chunked",
         (FileKind::Executable, true) => "chunked_executable",
+        (FileKind::Symlink, _) => "symlink",
     }
 }
 
@@ -337,6 +339,7 @@ pub(crate) fn file(kind: &str, content: Address) -> Result<File, String> {
         "executable" => (FileKind::Executable, false),
         "chunked" => (FileKind::Regular, true),
         "chunked_executable" => (FileKind::Executable, true),
+        "symlink" => (FileKind::Symlink, false),
         other => return Err(format!("a stored file has the unknown kind {other:?}")),
     };
     Ok(File {

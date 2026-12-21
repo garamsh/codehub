@@ -1,10 +1,13 @@
 //! A file as the object store holds it, whole or as chunks (ADR 0082): whether it may enter a
-//! tree, how long it is, and what a client downloads beside it. No chunk's bytes are read.
+//! tree, how long it is, and what a client downloads beside it. No chunk's bytes are read; a
+//! symbolic link's target is (ADR 0107).
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
+use link_target::{MAX_TARGET, TargetError};
 
 use crate::domain::address::Address;
-use crate::domain::file::File;
+use crate::domain::file::{File, FileKind};
+use crate::domain::path::Path;
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::chunk_download::ChunkDownload;
@@ -19,10 +22,12 @@ pub(crate) enum Defect {
     Refused(FileRefusal),
 }
 
-/// What keeps `file`, of at most `max_file_size` bytes, out of a tree, if anything does.
+/// What keeps `file`, at `path` and of at most `max_file_size` bytes, out of a tree, if anything
+/// does.
 pub(crate) async fn defect(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
+    path: &Path,
     file: File,
     max_file_size: u64,
 ) -> Result<Option<Defect>, ObjectStoreError> {
@@ -32,6 +37,11 @@ pub(crate) async fn defect(
         Err(error) => return Err(error),
     };
     let refused = |refusal| Ok(Some(Defect::Refused(refusal)));
+    if file.kind == FileKind::Symlink {
+        return Ok(symlink_defect(objects, repository, path, file, size)
+            .await?
+            .map(Defect::Refused));
+    }
     if !file.chunked {
         return if size > WHOLE_FILE_MAX {
             refused(FileRefusal::WholeTooLarge)
@@ -66,6 +76,28 @@ pub(crate) async fn defect(
         }
     }
     Ok(None)
+}
+
+/// What keeps the symbolic link `file`, at `path`, whose object is `size` bytes long, out of a
+/// tree: its target, judged by its length before its bytes are read.
+async fn symlink_defect(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    path: &Path,
+    file: File,
+    size: u64,
+) -> Result<Option<FileRefusal>, ObjectStoreError> {
+    if file.chunked {
+        return Ok(Some(FileRefusal::ChunkedSymlink));
+    }
+    if !usize::try_from(size).is_ok_and(|size| size <= MAX_TARGET) {
+        return Ok(Some(FileRefusal::SymlinkTarget(TargetError::TooLong(size))));
+    }
+    let target = objects.get(repository, file.content).await?;
+    let depth = path.components().len().saturating_sub(1);
+    Ok(link_target::check(&target, depth)
+        .err()
+        .map(FileRefusal::SymlinkTarget))
 }
 
 /// The size in bytes of `file`: for a chunked one, what its list states.

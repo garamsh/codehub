@@ -102,6 +102,7 @@ fn files_of(files: Vec<WireFile>) -> Result<Vec<JobFile>, ApiError> {
                 path: path(&file.path)?,
                 address: address(&file.address)?,
                 executable: file.executable,
+                symlink: file.symlink,
                 download: download(file.download),
                 chunked: file.chunked,
                 chunks,
