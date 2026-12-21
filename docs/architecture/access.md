@@ -85,7 +85,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 - One kind of principal, and why a token's origin is not the core's concern: ADR 0027.
 - An opaque id with linked identities over (issuer, subject) as the principal's name, because an issuer's naming changes with the issuer and one principal is reached by several identities: ADR 0091.
 - One audience, shared organisation names and no claim mapping: ADR 0028.
-- Deciding for `sub` and accepting a token not bound to its sender, before bots acted for an owner: ADR 0087, superseded by ADR 0101 and ADR 0102.
+- Deciding for `sub` and accepting a token not bound to its sender, before bots acted for an owner: ADR 0087, partly superseded by ADR 0101 and ADR 0102 for tokens that carry `act`.
 - Deciding a bot's call for its owner with the bot as `context.actor`, checking audience, lifetime, scope and key binding only on tokens with `act`, and an optional narrowing in the default adapter with no bot list, over the bot as the subject, the actor as a subject property, a bot list in codehub and the checks on every token: ADR 0102.
 - Recording the bot as the call's actor and not as a principal, in the rows that name who acted and in the changeset's author text, over a linked identity, every stored row and the actor beside the changeset: ADR 0101; it supersedes ADR 0087's `act` neither read nor kept.
 - JWT or introspection, and the rules for an introspection response: ADR 0029.
