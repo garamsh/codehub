@@ -9,7 +9,7 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 Under ADR 0100 a bot's token names its owner in `sub` and the bot in `act`. ADR 0087 decides a token for its `sub` and neither reads nor keeps `act`, and ADR 0091 resolves the identity a token was verified as to its principal's id and stores that id where a caller is recorded. So codehub already accepts a bot's token and decides it as the owner's, and everything the bot does is recorded as the owner's with nothing to tell the owner's own calls from a bot's.
 
-The bot identity standard the organisation adopted on 2026-12-21 names three levels for an app: 0 does not know bots and sees the owner; 1 records the bot, keeping `act` in its audit and stored records and showing "the owner's bot"; 2 decides with it. Every app of ours must reach level 1. This ADR is codehub's level 1; ADR 0102 is its level 2.
+The bot identity standard the organisation adopted (garamsh/codehub#447 item 21 (comment 7900938716)) names three levels for an app: 0 does not know bots and sees the owner; 1 records the bot, keeping `act` in its audit and stored records and showing "the owner's bot"; 2 decides with it. Every app of ours must reach level 1. This ADR is codehub's level 1; ADR 0102 is its level 2.
 
 RFC 8693 §4.1 makes the outermost `act` the current actor and the nested ones earlier actors, which are informational only and not for access decisions. The standard keeps the chain for audit only.
 
@@ -29,6 +29,7 @@ Alternatives not taken:
 - **A changeset landed by a bot names the bot in its author text**: the owner's identity text followed by ` (bot <actor subject>)`. The text is part of the changeset's address, so the record cannot be changed afterwards, and blame and the Git export (ADR 0098) show it as the author.
 - **Every audit record of a call**, a log line or a span, carries the actor and the chain where the call has them, and the device the token came from, its `client_id` (ADR 0100), where the token has an actor. The device is recorded for audit only and kept in no stored row.
 - **codehub shows the bot**: `GET /v1/principal` answers `actor` with its `issuer` and `subject` beside the principal's id where the token has one; the API answers a draft's, a run's and a deletion's actor beside its principal; `ch` shows the caller as the owner's bot where `actor` is answered.
+- **The device slot is extensible** (organisation standard): a device is named by its own GRN, `grn:<scope>/iam/device/<opaque>`, with a non-exportable key; device kinds are open; attestation is pluggable (none, TPM, SPIFFE, cloud instance identity), and the first release uses none; device attributes may later reach policy.
 - **Decisions are not changed here.** Every decision is still asked for the principal alone; ADR 0102 adds the actor.
 - **What this supersedes:** ADR 0087's "`act` is neither read nor kept", and its consequence that what codehub records of a call names the bot. ADR 0087's decision for the token's principal, `act` not required and not sent, and bearer tokens stand until ADR 0102.
 

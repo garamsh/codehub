@@ -1,6 +1,6 @@
 # ADR 0087: A token is decided for its `sub`, and `act` is ignored
 
-> Status: superseded by ADR-0101 and ADR-0102
+> Status: accepted; partly superseded by ADR-0101 and ADR-0102 for tokens that carry `act`
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
