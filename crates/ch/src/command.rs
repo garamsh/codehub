@@ -1,5 +1,6 @@
 //! What each verb does: reads the local state, calls the API and prints the result.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -9,19 +10,20 @@ use object_cache::Address;
 use reqwest::Client;
 use serde::Serialize;
 
-use crate::api::{Api, transfer};
+use crate::api::Api;
 use crate::cache::Cache;
 use crate::cli::{
     Checks, ChecksCommand, Cli, Command, Credentials, Discard, Land, Login, MemberCommand,
     OrgCommand, PoolArguments, PoolCommand, Put, RepoCommand, Role as CliRole, RunnerCommand,
 };
+use crate::content::{Remote, Store, identify_file, receive};
 use crate::failure::Failure;
 use crate::login;
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
     Access, Blame, Check, Grant, Kind, Member, NewPool, NewRunner, Plan, PlanOutcome, PlanReason,
-    PoolRules, ReasonKind, Revert, Role, Runner, StagedFile, Upload,
+    PoolRules, ReasonKind, Revert, Role, Runner, StagedFile,
 };
 
 mod edit;
@@ -237,6 +239,11 @@ pub(crate) fn address(bytes: &[u8]) -> String {
     Address::of(bytes).to_string()
 }
 
+/// The address a SHA-256 `digest` makes.
+pub(crate) fn digest_address(digest: [u8; 32]) -> String {
+    Address::new(digest).to_string()
+}
+
 async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
     if let Some(view) = View::find(&std::env::current_dir()?)? {
         return Err(Failure::Usage(format!(
@@ -249,22 +256,21 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
     let api = session.api(context);
     match (arguments.delete, &arguments.file) {
         (false, Some(file)) => {
-            let bytes = std::fs::read(file)
-                .map_err(|error| Failure::Other(format!("{}: {error}", file.display())))?;
-            let upload = Upload {
-                address: address(&bytes),
-                size: bytes.len() as u64,
+            let identity = identify_file(file)?;
+            let store = Store {
+                context,
+                api: &api,
+                repository,
             };
-            context.cache.keep(Address::of(&bytes), &bytes);
-            let grant = api.request_upload(repository, &upload).await?;
-            transfer(&context.http, &grant, bytes).await?;
+            store.upload_file(file, &identity, BTreeSet::new()).await?;
             let staged = StagedFile {
                 kind: if arguments.executable {
                     Kind::Executable
                 } else {
                     Kind::Regular
                 },
-                content: upload.address,
+                chunked: identity.chunked(),
+                content: identity.content,
                 preconditions: Vec::new(),
             };
             api.stage(repository, &arguments.draft, &arguments.path, &staged)
@@ -403,14 +409,18 @@ async fn read(
         .api(context)
         .file(session.repository()?, path)
         .await?;
-    let bytes = context
-        .cache
-        .download(&context.http, &file.download, None)
-        .await?;
+    let remote = Remote {
+        download: &file.download,
+        content: None,
+        chunked: file.chunked,
+        chunks: &file.chunks,
+    };
     if !json {
-        out.write_all(&bytes)?;
+        receive(&context.http, &context.cache, remote, out).await?;
         return Ok(());
     }
+    let mut bytes = Vec::new();
+    receive(&context.http, &context.cache, remote, &mut bytes).await?;
     let content = match String::from_utf8(bytes) {
         Ok(text) => Content::Content(text),
         Err(error) => Content::ContentBase64(STANDARD.encode(error.into_bytes())),
@@ -580,6 +590,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
             image_pull,
             image_push,
             release,
+            propose,
         } => {
             let member = Member {
                 principal: principal.clone(),
@@ -594,6 +605,7 @@ async fn member(context: &Context, command: MemberCommand) -> Result<(), Failure
                 (image_pull, Access::ImagePull),
                 (image_push, Access::ImagePush),
                 (release, Access::Release),
+                (propose, Access::Propose),
             ]
             .into_iter()
             .filter_map(|(held, access)| held.then_some(access))

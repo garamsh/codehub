@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::domain::name::{OrganisationName, RepositoryName};
+use crate::domain::name::{OrganisationName, RepositoryName, TeamName};
 use crate::domain::path::Prefix;
 use crate::domain::principal::{Caller, PrincipalId};
 use crate::port::driven::authorisation_decision::{Action, AuthorisationDecision, Resource};
@@ -86,7 +86,7 @@ impl MembersService {
     ) -> Result<Grant, MembersError> {
         let whole_only = matches!(
             access,
-            Access::Run | Access::ImagePull | Access::ImagePush | Access::Release
+            Access::Run | Access::ImagePull | Access::ImagePush | Access::Release | Access::Propose
         );
         if whole_only && prefix != Prefix::whole() {
             return Err(MembersError::WholeRepositoryGrantOnPrefix);
@@ -161,5 +161,102 @@ impl Members for MembersService {
             .membership
             .remove_grant(organisation, principal, &grant)
             .await?)
+    }
+
+    async fn create_team(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.membership.create_team(organisation, team).await?)
+    }
+
+    async fn delete_team(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.membership.delete_team(organisation, team).await?)
+    }
+
+    async fn add_team_member(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self
+            .membership
+            .add_team_member(organisation, team, principal)
+            .await?)
+    }
+
+    async fn remove_team_member(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self
+            .membership
+            .remove_team_member(organisation, team, principal)
+            .await?)
+    }
+
+    async fn add_team_grant(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        repository: &RepositoryName,
+        prefix: Prefix,
+        access: Access,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        let grant = self.grant(organisation, repository, prefix, access).await?;
+        Ok(self
+            .membership
+            .add_team_grant(organisation, team, grant)
+            .await?)
+    }
+
+    async fn remove_team_grant(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        repository: &RepositoryName,
+        prefix: Prefix,
+        access: Access,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        let grant = self.grant(organisation, repository, prefix, access).await?;
+        Ok(self
+            .membership
+            .remove_team_grant(organisation, team, &grant)
+            .await?)
+    }
+
+    async fn set_public(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        public: bool,
+    ) -> Result<(), MembersError> {
+        self.require_admin(caller, organisation).await?;
+        let repository = self
+            .directory
+            .find_repository(organisation, repository)
+            .await?;
+        Ok(self.membership.set_public(repository, public).await?)
     }
 }

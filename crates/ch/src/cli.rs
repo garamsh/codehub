@@ -596,6 +596,10 @@ pub enum MemberCommand {
         /// whole repository only.
         #[arg(long)]
         release: bool,
+        /// Grant the right to create, move and delete the repository's proposal refs, and to work
+        /// in a draft on the paths the member may read; for the whole repository only.
+        #[arg(long)]
+        propose: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {
@@ -704,6 +708,21 @@ mod tests {
         };
         assert!(release && !run);
         assert!(parse(&["member", "add", "bob", "--release", "src"]).is_err());
+    }
+
+    #[test]
+    fn takes_the_propose_grant_as_a_flag_for_the_whole_repository() {
+        let cli = parse(&["member", "add", "bob", "--propose"]).unwrap();
+        let Command::Member {
+            command: MemberCommand::Add {
+                propose, release, ..
+            },
+        } = cli.command
+        else {
+            panic!("not member add");
+        };
+        assert!(propose && !release);
+        assert!(parse(&["member", "add", "bob", "--propose", "src"]).is_err());
     }
 
     #[test]

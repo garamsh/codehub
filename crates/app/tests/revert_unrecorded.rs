@@ -17,6 +17,7 @@ use app::domain::name::{DraftName, OrganisationName};
 use app::domain::path::Path;
 use app::domain::pool::{InstanceName, InstanceRecord};
 use app::domain::principal::PrincipalId;
+use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, Run, RunId, RunResult};
@@ -109,6 +110,13 @@ impl ChangesetLog for FailsMainSwap {
         repository: RepositoryId,
     ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
         self.0.folder_refs(repository).await
+    }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        self.0.proposal_refs(repository).await
     }
 }
 

@@ -6,6 +6,7 @@ use app::domain::address::Address;
 use app::domain::ancestry::Skip;
 use app::domain::changeset::Changeset;
 use app::domain::path::Path;
+use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use sqlx::PgPool;
@@ -214,7 +215,7 @@ impl PostgresChangesetLog {
                 .query_scalar::<Vec<u8>>(statement)
                 .bind(repository);
             match key {
-                Key::Named(name) => query.bind(*name),
+                Key::Named(name) => query.bind(name.as_str()),
                 Key::Folder(folder) => query.bind(folder.as_slice()),
             }
             .fetch_optional(&self.pool)
@@ -252,19 +253,24 @@ fn repository_column(repository: RepositoryId) -> Result<i64, ChangesetLogError>
     conversion::repository_column(repository).map_err(ChangesetLogError::Backend)
 }
 
-/// Where a ref is stored: a repository's own refs by name in `refs`, and a folder's `last-green`
-/// by the folder's bytes in `folder_refs`, which need not be UTF-8.
+/// Where a ref is stored: a repository's own refs by name in `refs`, a proposal as
+/// `proposal/<name>` among them, and a folder's `last-green` by the folder's bytes in
+/// `folder_refs`, which need not be UTF-8.
 enum Key {
-    Named(&'static str),
+    Named(String),
     Folder(Vec<u8>),
 }
+
+/// What a proposal's name in `refs` starts with.
+const PROPOSAL: &str = "proposal/";
 
 impl Key {
     fn of(name: &Ref) -> Self {
         match name {
-            Ref::Main => Self::Named("main"),
-            Ref::LastGreen => Self::Named("last-green"),
+            Ref::Main => Self::Named("main".to_owned()),
+            Ref::LastGreen => Self::Named("last-green".to_owned()),
             Ref::FolderLastGreen(folder) => Self::Folder(conversion::path_column(folder)),
+            Ref::Proposal(proposal) => Self::Named(format!("{PROPOSAL}{proposal}")),
         }
     }
 
@@ -443,7 +449,9 @@ impl ChangesetLog for PostgresChangesetLog {
                      set written_at = excluded.written_at, lease_expires_at = null"
                 )
             }
-            Ref::LastGreen | Ref::FolderLastGreen(_) => format!("{tag} {write}"),
+            Ref::LastGreen | Ref::FolderLastGreen(_) | Ref::Proposal(_) => {
+                format!("{tag} {write}")
+            }
         };
         // The tag is digits and dashes made here, the table and column are constants, and nothing
         // in the text is what a caller supplies. The text is new
@@ -455,7 +463,7 @@ impl ChangesetLog for PostgresChangesetLog {
             .query(sqlx::AssertSqlSafe(statement))
             .bind(column);
         let query = match &key {
-            Key::Named(name) => query.bind(*name),
+            Key::Named(name) => query.bind(name.as_str()),
             Key::Folder(folder) => query.bind(folder.as_slice()),
         }
         .bind(new.digest().as_slice());
@@ -465,7 +473,7 @@ impl ChangesetLog for PostgresChangesetLog {
         };
         let query = match name {
             Ref::Main => query.bind(now()),
-            Ref::LastGreen | Ref::FolderLastGreen(_) => query,
+            Ref::LastGreen | Ref::FolderLastGreen(_) | Ref::Proposal(_) => query,
         };
         let moved = match query.execute(&self.pool).await {
             Ok(done) => done.rows_affected(),
@@ -502,7 +510,7 @@ impl ChangesetLog for PostgresChangesetLog {
         // Not retried: the delete removes only a ref still at `expected`, so one whose outcome is
         // unknown is safe to report as failed and to ask again.
         let removed = match &key {
-            Key::Named(name) => query.bind(*name),
+            Key::Named(name) => query.bind(name.as_str()),
             Key::Folder(folder) => query.bind(folder.as_slice()),
         }
         .bind(expected.digest().as_slice())
@@ -539,6 +547,38 @@ impl ChangesetLog for PostgresChangesetLog {
             let folder = conversion::path(&folder).map_err(ChangesetLogError::Backend)?;
             let target = conversion::address(target).map_err(ChangesetLogError::Backend)?;
             Ok((folder, target))
+        })
+        .collect()
+    }
+
+    async fn proposal_refs(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
+        let column = repository_column(repository)?;
+        retry::idempotent(|| async move {
+            self.statements
+                .query_as::<(String, Vec<u8>)>(
+                    "select name, target from refs \
+                     where repository = $1 and starts_with(name, $2)",
+                )
+                .bind(column)
+                .bind(PROPOSAL)
+                .fetch_all(&self.pool)
+                .await
+        })
+        .await
+        .map_err(backend)?
+        .into_iter()
+        .map(|(name, target)| {
+            let proposal = name
+                .strip_prefix(PROPOSAL)
+                .and_then(|proposal| proposal.parse().ok())
+                .ok_or_else(|| {
+                    ChangesetLogError::Backend(format!("{name} is not a proposal ref's name"))
+                })?;
+            let target = conversion::address(target).map_err(ChangesetLogError::Backend)?;
+            Ok((proposal, target))
         })
         .collect()
     }

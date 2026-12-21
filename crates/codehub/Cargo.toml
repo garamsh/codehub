@@ -4,10 +4,16 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# garam's parts, the `grn` profile and the directory changes to garam (ADR 0106). On by default,
+# since the owner's operation runs with garam; `--no-default-features` builds codehub without them.
+default = ["garam"]
+garam = ["dep:adapter-garam"]
+
 [dependencies]
 adapter-authzen = { path = "../adapter-authzen" }
 adapter-filesystem = { path = "../adapter-filesystem" }
-adapter-garam-directory = { path = "../adapter-garam-directory" }
+adapter-garam = { path = "../adapter-garam", optional = true }
 adapter-http = { path = "../adapter-http" }
 adapter-introspection = { path = "../adapter-introspection" }
 adapter-oci = { path = "../adapter-oci" }
@@ -38,6 +44,7 @@ adapter-memory = { path = "../adapter-memory" }
 metrics-util = { workspace = true, features = ["debugging"] }
 aws-lc-rs = { workspace = true }
 base64 = { workspace = true }
+chunking = { path = "../chunking" }
 codehub-runner = { path = "../codehub-runner" }
 reqwest = { workspace = true, features = ["json"] }
 serde = { workspace = true }

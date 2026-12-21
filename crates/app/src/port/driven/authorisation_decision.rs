@@ -41,6 +41,10 @@ pub enum Action {
     /// Create, move and delete the release refs of the repository (ADR 0074); asked of a
     /// [`Resource::Repository`]. It includes no other action and none includes it.
     Release,
+    /// Create, move and delete the proposal refs of the repository, and work in a draft on the
+    /// paths the principal may read (ADR 0105); asked of a [`Resource::Repository`]. It includes
+    /// no other action and none includes it.
+    Propose,
 }
 
 /// What the action is on.

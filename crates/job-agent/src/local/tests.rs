@@ -96,6 +96,8 @@ fn file(path: &str, address_bytes: &[u8], url: &str, executable: bool) -> JobFil
             url: url.into(),
             headers: vec![("x-grant".into(), "ok".into())],
         },
+        chunked: false,
+        chunks: Vec::new(),
     }
 }
 
@@ -1025,5 +1027,126 @@ async fn a_second_job_takes_the_objects_the_first_one_produced_from_the_cache() 
         outcome(&execution).stdout.clone().unwrap().bytes,
         b"editedoutwarm"
     );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Bytes above the largest file stored whole, which do not repeat, so they cut into several
+/// chunks.
+fn large() -> &'static [u8] {
+    let length = usize::try_from(chunking::WHOLE_FILE_MAX).unwrap() * 3 / 2;
+    let mut state: u64 = 1;
+    let bytes: Vec<u8> = (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .collect();
+    Box::leak(bytes.into_boxed_slice())
+}
+
+/// The chunked file of `bytes` at `path`, its list and each chunk served on their own.
+async fn chunked_file(path: &str, bytes: &'static [u8]) -> (JobFile, ChunkList) {
+    let list = ChunkList::of(bytes).unwrap();
+    let encoded: &'static [u8] = Box::leak(list.encode().into_boxed_slice());
+    let mut file = file(path, encoded, &serve(encoded).await, false);
+    file.chunked = true;
+    for (offset, chunk) in list.placed() {
+        let from = usize::try_from(offset).unwrap();
+        let to = from + usize::try_from(chunk.length).unwrap();
+        let piece = &bytes[from..to];
+        file.chunks.push(crate::job::JobChunk {
+            address: address_of(piece),
+            download: Download {
+                url: serve(piece).await,
+                headers: vec![("x-grant".into(), "ok".into())],
+            },
+        });
+    }
+    (file, list)
+}
+
+#[tokio::test]
+async fn a_chunked_file_is_put_together_from_its_chunks() {
+    let work = scratch();
+    let bytes = large();
+    let (file, list) = chunked_file("big.bin", bytes).await;
+    assert!(list.chunks().len() > 1);
+    let mut job = job("sha256sum big.bin");
+    job.files = vec![file];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    let digest: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(execution.output, format!("{digest}  big.bin\n"));
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_chunk_other_than_the_list_names_fails_the_job_and_runs_no_command() {
+    let work = scratch();
+    let marker = work.join("ran");
+    let (mut file, _) = chunked_file("big.bin", large()).await;
+    file.chunks.swap(0, 1);
+    let mut job = job(&format!("touch {}", marker.display()));
+    job.files = vec![file];
+    let error = run(&executor(&work), &job).await.unwrap_err();
+    assert!(
+        matches!(&error, ExecutorError::Mismatch { path } if path == "big.bin"),
+        "{error}"
+    );
+    assert!(!marker.exists(), "the command ran");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_large_file_a_run_writes_is_reported_as_chunks_and_their_list() {
+    let work = scratch();
+    let bytes = large();
+    let (file, list) = chunked_file("big.bin", bytes).await;
+    let job = run_of(
+        "printf x >> big.bin; printf small > small.txt",
+        vec![file],
+        &["small.txt"],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    let outcome = outcome(&execution);
+    let big = written(outcome, "big.bin").unwrap();
+    let mut grown = bytes.to_vec();
+    grown.push(b'x');
+    assert_eq!(big.bytes, grown);
+    let written_list = big.list.clone().unwrap();
+    assert_ne!(written_list, list);
+    assert_eq!(big.address, address_of(&written_list.encode()));
+    let objects = big.objects();
+    assert_eq!(objects.len(), written_list.chunks().len() + 1);
+    let joined: Vec<u8> = objects[..objects.len() - 1]
+        .iter()
+        .flat_map(|(address, piece)| {
+            assert_eq!(*address, address_of(piece));
+            piece.iter().copied()
+        })
+        .collect();
+    assert_eq!(joined, grown);
+    let small = written(outcome, "small.txt").unwrap();
+    assert!(!small.chunked());
+    assert_eq!(
+        small.objects(),
+        [(address_of(b"small"), b"small".as_slice().into())]
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn an_unchanged_chunked_file_is_no_change() {
+    let work = scratch();
+    let (file, _) = chunked_file("big.bin", large()).await;
+    let job = run_of("true", vec![file], &[]);
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(outcome(&execution).changes, []);
     std::fs::remove_dir_all(&work).unwrap();
 }

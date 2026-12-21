@@ -17,6 +17,7 @@ use crate::domain::merge::FileConflict;
 use crate::domain::name::DraftName;
 use crate::domain::path::{Path, Prefix};
 use crate::domain::principal::Caller;
+use crate::domain::proposal::ProposalName;
 use crate::domain::release::{ReleaseName, ReleaseRef};
 use crate::domain::repository::RepositoryId;
 use crate::domain::tree::DeriveError;
@@ -28,6 +29,8 @@ use crate::port::driven::job_queue::JobQueueError;
 use crate::port::driven::object_store::{Grant, ObjectStoreError};
 use crate::port::driven::release_refs::ReleaseRefsError;
 use crate::port::driving::access::AccessError;
+use crate::port::driving::chunk_download::ChunkDownload;
+use crate::port::driving::file_refusal::FileRefusal;
 
 /// What the outside asks of the application's source control, for a caller. A caller with no read
 /// on a repository is told it does not exist ([`AccessError::RepositoryNotFound`]), as for one
@@ -260,7 +263,7 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<FileBlame, SourceControlError>;
 
     /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
-    /// folder it may read, and the release refs.
+    /// folder it may read, the release refs and the proposal refs.
     ///
     /// # Errors
     ///
@@ -301,6 +304,43 @@ pub trait SourceControl: Send + Sync {
         name: &ReleaseName,
         expected: Address,
     ) -> Result<(), SourceControlError>;
+
+    /// Makes a changeset of the caller's draft `draft` on the draft's base, authored by the
+    /// caller, and points the proposal ref `proposal/<name>` at it: creates the ref where
+    /// `expected` is `None`, and moves it from `expected` otherwise (ADR 0105). The draft stays
+    /// open, and `main` does not move. A proposal with an empty message takes the draft's
+    /// description as its message. Returns the changeset's identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not `propose` on `repository`, with
+    /// [`AccessError::PathsDenied`] naming every path the draft changes that it may not read, and
+    /// [`SourceControlError::Proposal`], naming why the ref was not changed; nothing is changed on
+    /// an error.
+    async fn put_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        draft: &DraftName,
+        expected: Option<Address>,
+        landing: Landing,
+    ) -> Result<Address, SourceControlError>;
+
+    /// Deletes the proposal ref `proposal/<name>` where it points at `expected`. The name may be
+    /// created again.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not `propose` on `repository`, and
+    /// [`SourceControlError::Proposal`], naming why the ref was not deleted.
+    async fn delete_proposal_ref(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        name: &ProposalName,
+        expected: Address,
+    ) -> Result<(), SourceControlError>;
 }
 
 /// The refs of a repository as one read of them found them.
@@ -314,6 +354,8 @@ pub struct Refs {
     pub folders: BTreeMap<Path, Address>,
     /// The release refs, in name order.
     pub releases: Vec<ReleaseRef>,
+    /// The proposal refs, in name order, with the changeset each points at.
+    pub proposals: BTreeMap<ProposalName, Address>,
 }
 
 /// What is asked of one release ref. A folder is named only when the ref is created, and is kept
@@ -416,6 +458,75 @@ impl From<ReleaseRefsError> for ReleaseError {
     }
 }
 
+/// Why a proposal ref was not changed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProposalError {
+    /// The ref is not as the caller expected: it points elsewhere, exists where it was to be
+    /// created, or is gone.
+    Moved {
+        /// Where it points; `None` where there is none of that name.
+        current: Option<Address>,
+    },
+    /// The repository has no proposal ref of this name to delete.
+    Missing(ProposalName),
+    /// The caller's draft could not be read.
+    Drafts(DraftStoreError),
+    /// The draft's changeset could not be made: its tree could not be derived, a file stands
+    /// against a directory, or it has no encoding.
+    Changeset(LandError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for ProposalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moved {
+                current: Some(current),
+            } => write!(f, "the proposal ref is at {current}"),
+            Self::Moved { current: None } => f.write_str("there is no such proposal ref"),
+            Self::Missing(name) => write!(f, "there is no proposal ref {name}"),
+            Self::Drafts(error) => write!(f, "{error}"),
+            Self::Changeset(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProposalError {}
+
+impl From<ChangesetLogError> for ProposalError {
+    fn from(error: ChangesetLogError) -> Self {
+        match error {
+            ChangesetLogError::RefMoved { current } => Self::Moved { current },
+            ChangesetLogError::NotFound(_)
+            | ChangesetLogError::Encode(_)
+            | ChangesetLogError::Backend(_) => Self::Log(error),
+        }
+    }
+}
+
+impl From<DerivedDataError> for ProposalError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+impl From<DraftStoreError> for ProposalError {
+    fn from(error: DraftStoreError) -> Self {
+        Self::Drafts(error)
+    }
+}
+
+impl From<LandError> for ProposalError {
+    fn from(error: LandError) -> Self {
+        Self::Changeset(error)
+    }
+}
+
 /// Why source control did not do what it was asked.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SourceControlError {
@@ -439,6 +550,8 @@ pub enum SourceControlError {
     Discard(DiscardError),
     /// A release ref was not read or changed.
     Release(ReleaseError),
+    /// A proposal ref was not changed.
+    Proposal(ProposalError),
 }
 
 /// Which part of a discard failed, beyond the draft itself.
@@ -487,6 +600,7 @@ impl fmt::Display for SourceControlError {
             Self::ListFiles(error) => write!(f, "listing failed: {error}"),
             Self::Discard(error) => write!(f, "discard failed: {error}"),
             Self::Release(error) => write!(f, "release failed: {error}"),
+            Self::Proposal(error) => write!(f, "proposal failed: {error}"),
         }
     }
 }
@@ -504,6 +618,7 @@ impl std::error::Error for SourceControlError {
             Self::ListFiles(error) => Some(error),
             Self::Discard(error) => Some(error),
             Self::Release(error) => Some(error),
+            Self::Proposal(error) => Some(error),
         }
     }
 }
@@ -511,6 +626,12 @@ impl std::error::Error for SourceControlError {
 impl From<ReleaseError> for SourceControlError {
     fn from(error: ReleaseError) -> Self {
         Self::Release(error)
+    }
+}
+
+impl From<ProposalError> for SourceControlError {
+    fn from(error: ProposalError) -> Self {
+        Self::Proposal(error)
     }
 }
 
@@ -622,8 +743,12 @@ pub struct Version {
 pub struct FileContent {
     /// The file's mode.
     pub kind: FileKind,
-    /// A grant to download the file's bytes.
+    /// Whether the file is stored as chunks (ADR 0082).
+    pub chunked: bool,
+    /// A grant to download the file's bytes; its chunk list's where it is chunked.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order; empty for a file stored whole.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a path conflicts.
@@ -895,10 +1020,15 @@ pub struct ChangedPath {
     /// The file's mode: the workspace's for an added or modified path, the base's for a deleted
     /// one.
     pub kind: FileKind,
+    /// Whether the file `kind` describes is stored as chunks.
+    pub chunked: bool,
     /// The address of the workspace's content; none for a deleted path.
     pub content: Option<Address>,
-    /// A grant to download the workspace's content; none for a deleted path.
+    /// A grant to download the workspace's content, the chunk list of a chunked file; none for
+    /// a deleted path.
     pub download: Option<Grant>,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// The difference of one changed path from the base to the workspace.
@@ -922,10 +1052,14 @@ pub struct ListedFile {
     pub path: Path,
     /// The file's mode.
     pub kind: FileKind,
-    /// The content's address.
+    /// Whether the file is stored as chunks.
+    pub chunked: bool,
+    /// The content's address; a chunked file's chunk list's.
     pub content: Address,
-    /// A grant to download the content.
+    /// A grant to download the object at `content`.
     pub download: Grant,
+    /// The chunks of a chunked file, in file order.
+    pub chunks: Vec<ChunkDownload>,
 }
 
 /// Why a workspace could not be read or changed.
@@ -933,6 +1067,8 @@ pub struct ListedFile {
 pub enum WorkspaceError {
     /// The object store holds no object with this address; it was never uploaded.
     ObjectMissing(Address),
+    /// The content with this address may not be recorded as the change says.
+    FileRefused(Address, FileRefusal),
     /// The object store failed.
     Objects(ObjectStoreError),
     /// The changeset log failed.
@@ -950,6 +1086,7 @@ impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObjectMissing(address) => write!(f, "object {address} was not uploaded"),
+            Self::FileRefused(address, refusal) => write!(f, "object {address}: {refusal}"),
             Self::PreconditionsFailed(paths) => {
                 write!(f, "the preconditions on {} paths do not hold", paths.len())
             }

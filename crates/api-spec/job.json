@@ -335,7 +335,9 @@
           "address",
           "size",
           "executable",
-          "download"
+          "download",
+          "chunked",
+          "chunks"
         ],
         "properties": {
           "path": {
@@ -353,6 +355,17 @@
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChunk"
+            },
+            "description": "The chunks of a chunked file, in file order; empty for a file stored whole."
           }
         }
       },
@@ -373,6 +386,26 @@
           },
           "executable": {
             "type": "boolean"
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's.",
+            "default": false
+          }
+        }
+      },
+      "FileChunk": {
+        "type": "object",
+        "required": [
+          "address",
+          "download"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "download": {
+            "$ref": "#/components/schemas/TransferGrant"
           }
         }
       },
@@ -481,6 +514,10 @@
               }
             ],
             "description": "Null where the file was deleted."
+          },
+          "chunked": {
+            "type": "boolean",
+            "description": "Whether the file is stored as chunks; its address is then its chunk list's."
           }
         }
       },

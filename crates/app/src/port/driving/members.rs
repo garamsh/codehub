@@ -1,8 +1,9 @@
-//! Members: who belongs to an organisation, in which role, and what they may reach.
+//! Members: who belongs to an organisation, in which role, in which teams, what they may reach,
+//! and which repositories every principal may read.
 
 use std::fmt;
 
-use crate::domain::name::{OrganisationName, RepositoryName};
+use crate::domain::name::{OrganisationName, RepositoryName, TeamName};
 use crate::domain::path::Prefix;
 use crate::domain::principal::{Caller, PrincipalId};
 use crate::port::driven::membership::{Access, MembershipError, Role};
@@ -10,9 +11,9 @@ use crate::port::driven::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::repository_directory::DirectoryError;
 use crate::port::driving::access::AccessError;
 
-/// What the outside asks of an organisation's members. Each operation needs an admin of the
-/// organisation, and each is refused with [`MembersError::ExternallyAdministered`] where members
-/// are administered outside codehub.
+/// What the outside asks of an organisation's members, its teams and the publicity of its
+/// repositories. Each operation needs an admin of the organisation, and each is refused with
+/// [`MembersError::ExternallyAdministered`] where members are administered outside codehub.
 #[async_trait::async_trait]
 pub trait Members: Send + Sync {
     /// Makes `principal` a member of `organisation` in `role`, replacing the role it held.
@@ -53,7 +54,7 @@ pub trait Members: Send + Sync {
     /// organisation holds no such repository, and [`MembersError::Membership`] with
     /// [`MembershipError::NotAMember`] where `principal` is not a member, and
     /// [`MembersError::WholeRepositoryGrantOnPrefix`] where `access` is `run`, `image_pull`,
-    /// `image_push` or `release` and `prefix` is not the whole repository.
+    /// `image_push`, `release` or `propose` and `prefix` is not the whole repository.
     async fn add_grant(
         &self,
         caller: &Caller,
@@ -78,6 +79,111 @@ pub trait Members: Send + Sync {
         prefix: Prefix,
         access: Access,
     ) -> Result<(), MembersError>;
+
+    /// Adds the team `team` to `organisation`, with no member and no grant; a team that exists is
+    /// kept as it is (ADR 0105).
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`.
+    async fn create_team(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembersError>;
+
+    /// Removes the team `team` with its members' places in it and its grants.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Membership`] with [`MembershipError::NoSuchTeam`] where there is no such
+    /// team.
+    async fn delete_team(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembersError>;
+
+    /// Puts the member `principal` in the team `team`, so that it holds the team's grants.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Membership`] with [`MembershipError::NoSuchTeam`] where there is no such
+    /// team and with [`MembershipError::NotAMember`] where `principal` is not a member.
+    async fn add_team_member(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembersError>;
+
+    /// Takes `principal` out of the team `team`; a principal not in it is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Membership`] with [`MembershipError::NoSuchTeam`] where there is no such
+    /// team.
+    async fn remove_team_member(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembersError>;
+
+    /// Gives the team `team` `access` on the paths under `prefix` in `repository`, which each of
+    /// its members then holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Members::add_grant`], with [`MembershipError::NoSuchTeam`] where there is no such team
+    /// in place of [`MembershipError::NotAMember`].
+    async fn add_team_grant(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        repository: &RepositoryName,
+        prefix: Prefix,
+        access: Access,
+    ) -> Result<(), MembersError>;
+
+    /// Takes that grant from the team `team`; a grant not held is not an error.
+    ///
+    /// # Errors
+    ///
+    /// As [`Members::add_team_grant`].
+    async fn remove_team_grant(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        repository: &RepositoryName,
+        prefix: Prefix,
+        access: Access,
+    ) -> Result<(), MembersError>;
+
+    /// Makes `repository` public, which lets every principal read it, where `public`, and
+    /// private again otherwise (ADR 0105).
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where the
+    /// organisation holds no such repository.
+    async fn set_public(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        public: bool,
+    ) -> Result<(), MembersError>;
 }
 
 /// Why the members were not changed.
@@ -91,8 +197,8 @@ pub enum MembersError {
     Membership(MembershipError),
     /// The principal directory refused or failed.
     Principals(PrincipalDirectoryError),
-    /// A `run`, `image_pull`, `image_push` or `release` grant names a prefix other than the
-    /// whole repository (ADR 0051, 0053, 0074).
+    /// A `run`, `image_pull`, `image_push`, `release` or `propose` grant names a prefix other
+    /// than the whole repository (ADR 0051, 0053, 0074, 0105).
     WholeRepositoryGrantOnPrefix,
     /// Members are administered outside codehub, which keeps none.
     ExternallyAdministered,
@@ -108,7 +214,7 @@ impl fmt::Display for MembersError {
             Self::WholeRepositoryGrantOnPrefix => {
                 write!(
                     f,
-                    "a run, image_pull, image_push or release grant covers the whole repository, with an empty prefix"
+                    "a run, image_pull, image_push, release or propose grant covers the whole repository, with an empty prefix"
                 )
             }
             Self::ExternallyAdministered => {

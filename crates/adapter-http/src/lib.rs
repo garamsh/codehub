@@ -13,6 +13,7 @@ mod observe;
 mod overload;
 mod principal;
 mod problem;
+mod proposals;
 mod registry;
 mod releases;
 mod repositories;
@@ -153,6 +154,14 @@ routes! {
         put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
         put(members::add_grant), delete(members::remove_grant);
+    "/v1/orgs/{org}/teams/{team}" =>
+        put(members::create_team), delete(members::delete_team);
+    "/v1/orgs/{org}/teams/{team}/members" =>
+        put(members::add_team_member), delete(members::remove_team_member);
+    "/v1/orgs/{org}/repos/{repo}/teams/{team}/grants" =>
+        put(members::add_team_grant), delete(members::remove_team_grant);
+    "/v1/orgs/{org}/repos/{repo}/public" =>
+        put(members::make_public), delete(members::make_private);
     "/v1/orgs/{org}/repos/{repo}/uploads" => post(source_control::request_upload);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
@@ -180,6 +189,8 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/refs/last-green/{*path}" => get(checks::folder_reference);
     "/v1/orgs/{org}/repos/{repo}/refs/release/{*name}" =>
         put(releases::put), delete(releases::delete);
+    "/v1/orgs/{org}/repos/{repo}/refs/proposal/{*name}" =>
+        put(proposals::put), delete(proposals::delete);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs" => post(runs::start);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/runs/latest" => get(runs::latest);

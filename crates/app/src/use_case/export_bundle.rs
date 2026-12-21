@@ -7,6 +7,7 @@ use crate::domain::address::Address;
 use crate::domain::bundle::{Blob, Entry, EntryKind, Manifest, Metadata, Refs};
 use crate::domain::changeset::{Change, Changeset};
 use crate::domain::encoding::EncodeError;
+use crate::domain::file::File;
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::repository::RepositoryId;
 use crate::port::driven::bundle_format::{BundleFormat, BundleFormatError};
@@ -14,6 +15,7 @@ use crate::port::driven::bundle_store::{BundleFile, BundleStore, BundleStoreErro
 use crate::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
+use crate::use_case::stored_file;
 
 /// What an export reads from and writes with.
 pub struct Export<'a> {
@@ -172,14 +174,19 @@ impl Export<'_> {
         repository: RepositoryId,
         changesets: &[(Address, Changeset)],
     ) -> Result<Vec<Blob>, ExportError> {
-        let objects: BTreeSet<Address> = changesets
+        let files: Vec<File> = changesets
             .iter()
             .flat_map(|(_, changeset)| changeset.changes.values())
             .filter_map(|change| match change {
-                Change::File(file) => Some(file.content),
+                Change::File(file) => Some(*file),
                 Change::Deletion => None,
             })
             .collect();
+        let mut objects = BTreeSet::new();
+        for file in files {
+            objects.insert(file.content);
+            objects.extend(stored_file::chunk_addresses(self.objects, repository, file).await?);
+        }
 
         let mut layers = Layers::default();
         for address in objects {

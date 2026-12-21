@@ -5,7 +5,7 @@ use test_support::TestDatabase;
 
 /// The migration under test.
 #[cfg(test)]
-const POOLS: &str = include_str!("../migrations/0031_runner_pools.sql");
+const POOLS: &str = include_str!("../migrations/0035_runner_pools.sql");
 
 /// What the migration reads of the schema before it.
 #[cfg(test)]
