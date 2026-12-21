@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use adapter_garam_directory::GaramDirectoryChanges;
+use adapter_garam::GaramDirectoryChanges;
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::directory_changes::{

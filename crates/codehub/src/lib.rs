@@ -16,8 +16,9 @@ use axum::response::IntoResponse;
 use adapter_http::{ApiState, Pause, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
-use adapter_authzen::{AuthzenAuthorisationDecision, Profile};
-use adapter_garam_directory::GaramDirectoryChanges;
+use adapter_authzen::AuthzenAuthorisationDecision;
+#[cfg(feature = "garam")]
+use adapter_garam::{GaramDirectoryChanges, GrnAuthorisationDecision};
 use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
@@ -358,7 +359,14 @@ fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Err
     }
 }
 
+/// What a codehub built without its `garam` feature answers a setting that needs garam's
+/// adapters (ADR 0106).
+#[cfg(not(feature = "garam"))]
+const WITHOUT_GARAM: &str = "CODEHUB_AUTHZEN_PROFILE=grn and CODEHUB_DIRECTORY_CHANGES=garam need a \
+     codehub built with the garam feature";
+
 /// Builds the garam directory changes over `tokens`.
+#[cfg(feature = "garam")]
 fn garam_changes(
     url: &str,
     tokens: Arc<TokenClient>,
@@ -368,6 +376,44 @@ fn garam_changes(
     GaramDirectoryChanges::new(url, tokens, ca, timeout)
         .map(|changes| Arc::new(Observed::new("directory", changes)) as Arc<dyn DirectoryChanges>)
         .map_err(Error::DirectoryChanges)
+}
+
+/// Refuses the garam directory changes, which this build does not hold (ADR 0106).
+#[cfg(not(feature = "garam"))]
+fn garam_changes(
+    _url: &str,
+    _tokens: Arc<TokenClient>,
+    _ca: Option<&PinnedCa>,
+    _timeout: Duration,
+) -> Result<Arc<dyn DirectoryChanges>, Error> {
+    Err(Error::IncompatibleSettings(WITHOUT_GARAM))
+}
+
+/// Builds the decision point's adapter in garam's `grn` profile (ADR 0043).
+#[cfg(feature = "garam")]
+fn grn_decider(
+    url: &str,
+    tokens: Arc<TokenClient>,
+    ca: Option<&PinnedCa>,
+    timeout: Duration,
+    evaluations: bool,
+) -> Result<Arc<dyn AuthorisationDecision>, Error> {
+    let decider = GrnAuthorisationDecision::new(url, tokens, ca, timeout)
+        .map_err(Error::Authorisation)?
+        .with_access_evaluations(evaluations);
+    Ok(Arc::new(Observed::new("decision_point", decider)))
+}
+
+/// Refuses the `grn` profile, which this build does not hold (ADR 0106).
+#[cfg(not(feature = "garam"))]
+fn grn_decider(
+    _url: &str,
+    _tokens: Arc<TokenClient>,
+    _ca: Option<&PinnedCa>,
+    _timeout: Duration,
+    _evaluations: bool,
+) -> Result<Arc<dyn AuthorisationDecision>, Error> {
+    Err(Error::IncompatibleSettings(WITHOUT_GARAM))
 }
 
 /// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
@@ -385,27 +431,31 @@ fn authzen(
         mode.token_ca.as_ref(),
         timeout,
     )?;
-    let profile = match mode.profile {
-        AuthzenProfile::Plain => Profile::Plain,
-        AuthzenProfile::Grn => Profile::Grn,
+    let decider: Arc<dyn AuthorisationDecision> = match mode.profile {
+        AuthzenProfile::Plain => Arc::new(Observed::new(
+            "decision_point",
+            AuthzenAuthorisationDecision::new(
+                mode.url,
+                Arc::clone(&tokens),
+                mode.policy_ca.as_ref(),
+                timeout,
+            )
+            .map_err(Error::Authorisation)?
+            .with_access_evaluations(evaluations),
+        )),
+        AuthzenProfile::Grn => grn_decider(
+            mode.url,
+            Arc::clone(&tokens),
+            mode.policy_ca.as_ref(),
+            timeout,
+            evaluations,
+        )?,
     };
-    let decider = AuthzenAuthorisationDecision::new(
-        mode.url,
-        Arc::clone(&tokens),
-        profile,
-        mode.policy_ca.as_ref(),
-        timeout,
-    )
-    .map_err(Error::Authorisation)?
-    .with_access_evaluations(evaluations);
     let changes: Arc<dyn DirectoryChanges> = match mode.garam_url {
         None => Arc::new(()),
         Some(url) => garam_changes(url, tokens, mode.policy_ca.as_ref(), timeout)?,
     };
-    Ok((
-        (Arc::new(Observed::new("decision_point", decider)), changes),
-        signer,
-    ))
+    Ok(((decider, changes), signer))
 }
 
 /// Which routes a serving process answers.
