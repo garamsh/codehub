@@ -506,26 +506,23 @@ async fn keeps_an_edit_a_failed_restore_could_not_write_over() {
     let server = serve().await;
     let ada = server.user("ada");
     repository(&ada).await;
-    base(&ada, &[("d/a.txt", "one\n")]).await;
+    base(&ada, &[("a.txt", "one\n")]).await;
 
     let view = Scratch::new();
     open(&ada, &view).await;
-    std::fs::write(view.join("d/a.txt"), "two\n").unwrap();
-    // `ch` replaces a file by renaming a finished download over it, so the write fails where the
-    // file's folder refuses new entries.
-    std::fs::set_permissions(view.join("d"), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let run = at(&ada, view.path(), &["restore", "d/a.txt"]).await;
-    std::fs::set_permissions(view.join("d"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(view.join("a.txt"), "two\n").unwrap();
+    std::fs::set_permissions(view.join("a.txt"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let run = at(&ada, view.path(), &["restore", "a.txt"]).await;
     assert_ne!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(read(&view, "d/a.txt"), "two\n");
+    assert_eq!(read(&view, "a.txt"), "two\n");
 
     // The edit is still the view's, so the next snapshot sends it again.
     assert_eq!(
         ok_at(&ada, view.path(), &["status"]).await,
-        "modified d/a.txt\n"
+        "modified a.txt\n"
     );
     ok_at(&ada, view.path(), &["land", "-m", "kept"]).await;
-    assert_eq!(ada.ok(&["read", "d/a.txt"]).await, "two\n");
+    assert_eq!(ada.ok(&["read", "a.txt"]).await, "two\n");
 }
 
 #[tokio::test]
