@@ -250,10 +250,16 @@ pub async fn landing_removes_the_draft<H: Deployment>() {
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
             membership: harness.membership().clone(),
+            principals: harness.principals().clone(),
         },
         Administration::BuiltIn,
     )
-    .add_member(&ada, &"acme".parse().unwrap(), bob.principal(), Role::Admin)
+    .add_member(
+        &ada,
+        &"acme".parse().unwrap(),
+        bob.principal().id(),
+        Role::Admin,
+    )
     .await
     .unwrap();
     let work = draft("work");
@@ -266,7 +272,7 @@ pub async fn landing_removes_the_draft<H: Deployment>() {
         repo.land(&ada, &work, "ada's again").await,
         Err(SourceControlError::Land(LandError::Drafts(
             DraftStoreError::NotFound(DraftId {
-                principal: ada.principal().clone(),
+                principal: ada.principal().id(),
                 name: work.clone()
             })
         )))

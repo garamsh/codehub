@@ -12,7 +12,7 @@ s3:
   region: us-east-1
   bucket: codehub
   accessKey: codehub
-  secretKeySecret: {name: minio-credentials, key: rootPassword}
+  secretKeySecret: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}
 config:
   CODEHUB_IDENTITY: oidc
   CODEHUB_OIDC_AUDIENCE: codehub
@@ -34,7 +34,7 @@ registry:
     region: us-east-1
     bucket: registry
     accessKey: codehub
-    secretKeySecret: {name: minio-credentials, key: rootPassword}
+    secretKeySecret: {name: rustfs-credentials, key: RUSTFS_SECRET_KEY}
   httpSecret: {name: registry-http, key: http-secret}
   keySecret: {name: registry-key}
   service: {type: NodePort, port: 5000, nodePort: 30500}

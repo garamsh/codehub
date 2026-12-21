@@ -17,8 +17,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::IntoResponse;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Parser;
 use codehub_runner::Config;
 use common::{Client, Server, TestDatabase, token};
@@ -49,12 +47,14 @@ impl World {
         let alice = Client::new(&server.base, Some(token("alice").await));
         alice.create_repository("acme", "app").await;
         let bob_token = token("bob").await;
-        let (issuer, subject) = identity_of(&bob_token);
+        let bob = Client::new(&server.base, Some(bob_token.clone()))
+            .principal_id()
+            .await;
         let (status, _) = alice
             .send(
                 Method::POST,
                 "/v1/orgs/acme/runners",
-                Some(json!({"issuer": issuer, "subject": subject, "labels": []})),
+                Some(json!({"principal": bob, "labels": []})),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
@@ -77,8 +77,9 @@ impl World {
     /// Lands `.codehub/checks.toml` with one check `unit` that runs `command`, allowed `timeout`
     /// seconds; returns the landed changeset.
     async fn land_check(&self, command: &str, timeout: u32) -> String {
-        let definitions =
-            format!("[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n");
+        let definitions = format!(
+            "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = {command:?}\ntimeout = {timeout}\n"
+        );
         self.alice
             .land_files(
                 "acme",
@@ -130,17 +131,6 @@ impl Drop for World {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.dir).ok();
     }
-}
-
-/// The issuer and subject a token carries.
-#[cfg(test)]
-fn identity_of(token: &str) -> (String, String) {
-    let payload = token.split('.').nth(1).unwrap();
-    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
-    (
-        claims["iss"].as_str().unwrap().to_owned(),
-        claims["sub"].as_str().unwrap().to_owned(),
-    )
 }
 
 /// Whether the process is not running: absent, or a zombie waiting to be reaped.
@@ -211,7 +201,8 @@ async fn the_job_agent_runs_a_claimed_job_from_the_job_api_alone_and_its_report_
 #[tokio::test]
 async fn a_landing_queues_a_job_that_a_claim_returns() {
     let world = World::new(&[]).await;
-    let definitions = "[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
+    let definitions =
+        "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = \"true\"\ntimeout = 60\n";
     let changeset = world
         .alice
         .land_files(

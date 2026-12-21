@@ -174,7 +174,7 @@ impl Checks for ChecksService {
         )
         .await?;
         let draft = DraftId {
-            principal: caller.principal().clone(),
+            principal: caller.principal().id(),
             name: draft.clone(),
         };
         let ports = PlanPorts {

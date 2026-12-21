@@ -27,6 +27,8 @@ async fn logs_in_by_the_device_grant_with_a_token_for_ch_that_the_server_accepts
 
     assert_eq!(principal.issuer, env("CODEHUB_TEST_OIDC_ISSUER"));
     assert!(!principal.subject.is_empty());
+    // The principal's id is a version 7 UUID.
+    assert_eq!(principal.id.chars().nth(14), Some('7'), "{}", principal.id);
     let state: Value =
         serde_json::from_str(&std::fs::read_to_string(alice.state_file()).unwrap()).unwrap();
     assert_eq!(state["server"], server.base);
@@ -74,7 +76,7 @@ async fn creates_an_organisation_and_a_repository_and_adds_a_member() {
     assert_eq!(before.code, Some(5), "{}", before.stderr);
 
     alice
-        .ok(&["member", "add", &bob_principal.subject, "--write", "docs"])
+        .ok(&["member", "add", &bob_principal.id, "--write", "docs"])
         .await;
     bob.stage("work", "docs/a.txt", "a\n").await;
     bob.ok(&["land", "-m", "bob lands", "--draft", "work"])
@@ -128,7 +130,7 @@ async fn rejects_a_request_from_a_non_member_with_exit_5() {
 
     // The control: once carol is a member, the same read succeeds.
     alice
-        .ok(&["member", "add", &carol_principal.subject, "--read", ""])
+        .ok(&["member", "add", &carol_principal.id, "--read", ""])
         .await;
     assert_eq!(carol.ok(&["read", "a.txt"]).await, "a\n");
 }

@@ -5,16 +5,19 @@ use std::fmt;
 use crate::domain::credential::Credential;
 use crate::domain::principal::Caller;
 use crate::port::driven::identity_verification::IdentityError;
+use crate::port::driven::principal_directory::PrincipalDirectoryError;
 
 /// What the outside asks to establish who is calling.
 #[async_trait::async_trait]
 pub trait Authentication: Send + Sync {
-    /// The caller `credential` identifies.
+    /// The caller `credential` identifies: the principal its verified identity is linked to,
+    /// which is a new principal holding nothing where the identity is linked to none (ADR 0091).
     ///
     /// # Errors
     ///
     /// [`AuthenticationError::Identity`] with [`IdentityError::Rejected`] where the credential
-    /// does not identify anyone.
+    /// does not identify anyone, [`AuthenticationError::Principal`] where the principal directory
+    /// fails, and [`AuthenticationError::Entropy`] where no new id could be drawn.
     async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError>;
 }
 
@@ -23,12 +26,18 @@ pub trait Authentication: Send + Sync {
 pub enum AuthenticationError {
     /// Identity verification refused or failed.
     Identity(IdentityError),
+    /// The principal directory refused or failed.
+    Principal(PrincipalDirectoryError),
+    /// The system's random number generator failed to draw a new principal's id.
+    Entropy,
 }
 
 impl fmt::Display for AuthenticationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity(error) => write!(f, "{error}"),
+            Self::Principal(error) => write!(f, "{error}"),
+            Self::Entropy => f.write_str("no random bytes for a new principal's id"),
         }
     }
 }
@@ -37,6 +46,8 @@ impl std::error::Error for AuthenticationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Identity(error) => Some(error),
+            Self::Principal(error) => Some(error),
+            Self::Entropy => None,
         }
     }
 }
@@ -44,5 +55,11 @@ impl std::error::Error for AuthenticationError {
 impl From<IdentityError> for AuthenticationError {
     fn from(error: IdentityError) -> Self {
         Self::Identity(error)
+    }
+}
+
+impl From<PrincipalDirectoryError> for AuthenticationError {
+    fn from(error: PrincipalDirectoryError) -> Self {
+        Self::Principal(error)
     }
 }

@@ -1,5 +1,5 @@
 //! The request and response bodies of the HTTP API (ADR 0024), declared here and checked against
-//! `crates/adapter-http/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
+//! `crates/api-spec/openapi.json` by `tests/wire.rs`. Each type takes the name of its schema.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,12 +33,14 @@ pub struct CreatedRepository {
     pub id: u64,
 }
 
-/// An issuer and a subject, which together name a principal.
+/// The caller's principal: its id, and the identity the server verified the token as.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Principal {
-    /// The issuer URL.
+    /// The principal's id, an opaque UUIDv7.
+    pub id: String,
+    /// The issuer URL of the identity.
     pub issuer: String,
-    /// The subject at that issuer.
+    /// The subject of the identity at that issuer.
     pub subject: String,
 }
 
@@ -66,15 +68,15 @@ pub enum Access {
     ImagePull,
     /// Push the repository's images; the whole repository only.
     ImagePush,
+    /// Create, move and delete release refs; the whole repository only.
+    Release,
 }
 
 /// A principal and its role in an organisation.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Member {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The principal's id.
+    pub principal: String,
     /// The role.
     pub role: Role,
 }
@@ -82,10 +84,8 @@ pub struct Member {
 /// Access of a principal to the files under a prefix of a repository.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Grant {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The principal's id.
+    pub principal: String,
     /// The directory covered; empty for the whole repository.
     pub prefix: String,
     /// What the grant allows.
@@ -254,10 +254,8 @@ pub struct Problem {
 /// A principal to register as a runner.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewRunner {
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The runner's principal id.
+    pub principal: String,
     /// What the runner offers; a job's labels must all be among them.
     pub labels: Vec<String>,
     /// The repository's name, where the runner takes only its jobs.
@@ -274,10 +272,8 @@ pub struct Runner {
     pub organisation: String,
     /// The repository it takes jobs of; absent for any repository of the organisation.
     pub repository_id: Option<u64>,
-    /// The issuer URL.
-    pub issuer: String,
-    /// The subject at that issuer.
-    pub subject: String,
+    /// The runner's principal id.
+    pub principal: String,
     /// What the runner offers.
     pub labels: Vec<String>,
 }
@@ -851,4 +847,36 @@ pub struct RunFile {
 pub struct RunFiles {
     /// The files, in path order.
     pub files: Vec<RunFile>,
+}
+
+/// A ref in a listing of them.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListedRef {
+    /// `main`, `last-green`, `last-green/<folder>` or `release/<name>`.
+    pub name: String,
+    /// The changeset's address.
+    pub changeset: String,
+    /// The folder a release ref names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The refs the caller may read.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RefList {
+    /// The refs that are set.
+    pub refs: Vec<ListedRef>,
+}
+
+/// The creation of a release ref, or, with `expected`, a move of one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PutReleaseRef {
+    /// The changeset the ref is to point at.
+    pub target: String,
+    /// Where the ref is expected to point; absent to create it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// The folder of a ref being created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }

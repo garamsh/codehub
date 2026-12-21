@@ -142,10 +142,11 @@ pub async fn a_file_where_main_made_a_directory_is_rejected_naming_the_file<H: D
 
     // Control: the same draft lands where `main` has no directory at its path.
     let control_harness = H::start().await;
-    let control = control_harness.repository(&ada, "acme").await;
-    assert_eq!(seed(&control, &ada, &[("x", "x\n")]).await, base);
-    control.stage(&ada, &file, &[("d", "d\n")]).await;
-    assert!(control.land(&ada, &file, "file").await.is_ok());
+    let control_ada = control_harness.caller("ada").await;
+    let control = control_harness.repository(&control_ada, "acme").await;
+    assert_eq!(seed(&control, &control_ada, &[("x", "x\n")]).await, base);
+    control.stage(&control_ada, &file, &[("d", "d\n")]).await;
+    assert!(control.land(&control_ada, &file, "file").await.is_ok());
 
     let main = repo.main().await;
     assert_eq!(
@@ -288,6 +289,7 @@ async fn land_through<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: authorisation.clone(),
         },
@@ -597,6 +599,7 @@ async fn most_landing_at_once<H: Deployment>(
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
         },
@@ -651,6 +654,7 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
+            releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
         },

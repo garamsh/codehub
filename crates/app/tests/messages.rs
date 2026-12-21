@@ -16,7 +16,7 @@ use app::domain::job::JobId;
 use app::domain::merge::{Change, FileConflict, FileVersion, rebase};
 use app::domain::name::{DraftName, NameError};
 use app::domain::path::{Path, PathError};
-use app::domain::principal::{Principal, PrincipalError};
+use app::domain::principal::{Identity, InvalidIdentity, InvalidPrincipalId, PrincipalId};
 use app::domain::repository::RepositoryId;
 use app::domain::run::RunId;
 use app::domain::runner::RegistrationId;
@@ -137,10 +137,10 @@ fn a_derivation_error_says_which_parents_are_missing_or_what_the_step_said() {
 #[test]
 fn a_draft_and_its_instance_are_written_as_their_names_and_numbers() {
     let id = DraftId {
-        principal: Principal::new("https://id", "ada").unwrap(),
+        principal: "01234567-89ab-7def-8123-456789abcdef".parse().unwrap(),
         name: "work".parse::<DraftName>().unwrap(),
     };
-    assert_eq!(id.to_string(), "https://id ada/work");
+    assert_eq!(id.to_string(), "01234567-89ab-7def-8123-456789abcdef/work");
     assert_eq!(Instance::new(5).to_string(), "5");
     assert_eq!(Instance::new(5).get(), 5);
 }
@@ -234,18 +234,30 @@ fn a_name_error_and_a_path_error_say_what_is_wrong_with_the_text() {
 }
 
 #[test]
-fn a_principal_error_says_which_part_is_wrong_and_the_parts_are_given_back() {
+fn an_identity_error_says_which_part_is_wrong_and_the_parts_are_given_back() {
     assert_eq!(
-        PrincipalError::Issuer.to_string(),
+        InvalidIdentity::Issuer.to_string(),
         "an issuer is not empty and holds no whitespace"
     );
     assert_eq!(
-        PrincipalError::Subject.to_string(),
+        InvalidIdentity::Subject.to_string(),
         "a subject is not empty"
     );
-    let principal = Principal::new("https://id", "ada").unwrap();
-    assert_eq!(principal.issuer(), "https://id");
-    assert_eq!(principal.subject(), "ada");
+    let identity = Identity::new("https://id", "ada").unwrap();
+    assert_eq!(identity.issuer(), "https://id");
+    assert_eq!(identity.subject(), "ada");
+}
+
+#[test]
+fn a_principal_id_error_says_whether_the_form_or_the_version_is_wrong() {
+    assert_eq!(
+        "x".parse::<PrincipalId>().unwrap_err().to_string(),
+        "a principal id is a UUID in its hyphenated form"
+    );
+    assert_eq!(
+        InvalidPrincipalId::Version.to_string(),
+        "a principal id is a version 7 UUID"
+    );
 }
 
 #[test]

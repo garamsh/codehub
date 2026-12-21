@@ -138,10 +138,11 @@ async fn refuses_each_member_endpoint_with_403_saying_members_are_administered_o
     // The control: alice is allowed everything in acme, including this.
     assert_eq!(alice.send(method, &path, body).await.0, StatusCode::CREATED);
 
-    let principal = "issuer=http://127.0.0.1:18081/realms/codehub&subject=carol";
+    // A well-formed principal id: the refusal comes before any principal is looked up.
+    let carol = "01234567-89ab-7def-8123-456789abcdef";
+    let principal = format!("principal={carol}");
     let grant = json!({
-        "issuer": "http://127.0.0.1:18081/realms/codehub",
-        "subject": "carol",
+        "principal": carol,
         "prefix": "",
         "access": "read",
     });
@@ -150,8 +151,7 @@ async fn refuses_each_member_endpoint_with_403_saying_members_are_administered_o
             Method::PUT,
             "/v1/orgs/acme/members".to_owned(),
             Some(json!({
-                "issuer": "http://127.0.0.1:18081/realms/codehub",
-                "subject": "carol",
+                "principal": carol,
                 "role": "member",
             })),
         ),
@@ -417,8 +417,8 @@ async fn does_not_start_where_the_private_key_jwt_settings_are_wrong() {
         (
             "a key that is not PEM PKCS#8",
             with_setting(valid, "CODEHUB_AUTHZEN_KEY_FILE", Some(garbage)),
-            "(CODEHUB_AUTHZEN_CLIENT_ID, CODEHUB_AUTHZEN_KEY_FILE) are invalid: the key is not a \
-             PEM PKCS#8 private key",
+            "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
+             CODEHUB_TRANSIT_*) are invalid: the key is not PEM",
         ),
     ];
 

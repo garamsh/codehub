@@ -115,7 +115,7 @@
         "summary": "The principal the bearer token identifies.",
         "responses": {
           "200": {
-            "description": "The caller's issuer and subject, as the server verified them.",
+            "description": "The caller's principal id, and the issuer and subject of the identity the server verified the token as.",
             "content": {
               "application/json": {
                 "schema": {
@@ -745,6 +745,16 @@
               }
             }
           },
+          "404": {
+            "description": "No principal has the id named.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The server failed; the body names no internals.",
             "content": {
@@ -775,21 +785,15 @@
             }
           },
           {
-            "name": "issuer",
+            "name": "principal",
             "in": "query",
             "required": true,
-            "description": "The principal's issuer URL.",
+            "description": "The principal's id.",
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "subject",
-            "in": "query",
-            "required": true,
-            "description": "The principal's subject at that issuer.",
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
             }
           }
         ],
@@ -893,7 +897,7 @@
             "description": "The grant was given."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull` or `image_push` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push` or `release` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -971,21 +975,15 @@
             }
           },
           {
-            "name": "issuer",
+            "name": "principal",
             "in": "query",
             "required": true,
-            "description": "The principal's issuer URL.",
+            "description": "The principal's id.",
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "subject",
-            "in": "query",
-            "required": true,
-            "description": "The principal's subject at that issuer.",
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
             }
           },
           {
@@ -1009,7 +1007,8 @@
                 "write",
                 "run",
                 "image_pull",
-                "image_push"
+                "image_push",
+                "release"
               ]
             }
           }
@@ -3281,7 +3280,7 @@
             }
           },
           "404": {
-            "description": "The organisation or the named repository does not exist.",
+            "description": "The organisation, the named repository or the principal named does not exist.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4136,6 +4135,332 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/refs": {
+      "get": {
+        "summary": "List the refs the caller may read: `main`, `last-green`, the folder last-greens and the release refs.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The refs that are set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, the ref is unknown, or it is not set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/refs/release/{name}": {
+      "put": {
+        "summary": "Create or move a release ref.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The release ref's name, after `release/`; may hold `/`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutReleaseRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ref as it now is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListedRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `release` on it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, the ref is unknown, or it is not set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ref is not as expected, or the target is behind it or not on `main` at or before the bounding last-green.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a release ref.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The release ref's name, after `release/`; may hold `/`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "expected",
+            "in": "query",
+            "required": true,
+            "description": "Where the ref is expected to point.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The ref is deleted."
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `release` on it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, the ref is unknown, or it is not set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ref points elsewhere.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/repos/{repo}/refs/{name}": {
       "get": {
         "summary": "Read a ref: `main` or `last-green`.",
@@ -4587,218 +4912,6 @@
           }
         ]
       }
-    },
-    "/v1/runner/job/{id}": {
-      "get": {
-        "summary": "Describe the job to its agent.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "description": "The job's identifier.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The job.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobDescription"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "A name, path, address, id or body is malformed.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The server failed; the body names no internals.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "jobToken": []
-          }
-        ]
-      }
-    },
-    "/v1/runner/job/{id}/uploads": {
-      "post": {
-        "summary": "Get grants to upload those of these objects the store lacks.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "description": "The job's identifier.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JobUploads"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The grants.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobUploadGrants"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "A name, path, address, id or body is malformed.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The server failed; the body names no internals.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "jobToken": []
-          }
-        ]
-      }
-    },
-    "/v1/runner/job/{id}/result": {
-      "post": {
-        "summary": "Report how the job ended. The first report ends it, and the token is refused afterwards.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "description": "The job's identifier.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/AgentCheckReport"
-                  },
-                  {
-                    "$ref": "#/components/schemas/AgentRunReport"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "204": {
-            "description": "The result is recorded."
-          },
-          "400": {
-            "description": "The body is malformed, is of the other kind of job, names an object the store does not hold, or changes paths the run was not sent or allowed to add. The job is not ended.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The server failed; the body names no internals.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "jobToken": []
-          }
-        ]
-      }
     }
   },
   "components": {
@@ -4811,11 +4924,6 @@
         "type": "http",
         "scheme": "basic",
         "description": "The password is a codehub token and the user name is ignored; for a registry client."
-      },
-      "jobToken": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "The job token a claim answered with. Only the routes under `/v1/runner/job/` take it, and they take nothing else."
       }
     },
     "schemas": {
@@ -4920,37 +5028,42 @@
       "Principal": {
         "type": "object",
         "required": [
+          "id",
           "issuer",
           "subject"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+          },
           "issuer": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^\\S+$"
+            "pattern": "^\\S+$",
+            "description": "The issuer of the identity the token was verified as."
           },
           "subject": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "The subject of the identity the token was verified as."
           }
         }
       },
       "Member": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "role"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "role": {
             "type": "string",
@@ -4964,20 +5077,16 @@
       "Grant": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "prefix",
           "access"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "prefix": {
             "type": "string",
@@ -4990,9 +5099,10 @@
               "write",
               "run",
               "image_pull",
-              "image_push"
+              "image_push",
+              "release"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull` and `image_push` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push` and `release` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074)."
           }
         }
       },
@@ -5211,19 +5321,15 @@
       "NewRunner": {
         "type": "object",
         "required": [
-          "issuer",
-          "subject",
+          "principal",
           "labels"
         ],
         "properties": {
-          "issuer": {
+          "principal": {
             "type": "string",
-            "minLength": 1,
-            "pattern": "^\\S+$"
-          },
-          "subject": {
-            "type": "string",
-            "minLength": 1
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "labels": {
             "type": "array",
@@ -5244,8 +5350,7 @@
           "id",
           "organisation",
           "repository_id",
-          "issuer",
-          "subject",
+          "principal",
           "labels"
         ],
         "properties": {
@@ -5263,11 +5368,11 @@
             ],
             "minimum": 0
           },
-          "issuer": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
+          "principal": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
           },
           "labels": {
             "type": "array",
@@ -5403,7 +5508,7 @@
           },
           "token": {
             "type": "string",
-            "description": "The job token of this claim, for the job's environment alone; it is answered here and nowhere else."
+            "description": "The job token of this claim, for the job's environment alone, which presents it to the job API under `/v1/job/`; it is answered here and nowhere else."
           }
         }
       },
@@ -5668,6 +5773,59 @@
           "check": {
             "type": "string",
             "description": "The needed check that runs, for `needs_run`."
+          }
+        }
+      },
+      "ListedRef": {
+        "type": "object",
+        "required": [
+          "name",
+          "changeset"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`main`, `last-green`, `last-green/<folder>` or `release/<name>`."
+          },
+          "changeset": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder a release ref names."
+          }
+        }
+      },
+      "RefList": {
+        "type": "object",
+        "required": [
+          "refs"
+        ],
+        "properties": {
+          "refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedRef"
+            }
+          }
+        }
+      },
+      "PutReleaseRef": {
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/Address",
+            "description": "Where the ref is expected to point; absent to create it."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only when creating: the folder whose last-green bounds the ref."
           }
         }
       },
@@ -6642,7 +6800,7 @@
           },
           "token": {
             "type": "string",
-            "description": "The job token of this claim, for the job's environment alone; it is answered here and nowhere else."
+            "description": "The job token of this claim, for the job's environment alone, which presents it to the job API under `/v1/job/`; it is answered here and nowhere else."
           }
         }
       },
@@ -6720,275 +6878,6 @@
               "type": "integer",
               "minimum": 0
             }
-          }
-        }
-      },
-      "JobDescription": {
-        "description": "A held job as its agent is told of it, with download grants made at this call.",
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "kind",
-              "id",
-              "command",
-              "timeout",
-              "env",
-              "outputs",
-              "caches",
-              "files"
-            ],
-            "properties": {
-              "kind": {
-                "const": "check"
-              },
-              "id": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "command": {
-                "type": "string"
-              },
-              "timeout": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Seconds."
-              },
-              "env": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "description": "The `CODEHUB_*` values of the command."
-              },
-              "outputs": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "files": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/JobFile"
-                }
-              },
-              "caches": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "kind",
-              "id",
-              "command",
-              "timeout",
-              "env",
-              "outputs",
-              "caches",
-              "files",
-              "add"
-            ],
-            "properties": {
-              "kind": {
-                "const": "run"
-              },
-              "id": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "command": {
-                "type": "string"
-              },
-              "timeout": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Seconds."
-              },
-              "env": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "description": "The `CODEHUB_*` values of the command."
-              },
-              "outputs": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "files": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/JobFile"
-                }
-              },
-              "add": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "caches": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/RunCache"
-                }
-              }
-            }
-          }
-        ]
-      },
-      "End": {
-        "description": "How the command ended.",
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "kind",
-              "code"
-            ],
-            "properties": {
-              "kind": {
-                "const": "exited"
-              },
-              "code": {
-                "type": "integer"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "kind",
-              "signal"
-            ],
-            "properties": {
-              "kind": {
-                "const": "signalled"
-              },
-              "signal": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 255
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "const": "not_started"
-              }
-            }
-          }
-        ]
-      },
-      "AgentCheckReport": {
-        "type": "object",
-        "required": [
-          "end",
-          "output_tail"
-        ],
-        "description": "An agent's report of a check's job, which passes where the command exited with 0.",
-        "properties": {
-          "end": {
-            "$ref": "#/components/schemas/End"
-          },
-          "output_tail": {
-            "type": "string",
-            "description": "The end of the command's output."
-          },
-          "outputs": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            }
-          },
-          "caches": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            }
-          }
-        }
-      },
-      "AgentRunReport": {
-        "type": "object",
-        "required": [
-          "end",
-          "objects",
-          "outputs",
-          "caches",
-          "changes",
-          "refused"
-        ],
-        "description": "An agent's report of a run's job; a command a signal ended is recorded as exited with 128 plus its number.",
-        "properties": {
-          "end": {
-            "$ref": "#/components/schemas/End"
-          },
-          "stdout": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/RunStream"
-              }
-            ],
-            "description": "The command's standard output, already uploaded; null where the command never started."
-          },
-          "stderr": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/RunStream"
-              }
-            ],
-            "description": "The command's standard error, already uploaded; null where the command never started."
-          },
-          "objects": {
-            "$ref": "#/components/schemas/ObjectCounts"
-          },
-          "outputs": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the run's outputs, already uploaded."
-          },
-          "caches": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the run's cache paths, already uploaded."
-          },
-          "changes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RunChange"
-            },
-            "description": "What the command changed, as `RunResult.changes` says."
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Sent or `add` paths that hold anything other than a regular file, as `RunResult.refused` says."
           }
         }
       },

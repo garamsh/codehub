@@ -27,8 +27,7 @@ pub struct RegistrationBody {
     id: u64,
     organisation: String,
     repository_id: Option<u64>,
-    issuer: String,
-    subject: String,
+    principal: String,
     labels: Vec<String>,
 }
 
@@ -44,8 +43,7 @@ impl From<Registration> for RegistrationBody {
             id: registration.id.value(),
             organisation: registered.organisation.to_string(),
             repository_id: registered.repository.map(|repository| repository.value()),
-            issuer: registered.principal.issuer().to_owned(),
-            subject: registered.principal.subject().to_owned(),
+            principal: registered.principal.to_string(),
             labels: registered.labels.iter().map(ToString::to_string).collect(),
         }
     }
@@ -75,7 +73,7 @@ pub async fn register(
     };
     let id = ports
         .runners
-        .register(&caller, &name, named.as_ref(), &principal, labels.clone())
+        .register(&caller, &name, named.as_ref(), principal, labels.clone())
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -83,8 +81,7 @@ pub async fn register(
             id: id.value(),
             organisation: name.to_string(),
             repository_id: repository.map(|repository| repository.value()),
-            issuer: principal.issuer().to_owned(),
-            subject: principal.subject().to_owned(),
+            principal: principal.to_string(),
             labels: labels.iter().map(ToString::to_string).collect(),
         }),
     ))

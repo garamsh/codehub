@@ -410,15 +410,19 @@ async fn prepare(context: &Context) -> Result<(), Failure> {
                 )
                 .await,
         )?;
-        let issuer = services::env("CODEHUB_TEST_KEYCLOAK_ISSUER")?;
-        let bob = services::env("CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB")?;
+        // bob's session, the second token's, names bob's principal.
+        let bob = context
+            .session(1)
+            .principal_id()
+            .await
+            .ok_or_else(|| Failure::new("setup: bob's principal id was not answered"))?;
         check(
             "adding bob",
             admin
                 .administer(
                     Method::PUT,
                     &format!("orgs/{ORGANISATION}/members"),
-                    &json!({ "issuer": issuer, "subject": bob, "role": "member" }),
+                    &json!({ "principal": bob, "role": "member" }),
                 )
                 .await,
         )?;
@@ -428,7 +432,7 @@ async fn prepare(context: &Context) -> Result<(), Failure> {
                 .administer(
                     Method::PUT,
                     &format!("orgs/{ORGANISATION}/repos/{REPOSITORY}/grants"),
-                    &json!({ "issuer": issuer, "subject": bob, "prefix": "", "access": "write" }),
+                    &json!({ "principal": bob, "prefix": "", "access": "write" }),
                 )
                 .await,
         )?;

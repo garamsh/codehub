@@ -612,14 +612,10 @@ async fn a_run_whose_upload_fails_reports_executor_failed_and_names_no_object() 
     std::fs::remove_file(file).unwrap();
 }
 
-// The wire structs against the schemas of `crates/adapter-http/openapi.json`.
+// The wire structs against the schemas of the codehub API document of `api-spec`.
 
 fn document() -> Value {
-    let path = format!(
-        "{}/../adapter-http/openapi.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_str(api_spec::OPENAPI).unwrap()
 }
 
 fn resolve<'a>(document: &'a Value, schema: &'a Value) -> &'a Value {

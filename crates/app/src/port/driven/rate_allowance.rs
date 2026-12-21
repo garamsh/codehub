@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::domain::principal::Principal;
+use crate::domain::principal::PrincipalId;
 
 /// The shape of each principal's bucket.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,7 +36,7 @@ pub trait RateAllowance: Send + Sync {
     /// [`RateAllowanceError`] where the shared bucket could not be reached in time.
     async fn take(
         &self,
-        principal: &Principal,
+        principal: PrincipalId,
         shape: BucketShape,
         wanted: NonZeroU32,
     ) -> Result<Share, RateAllowanceError>;
