@@ -23,8 +23,8 @@ only to DNS, the server and the destinations the values list, and a ResourceQuot
 {{- if or (eq (toString $peer.ipBlock.cidr) "0.0.0.0/0") (eq (toString $peer.ipBlock.cidr) "::/0") }}
 {{- fail "runner.kubernetes: an egress rule's ipBlock is every address, the runner and the API server among them" }}
 {{- end }}
-{{- else if not $peer.podSelector }}
-{{- fail "runner.kubernetes: an egress peer is neither an ipBlock nor a podSelector, so it admits whole namespaces, the runner's among them" }}
+{{- else if not (and $peer.podSelector $peer.namespaceSelector) }}
+{{- fail "runner.kubernetes: an egress peer is neither an ipBlock nor a podSelector with its namespaceSelector, so it admits whole namespaces, the runner's among them, or the namespace's other jobs" }}
 {{- end }}
 {{- end }}
 {{- end }}

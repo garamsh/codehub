@@ -704,6 +704,10 @@ fn refuses_job_egress_to_every_address_or_to_whole_namespaces() {
             "whole namespaces",
         ),
         (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "other jobs",
+        ),
+        (
             "runner.kubernetes.objectStore=[]",
             "runner.kubernetes.objectStore is required",
         ),
