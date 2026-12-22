@@ -551,6 +551,7 @@ impl PostLandChecks {
             description: String::new(),
             recorded_at: timestamp,
             changes: undo,
+            actor: None,
         };
         let landing = Landing { message, timestamp };
         match land(

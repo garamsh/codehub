@@ -96,8 +96,9 @@ async fn verifies_a_token_for_codehubs_audience_to_the_principal_of_its_user() {
         .await
         .unwrap();
 
-    assert_eq!(alice.issuer(), provider.issuer);
-    assert_eq!(alice.subject(), ALICE);
+    assert_eq!(alice.identity.issuer(), provider.issuer);
+    assert_eq!(alice.identity.subject(), ALICE);
+    assert_eq!(alice.act, None);
     assert_ne!(alice, bob);
 }
 
@@ -262,8 +263,8 @@ async fn verifies_a_token_exchanged_by_rfc_8693_for_codehubs_audience() {
         .unwrap_or_else(|| panic!("Keycloak exchanged no token: {answer}"));
 
     let principal = verifier.verify(&credential(exchanged)).await.unwrap();
-    assert_eq!(principal.issuer(), provider.issuer);
-    assert_eq!(principal.subject(), ALICE);
+    assert_eq!(principal.identity.issuer(), provider.issuer);
+    assert_eq!(principal.identity.subject(), ALICE);
 }
 
 #[tokio::test]
@@ -422,8 +423,70 @@ async fn names_the_configured_issuer_where_the_response_has_none() {
     let fallback = without.verifier().verify(&credential("t")).await.unwrap();
     let named = with.verifier().verify(&credential("t")).await.unwrap();
 
-    assert_eq!(fallback.issuer(), "https://configured.example");
-    assert_eq!(named.issuer(), "https://from.response");
+    assert_eq!(fallback.identity.issuer(), "https://configured.example");
+    assert_eq!(named.identity.issuer(), "https://from.response");
+}
+
+#[tokio::test]
+async fn keeps_the_outermost_act_as_the_actor_with_its_chain_device_and_run() {
+    let stub = Stub::answering(json!({
+        "active": true,
+        "aud": "codehub",
+        "sub": "owner",
+        "client_id": "grn:acme/iam/device/d1",
+        "bot_run": "run-7",
+        "act": {
+            "sub": "grn:acme/iam/bot/b2",
+            "act": {"iss": "https://earlier.example", "sub": "grn:acme/iam/bot/b1"},
+        },
+    }))
+    .await;
+
+    let verified = stub.verifier().verify(&credential("t")).await.unwrap();
+
+    // The principal stays the owner; the bot is beside it, its issuer the token's where `act`
+    // names none.
+    assert_eq!(verified.identity.subject(), "owner");
+    let act = verified.act.unwrap();
+    assert_eq!(act.actor().issuer(), "https://configured.example");
+    assert_eq!(act.actor().subject(), "grn:acme/iam/bot/b2");
+    assert_eq!(act.chain().len(), 1);
+    assert_eq!(act.chain()[0].issuer(), "https://earlier.example");
+    assert_eq!(act.chain()[0].subject(), "grn:acme/iam/bot/b1");
+    assert_eq!(act.device(), Some("grn:acme/iam/device/d1"));
+    assert_eq!(act.run(), Some("run-7"));
+}
+
+#[tokio::test]
+async fn rejects_a_malformed_act_and_accepts_the_same_answer_without_one() {
+    let answer = json!({"active": true, "aud": "codehub", "sub": "owner", "client_id": 7});
+    // The control: the same answer without `act` is accepted, a client id that is no string
+    // unrecorded, as before `act` was read.
+    let without = Stub::answering(answer.clone()).await;
+    assert_eq!(
+        without.verifier().verify(&credential("t")).await.unwrap().act,
+        None
+    );
+    for (name, act) in [
+        ("not an object", json!("grn:acme/iam/bot/b")),
+        ("null", Value::Null),
+        ("no sub", json!({"iss": "https://configured.example"})),
+        ("sub not a string", json!({"sub": 7})),
+        ("empty sub", json!({"sub": ""})),
+        ("iss not a string", json!({"sub": "b", "iss": 7})),
+        ("iss null", json!({"sub": "b", "iss": null})),
+        ("nested not an object", json!({"sub": "b", "act": "a"})),
+        ("nested without sub", json!({"sub": "b", "act": {}})),
+    ] {
+        let mut malformed = answer.clone();
+        malformed["act"] = act;
+        let stub = Stub::answering(malformed).await;
+        assert_eq!(
+            stub.verifier().verify(&credential("t")).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

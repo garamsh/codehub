@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::domain::access::actor::Actor;
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::{Draft, DraftId, Edit, Instance};
 use crate::domain::source::path::Path;
@@ -28,8 +29,9 @@ pub struct IdleDraft {
 /// again whenever it is recorded into or described.
 #[async_trait::async_trait]
 pub trait DraftStore: Send + Sync {
-    /// The draft held under `draft`, created with `base` as its base and no changes where none is
-    /// held; a draft already held is returned as it is, keeping its own base.
+    /// The draft held under `draft`, created with `base` as its base, `actor` as the party that
+    /// opened it and no changes where none is held; a draft already held is returned as it is,
+    /// keeping its own base and actor.
     ///
     /// # Errors
     ///
@@ -39,6 +41,7 @@ pub trait DraftStore: Send + Sync {
         repository: RepositoryId,
         draft: &DraftId,
         base: Option<Address>,
+        actor: Option<&Actor>,
     ) -> Result<Draft, DraftStoreError>;
 
     /// Sets the description of the draft held under `draft`.

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
+use app::domain::access::actor::Actor;
 use app::domain::access::principal::{Caller, Principal};
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
@@ -1158,8 +1159,9 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterFirstGet<D> {
         repository: RepositoryId,
         draft: &DraftId,
         base: Option<Address>,
+        actor: Option<&Actor>,
     ) -> Result<Draft, DraftStoreError> {
-        self.inner.open(repository, draft, base).await
+        self.inner.open(repository, draft, base, actor).await
     }
 
     async fn describe(
@@ -1236,8 +1238,9 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterIdle<D> {
         repository: RepositoryId,
         draft: &DraftId,
         base: Option<Address>,
+        actor: Option<&Actor>,
     ) -> Result<Draft, DraftStoreError> {
-        self.inner.open(repository, draft, base).await
+        self.inner.open(repository, draft, base, actor).await
     }
 
     async fn describe(

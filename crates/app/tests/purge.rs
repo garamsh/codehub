@@ -93,6 +93,7 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
     let deletion = Deletion {
         at: 0,
         by: PrincipalId::new_v7(1, [1; 10]),
+        actor: None,
     };
     directory
         .delete_repository(&organisation, &name, &deletion)
@@ -268,6 +269,7 @@ impl Deployment {
         let deletion = Deletion {
             at: 0,
             by: PrincipalId::new_v7(1, [1; 10]),
+            actor: None,
         };
         directory
             .delete_repository(&organisation, &name, &deletion)

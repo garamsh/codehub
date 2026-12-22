@@ -308,6 +308,7 @@ impl Runs for RunsService {
                 organisation,
                 repository,
                 principal: caller.principal().id(),
+                actor: caller.actor().cloned(),
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,

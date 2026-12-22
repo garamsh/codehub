@@ -33,7 +33,8 @@ pub struct CreatedRepository {
     pub id: u64,
 }
 
-/// The caller's principal: its id, and the identity the server verified the token as.
+/// The caller's principal: its id, the identity the server verified the token as, and the bot
+/// acting for it where the token names one.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Principal {
     /// The principal's id, an opaque UUIDv7.
@@ -41,6 +42,18 @@ pub struct Principal {
     /// The issuer URL of the identity.
     pub issuer: String,
     /// The subject of the identity at that issuer.
+    pub subject: String,
+    /// The party acting for the principal, a bot for a bot's token; absent where none acts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Actor>,
+}
+
+/// The party a token names as acting for its principal (ADR 0101).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Actor {
+    /// The issuer of the actor's id.
+    pub issuer: String,
+    /// The actor's id at that issuer, a bot's GRN for a bot.
     pub subject: String,
 }
 

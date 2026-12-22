@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use app::domain::access::actor::Actor;
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::checks::job::{JobId, JobState};
@@ -44,6 +45,23 @@ pub(crate) fn principal_column(principal: PrincipalId) -> String {
 pub(crate) fn principal(text: &str) -> Result<PrincipalId, String> {
     text.parse()
         .map_err(|error| format!("a stored principal id is invalid: {error}"))
+}
+
+/// The issuer and subject columns an actor is stored in, both null where none acted (ADR 0101).
+pub(crate) fn actor_columns(actor: Option<&Actor>) -> (Option<&str>, Option<&str>) {
+    (actor.map(Actor::issuer), actor.map(Actor::subject))
+}
+
+/// The actor stored in the issuer and subject columns `issuer` and `subject`; none where both
+/// are null.
+pub(crate) fn actor(issuer: Option<String>, subject: Option<String>) -> Result<Option<Actor>, String> {
+    match (issuer, subject) {
+        (None, None) => Ok(None),
+        (Some(issuer), Some(subject)) => Actor::new(&issuer, &subject)
+            .map(Some)
+            .map_err(|error| format!("a stored actor is invalid: {error}")),
+        _ => Err("a stored actor has an issuer or a subject alone".to_owned()),
+    }
 }
 
 /// The registration stored as the `bigint` `value`.

@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::access::credential::Credential;
-use crate::domain::access::principal::{Identity, Principal};
+use crate::domain::access::principal::Principal;
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use crate::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use crate::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
 use crate::port::driven::checks::backlog::{Backlog, BacklogError, QueueBacklog};
 use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::directory_changes::{
@@ -151,12 +153,12 @@ impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
 
 #[async_trait::async_trait]
 impl<T: IdentityVerification> IdentityVerification for Observed<T> {
-    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Verified, IdentityError> {
         // A credential the verifier rejects is an answer, not a failure of the verifier.
         outbound(
             self.dependency,
             "verify",
-            |result: &Result<Identity, IdentityError>| {
+            |result: &Result<Verified, IdentityError>| {
                 matches!(result, Err(IdentityError::Backend(_)))
             },
             self.inner.verify(credential),

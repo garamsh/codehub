@@ -115,7 +115,7 @@
         "summary": "The principal the bearer token identifies.",
         "responses": {
           "200": {
-            "description": "The caller's principal id, and the issuer and subject of the identity the server verified the token as.",
+            "description": "The caller's principal id, the issuer and subject of the identity the server verified the token as, and the party acting for the principal where the token names one in `act` (ADR 0101).",
             "content": {
               "application/json": {
                 "schema": {
@@ -125,7 +125,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or its `act` is malformed.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6551,8 +6551,33 @@
             "type": "string",
             "minLength": 1,
             "description": "The subject of the identity the token was verified as."
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor",
+            "description": "The party acting for the principal, where the token names one; absent otherwise."
           }
         }
+      },
+      "Actor": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "subject"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "description": "The issuer of the actor's id: the token's `act.iss`, or the token's own `iss` where `act` names none."
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The actor's id within its issuer, `act.sub`: a bot's GRN for a bot's token (ADR 0100)."
+          }
+        },
+        "description": "The party a token names as acting for its principal, its outermost `act`: a bot for a bot's token. It is no principal and has no id (ADR 0101)."
       },
       "Member": {
         "type": "object",
@@ -7573,6 +7598,10 @@
               "$ref": "#/components/schemas/ChangedPath"
             },
             "description": "In path order; a path whose change leaves the base as it is is not listed."
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor",
+            "description": "The party that opened the workspace for its principal, where one did; absent where the principal opened it itself."
           }
         }
       },
@@ -8137,6 +8166,10 @@
               }
             ],
             "description": "Null until the run ends."
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor",
+            "description": "The party that started the run for its principal, where one did; absent where the principal started it itself."
           }
         }
       },

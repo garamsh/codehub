@@ -5,12 +5,13 @@ use std::sync::{Mutex, PoisonError};
 
 use adapter_memory::{MemoryDirectoryChanges, MemoryIdentityVerification, MemoryObjectStore};
 use app::domain::access::credential::Credential;
-use app::domain::access::principal::Identity;
 use app::domain::source::address::Address;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::observability::{BacklogGauges, MAX_LABEL_SETS, Observed};
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
 use app::port::driven::checks::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
 use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::directory_changes::{
@@ -47,7 +48,7 @@ struct FailingIdentity(IdentityError);
 
 #[async_trait::async_trait]
 impl IdentityVerification for FailingIdentity {
-    async fn verify(&self, _: &Credential) -> Result<Identity, IdentityError> {
+    async fn verify(&self, _: &Credential) -> Result<Verified, IdentityError> {
         Err(self.0.clone())
     }
 }

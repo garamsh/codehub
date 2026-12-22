@@ -4,9 +4,10 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::domain::access::actor::Act;
 use crate::domain::access::credential::Credential;
 use crate::domain::access::principal::{Caller, PRINCIPAL_ID_RANDOM_BYTES, Principal, PrincipalId};
-use crate::port::driven::access::identity_verification::IdentityVerification;
+use crate::port::driven::access::identity_verification::{IdentityVerification, Verified};
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driving::access::authentication::{Authentication, AuthenticationError};
 
@@ -45,14 +46,39 @@ fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
     Ok(PrincipalId::new_v7(millis, random))
 }
 
+/// The audit record of a call a party makes for principal `id` (ADR 0101): one log line, inside the
+/// span of the call, naming the principal, the actor, the earlier actors outermost first, and the
+/// device and the run the token was obtained for. A call without an actor is recorded as before.
+fn audit_act(id: PrincipalId, act: &Act) {
+    let chain = act
+        .chain()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    tracing::info!(
+        target: "codehub::audit",
+        principal = %id,
+        actor.issuer = act.actor().issuer(),
+        actor.subject = act.actor().subject(),
+        actor.chain = chain.as_str(),
+        device = act.device(),
+        bot_run = act.run(),
+        "a party acts for the principal"
+    );
+}
+
 #[async_trait::async_trait]
 impl Authentication for AuthenticationService {
     async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
-        let identity = self.identity.verify(credential).await?;
+        let Verified { identity, act } = self.identity.verify(credential).await?;
         let id = self
             .principals
             .resolve(&identity, new_principal_id()?)
             .await?;
-        Ok(Caller::new(Principal::new(id, identity)))
+        if let Some(act) = &act {
+            audit_act(id, act);
+        }
+        Ok(Caller::new(Principal::new(id, identity), act))
     }
 }
