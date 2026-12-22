@@ -1,6 +1,6 @@
 # ADR 0101: codehub records and shows the bot that acted for a principal, read from the token's `act`, and the bot is no principal of its own
 
-> Status: accepted
+> Status: accepted; "the first release uses none" for clusters superseded by ADR-0108
 > Date: 2026-12-21
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
