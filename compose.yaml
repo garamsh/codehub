@@ -260,7 +260,9 @@ services:
       s3-ready:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "/usr/bin/zot", "healthcheck", "/etc/zot/config.json"]
+      # The probe goes to the port by URL: given the configuration file it parses it anew first,
+      # and in CI that probe never passed although zot was serving (PR #483).
+      test: ["CMD", "/usr/bin/zot", "healthcheck", "--url", "http://127.0.0.1:5000/readyz"]
       interval: 1s
       timeout: 3s
       retries: 60
