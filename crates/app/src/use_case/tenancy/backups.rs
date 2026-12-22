@@ -306,6 +306,12 @@ where
                 pruned.unreadable
             ));
         }
+        if pruned.none_importable {
+            self.environment.log(&format!(
+                "backup: repository {}: no bundle in the layout imports; nothing was pruned from it",
+                claim.repository.value()
+            ));
+        }
         if claim.standing == Standing::Gone && pruned.left == 0 && pruned.held == 0 {
             self.schedule
                 .forget(claim)

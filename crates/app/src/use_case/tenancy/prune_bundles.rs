@@ -42,6 +42,8 @@ pub struct Pruned {
     /// Of those, the bundles whose manifest or metadata does not decode, as a later codehub's
     /// may not: while there is one, no blob is removed from the layout.
     pub unreadable: usize,
+    /// Whether the newest bundle was to be kept and none imports: then nothing was removed.
+    pub none_importable: bool,
     /// The blobs no bundle names that were written too recently to remove. With no bundle left
     /// either, the layout is gone.
     pub held: usize,
@@ -53,24 +55,29 @@ enum Read {
     Missing,
     /// Its manifest, or its metadata, does not decode.
     Unreadable(Vec<Address>),
-    /// Its manifest decodes: the blobs it names, and when it was made where that is known, from
-    /// its metadata or else from the index.
+    /// Its manifest decodes: the blobs it names, when it was made where that is known, from its
+    /// metadata or else from the index, and whether it imports: its metadata decodes and the
+    /// layout holds every layer it names.
     Readable {
         blobs: Vec<Address>,
         created_at: Option<i64>,
+        importable: bool,
     },
 }
 
 impl Prune<'_> {
-    /// Removes the backups made before `before`, keeping the newest bundle where `keep_newest`,
+    /// Removes the backups made before `before`, keeping the newest bundle that imports where
+    /// `keep_newest`,
     /// then every blob no remaining bundle names that was written more than [`UNNAMED_GRACE`]
     /// before `now`. An operator's export is never removed. The index is written before any blob
     /// is removed, so a reader never meets a bundle missing a blob, and only where it is still
     /// the one read, so that a backup added meanwhile stays; a layout left with no bundle and no
     /// blob loses its index and marker too.
     ///
-    /// A bundle whose manifest the layout lacks cannot be restored: it leaves the index, and is
-    /// not the newest. One whose metadata the layout lacks is as old as the index says, and is
+    /// A bundle imports where its manifest and metadata decode and the layout holds every layer it
+    /// names; one that does not is never the newest kept. Where `keep_newest` and no bundle
+    /// imports, nothing is removed. A bundle whose manifest the layout lacks cannot be restored: it
+    /// leaves the index. One whose metadata the layout lacks is as old as the index says, and is
     /// kept, with its blobs, where the index says nothing. One whose manifest or metadata does not
     /// decode may be a later codehub's: it is kept, and no blob is removed while it is there.
     ///
@@ -92,31 +99,56 @@ impl Prune<'_> {
         let mut missing = 0_usize;
         let mut unreadable = 0_usize;
         let mut left = 0_usize;
+        let mut none_importable = false;
         if let Some(index) = &index {
             let bundles = self.format.bundles(index)?;
             let exports = self.format.exports(index)?;
             let created = self.format.created(index)?;
+            let held: BTreeSet<Address> = self
+                .store
+                .blobs()
+                .await?
+                .into_iter()
+                .map(|blob| blob.digest)
+                .collect();
             let mut read = Vec::with_capacity(bundles.len());
             for bundle in &bundles {
-                read.push((bundle.digest, self.read(bundle.digest, &created).await?));
+                read.push((
+                    bundle.digest,
+                    self.read(bundle.digest, &created, &held).await?,
+                ));
             }
             let newest = read
                 .iter()
                 .rev()
-                .find(|(_, bundle)| !matches!(bundle, Read::Missing))
+                .find(|(_, bundle)| {
+                    matches!(
+                        bundle,
+                        Read::Readable {
+                            importable: true,
+                            ..
+                        }
+                    )
+                })
                 .map(|(digest, _)| *digest);
+            none_importable = keep_newest && newest.is_none() && !read.is_empty();
             for (digest, bundle) in read {
                 match bundle {
                     Read::Missing => {
                         missing = missing.saturating_add(1);
-                        removed.insert(digest);
+                        if !none_importable {
+                            removed.insert(digest);
+                        }
                     }
                     Read::Unreadable(blobs) => {
                         unreadable = unreadable.saturating_add(1);
                         kept.extend(blobs);
                     }
-                    Read::Readable { blobs, created_at } => {
-                        if exports.contains(&digest)
+                    Read::Readable {
+                        blobs, created_at, ..
+                    } => {
+                        if none_importable
+                            || exports.contains(&digest)
                             || created_at.is_none_or(|created_at| created_at >= before)
                             || (keep_newest && Some(digest) == newest)
                         {
@@ -144,7 +176,7 @@ impl Prune<'_> {
         // they are old enough that no backup can still be writing them. What a bundle that does
         // not decode names is not known, so then none goes.
         let mut held = 0_usize;
-        if unreadable == 0 {
+        if unreadable == 0 && !none_importable {
             for blob in self.store.blobs().await? {
                 if kept.contains(&blob.digest) {
                     continue;
@@ -167,6 +199,7 @@ impl Prune<'_> {
             missing,
             left,
             unreadable,
+            none_importable,
             held,
         })
     }
@@ -177,6 +210,7 @@ impl Prune<'_> {
         &self,
         digest: Address,
         created: &BTreeMap<Address, i64>,
+        held: &BTreeSet<Address>,
     ) -> Result<Read, PruneError> {
         let Some(bytes) = self.store.read(BundleFile::Blob(digest)).await? else {
             return Ok(Read::Missing);
@@ -184,6 +218,10 @@ impl Prune<'_> {
         let Ok(manifest) = self.format.read_manifest(&bytes) else {
             return Ok(Read::Unreadable(vec![digest]));
         };
+        let whole = manifest
+            .layers
+            .iter()
+            .all(|layer| held.contains(&layer.digest));
         let mut blobs = vec![digest, manifest.metadata.digest];
         blobs.extend(manifest.layers.iter().map(|layer| layer.digest));
         let Some(bytes) = self
@@ -194,6 +232,7 @@ impl Prune<'_> {
             return Ok(Read::Readable {
                 blobs,
                 created_at: created.get(&digest).copied(),
+                importable: false,
             });
         };
         let Ok(metadata) = self.format.read_metadata(&bytes) else {
@@ -207,6 +246,7 @@ impl Prune<'_> {
         Ok(Read::Readable {
             blobs,
             created_at: Some(metadata.created_at),
+            importable: whole,
         })
     }
 
