@@ -60,7 +60,8 @@ async fn queue(
 /// one of the pool's registrations offers every label the job asks for. The isolation a runner
 /// states is left out, since every runner the pool lets claim states at least the pool's. Held is
 /// what a registration of the pool has claimed and not ended: a job `running`, a run `running` or
-/// `reporting`.
+/// `reporting`. The runs of either are found through `runs_open` (migration 0037), which holds
+/// only those three states, so a pool costs no read of the ended runs.
 async fn pools(pool: &PgPool, statements: Statements) -> Result<Vec<PoolBacklog>, BacklogError> {
     let rows = statements
         .query_as::<(String, String, i64, i64)>(

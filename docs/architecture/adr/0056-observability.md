@@ -114,3 +114,7 @@ The calls to the dependencies are measured by one generic `Observed` decorator o
 - Operators need the pool's acquire time per request or per statement, and the probe's samples hide the stalls they are chasing.
 - The collector in a deployment cannot take HTTP, and the export needs gRPC or TLS in the process.
 - The cap of 16 label sets hides the labels of a deployment that really runs more than 16 distinct label sets in one queue, and `other` has to be split.
+
+## Errata
+
+- 2026-12-22: "It names no tenant data" no longer holds. ADR 0080's autoscaling report puts each runner pool's queued and held jobs on the scrape as `codehub_runner_pool_jobs_queued` and `codehub_runner_pool_jobs_held`, labelled with the organisation's and the pool's names (`crates/app/src/observability.rs`), so anyone who reaches a pod's port reads which organisations and pools exist and how busy they are. The route stays unauthenticated: the first edition runs inside one company, and the chart's `Ingress` and `HTTPRoute` do not carry `/metrics` (ADR 0060), so `operations.md` states that it is not exposed outside the cluster. The sign above, that the metrics begin to carry a tenant's names, has been met, and putting the route behind a token or its own port is the step it names once the scrape is reachable from outside the cluster or by tenants. The decision stands.

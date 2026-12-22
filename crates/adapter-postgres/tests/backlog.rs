@@ -17,10 +17,11 @@ use app::domain::source::draft::Instance;
 use app::domain::source::path::Prefix;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::backlog::Backlog;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::job_queue::{JobQueue, Reporter};
 use app::port::driving::checks::runners::{PoolRequest, Runners, Scope};
 use app::port::driving::tenancy::repositories::Repositories;
 use common::Harness;
+use sqlx::{Connection, PgConnection};
 use test_support::contract::runner_deployment::{
     RunnerDeployment, check, labels, land_checks, organisation,
 };
@@ -135,16 +136,25 @@ async fn each_pool_counts_what_its_runners_may_claim_and_what_they_hold() {
         harness: &harness,
         id: lib,
     };
+    let old = harness
+        .repositories()
+        .create_repository(&ada, &organisation("acme"), &"old".parse().unwrap())
+        .await
+        .unwrap();
+    let old = Repo {
+        harness: &harness,
+        id: old,
+    };
     let beta = harness.repository(&ada, "beta").await;
 
-    // `builders` takes the checks of `app` for a runner offering `linux`; `wide` takes the runs
-    // of every repository for a runner offering nothing; `idle` has no registration.
+    // `builders` takes the checks of `app` and `old` for a runner offering `linux`; `wide` takes
+    // the runs of every repository for a runner offering nothing; `idle` has no registration.
     pool(
         &harness,
         &ada,
         "acme",
         "builders",
-        Some(&["app"]),
+        Some(&["app", "old"]),
         PoolKinds::Checks,
     )
     .await;
@@ -165,13 +175,26 @@ async fn each_pool_counts_what_its_runners_may_claim_and_what_they_hold() {
     land_checks(&app, &ada, "checks", &specs).await;
     // A check of `lib`, which `builders` does not admit and `wide` takes no check of.
     land_checks(&lib, &ada, "checks", &[check("unit")]).await;
-    // Two runs `wide` takes, and one asking for a label it does not offer.
+    // Three runs `wide` takes, and one asking for a label it does not offer.
+    queue_run(&harness, &ada, "acme", lib.id, &[]).await;
     queue_run(&harness, &ada, "acme", lib.id, &[]).await;
     queue_run(&harness, &ada, "acme", lib.id, &[]).await;
     queue_run(&harness, &ada, "acme", app.id, &["linux"]).await;
     // `beta`'s check and run are its own pool's, though `wide` would admit such a run.
     land_checks(&beta, &ada, "checks", &[check("unit")]).await;
     queue_run(&harness, &ada, "beta", beta.id, &[]).await;
+    // A check `builders` and a run `wide` would take, in `old`, which is then marked deleted with
+    // both still queued. A deletion through the directory would cancel them, but the claim refuses
+    // whatever is queued in a deleted repository, and the count follows the claim.
+    land_checks(&old, &ada, "checks", &[check("unit")]).await;
+    queue_run(&harness, &ada, "acme", old.id, &[]).await;
+    let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
+    sqlx::query(
+        "update repositories set deleted_at = 1 where organisation = 'acme' and name = 'old'",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
 
     let statement = RunnerStatement::default();
     let token = JobTokenHash::new([0; 32]);
@@ -180,16 +203,28 @@ async fn each_pool_counts_what_its_runners_may_claim_and_what_they_hold() {
         .claim(&[builder], &statement, 0, 30, token)
         .await;
     assert!(job.unwrap().is_some());
+    // `wide`'s runner holds two runs: one running, and one reporting.
     let run = harness
         .queue
         .claim_run(&[runner], &statement, 0, 30, token)
         .await;
     assert!(run.unwrap().is_some());
+    let reported = harness
+        .queue
+        .claim_run(&[runner], &statement, 0, 30, token)
+        .await
+        .unwrap()
+        .unwrap();
+    harness
+        .queue
+        .begin_report(reported.id, &[runner], 0, 30, Reporter::Runner)
+        .await
+        .unwrap();
 
     let expected = [
         ("acme", "builders", 1, 1),
         ("acme", "idle", 0, 0),
-        ("acme", "wide", 1, 1),
+        ("acme", "wide", 1, 2),
         ("beta", "default", 2, 0),
     ]
     .map(|(org, pool, queued, held)| (org.to_owned(), pool.to_owned(), queued, held));
