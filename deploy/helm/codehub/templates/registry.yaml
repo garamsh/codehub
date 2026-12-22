@@ -1,3 +1,14 @@
+{{- /* Values of the registry before zot (ADR 0097), which a render would otherwise pass over in
+silence. */}}
+{{- $removed := dict
+  "storage" "zot stores in the bucket of s3, under oci/, and takes no storage of its own"
+  "httpSecret" "zot needs no secret shared between pods"
+  "replicas" "zot runs as one pod, since it rewrites a name's index whole on each push" }}
+{{- range $value, $reason := $removed }}
+{{- if hasKey $.Values.registry $value }}
+{{- fail (printf "registry.%s is no longer a value: %s; remove it" $value $reason) }}
+{{- end }}
+{{- end }}
 {{- if .Values.registry.enabled }}
 {{- $r := .Values.registry }}
 {{- $s3 := .Values.s3 }}
@@ -23,6 +34,7 @@
   "http" (dict
     "address" "0.0.0.0"
     "port" (toString $r.service.port)
+    "compat" (list "docker2s2")
     "auth" (dict
       "bearer" (dict
         "realm" (required "registry.realm is required" $r.realm)

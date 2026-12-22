@@ -283,7 +283,9 @@ configs:
   # bucket, its storage root (ADR 0088). The store's credentials are the AWS_* variables above,
   # which its S3 driver reads where the configuration names none. It takes the bearer tokens codehub
   # signs, by the JWKS of their one key, for the service and from the issuer codehub names
-  # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays.
+  # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays. It
+  # takes Docker's schema2 manifests and manifest lists besides OCI's (`compat`), as `docker push`
+  # sends them.
   registry:
     content: |
       {
@@ -306,6 +308,7 @@ configs:
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
+          "compat": ["docker2s2"],
           "auth": {
             "bearer": {
               "realm": "http://127.0.0.1:${CODEHUB_TEST_REGISTRY_REALM_PORT:?set from dev/test.env}/v1/registry/token",

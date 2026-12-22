@@ -16,12 +16,6 @@ pub(crate) const LAYOUTS: &str = "oci/oci";
 /// How long a signed request to the bucket stays valid.
 const SIGNATURE: Duration = Duration::from_secs(60);
 
-/// The media types of an index, which lists other manifests.
-const INDEX_TYPES: [&str; 2] = [
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-];
-
 /// The bucket zot stores in, and the credentials it is read with.
 pub struct Store<'a> {
     /// The URL of the S3-compatible object store.
@@ -41,8 +35,6 @@ pub struct Store<'a> {
 pub(crate) struct Manifest {
     /// Its digest, which the registry deletes it by.
     pub(crate) digest: String,
-    /// Whether it is an index, which zot refuses to outlive the manifests it lists.
-    pub(crate) index: bool,
 }
 
 #[derive(Deserialize)]
@@ -53,8 +45,6 @@ struct Index {
 
 #[derive(Deserialize)]
 struct Descriptor {
-    #[serde(rename = "mediaType", default)]
-    media_type: String,
     digest: String,
 }
 
@@ -84,7 +74,6 @@ fn manifests(index: &[u8]) -> Result<Vec<Manifest>, String> {
             .all(|manifest| manifest.digest != descriptor.digest)
         {
             listed.push(Manifest {
-                index: INDEX_TYPES.contains(&descriptor.media_type.as_str()),
                 digest: descriptor.digest,
             });
         }
@@ -136,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_each_manifest_once_and_marks_the_indexes() {
+    fn lists_each_manifest_once_of_any_media_type() {
         let index = br#"{"schemaVersion": 2, "manifests": [
             {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:a",
              "annotations": {"org.opencontainers.image.ref.name": "1"}},
@@ -148,17 +137,16 @@ mod tests {
             {"mediaType": "application/vnd.docker.distribution.manifest.v2+json",
              "digest": "sha256:d"}
         ]}"#;
-        let manifest = |digest: &str, index| Manifest {
+        let manifest = |digest: &str| Manifest {
             digest: digest.to_owned(),
-            index,
         };
         assert_eq!(
             manifests(index).unwrap(),
             [
-                manifest("sha256:a", false),
-                manifest("sha256:b", true),
-                manifest("sha256:c", true),
-                manifest("sha256:d", false),
+                manifest("sha256:a"),
+                manifest("sha256:b"),
+                manifest("sha256:c"),
+                manifest("sha256:d"),
             ]
         );
         assert_eq!(manifests(br#"{"schemaVersion": 2}"#).unwrap(), []);

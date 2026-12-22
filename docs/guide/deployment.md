@@ -96,11 +96,15 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 
 ### The registry
 
-Where `registry.enabled` the chart runs zot (ADR 0097) in the bucket of `s3`, under `oci/`, with the credentials given there; it keeps nothing of its own.
+Where `registry.enabled` the chart runs zot (ADR 0097) in the bucket of `s3`, under `oci/`, with the credentials given there; it keeps nothing of its own. It takes OCI and Docker schema2 manifests and manifest lists.
+
+- **An upgrade from the registry before zot starts empty.** The old registry's images are not moved: push again the images still needed. The old values `registry.storage`, `registry.httpSecret` and `registry.replicas` make the chart refuse to render, so that none is passed over in silence; remove them.
 
 - **One pod.** zot rewrites a name's index whole on each push and deletion, so the Deployment runs one pod and replaces it whole (`Recreate`): pushes and pulls wait while it restarts.
 - **Collection runs online** every `registry.gc.interval` and takes what no manifest holds of what is older than `registry.gc.delay`, an hour each by default. Nothing is made read-only.
+- **A manifest with no tag is collected**, unless an index lists it. An image pulled by its digest alone must keep a tag, or it goes at a collection.
 - **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest. The next collection reclaims the bytes.
+- **A purged repository's blobs** stay readable by digest under its names until the next collection, about two hours at the default `gc` values; its manifests, by tag or by digest, are gone at once.
 - **A key rotation is one switch.** zot trusts one key, so replace `registry.keySecret`'s PEM and JWKS together and restart the registry and the roles that sign (`api`, `worker`); a token signed with the old key fails until its client asks for another.
 
 ## Secret contract

@@ -236,8 +236,8 @@ impl ZotImages {
         }
     }
 
-    /// Deletes every manifest of `name`, the indexes before the manifests they list, and again
-    /// what zot refused while an index still listed it. A name the catalogue lists has a layout,
+    /// Deletes every manifest of `name`, and again what zot refused while an index still listed
+    /// it, until a round deletes nothing more. A name the catalogue lists has a layout,
     /// and one without is a zot that no longer keeps it where it is read.
     async fn purge_name(
         &self,
@@ -254,7 +254,6 @@ impl ZotImages {
                     "the registry lists {name} and keeps no layout of it under {LAYOUTS}/"
                 ))
             })?;
-        left.sort_by_key(|manifest| !manifest.index);
         while !left.is_empty() {
             let mut listed = Vec::new();
             for manifest in &left {

@@ -513,6 +513,29 @@ fn refuses_a_transit_signer_beside_a_key_or_without_its_settings() {
 }
 
 #[test]
+fn refuses_the_values_of_the_registry_before_zot() {
+    // The control: the values render without them.
+    assert!(helm(&[]).is_ok());
+    for (set, what) in [
+        (
+            "registry.storage.s3.bucket=images",
+            "registry.storage is no longer a value",
+        ),
+        (
+            "registry.httpSecret.name=codehub-registry-http",
+            "registry.httpSecret is no longer a value",
+        ),
+        (
+            "registry.replicas=2",
+            "registry.replicas is no longer a value",
+        ),
+    ] {
+        let refusal = helm(&["--set", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+#[test]
 fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_collection_job() {
     let objects = render(&[]);
 
@@ -531,6 +554,10 @@ fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_c
     assert_eq!(driver["bucket"], "codehub");
     assert_eq!(driver["regionendpoint"], "https://s3.example.com");
     assert_eq!(driver["secure"], Value::Bool(true));
+    assert_eq!(
+        config["http"]["compat"],
+        serde_norway::from_str::<Value>("[docker2s2]").unwrap()
+    );
     let bearer = &config["http"]["auth"]["bearer"];
     assert_eq!(
         bearer["realm"],
