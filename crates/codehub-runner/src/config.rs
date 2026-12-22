@@ -1,6 +1,7 @@
 //! The runner's settings, read from flags and the environment.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -10,6 +11,12 @@ pub const DEFAULT_JOB_TOKEN_FILE: &str = "/run/codehub/job-token";
 
 /// The job agent's program, where no other is given: `job-agent` on the `PATH`.
 pub const DEFAULT_JOB_AGENT_COMMAND: &str = "job-agent";
+
+/// The default of `--drain-timeout`, 10 minutes.
+pub const DEFAULT_DRAIN_TIMEOUT_SECONDS: u64 = 10 * 60;
+
+/// The most bytes the host driver's shared object cache keeps between jobs by default: 10 GiB.
+pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
 
 /// Where the runner runs a job's command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
@@ -134,6 +141,22 @@ pub struct Config {
     #[arg(long)]
     pub once: bool,
 
+    /// The most jobs run at once.
+    #[arg(long, env = "CODEHUB_RUNNER_MAX_JOBS", default_value_t = NonZeroUsize::MIN)]
+    pub max_jobs: NonZeroUsize,
+
+    /// The name of this runner instance; the host name where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_NAME")]
+    pub name: Option<String>,
+
+    /// Seconds running jobs have to end after SIGTERM, before they are stopped and released.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_DRAIN_TIMEOUT",
+        default_value_t = DEFAULT_DRAIN_TIMEOUT_SECONDS
+    )]
+    pub drain_timeout: u64,
+
     /// Where a job's command runs.
     #[arg(
         long,
@@ -142,6 +165,15 @@ pub struct Config {
         default_value = "host"
     )]
     pub executor: ExecutorKind,
+
+    /// The most bytes of files the host driver's object cache keeps between jobs; after each job
+    /// its agent removes the least recently used until it fits.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_OBJECT_CACHE_SIZE",
+        default_value_t = DEFAULT_OBJECT_CACHE_SIZE
+    )]
+    pub object_cache_size: u64,
 }
 
 impl fmt::Debug for Config {
@@ -158,7 +190,11 @@ impl fmt::Debug for Config {
             job_server_url,
             job_token_file,
             once,
+            max_jobs,
+            name,
+            drain_timeout,
             executor,
+            object_cache_size,
         } = self;
         f.debug_struct("Config")
             .field("command", command)
@@ -172,7 +208,11 @@ impl fmt::Debug for Config {
             .field("job_server_url", job_server_url)
             .field("job_token_file", job_token_file)
             .field("once", once)
+            .field("max_jobs", max_jobs)
+            .field("name", name)
+            .field("drain_timeout", drain_timeout)
             .field("executor", executor)
+            .field("object_cache_size", object_cache_size)
             .finish()
     }
 }
@@ -190,6 +230,30 @@ mod tests {
         let config = parse(&["--server", "http://s", "--token-file", "/t", "--once"]).unwrap();
         assert!(config.once);
         assert_eq!(config.token_file, Some(PathBuf::from("/t")));
+    }
+
+    #[test]
+    fn one_job_and_a_ten_minute_drain_are_the_defaults_and_no_jobs_are_refused() {
+        let server = ["--server", "http://s", "--token-file", "/t"];
+        let config = parse(&server).unwrap();
+        assert_eq!((config.max_jobs.get(), config.drain_timeout), (1, 600));
+        assert_eq!(config.name, None);
+        assert!(parse(&[&server[..], &["--max-jobs", "0"]].concat()).is_err());
+        let set = ["--max-jobs", "3", "--name", "a", "--drain-timeout", "5"];
+        let config = parse(&[&server[..], &set].concat()).unwrap();
+        assert_eq!((config.max_jobs.get(), config.drain_timeout), (3, 5));
+        assert_eq!(config.name.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn the_object_cache_keeps_ten_gib_unless_told_otherwise() {
+        let server = ["--server", "http://s", "--token-file", "/t"];
+        assert_eq!(
+            parse(&server).unwrap().object_cache_size,
+            10 * 1024 * 1024 * 1024
+        );
+        let set = [&server[..], &["--object-cache-size", "1024"]].concat();
+        assert_eq!(parse(&set).unwrap().object_cache_size, 1024);
     }
 
     #[test]

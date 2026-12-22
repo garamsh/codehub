@@ -69,6 +69,18 @@ enum WireHeartbeat {
     Ended,
 }
 
+/// The body of the question which jobs are held.
+#[derive(Serialize)]
+struct WireHeldRequest {
+    jobs: Vec<u64>,
+}
+
+/// Its answer.
+#[derive(Deserialize)]
+struct WireHeld {
+    held: Vec<u64>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum WireReason {
@@ -296,6 +308,29 @@ impl JobSource for HttpJobSource {
             }
         };
         sent.map(|_| ())
+    }
+
+    async fn release(&self, job: JobId) -> Result<(), SourceError> {
+        self.post(
+            &format!("/v1/runner/jobs/{job}/release"),
+            self.call_timeout,
+            None::<&()>,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError> {
+        let body = WireHeldRequest {
+            jobs: jobs.iter().map(|job| job.value()).collect(),
+        };
+        let answer: WireHeld = self
+            .post("/v1/runner/jobs/held", self.call_timeout, Some(&body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| SourceError::Malformed(error.to_string()))?;
+        Ok(answer.held.into_iter().map(JobId::new).collect())
     }
 }
 

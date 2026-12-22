@@ -18,9 +18,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::signal::unix::{SignalKind, signal};
+
 pub use crate::config::Config;
 use crate::config::{CheckExecutor, Command, ExecutorKind};
-use crate::core::{Agent, Mode};
+use crate::core::{Agent, Mode, Options};
 use crate::driver::Driver;
 use crate::host::HostDriver;
 use crate::http_source::HttpJobSource;
@@ -39,6 +41,10 @@ pub enum Error {
     Missing(&'static str),
     /// The trace export could not be set up.
     Telemetry(String),
+    /// The runner could not listen for SIGTERM.
+    Signal(std::io::Error),
+    /// The environments that dead runners left in the work directory could not be removed.
+    Leftovers(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -48,6 +54,11 @@ impl fmt::Display for Error {
             Self::Claim(error) => write!(f, "claiming a job failed: {error}"),
             Self::Missing(flag) => write!(f, "{flag} is required"),
             Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
+            Self::Signal(error) => write!(f, "listening for SIGTERM failed: {error}"),
+            Self::Leftovers(error) => write!(
+                f,
+                "removing the environments left in the work directory failed: {error}"
+            ),
         }
     }
 }
@@ -57,11 +68,13 @@ impl std::error::Error for Error {}
 /// Runs the runner as `config` says.
 ///
 /// This is the composition site: it builds the token source, the HTTP job source and the driver
-/// `--executor` names, and hands them to the loop with how to start the job agent.
+/// `--executor` names, and hands them to the loop with how to start the job agent; the loop drains
+/// on SIGTERM.
 ///
 /// # Errors
 ///
-/// An [`Error`] where a setting is missing or unusable, or where `--once` could not claim.
+/// An [`Error`] where a setting is missing or unusable, where SIGTERM cannot be listened for, or
+/// where `--once` could not claim.
 pub async fn run(config: Config) -> Result<ExitCode, Error> {
     match config.command {
         Some(Command::CheckExecutor(check)) => return Ok(check_executor(*check).await),
@@ -89,15 +102,24 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     let server = config.server.ok_or(Error::Missing("--server"))?;
     let source: Arc<dyn JobSource> =
         Arc::new(HttpJobSource::new(http.clone(), &server, tokens).with_executor(config.executor));
-    let mode = if config.once {
-        Mode::Once
-    } else {
-        Mode::Forever
+    let options = Options {
+        mode: if config.once {
+            Mode::Once
+        } else {
+            Mode::Forever
+        },
+        max_jobs: config.max_jobs,
+        drain_timeout: Duration::from_secs(config.drain_timeout),
     };
+    let name = config.name.unwrap_or_else(host_name);
     let driver: Arc<dyn Driver> = match config.executor {
         ExecutorKind::Host => {
             let work_dir = config.work_dir.unwrap_or_else(std::env::temp_dir);
-            let host = HostDriver::new(work_dir);
+            let host = HostDriver::new(work_dir).with_cache_size(config.object_cache_size);
+            let removed = host.clear().await.map_err(Error::Leftovers)?;
+            if removed > 0 {
+                eprintln!("removed {removed} environments that dead runners left");
+            }
             Arc::new(match hidden {
                 Some(name) => host.hiding(name),
                 None => host,
@@ -111,12 +133,25 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
             .then(|| PathBuf::from(config.job_token_file)),
     };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
-    let ran = core::run(&*source, &*driver, &agent, mode).await;
+    let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signal)?;
+    eprintln!("runner {name} takes up to {} jobs", options.max_jobs);
+    let ran = core::run(source, driver, &agent, options, async move {
+        terminate.recv().await;
+    })
+    .await;
     if let Some(telemetry) = telemetry {
         telemetry.shutdown().await;
     }
     ran.map_err(Error::Claim)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The machine's host name, the default name of a runner instance.
+fn host_name() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Runs the executor check: builds the driver `--executor` names as the runner does, with no

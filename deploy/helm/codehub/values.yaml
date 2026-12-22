@@ -297,6 +297,11 @@ runner:
     repository: codehub/runner
     tag: ""
   replicas: 1
+  # The most jobs one pod runs at once; size the resources for that many.
+  maxJobs: 1
+  # Seconds running jobs have to end when a pod is stopped, before they go back to the queue. The
+  # pod's termination grace period is a minute longer.
+  drainTimeoutSeconds: 600
   resources:
     requests: {cpu: 500m, memory: 512Mi}
     limits: {memory: 2Gi}
