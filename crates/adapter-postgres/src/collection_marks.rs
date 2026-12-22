@@ -100,7 +100,12 @@ impl CollectionMarks for PostgresCollectionMarks {
         addresses: &[Address],
     ) -> Result<Vec<Address>, CollectionMarksError> {
         // A row a reference removed first is not there to claim; one it waits on is claimed
-        // first, and the reference then finds it claimed.
+        // first, and the reference then finds it claimed. The rows are locked in the order of
+        // their addresses, as `keep` locks them, so that the two never wait on each other.
+        let id = repository(repository_id)?;
+        let digests = digests(addresses);
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        lock(self.statements, &mut transaction, id, &digests).await?;
         let rows = self
             .statements
             .query_scalar::<Vec<u8>>(
@@ -108,12 +113,15 @@ impl CollectionMarks for PostgresCollectionMarks {
                  where repository = $1 and address = any($2) and not claimed \
                  returning address",
             )
-            .bind(repository(repository_id)?)
-            .bind(digests(addresses))
-            .fetch_all(&self.pool)
+            .bind(id)
+            .bind(&digests)
+            .fetch_all(&mut *transaction)
             .await
             .map_err(backend)?;
-        self::addresses(rows)
+        transaction.commit().await.map_err(backend)?;
+        let mut claimed = self::addresses(rows)?;
+        claimed.sort();
+        Ok(claimed)
     }
 
     async fn unmark(
@@ -139,8 +147,9 @@ impl CollectionMarks for PostgresCollectionMarks {
         let id = repository(repository_id)?;
         let digests = digests(addresses);
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        // The removal waits on a claim of the same row and then passes it over. The second
-        // statement reads anew, so it sees the claim that won.
+        // The lock waits on a claim of the same row; the removal then passes a claimed row over,
+        // and the last statement reads anew, so it sees the claim that won.
+        lock(self.statements, &mut transaction, id, &digests).await?;
         self.statements
             .query(
                 "delete from collection_marks \
@@ -165,6 +174,28 @@ impl CollectionMarks for PostgresCollectionMarks {
         transaction.commit().await.map_err(backend)?;
         Ok(addresses_set(claimed)?)
     }
+}
+
+/// Locks the marks of `digests` in `repository`, in the order of their addresses, for the rest of
+/// `transaction`.
+async fn lock(
+    statements: Statements,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repository: i64,
+    digests: &[Vec<u8>],
+) -> Result<(), CollectionMarksError> {
+    statements
+        .query(
+            "select 1 from collection_marks \
+             where repository = $1 and address = any($2) \
+             order by address for update",
+        )
+        .bind(repository)
+        .bind(digests)
+        .execute(&mut **transaction)
+        .await
+        .map_err(backend)?;
+    Ok(())
 }
 
 fn addresses_set(rows: Vec<Vec<u8>>) -> Result<BTreeSet<Address>, CollectionMarksError> {

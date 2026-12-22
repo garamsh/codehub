@@ -840,7 +840,9 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         )?
         .map(backing_up),
     );
-    background.push(collecting(&database, objects.clone(), &options.collection));
+    if options.collection.collection_enabled {
+        background.push(collecting(&database, objects.clone(), &options.collection));
+    }
     background.push(purging(
         &database,
         objects,
@@ -966,7 +968,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         None => None,
     }
     .map(backing_up);
-    let collection = collection.map(|options| collecting(&database, objects.clone(), options));
+    let collection = collection
+        .filter(|options| options.collection_enabled)
+        .map(|options| collecting(&database, objects.clone(), options));
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),

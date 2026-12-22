@@ -100,13 +100,17 @@ With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or
 
 ## Collecting unreferenced objects
 
-The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083). An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), where `--collection-enabled` is given. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+
+- The collection is off by default. An installation cannot yet tell that its object store is its own, so two installations given one bucket, as a staging copy pointed at production's, would each delete the objects only the other references. Turn it on only where the bucket holds this installation's objects alone; it will be on by default once an installation checks that (issue #468).
 
 - A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
 - A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
 - What is referenced is what any changeset the log holds names, on a ref or not, what an open workspace stages, the trees of the cache refs and the outputs of the jobs and runs, followed to their files and chunks. Cache refs and outputs are kept however old for now; their removal after the output retention is not built.
 - An upload or a request that references a marked object removes the mark first, so the object stays. One that meets an object a sweep has claimed for deletion is answered as missing it, as an object never uploaded is.
 - A sweep that cannot read a tree or a chunk list a reference reaches deletes nothing and fails.
+- A database restored to a point older than the grace may name objects a sweep has deleted since. Keep `--collection-grace-days` longer than the database's backups are kept, so that every point a restore can reach is younger than the grace.
+- A sweep renews its lease as it reads and checks it anew before each batch of deletions, so a sweep that stalled past its lease deletes nothing more once another worker holds the repository.
 - Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
 - `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
 
@@ -262,6 +266,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
 | `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
 | `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
+| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083); off by default. |
 | `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
 | `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 

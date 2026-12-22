@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
@@ -22,6 +24,9 @@ use crate::database::Database;
 use crate::retry;
 use crate::runs;
 use crate::statements::Statements;
+
+/// The runs `referenced` reads at a time.
+const RUN_PAGE: i64 = 1000;
 
 /// The columns of a job, in the order [`JobRow`] reads them.
 macro_rules! job_columns {
@@ -929,69 +934,88 @@ impl JobQueue for PostgresJobQueue {
     async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
         let repository = conversion::repository_column(repository).map_err(backend)?;
         let address = |bytes: Vec<u8>| conversion::address(bytes).map_err(backend);
-        let mut referenced = Referenced::default();
         let outputs = self
             .statements
             .query_scalar::<Vec<u8>>(
-                "select output_tree from jobs where repository = $1 and output_tree is not null",
+                "select distinct output_tree from jobs \
+                 where repository = $1 and output_tree is not null",
             )
             .bind(repository)
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?;
+        let mut trees = BTreeSet::new();
+        let mut streams = BTreeSet::new();
+        let mut files = BTreeSet::new();
         for tree in outputs {
-            referenced.trees.push(address(tree)?);
+            trees.insert(address(tree)?);
         }
-        let runs = self
-            .statements
-            .query_as::<RunReferences>(
-                "select file_kinds, file_contents, cache_trees, stdout_address, stderr_address, \
-                     output_tree, change_kinds, change_contents \
-                 from runs where repository = $1",
-            )
-            .bind(repository)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(backend)?;
-        for run in runs {
-            for (kind, content) in run.file_kinds.iter().zip(run.file_contents) {
-                referenced
-                    .files
-                    .push(conversion::file(kind, address(content)?).map_err(backend)?);
-            }
-            for tree in run.cache_trees.into_iter().chain(run.output_tree) {
-                referenced.trees.push(address(tree)?);
-            }
-            for stream in run.stdout_address.into_iter().chain(run.stderr_address) {
-                referenced.objects.push(address(stream)?);
-            }
-            let changes = run
-                .change_kinds
-                .unwrap_or_default()
-                .into_iter()
-                .zip(run.change_contents.unwrap_or_default());
-            for (kind, content) in changes {
-                // A deletion's content is empty.
-                if kind != "deleted" {
-                    referenced
-                        .files
-                        .push(conversion::file(&kind, address(content)?).map_err(backend)?);
+        // A page of runs at a time, each page's objects told once: runs of one workspace send the
+        // same files again and again, and every run of a repository may be many.
+        let mut after = i64::MIN;
+        loop {
+            let last = self
+                .statements
+                .query_scalar::<Option<i64>>(
+                    "select max(id) from (select id from runs \
+                     where repository = $1 and id > $2 order by id limit $3) page",
+                )
+                .bind(repository)
+                .bind(after)
+                .bind(RUN_PAGE)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(backend)?;
+            let Some(last) = last else {
+                break;
+            };
+            let rows = self
+                .statements
+                .query_as::<(String, Vec<u8>)>(
+                    "with page as (select * from runs \
+                         where repository = $1 and id > $2 and id <= $3) \
+                     select 'tree', tree from page, unnest(page.cache_trees) tree \
+                     union select 'tree', output_tree from page where output_tree is not null \
+                     union select 'stream', stdout_address from page \
+                         where stdout_address is not null \
+                     union select 'stream', stderr_address from page \
+                         where stderr_address is not null \
+                     union select file.kind, file.content \
+                         from page, unnest(page.file_kinds, page.file_contents) file(kind, content) \
+                     union select change.kind, change.content \
+                         from page, unnest(page.change_kinds, page.change_contents) \
+                             change(kind, content) \
+                         where change.kind <> 'deleted'",
+                )
+                .bind(repository)
+                .bind(after)
+                .bind(last)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(backend)?;
+            for (kind, content) in rows {
+                match kind.as_str() {
+                    "tree" => {
+                        trees.insert(address(content)?);
+                    }
+                    "stream" => {
+                        streams.insert(address(content)?);
+                    }
+                    // A deletion's content is empty, and is left out above.
+                    _ => {
+                        files.insert((kind, content));
+                    }
                 }
             }
+            after = last;
         }
-        Ok(referenced)
+        Ok(Referenced {
+            trees: trees.into_iter().collect(),
+            files: files
+                .into_iter()
+                .map(|(kind, content)| conversion::file(&kind, address(content)?).map_err(backend))
+                .collect::<Result<_, _>>()?,
+            objects: streams.into_iter().collect(),
+        })
     }
-}
-
-/// The columns of a run that name objects.
-#[derive(FromRow)]
-struct RunReferences {
-    file_kinds: Vec<String>,
-    file_contents: Vec<Vec<u8>>,
-    cache_trees: Vec<Vec<u8>>,
-    stdout_address: Option<Vec<u8>>,
-    stderr_address: Option<Vec<u8>>,
-    output_tree: Option<Vec<u8>>,
-    change_kinds: Option<Vec<String>>,
-    change_contents: Option<Vec<Vec<u8>>>,
 }

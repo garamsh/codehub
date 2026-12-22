@@ -839,6 +839,11 @@ impl BackupOptions {
 /// The collection of the objects nothing references (ADR 0083), which every repository has.
 #[derive(Args, Debug)]
 pub struct CollectionOptions {
+    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
+    /// Two installations that share one object store would delete each other's objects, so it is
+    /// off until each installation can tell that the store is its own.
+    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    pub collection_enabled: bool,
     /// The hours from one sweep of a repository's objects to its next.
     #[arg(
         long,
@@ -1681,6 +1686,7 @@ mod tests {
                 },
             }),
             collection: CollectionOptions {
+                collection_enabled: false,
                 collection_interval_hours: 24,
                 collection_grace_days: 7,
             },
@@ -1792,7 +1798,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 87, "{all:?}");
+        assert_eq!(all.len(), 88, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1853,7 +1859,11 @@ mod tests {
             "bundle-s3-access-key",
             "bundle-s3-secret-key",
         ];
-        let collection = ["collection-interval-hours", "collection-grace-days"];
+        let collection = [
+            "collection-enabled",
+            "collection-interval-hours",
+            "collection-grace-days",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };

@@ -151,6 +151,10 @@ struct Reached {
     objects: BTreeSet<Address>,
     /// The chunk lists of chunked files, whose chunks are reached too.
     lists: BTreeSet<Address>,
+    /// Every tree whose entries were read or are to be read. Apart from `objects`, since a tree's
+    /// bytes may be a file's or a stream's too, and reaching it as one of those first must not
+    /// leave its entries unread.
+    expanded: BTreeSet<Address>,
     /// Trees in the object store whose entries are still to read.
     trees: Vec<Address>,
 }
@@ -164,7 +168,8 @@ impl Reached {
     }
 
     fn tree(&mut self, tree: Address) {
-        if self.objects.insert(tree) && tree != empty_output_tree() {
+        self.objects.insert(tree);
+        if tree != empty_output_tree() && self.expanded.insert(tree) {
             self.trees.push(tree);
         }
     }
@@ -173,6 +178,17 @@ impl Reached {
 impl Collect<'_> {
     async fn proceed(&self) -> Result<(), CollectError> {
         if self.progress.proceed().await {
+            Ok(())
+        } else {
+            Err(CollectError::Stopped)
+        }
+    }
+
+    /// Checks that the sweep still holds its claim, however recently it last did, just before a
+    /// batch of deletions; a sweep that stalled past its lease, while another claimed the
+    /// repository, then deletes nothing more.
+    async fn confirm(&self) -> Result<(), CollectError> {
+        if self.progress.confirm().await {
             Ok(())
         } else {
             Err(CollectError::Stopped)
@@ -233,6 +249,7 @@ impl Collect<'_> {
             };
         }
         while let Some(address) = reached.trees.pop() {
+            self.proceed().await?;
             let bytes = self.read(repository, address, "tree").await?;
             let tree =
                 Tree::decode(&bytes).map_err(|error| failed(format!("tree {address}: {error}")))?;
@@ -244,6 +261,7 @@ impl Collect<'_> {
             }
         }
         for list in std::mem::take(&mut reached.lists) {
+            self.proceed().await?;
             let bytes = self.read(repository, list, "chunk list").await?;
             let chunks = ChunkList::decode(&bytes)
                 .map_err(|error| failed(format!("chunk list {list}: {error}")))?;
@@ -304,7 +322,7 @@ impl Collect<'_> {
             claimed.extend(ports.marks.claim(repository, page).await.map_err(failed)?);
         }
         for page in claimed.chunks(PAGE) {
-            self.proceed().await?;
+            self.confirm().await?;
             ports
                 .objects
                 .remove(repository, page)

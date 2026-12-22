@@ -21,6 +21,13 @@ pub trait Progress: Send + Sync {
     /// Called between bounded steps; `false` stops the write, which then fails with
     /// [`WriteError::Stopped`].
     async fn proceed(&self) -> bool;
+
+    /// Called just before a step that cannot be undone, such as a deletion; unlike
+    /// [`Progress::proceed`], which may answer from a recent check, it checks anew. `false` stops
+    /// the work before that step.
+    async fn confirm(&self) -> bool {
+        self.proceed().await
+    }
 }
 
 /// A write that is never stopped.

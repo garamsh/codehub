@@ -144,6 +144,20 @@ where
         if now.saturating_sub(last) < RENEWAL {
             return true;
         }
+        self.renew(now).await
+    }
+
+    async fn confirm(&self) -> bool {
+        self.renew(self.environment.monotonic()).await
+    }
+}
+
+impl<E> Renewal<'_, E>
+where
+    E: BackgroundEnvironment + Send + Sync,
+{
+    /// Renews the lease; `now` is the monotonic time it is renewed as of.
+    async fn renew(&self, now: Duration) -> bool {
         let renewed = self
             .schedule
             .renew(&self.claim, self.environment.now(), seconds(LEASE))
