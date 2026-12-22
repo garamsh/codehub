@@ -7,33 +7,37 @@ pub mod common;
 use std::sync::Arc;
 
 use adapter_memory::MemoryJobQueue;
-use app::domain::address::Address;
-use app::domain::check::CheckKey;
-use app::domain::draft::{DraftId, Instance};
-use app::domain::job::{
+use app::domain::access::principal::PrincipalId;
+use app::domain::checks::check::CheckKey;
+use app::domain::checks::job::{
     Heartbeat, Job, JobId, JobResult, NewJob, Outcome, Resolution, empty_output_tree,
 };
-use app::domain::job_token::JobTokenHash;
-use app::domain::name::{DraftName, OrganisationName};
-use app::domain::path::Path;
-use app::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::domain::run::{NewRun, Run, RunId, RunResult};
-use app::domain::runner::RegistrationId;
-use app::port::driven::cache_refs::CacheRefs;
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
-use app::port::driven::runner_registry::RunnerRegistry;
-use app::port::driving::jobs::Jobs;
-use app::port::driving::revert::{QueueChecksError, RevertError};
-use app::port::driving::source_control::{LandError, Landing, SourceControl, SourceControlError};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters, SettleError};
-use app::use_case::source_control::{AfterLanding, AfterLandingError};
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
+use app::domain::checks::run::{NewRun, Run, RunId, RunResult};
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::address::Address;
+use app::domain::source::draft::{DraftId, Instance};
+use app::domain::source::path::Path;
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::name::{DraftName, OrganisationName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
+use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::draft_store::DraftStore;
+use app::port::driving::checks::jobs::Jobs;
+use app::port::driving::checks::revert::{QueueChecksError, RevertError};
+use app::port::driving::source::source_control::{
+    LandError, Landing, SourceControl, SourceControlError,
+};
+use app::use_case::checks::post_land_checks::{
+    PostLandChecks, PostLandChecksAdapters, SettleError,
+};
+use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::source::source_control::{AfterLanding, AfterLandingError};
 use common::Harness;
 use test_support::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, definitions, land, organisation, runner, text,

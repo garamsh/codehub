@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use crate::contract::{Deployment, Repo};
-use app::domain::address::Address;
-use app::domain::changeset::{Change, Changeset};
-use app::domain::file::{File, FileKind};
-use app::port::driven::changeset_log::ChangesetLog;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::{Change, Changeset};
+use app::domain::source::file::{File, FileKind};
+use app::port::driven::source::changeset_log::ChangesetLog;
 
 /// Appends a changeset by `author` at `timestamp` that sets each `(path, content)`.
 pub(crate) async fn append<H: Deployment>(

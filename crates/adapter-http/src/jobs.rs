@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::changeset::Change;
-use app::domain::file::{File, FileKind};
-use app::domain::job::{Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason};
-use app::domain::path::{Path, Prefix};
-use app::domain::pool::{InstanceName, Isolation, RunnerStatement};
-use app::domain::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
-use app::port::driving::jobs::{
+use app::domain::checks::job::{
+    Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason,
+};
+use app::domain::checks::pool::{InstanceName, Isolation, RunnerStatement};
+use app::domain::checks::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
+use app::domain::source::changeset::Change;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Path, Prefix};
+use app::port::driving::checks::jobs::{
     Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
 };
 use axum::Json;
@@ -100,8 +102,8 @@ impl From<ClaimedFile> for JobFileBody {
             path: file.path.to_string(),
             address: file.address.to_string(),
             size: file.size,
-            executable: matches!(file.kind, app::domain::file::FileKind::Executable),
-            symlink: matches!(file.kind, app::domain::file::FileKind::Symlink),
+            executable: matches!(file.kind, app::domain::source::file::FileKind::Executable),
+            symlink: matches!(file.kind, app::domain::source::file::FileKind::Symlink),
             chunked: file.chunked,
             download: file.download.into(),
             chunks: chunk_bodies(file.chunks),

@@ -262,7 +262,7 @@ async fn a_request_exports_one_trace_across_its_calls_and_names_it_in_the_log() 
 /// The address of one byte, for an upload grant request.
 #[cfg(test)]
 fn codehub_address() -> String {
-    app::domain::address::Address::of(b"x").to_string()
+    app::domain::source::address::Address::of(b"x").to_string()
 }
 
 #[tokio::test]

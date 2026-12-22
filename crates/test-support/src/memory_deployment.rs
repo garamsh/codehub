@@ -10,11 +10,11 @@ use adapter_memory::{
     MemoryOwedChecks, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
     MemoryRunnerRegistry,
 };
-use app::domain::check::CheckDefinition;
-use app::domain::repository::RepositoryId;
-use app::domain::run::RunSettings;
-use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
-use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
+use app::domain::checks::check::CheckDefinition;
+use app::domain::checks::run::RunSettings;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
+use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, HeldRelay};

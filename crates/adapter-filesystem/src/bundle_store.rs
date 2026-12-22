@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use app::port::driven::bundle_store::{BundleFile, BundleStore, BundleStoreError};
+use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
 
 /// A bundle layout in one directory, created as its files are written.
 ///

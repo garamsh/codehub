@@ -8,36 +8,36 @@ use crate::contract::runner_deployment::{
 };
 use std::sync::Arc;
 
-use app::domain::address::Address;
-use app::domain::file::{File, FileKind};
-use app::domain::job::{
+use app::domain::access::principal::Caller;
+use app::domain::checks::job::{
     CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile, StopReason,
     empty_output_tree,
 };
-use app::domain::path::{Component, Path, Prefix};
-use app::domain::principal::Caller;
-use app::domain::repository::RepositoryId;
-use app::domain::tree::Entry;
-use app::port::driven::cache_refs::CacheRefs;
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::check_definitions::CheckFileError;
-use app::port::driven::derived_data::DerivedData;
-use app::port::driven::job_queue::{JobQueue, JobQueueError};
-use app::port::driven::membership::{Access, Role};
-use app::port::driven::object_store::ObjectStore;
-use app::port::driven::runner_registry::RunnerRegistry;
+use app::domain::source::address::Address;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Component, Path, Prefix};
+use app::domain::source::tree::Entry;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::check_definitions::CheckFileError;
+use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
+use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::derived_data::DerivedData;
+use app::port::driven::source::object_store::ObjectStore;
+use app::port::driving::access::members::Members;
+use app::port::driving::checks::jobs::{Claimed, Jobs, Upload};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
-use app::port::driving::jobs::{Claimed, Jobs, Upload};
-use app::port::driving::members::Members;
-use app::port::driving::source_control::LandError;
-use app::use_case::administration::Administration;
-use app::use_case::jobs::{JobsAdapters, JobsService};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::members::{MembersAdapters, MembersService};
-use app::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::port::driving::source::source_control::LandError;
+use app::use_case::access::administration::Administration;
+use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::use_case::checks::jobs::{JobsAdapters, JobsService};
+use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::use_case::source::landing_attempts::LandingAttempts;
 
 fn passed() -> JobResult {
     JobResult {

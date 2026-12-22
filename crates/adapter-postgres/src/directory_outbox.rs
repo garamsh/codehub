@@ -1,6 +1,6 @@
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
-use app::port::driven::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::tenancy::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
 use sqlx::PgPool;
 
 use crate::conversion;

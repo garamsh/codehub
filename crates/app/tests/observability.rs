@@ -4,18 +4,18 @@
 use std::sync::{Mutex, PoisonError};
 
 use adapter_memory::{MemoryDirectoryChanges, MemoryIdentityVerification, MemoryObjectStore};
-use app::domain::address::Address;
-use app::domain::credential::Credential;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::Identity;
-use app::domain::repository::RepositoryId;
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Identity;
+use app::domain::source::address::Address;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
 use app::observability::{BacklogGauges, MAX_LABEL_SETS, Observed};
-use app::port::driven::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
-use app::port::driven::directory_changes::{
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::checks::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
+use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use app::port::driven::tenancy::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
 };
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
-use app::port::driven::object_store::{Grant, ObjectStore, ObjectStoreError};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle, PrometheusRecorder};
 
 const ERRORS: &str = "codehub_outbound_call_errors_total";

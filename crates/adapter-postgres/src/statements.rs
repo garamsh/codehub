@@ -63,14 +63,14 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use app::domain::address::Address;
-    use app::domain::changeset::Changeset;
-    use app::domain::job_token::JobTokenHash;
-    use app::domain::pool::RunnerStatement;
-    use app::domain::repository::RepositoryId;
-    use app::port::driven::changeset_log::{ChangesetLog, Ref};
-    use app::port::driven::derived_data::DerivedData;
-    use app::port::driven::job_queue::JobQueue;
+    use app::domain::checks::job_token::JobTokenHash;
+    use app::domain::checks::pool::RunnerStatement;
+    use app::domain::source::address::Address;
+    use app::domain::source::changeset::Changeset;
+    use app::domain::tenancy::repository::RepositoryId;
+    use app::port::driven::checks::job_queue::JobQueue;
+    use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+    use app::port::driven::source::derived_data::DerivedData;
     use test_support::TestDatabase;
 
     use crate::{

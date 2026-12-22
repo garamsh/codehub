@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::deletion::Deletion;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
-use app::port::driven::directory_purge::ClaimToken;
-use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::domain::tenancy::deletion::Deletion;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::tenancy::directory_purge::ClaimToken;
+use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::directory_outbox::MemoryDirectoryOutbox;
 use crate::directory_purge::MemoryDirectoryPurge;

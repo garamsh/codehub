@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use adapter_http::Scrape;
 use adapter_postgres::Database;
 use app::observability::{self, BacklogGauges};
-use app::port::driven::backlog::Backlog;
+use app::port::driven::checks::backlog::Backlog;
 use clap::{Args, ValueEnum};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use metrics_util::MetricKindMask;

@@ -3,17 +3,17 @@
 use crate::contract::runner_deployment::{
     RunnerDeployment, check, definitions, labels, land, land_checks, organisation, runner, text,
 };
-use app::domain::job::{Heartbeat, JobId};
-use app::domain::job_token::JobTokenHash;
-use app::domain::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::job_queue::JobQueue;
-use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
-use app::port::driving::jobs::{Jobs, JobsError};
-use app::port::driving::repositories::Repositories;
-use app::port::driving::runners::PoolRequest;
-use app::port::driving::runners::Scope;
-use app::port::driving::runners::{Runners, RunnersError};
+use app::domain::checks::job::{Heartbeat, JobId};
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
+use app::port::driving::checks::jobs::{Jobs, JobsError};
+use app::port::driving::checks::runners::PoolRequest;
+use app::port::driving::checks::runners::Scope;
+use app::port::driving::checks::runners::{Runners, RunnersError};
+use app::port::driving::tenancy::repositories::Repositories;
 
 /// An organisation administrator registers a runner, lists it, and removes it, after which the
 /// runner is refused.

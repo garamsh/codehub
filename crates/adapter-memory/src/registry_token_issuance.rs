@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use app::port::driven::registry_token_issuance::{
+use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
 

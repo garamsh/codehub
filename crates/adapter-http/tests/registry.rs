@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use adapter_http::ApiState;
 use adapter_memory::MemoryRegistryTokenIssuance;
-use app::domain::image::ImageAction;
-use app::port::driven::registry_token_issuance::GrantedEntry;
-use app::use_case::administration::Administration;
+use app::domain::registry::image::ImageAction;
+use app::port::driven::registry::registry_token_issuance::GrantedEntry;
+use app::use_case::access::administration::Administration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};

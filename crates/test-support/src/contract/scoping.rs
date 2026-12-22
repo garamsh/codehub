@@ -1,26 +1,26 @@
 //! Organisations, repositories, staging and object grants through the driving ports.
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, draft};
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::draft::DraftId;
-use app::domain::file::{File, FileKind};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::port::driven::authorisation_decision::Action;
-use app::port::driven::draft_store::DraftStoreError;
-use app::port::driven::membership::Role;
-use app::port::driven::object_store::{GrantMethod, ObjectStore};
-use app::port::driven::repository_directory::DirectoryError;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::draft::DraftId;
+use app::domain::source::file::{File, FileKind};
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::port::driven::access::authorisation_decision::Action;
+use app::port::driven::access::membership::Role;
+use app::port::driven::source::draft_store::DraftStoreError;
+use app::port::driven::source::object_store::{GrantMethod, ObjectStore};
+use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::access::AccessError;
-use app::port::driving::members::Members;
-use app::port::driving::repositories::{Repositories, RepositoriesError};
-use app::port::driving::source_control::LandError;
-use app::port::driving::source_control::ReadFileError;
-use app::port::driving::source_control::UploadError;
-use app::port::driving::source_control::WorkspaceError;
-use app::port::driving::source_control::{SourceControl, SourceControlError};
-use app::use_case::administration::Administration;
-use app::use_case::members::{MembersAdapters, MembersService};
+use app::port::driving::access::members::Members;
+use app::port::driving::source::source_control::LandError;
+use app::port::driving::source::source_control::ReadFileError;
+use app::port::driving::source::source_control::UploadError;
+use app::port::driving::source::source_control::WorkspaceError;
+use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
+use app::use_case::access::administration::Administration;
+use app::use_case::access::members::{MembersAdapters, MembersService};
 
 /// Two repositories keep independent main refs.
 pub async fn two_repositories_keep_independent_main_refs<H: Deployment>() {

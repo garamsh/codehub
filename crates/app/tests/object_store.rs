@@ -1,7 +1,7 @@
 //! The in-memory object store against the object-store contract scenarios.
 
 use adapter_memory::MemoryObjectStore;
-use app::domain::repository::RepositoryId;
+use app::domain::tenancy::repository::RepositoryId;
 use test_support::contract::object_store;
 
 #[tokio::test]

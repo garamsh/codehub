@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::domain::address::Address;
-use app::domain::ancestry::Skip;
-use app::domain::changeset::Changeset;
-use app::domain::path::Path;
-use app::domain::proposal::ProposalName;
-use app::domain::repository::RepositoryId;
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::domain::source::address::Address;
+use app::domain::source::ancestry::Skip;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::path::Path;
+use app::domain::source::proposal::ProposalName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use sqlx::PgPool;
 
 use crate::conversion;

@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use adapter_filesystem::FilesystemBundleStore;
-use app::domain::address::Address;
-use app::port::driven::bundle_store::{BundleFile, BundleStore};
+use app::domain::source::address::Address;
+use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
 
 #[tokio::test]
 async fn keeps_each_file_where_an_image_layout_has_it() {
