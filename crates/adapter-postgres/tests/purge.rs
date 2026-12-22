@@ -138,21 +138,25 @@ const ROWS: &str = "
 ";
 
 /// The tables that name a repository, each with how many rows it holds for `repository`. A table
-/// names one in the column `repository`; what hangs on another of these is counted with it.
+/// names one in the column `repository`, or several in `repositories`; what hangs on another of
+/// these is counted with it.
 #[cfg(test)]
 async fn rows_of(connection: &mut PgConnection, repository: RepositoryId) -> Vec<(String, i64)> {
-    let tables: Vec<String> = sqlx::query_scalar(
-        "select table_name::text from information_schema.columns \
-         where table_schema = 'public' and column_name = 'repository' order by table_name",
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "select table_name::text, column_name::text from information_schema.columns \
+         where table_schema = 'public' and column_name in ('repository', 'repositories') \
+         order by table_name",
     )
     .fetch_all(&mut *connection)
     .await
     .unwrap();
     let mut rows = Vec::new();
-    for table in tables {
-        let count = AssertSqlSafe(format!(
-            "select count(*) from {table} where repository = {repository}"
-        ));
+    for (table, column) in tables {
+        let names = match column.as_str() {
+            "repositories" => format!("{repository} = any(repositories)"),
+            _ => format!("repository = {repository}"),
+        };
+        let count = AssertSqlSafe(format!("select count(*) from {table} where {names}"));
         let held = sqlx::query_scalar(count).fetch_one(&mut *connection).await;
         rows.push((table, held.unwrap()));
     }
@@ -245,7 +249,11 @@ async fn an_organisation_goes_after_its_last_repository_and_leaves_its_principal
     connection
         .execute(
             "update organisations set deleted_at = 0;
-             update repositories set deleted_at = 0, deleted_with_organisation = true",
+             update repositories set deleted_at = 0, deleted_with_organisation = true;
+             insert into runner_registrations (organisation, principal, labels)
+                select 'acme', principal, '{}' from members;
+             insert into runner_pools (organisation, name, repositories, kinds, isolation)
+                values ('acme', 'spare', '{}', 'runs', 'vm')",
         )
         .await
         .unwrap();
@@ -277,18 +285,76 @@ async fn an_organisation_goes_after_its_last_repository_and_leaves_its_principal
     let held: Vec<i64> = sqlx::query_scalar(
         "select count(*) from organisations union all select count(*) from members \
          union all select count(*) from teams union all select count(*) from team_members \
-         union all select count(*) from runner_registrations",
+         union all select count(*) from runner_registrations \
+         union all select count(*) from runner_pools",
     )
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    assert_eq!(held, [0; 5]);
+    assert_eq!(held, [0; 6]);
     // A principal is a person, who may belong elsewhere.
     let principals: i64 = sqlx::query_scalar("select count(*) from principal_identities")
         .fetch_one(&mut connection)
         .await
         .unwrap();
     assert_eq!(principals, 1);
+}
+
+/// The pools left once `api` is purged, each with how many are registered in it, where `rules` were
+/// set on `api`'s own pool before. `$other` stands for the id of `web`.
+#[cfg(test)]
+async fn pools_left(rules: &str) -> Vec<(String, i64)> {
+    let harness = Harness::new().await;
+    let (mut connection, [purged, kept]) = two_full_repositories(&harness).await;
+    let change = format!(
+        "update runner_pools set {} where name = 'repository-{purged}'",
+        rules.replace("$other", &kept.to_string())
+    );
+    connection.execute(AssertSqlSafe(change)).await.unwrap();
+    // The change closed the registration: it no longer names the repository.
+    let closed = "select repository from runner_registrations order by id limit 1";
+    let closed: i64 = sqlx::query_scalar(closed)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(closed, 0);
+    let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    while purge.remove_rows(purged, claimed.token).await.unwrap() > 0 {}
+    purge
+        .remove_repository(purged, claimed.token)
+        .await
+        .unwrap();
+    let left: Vec<(String, i64)> = sqlx::query_as(
+        "select replace(replace(p.name, $1, 'api'), $2, 'web'), count(r.id) \
+         from runner_pools p left join runner_registrations r on r.pool = p.id \
+         group by p.id order by p.id",
+    )
+    .bind(purged.to_string())
+    .bind(kept.to_string())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    left
+}
+
+#[tokio::test]
+async fn a_repositorys_own_pool_goes_with_it_though_its_registrations_name_no_repository() {
+    let left = pools_left("isolation = 'vm'").await;
+
+    assert_eq!(left, [("repository-web".to_owned(), 1)]);
+}
+
+#[tokio::test]
+async fn a_pool_that_admits_another_repository_outlives_the_one_it_was_made_for() {
+    let left = pools_left("repositories = repositories || $other::bigint").await;
+
+    let kept = ["repository-api", "repository-web"].map(|name| (name.to_owned(), 1));
+    assert_eq!(left, kept);
 }
 
 /// Every use of `claim` in turn, each of which must be refused as lost.

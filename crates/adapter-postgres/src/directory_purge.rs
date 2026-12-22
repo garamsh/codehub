@@ -22,14 +22,26 @@ macro_rules! batch {
     };
 }
 
+/// Removes the pool made for a repository's own runners, and what is registered in it: once an
+/// administrator changed its rules, those registrations no longer name the repository. A pool that
+/// has come to admit another repository stays, since that one's jobs run in it.
+const REMOVE_POOL: &str = "with own as ( \
+         select p.id from runner_pools p join repositories r on r.organisation = p.organisation \
+         where r.id = $1 and p.name = 'repository-' || r.id and p.repositories <@ array[r.id] \
+         for update of p), \
+     registered as ( \
+         delete from runner_registrations where pool in (select id from own)) \
+     delete from runner_pools where id in (select id from own)";
+
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
 /// have been delivered yet.
-const REMOVALS: [&str; 22] = [
+const REMOVALS: [&str; 23] = [
     batch!("revert_reservations"),
     batch!("jobs"),
     batch!("runs"),
     batch!("runner_registrations"),
+    REMOVE_POOL,
     batch!("grants"),
     batch!("team_grants"),
     batch!("public_repositories"),
@@ -325,6 +337,7 @@ impl DirectoryPurge for PostgresDirectoryPurge {
         for removal in [
             "delete from members where organisation = $1",
             "delete from runner_registrations where organisation = $1",
+            "delete from runner_pools where organisation = $1",
             "delete from organisations where name = $1",
         ] {
             self.statements
