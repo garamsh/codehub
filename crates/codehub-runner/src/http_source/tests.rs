@@ -336,12 +336,18 @@ async fn a_claim_states_the_executor_and_without_one_sends_no_body() {
         .claim()
         .await
         .unwrap();
+    make()
+        .with_executor(ExecutorKind::Kubernetes, Isolation::Container)
+        .claim()
+        .await
+        .unwrap();
     assert_eq!(
         *bodies.lock().unwrap(),
         [
             "",
             r#"{"executor":"host","isolation":"none"}"#,
-            r#"{"executor":"host","isolation":"vm","instance":"runner-1"}"#
+            r#"{"executor":"host","isolation":"vm","instance":"runner-1"}"#,
+            r#"{"executor":"kubernetes","isolation":"container"}"#
         ]
     );
     std::fs::remove_file(file).unwrap();
@@ -529,13 +535,15 @@ fn a_claim_request_names_an_executor_the_schema_lists() {
     let document = document();
     let schema = &document["paths"]["/v1/runner/jobs/claim"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"];
-    let request = WireClaimRequest {
-        executor: "host",
-        isolation: "none",
-        instance: Some("runner-1".to_owned()),
-    };
-    let body = serde_json::to_value(request).unwrap();
-    conforms(&document, &body, schema).unwrap();
+    for (executor, isolation) in [("host", "none"), ("kubernetes", "container")] {
+        let request = WireClaimRequest {
+            executor,
+            isolation,
+            instance: Some("runner-1".to_owned()),
+        };
+        let body = serde_json::to_value(request).unwrap();
+        conforms(&document, &body, schema).unwrap();
+    }
 }
 
 #[test]

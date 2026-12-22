@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use api_spec::job::JobDescription;
 
@@ -15,6 +15,15 @@ pub const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 
 /// Where the environment holds the job's description, which `CODEHUB_JOB` names.
 pub const DESCRIPTION: &str = "/run/codehub/job.json";
+
+/// What the name of the check's environment starts with. The rest is the second, counted from the
+/// Unix epoch, after which an environment of that name still there is one a check that ended
+/// without removing it left, and is the sweep's (ADR 0080).
+pub const ENVIRONMENT_PREFIX: &str = "check-executor-";
+
+/// How long after its timeout a check's environment is left to the check: the check stops and
+/// removes it at its timeout, and this covers the stop's grace and the clocks of two machines.
+pub const LEFT_AFTER: Duration = Duration::from_secs(600);
 
 /// The exit code of a driver error, which no end of the command gives.
 const DRIVER_ERROR_CODE: u8 = 125;
@@ -36,7 +45,7 @@ impl Outcome {
     #[must_use]
     pub fn of(result: Result<Ended, DriverError>) -> Self {
         match result {
-            Ok(Ended { end, log }) => {
+            Ok(Ended { end, reason, log }) => {
                 let (line, code) = match end {
                     End::Exited(code) => (
                         format!("exited with code {code}"),
@@ -44,6 +53,11 @@ impl Outcome {
                     ),
                     End::Signalled(_) => ("ended by a signal".to_owned(), 1),
                     End::Stopped => ("stopped: timed out".to_owned(), 1),
+                    End::Terminated => ("ended by the executor".to_owned(), 1),
+                };
+                let line = match reason {
+                    Some(reason) => format!("{line} ({reason})"),
+                    None => line,
                 };
                 Self {
                     stdout: format!("{line}\n{log}"),
@@ -67,9 +81,16 @@ impl Outcome {
     }
 }
 
-/// The environment that runs `command` through the agent `agent`, with no server.
+/// The environment that runs `command` through the agent `agent`, made from `image` where the
+/// driver takes one, with no server, named for the sweep to take once `timeout` and
+/// [`LEFT_AFTER`] have passed.
 #[must_use]
-pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment {
+pub fn environment(
+    agent: &str,
+    image: Option<&str>,
+    command: &str,
+    timeout: Duration,
+) -> Environment {
     let description = JobDescription::Check {
         id: 0,
         command: command.to_owned(),
@@ -80,7 +101,11 @@ pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment
         files: Vec::new(),
     };
     Environment {
-        name: "check-executor".to_owned(),
+        name: format!(
+            "{ENVIRONMENT_PREFIX}{}",
+            seconds(SystemTime::now() + timeout + LEFT_AFTER)
+        ),
+        image: image.map(str::to_owned),
         command: vec![agent.to_owned()],
         variables: vec![("CODEHUB_JOB".to_owned(), DESCRIPTION.to_owned())],
         files: vec![EnvironmentFile {
@@ -92,14 +117,22 @@ pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment
     }
 }
 
-/// Runs one job with no files and `command` through `driver`'s agent `agent`, stops it as timed
-/// out once `timeout` has passed since the start was asked, and removes its environment.
-pub async fn run(driver: &dyn Driver, agent: &str, command: &str, timeout: Duration) -> Outcome {
-    let environment = environment(agent, command, timeout);
+/// Runs one job with no files and `command` through `driver`'s agent `agent`, made from `image`
+/// where the driver takes one, stops it as timed out once `timeout` has passed since the start was
+/// asked, and removes its environment.
+pub async fn run(
+    driver: &dyn Driver,
+    agent: &str,
+    image: Option<&str>,
+    command: &str,
+    timeout: Duration,
+) -> Outcome {
+    let environment = environment(agent, image, command, timeout);
     let deadline = tokio::time::Instant::now() + timeout;
     let result = match tokio::time::timeout_at(deadline, driver.start(&environment)).await {
         Err(_elapsed) => Ok(Ended {
             end: End::Stopped,
+            reason: None,
             log: String::new(),
         }),
         Ok(Err(error)) => Err(error),
@@ -119,6 +152,22 @@ pub async fn run(driver: &dyn Driver, agent: &str, command: &str, timeout: Durat
         eprintln!("check-executor: removing the environment failed: {error}");
     }
     Outcome::of(result)
+}
+
+/// `at` in seconds counted from the Unix epoch, and 0 before it.
+#[must_use]
+pub fn seconds(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Whether the environment `name` is a check's whose time has passed at `now`, in seconds
+/// counted from the Unix epoch.
+#[must_use]
+pub fn left_over(name: &str, now: u64) -> bool {
+    name.strip_prefix(ENVIRONMENT_PREFIX)
+        .and_then(|after| after.parse::<u64>().ok())
+        .is_some_and(|after| after < now)
 }
 
 #[cfg(test)]

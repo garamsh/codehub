@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use driver_host::HostDriver;
+use driver_kubernetes::KubernetesDriver;
+use driver_kubernetes::api::ApiClient;
+use driver_kubernetes::objects::Template;
 use runner::check_executor;
 use runner::core::{Agent, Mode, Options};
 use runner::driver::Driver;
@@ -22,7 +25,7 @@ use runner::job_source::{JobSource, SourceError};
 use tokio::signal::unix::{SignalKind, signal};
 
 pub use crate::config::Config;
-use crate::config::{CheckExecutor, Command, ExecutorKind};
+use crate::config::{CheckExecutor, Command, ExecutorKind, Kubernetes};
 use crate::http_source::HttpJobSource;
 use crate::telemetry::Telemetry;
 use crate::token::{ClientCredentials, Secret, TokenSource};
@@ -42,6 +45,8 @@ pub enum Error {
     Signal(std::io::Error),
     /// The environments that dead runners left in the work directory could not be removed.
     Leftovers(std::io::Error),
+    /// The kubernetes driver's settings are not usable.
+    Kubernetes(String),
 }
 
 impl fmt::Display for Error {
@@ -56,6 +61,7 @@ impl fmt::Display for Error {
                 f,
                 "removing the environments left in the work directory failed: {error}"
             ),
+            Self::Kubernetes(reason) => write!(f, "the kubernetes executor: {reason}"),
         }
     }
 }
@@ -121,6 +127,12 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
                 None => host,
             })
         }
+        ExecutorKind::Kubernetes => {
+            if config.job_agent_image.is_none() {
+                return Err(Error::Missing("--job-agent-image"));
+            }
+            Arc::new(kubernetes(&config.kubernetes).await?)
+        }
     };
     let mut source = HttpJobSource::new(http, &server, tokens)
         .with_executor(config.executor, driver.isolation());
@@ -129,10 +141,10 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     }
     let source: Arc<dyn JobSource> = Arc::new(source);
     let agent = Agent {
+        image: config.job_agent_image,
         command: config.job_agent_command,
         server: config.job_server_url.unwrap_or(server),
-        token_file: (!config.job_token_file.is_empty())
-            .then(|| PathBuf::from(config.job_token_file)),
+        token_file: job_token_file(config.executor, &config.job_token_file)?,
     };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signal)?;
@@ -155,12 +167,79 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Where a job's environment holds its job token: `file`, or none where it is empty, which puts
+/// the token in a variable instead. The kubernetes executor refuses an empty one, since a
+/// variable is written into the Pod's spec, which whoever reads the Sandbox or the Pod reads.
+fn job_token_file(executor: ExecutorKind, file: &str) -> Result<Option<PathBuf>, Error> {
+    if !file.is_empty() {
+        return Ok(Some(PathBuf::from(file)));
+    }
+    match executor {
+        ExecutorKind::Host => Ok(None),
+        ExecutorKind::Kubernetes => Err(Error::Kubernetes(
+            "an empty --job-token-file would put the job token in the Pod's spec; give a path"
+                .to_owned(),
+        )),
+    }
+}
+
 /// The machine's host name, the default name of a runner instance.
 fn host_name() -> String {
     rustix::system::uname()
         .nodename()
         .to_string_lossy()
         .into_owned()
+}
+
+/// The kubernetes driver `settings` configure: the API server named, or the cluster's own as its
+/// Pod sees it, with the token and the authorities in their files.
+async fn kubernetes(settings: &Kubernetes) -> Result<KubernetesDriver, Error> {
+    let namespace = settings
+        .kubernetes_namespace
+        .clone()
+        .ok_or(Error::Missing("--kubernetes-namespace"))?;
+    let pool = settings
+        .kubernetes_pool
+        .clone()
+        .ok_or(Error::Missing("--kubernetes-pool"))?;
+    let server = match &settings.kubernetes_api_server {
+        Some(server) => server.clone(),
+        None => in_cluster(
+            std::env::var("KUBERNETES_SERVICE_HOST").ok(),
+            std::env::var("KUBERNETES_SERVICE_PORT").ok(),
+        )
+        .ok_or(Error::Missing("--kubernetes-api-server"))?,
+    };
+    let ca = tokio::fs::read(&settings.kubernetes_ca_file)
+        .await
+        .map_err(|error| {
+            Error::Kubernetes(format!(
+                "reading {} failed: {error}",
+                settings.kubernetes_ca_file.display()
+            ))
+        })?;
+    let api = ApiClient::new(&server, settings.kubernetes_token_file.clone(), Some(&ca))
+        .map_err(Error::Kubernetes)?;
+    KubernetesDriver::new(
+        api,
+        Template {
+            namespace,
+            pool,
+            runtime_class: settings.kubernetes_runtime_class.clone(),
+            user: settings.kubernetes_user,
+        },
+    )
+    .map_err(Error::Kubernetes)
+}
+
+/// The API server's URL inside a cluster, from the host and port Kubernetes gives every Pod.
+fn in_cluster(host: Option<String>, port: Option<String>) -> Option<String> {
+    let (host, port) = (host?, port?);
+    if host.contains(':') {
+        Some(format!("https://[{host}]:{port}"))
+    } else {
+        Some(format!("https://{host}:{port}"))
+    }
 }
 
 /// Runs the executor check: builds the driver `--executor` names as the runner does, with no
@@ -171,8 +250,53 @@ async fn check_executor(check: CheckExecutor) -> ExitCode {
         ExecutorKind::Host => Arc::new(HostDriver::new(
             check.work_dir.unwrap_or_else(std::env::temp_dir),
         )),
+        ExecutorKind::Kubernetes => match kubernetes(&check.kubernetes).await {
+            Ok(driver) => Arc::new(driver),
+            Err(error) => {
+                return check_executor::Outcome {
+                    stdout: String::new(),
+                    stderr: format!("check-executor: {error}\n"),
+                    code: 125,
+                }
+                .finish();
+            }
+        },
     };
-    check_executor::run(&*driver, &check.job_agent_command, &check.command, timeout)
-        .await
-        .finish()
+    check_executor::run(
+        &*driver,
+        &check.job_agent_command,
+        check.job_agent_image.as_deref(),
+        &check.command,
+        timeout,
+    )
+    .await
+    .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_api_server_inside_a_cluster_is_its_service_address_with_ipv6_in_brackets() {
+        let url = |host: &str| in_cluster(Some(host.to_owned()), Some("443".to_owned()));
+        assert_eq!(url("10.0.0.1").as_deref(), Some("https://10.0.0.1:443"));
+        assert_eq!(url("fd00::1").as_deref(), Some("https://[fd00::1]:443"));
+        assert_eq!(in_cluster(None, Some("443".to_owned())), None);
+    }
+
+    #[test]
+    fn an_empty_job_token_file_puts_the_token_in_a_variable_on_host_and_is_refused_on_kubernetes() {
+        assert_eq!(
+            job_token_file(ExecutorKind::Host, "").unwrap(),
+            None,
+            "a variable"
+        );
+        let refused = job_token_file(ExecutorKind::Kubernetes, "").unwrap_err();
+        assert!(refused.to_string().contains("Pod's spec"), "{refused}");
+        assert_eq!(
+            job_token_file(ExecutorKind::Kubernetes, "/run/codehub/job-token").unwrap(),
+            Some(PathBuf::from("/run/codehub/job-token"))
+        );
+    }
 }

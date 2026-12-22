@@ -10,13 +10,14 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, sleep_until};
 use tracing::Instrument;
 
+use crate::check_executor;
 use crate::driver::{Driver, DriverError, End, Ended, Environment, EnvironmentFile, Isolation};
 use crate::job_source::{
     Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
@@ -71,6 +72,8 @@ pub struct Options {
 /// How the runner starts a job's agent (issue #447 item 18).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Agent {
+    /// The image holding the agent, for a driver that makes environments from images.
+    pub image: Option<String>,
     /// The agent's program, as the driver runs it.
     pub command: String,
     /// The server's URL as the job's environment reaches it, in `CODEHUB_SERVER`.
@@ -105,6 +108,7 @@ impl Agent {
         }
         Environment {
             name: format!("{ENVIRONMENT_PREFIX}{}", job.id),
+            image: self.image.clone(),
             command: vec![self.command.clone()],
             variables,
             files,
@@ -526,13 +530,24 @@ async fn sweep_forever(source: &dyn JobSource, driver: &dyn Driver) -> Infallibl
     }
 }
 
-/// Removes the driver's job environments whose jobs no runner holds. An environment of another
+/// Removes the driver's job environments whose jobs no runner holds, and the environments of
+/// checks whose time has passed (see [`check_executor::left_over`]). An environment of another
 /// name is not the runner's, and is left.
 async fn sweep(source: &dyn JobSource, driver: &dyn Driver) {
     let names = match driver.list().await {
         Ok(names) => names,
         Err(error) => return eprintln!("sweep: listing environments failed: {error}"),
     };
+    let now = check_executor::seconds(SystemTime::now());
+    for name in names
+        .iter()
+        .filter(|name| check_executor::left_over(name, now))
+    {
+        eprintln!("sweep: removing {name}, which its check left");
+        if let Err(error) = driver.remove(name).await {
+            eprintln!("sweep: removing {name} failed: {error}");
+        }
+    }
     let jobs: Vec<(JobId, String)> = names
         .into_iter()
         .filter_map(|name| {
@@ -590,6 +605,11 @@ async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Repo
         End::Exited(code) => format!("exited with code {code}"),
         End::Signalled(signal) => format!("was ended by signal {signal}"),
         End::Stopped => "was stopped".to_owned(),
+        End::Terminated => "was ended by the executor".to_owned(),
+    };
+    let end = match &ended.reason {
+        Some(reason) => format!("{end} ({reason})"),
+        None => end,
     };
     Some(Report {
         status: Status::Failed,

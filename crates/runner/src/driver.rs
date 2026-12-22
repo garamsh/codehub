@@ -36,6 +36,9 @@ pub struct Environment {
     /// A name for the environment, unique among those the runner starts, for its logs and its
     /// directory.
     pub name: String,
+    /// The image the environment is made from, where its backend makes environments from images;
+    /// a backend that runs programs of its own machine takes none.
+    pub image: Option<String>,
     /// The program to run and its arguments.
     pub command: Vec<String>,
     /// The variables the program is given, and no other but those the driver states.
@@ -53,6 +56,9 @@ pub enum End {
     Signalled(u8),
     /// The driver stopped it because it was asked to.
     Stopped,
+    /// The backend ended the environment, as [`Ended::reason`] says, and its program gave no exit
+    /// code.
+    Terminated,
 }
 
 /// How an environment ended, and the end of what its program wrote.
@@ -60,6 +66,9 @@ pub enum End {
 pub struct Ended {
     /// How its program ended.
     pub end: End,
+    /// Why the backend says it ended, where it says more than the end itself, such as that its
+    /// memory ran out.
+    pub reason: Option<String>,
     /// The end of the program's combined output, as the backend keeps it.
     pub log: String,
 }

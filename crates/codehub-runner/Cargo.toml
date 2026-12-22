@@ -8,6 +8,7 @@ rust-version.workspace = true
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
 driver-host = { path = "../driver-host" }
+driver-kubernetes = { path = "../driver-kubernetes" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 otlp-export = { path = "../otlp-export" }

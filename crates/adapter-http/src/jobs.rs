@@ -219,6 +219,7 @@ pub enum StatusBody {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorBody {
     Host,
+    Kubernetes,
 }
 
 /// What a runner says of itself when it claims; the body may be absent.

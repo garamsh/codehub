@@ -232,6 +232,7 @@ impl JobSource for HttpJobSource {
         let body = self.executor.map(|(executor, isolation)| WireClaimRequest {
             executor: match executor {
                 ExecutorKind::Host => "host",
+                ExecutorKind::Kubernetes => "kubernetes",
             },
             isolation: match isolation {
                 Isolation::None => "none",

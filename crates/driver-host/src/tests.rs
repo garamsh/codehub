@@ -29,6 +29,7 @@ fn environment(
 ) -> Environment {
     Environment {
         name: "job-7".into(),
+        image: None,
         command: vec!["/bin/sh".into(), "-c".into(), script.into()],
         variables: variables
             .iter()

@@ -28,6 +28,7 @@ fn job_numbered(id: u64) -> Job {
 
 fn agent() -> Agent {
     Agent {
+        image: Some("registry.example/agent@sha256:01".into()),
         command: "job-agent".into(),
         server: "http://server".into(),
         token_file: Some(PathBuf::from("/run/codehub/job-token")),
@@ -136,6 +137,7 @@ struct Runs {
     starting: Starting,
     after: Duration,
     end: End,
+    reason: Option<String>,
     started: Mutex<Vec<Environment>>,
     running: Mutex<(usize, usize)>,
     isolation: Isolation,
@@ -225,8 +227,8 @@ impl Runs {
             return Err(DriverError::Unknown(name.to_owned()));
         };
         tokio::select! {
-            () = stopped(&mut stop) => Ok(Ended { end: End::Stopped, log: String::new() }),
-            () = tokio::time::sleep(self.after) => Ok(Ended { end: self.end, log: "agent log".into() }),
+            () = stopped(&mut stop) => Ok(Ended { end: End::Stopped, reason: None, log: String::new() }),
+            () = tokio::time::sleep(self.after) => Ok(Ended { end: self.end, reason: self.reason.clone(), log: "agent log".into() }),
         }
     }
 }
@@ -247,6 +249,7 @@ fn ends_after(after: Duration, end: End) -> Runs {
         starting: Starting::Starts,
         after,
         end,
+        reason: None,
         started: Mutex::new(Vec::new()),
         running: Mutex::new((0, 0)),
         isolation: Isolation::None,
@@ -288,6 +291,10 @@ async fn the_agents_environment_carries_the_contract_and_the_token_in_its_file()
     once(&source, &driver).await.unwrap();
     let [environment] = driver.started.lock().unwrap().clone().try_into().unwrap();
     assert_eq!(environment.command, ["job-agent"]);
+    assert_eq!(
+        environment.image.as_deref(),
+        Some("registry.example/agent@sha256:01")
+    );
     assert_eq!(
         environment.variables,
         [
@@ -350,6 +357,24 @@ async fn an_agent_that_ended_without_reporting_is_reported_failed_with_its_log()
     assert_eq!(report.status, Status::Failed);
     assert!(
         report.output.contains("exited with code 1") && report.output.contains("agent log"),
+        "{}",
+        report.output
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_executors_reason_for_the_end_is_reported_with_it() {
+    let source = Arc::new(Source::with_job());
+    let driver = Arc::new(Runs {
+        reason: Some("OOMKilled".into()),
+        ..ends(End::Exited(137))
+    });
+    once(&source, &driver).await.unwrap();
+    let [report] = source.reported().try_into().unwrap();
+    assert!(
+        report
+            .output
+            .starts_with("the job agent exited with code 137 (OOMKilled) without reporting"),
         "{}",
         report.output
     );
@@ -857,4 +882,30 @@ async fn a_driver_that_isolates_nothing_is_not_swept() {
     let _ = tokio::time::timeout(SWEEP_EVERY * 2, forever).await;
     assert_eq!(*source.asked.lock().unwrap(), Vec::<Vec<JobId>>::new());
     assert_eq!(*driver.removed.lock().unwrap(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweep_removes_the_environment_a_check_left_once_its_time_has_passed() {
+    let source = Arc::new(Source::default());
+    let future = format!("check-executor-{}", u64::MAX);
+    let driver = Arc::new(isolating(&[
+        "check-executor-1",
+        &future,
+        "check-executor-x",
+    ]));
+    let agent = agent();
+    let forever = run(
+        source.clone(),
+        driver.clone(),
+        &agent,
+        options(Mode::Forever, 1),
+        pending(),
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(1), forever).await;
+    assert_eq!(*driver.removed.lock().unwrap(), ["check-executor-1"]);
+    assert_eq!(
+        *source.asked.lock().unwrap(),
+        Vec::<Vec<JobId>>::new(),
+        "a check is no job the server holds"
+    );
 }
