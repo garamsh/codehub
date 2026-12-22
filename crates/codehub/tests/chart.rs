@@ -549,17 +549,13 @@ fn the_runners_role_is_in_the_job_namespace_alone_with_no_exec_attach_or_log() {
     assert_eq!(
         granted,
         [
-            "pods:get",
             "pods:list",
             "pods:watch",
             "sandboxes:create",
             "sandboxes:delete",
-            "sandboxes:get",
             "sandboxes:list",
-            "sandboxes:watch",
             "secrets:create",
             "secrets:delete",
-            "secrets:get",
             "secrets:list",
         ]
     );
@@ -696,6 +692,26 @@ fn refuses_job_egress_to_every_address_or_to_whole_namespaces() {
             "every address",
         ),
         (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"1.2.3.4/0"}}]}]"#,
+            "every address",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"0:0::/0"}}]}]"#,
+            "every address",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"192.0.2.0/24"},"podSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "an ipBlock and a selector",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{}},"namespaceSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "selector is empty",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{"a":"b"}},"namespaceSelector":{"matchLabels":{}}}]}]"#,
+            "selector is empty",
+        ),
+        (
             r#"runner.kubernetes.destinations=[{"ports":[{"port":443}]}]"#,
             "names no destination",
         ),
@@ -715,6 +731,29 @@ fn refuses_job_egress_to_every_address_or_to_whole_namespaces() {
         let refusal = helm(&["-f", RUNNER_KUBERNETES, "--set-json", set]).unwrap_err();
         assert!(refusal.contains(what), "{set}: {refusal}");
     }
+}
+
+#[test]
+fn refuses_the_releases_namespace_as_the_job_namespace() {
+    // `helm template` renders into the namespace `default`.
+    for create in ["true", "false"] {
+        let set = format!(r#"runner.kubernetes.namespace={{"name":"default","create":{create}}}"#);
+        let refusal = helm(&["-f", RUNNER_KUBERNETES, "--set-json", &set]).unwrap_err();
+        assert!(
+            refusal.contains("the release's namespace"),
+            "{set}: {refusal}"
+        );
+    }
+    // The control: another namespace that the operator made renders.
+    assert!(
+        helm(&[
+            "-f",
+            RUNNER_KUBERNETES,
+            "--set-json",
+            r#"runner.kubernetes.namespace={"name":"jobs","create":false}"#,
+        ])
+        .is_ok()
+    );
 }
 
 #[test]

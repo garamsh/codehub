@@ -8,6 +8,9 @@ only to DNS, the server and the destinations the values list, and a ResourceQuot
 {{- $r := .Values.runner }}
 {{- $k := $r.kubernetes }}
 {{- $ns := required "runner.kubernetes.namespace.name is required" $k.namespace.name }}
+{{- if eq $ns .Release.Namespace }}
+{{- fail "runner.kubernetes.namespace.name is the release's namespace: the runner's Role there would read every Secret of the server" }}
+{{- end }}
 {{- $name := printf "%s-runner" (include "codehub.fullname" .) }}
 {{- $port := .Values.runnerApi.service.port | default .Values.api.service.port }}
 {{- if not $k.objectStore }}
@@ -20,11 +23,20 @@ only to DNS, the server and the destinations the values list, and a ResourceQuot
 {{- end }}
 {{- range $peer := $rule.to }}
 {{- if $peer.ipBlock }}
-{{- if or (eq (toString $peer.ipBlock.cidr) "0.0.0.0/0") (eq (toString $peer.ipBlock.cidr) "::/0") }}
+{{- if hasSuffix "/0" (toString $peer.ipBlock.cidr) }}
 {{- fail "runner.kubernetes: an egress rule's ipBlock is every address, the runner and the API server among them" }}
+{{- end }}
+{{- if or $peer.podSelector $peer.namespaceSelector }}
+{{- fail "runner.kubernetes: an egress peer has an ipBlock and a selector, which NetworkPolicy does not take together" }}
 {{- end }}
 {{- else if not (and $peer.podSelector $peer.namespaceSelector) }}
 {{- fail "runner.kubernetes: an egress peer is neither an ipBlock nor a podSelector with its namespaceSelector, so it admits whole namespaces, the runner's among them, or the namespace's other jobs" }}
+{{- else }}
+{{- range $selector := list $peer.podSelector $peer.namespaceSelector }}
+{{- if and (empty $selector.matchLabels) (empty $selector.matchExpressions) }}
+{{- fail "runner.kubernetes: an egress peer's selector is empty, which selects every Pod or every namespace, the runner's among them" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -58,15 +70,17 @@ metadata:
     {{- include "codehub.labels" . | nindent 4 }}
     app.kubernetes.io/component: runner
 rules:
+  # Only what the driver calls: it creates, lists and deletes Sandboxes and Secrets, and lists
+  # and watches Pods; it reads no object by name.
   - apiGroups: [agents.x-k8s.io]
     resources: [sandboxes]
-    verbs: [create, get, list, watch, delete]
+    verbs: [create, list, delete]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch]
+    verbs: [list, watch]
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [create, get, list, delete]
+    verbs: [create, list, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -956,6 +956,7 @@ impl JobSource for Cancelling {
             id: JobId::new(7),
             token: "job-token".into(),
             heartbeat_interval: Duration::from_secs(1),
+            timeout: Duration::from_secs(600),
             organisation: "acme".into(),
             repository: 3,
             kind: runner::job_source::JobKind::Check {
