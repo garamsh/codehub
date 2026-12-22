@@ -13,3 +13,14 @@ create table repository_backups (
     lease_expires_at bigint
 );
 create index repository_backups_due on repository_backups (due_at, repository_id);
+
+-- The value this installation keeps for itself, made once with its database: each backup records
+-- it, so that an installation rebuilt with a new database and pointed at the same destination
+-- never takes the old installation's layouts for its own (repository ids start again there). A
+-- database restored from its own backup keeps it. One row, which `singleton` keeps to one.
+-- Expand-only: a new table, which the previous version neither reads nor writes.
+create table installation (
+    singleton boolean primary key default true check (singleton),
+    id text not null
+);
+insert into installation (id) values (gen_random_uuid()::text);

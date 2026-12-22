@@ -78,6 +78,13 @@ pub trait BundleFormat: Send + Sync {
     /// [`BundleFormatError::Invalid`] where `index` is not an index.
     fn bundles(&self, index: &[u8]) -> Result<Vec<Blob>, BundleFormatError>;
 
+    /// The manifests of `index` an operator exported, by digest: a prune never removes them.
+    ///
+    /// # Errors
+    ///
+    /// [`BundleFormatError`] where `index` is not an index of this format.
+    fn exports(&self, index: &[u8]) -> Result<BTreeSet<Address>, BundleFormatError>;
+
     /// `index` without the bundles whose manifest is one of `removed`.
     ///
     /// # Errors

@@ -6,11 +6,14 @@ use std::time::Duration;
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::bundle_store::{
-    BundleDestination, BundleFile, BundleStore, BundleStoreError,
+    BundleDestination, BundleFile, BundleStore, BundleStoreError, StoredBlob,
 };
+use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Client, StatusCode};
 use rusty_s3::actions::ListObjectsV2;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::object_store::{DEFAULT_EXPIRY, Timeouts};
 
@@ -19,7 +22,9 @@ const BUNDLES: &str = "bundles";
 
 /// A bundle layout under `bundles/<prefix>` of an S3-compatible bucket, each file a key.
 ///
-/// A file is sent in one `PUT`, which replaces it whole.
+/// A file is sent in one `PUT`, which replaces it whole. A conditional write reads the key and
+/// compares, then sends `If-Match` with the tag read, or `If-None-Match: *` where there was none;
+/// a store that ignores those headers leaves the moment between the read and the write open.
 pub struct S3BundleStore {
     bucket: Bucket,
     credentials: Credentials,
@@ -140,7 +145,59 @@ impl BundleStore for S3BundleStore {
         }
     }
 
-    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError> {
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, BundleStoreError> {
+        let key = self.key(file);
+        let url = self
+            .bucket
+            .get_object(Some(&self.credentials), &key)
+            .sign(self.expiry);
+        let response = self.client.get(url).send().await.map_err(transport)?;
+        let (held, tag) = match response.status() {
+            StatusCode::NOT_FOUND => (None, None),
+            status if status.is_success() => {
+                let tag = response.headers().get(ETAG).cloned();
+                (
+                    Some(response.bytes().await.map_err(transport)?.to_vec()),
+                    tag,
+                )
+            }
+            status => {
+                return Err(failed(format!(
+                    "reading {key}: the store answered {status}"
+                )));
+            }
+        };
+        if held.as_deref() != expected {
+            return Ok(false);
+        }
+        let url = self
+            .bucket
+            .put_object(Some(&self.credentials), &key)
+            .sign(self.expiry);
+        let request = self.client.put(url).body(bytes);
+        let request = match (&held, tag) {
+            (None, _) => request.header(IF_NONE_MATCH, "*"),
+            (Some(_), Some(tag)) => request.header(IF_MATCH, tag),
+            // A store that gave no tag is compared with only.
+            (Some(_), None) => request,
+        };
+        let response = request.send().await.map_err(transport)?;
+        match response.status() {
+            // Written by another since it was read, as the condition caught.
+            StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT => Ok(false),
+            status if status.is_success() => Ok(true),
+            status => Err(failed(format!(
+                "writing {key}: the store answered {status}"
+            ))),
+        }
+    }
+
+    async fn blobs(&self) -> Result<Vec<StoredBlob>, BundleStoreError> {
         let blobs = format!("{}blobs/sha256/", self.root());
         let mut found = Vec::new();
         let mut next: Option<String> = None;
@@ -165,7 +222,13 @@ impl BundleStore for S3BundleStore {
                 if let Some(hex) = object.key.strip_prefix(&blobs)
                     && let Ok(digest) = Address::from_str(&format!("sha256:{hex}"))
                 {
-                    found.push(digest);
+                    // A blob whose time is not told is taken as just written, so it is kept.
+                    let written = object
+                        .last_modified
+                        .as_deref()
+                        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+                        .map_or(i64::MAX, OffsetDateTime::unix_timestamp);
+                    found.push(StoredBlob { digest, written });
                 }
             }
             match listed.next_continuation_token {
@@ -275,7 +338,16 @@ impl BundleStore for Refused {
         Err(self.0.clone())
     }
 
-    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError> {
+    async fn replace(
+        &self,
+        _: BundleFile,
+        _: Option<&[u8]>,
+        _: Vec<u8>,
+    ) -> Result<bool, BundleStoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn blobs(&self) -> Result<Vec<StoredBlob>, BundleStoreError> {
         Err(self.0.clone())
     }
 

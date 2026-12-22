@@ -178,3 +178,14 @@ async fn an_operator_claims_a_layout_not_yet_due_unless_it_is_held() {
         None
     );
 }
+
+#[tokio::test]
+async fn each_database_keeps_one_installation_value_of_its_own() {
+    let (one, other) = (Harness::new().await, Harness::new().await);
+
+    let kept = schedule(&one).await.installation().await.unwrap();
+
+    assert!(!kept.is_empty());
+    assert_eq!(schedule(&one).await.installation().await.unwrap(), kept);
+    assert_ne!(schedule(&other).await.installation().await.unwrap(), kept);
+}

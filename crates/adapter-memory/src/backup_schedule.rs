@@ -152,4 +152,8 @@ impl BackupSchedule for MemoryBackupSchedule {
         }
         Ok(())
     }
+
+    async fn installation(&self) -> Result<String, BackupScheduleError> {
+        Ok(lock(&self.directory).installation.0.clone())
+    }
 }

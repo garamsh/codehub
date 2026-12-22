@@ -46,6 +46,19 @@ pub(crate) struct Directory {
     pub(crate) backups: BTreeMap<RepositoryId, BackupRow>,
     /// The token of the latest backup claim.
     pub(crate) backup_claims: u64,
+    /// This directory's installation, unlike every other directory's in the process.
+    pub(crate) installation: Installation,
+}
+
+/// The value an installation keeps for itself; each directory made gets its own.
+pub(crate) struct Installation(pub(crate) String);
+
+impl Default for Installation {
+    fn default() -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(format!("memory-{made}"))
+    }
 }
 
 /// When a repository's layout is next due, and the claim on it.

@@ -34,8 +34,9 @@ pub struct BackupSettings {
     pub interval: Duration,
     /// How many increments may follow a full bundle.
     pub increments: u32,
-    /// How long a bundle is kept.
-    pub retention: Duration,
+    /// How long a backup is kept; `None` prunes nothing, as an operator's backup does unless a
+    /// retention is given.
+    pub retention: Option<Duration>,
     /// The most a layer's entries hold before compression.
     pub layer_limit: u64,
     /// The version of codehub writing the bundles.
@@ -234,22 +235,21 @@ where
         claim: &BackupClaim,
         store: &dyn BundleStore,
     ) -> Result<Option<BackedUp>, String> {
-        let before = self
-            .environment
-            .now()
-            .saturating_sub(seconds(self.settings.retention));
-        let prune = Prune {
-            store,
-            format: self.format.as_ref(),
+        let installation = self
+            .schedule
+            .installation()
+            .await
+            .map_err(|error| error.to_string())?;
+        // One renewal for the backup and the prune: each step of either keeps the claim, and
+        // neither writes or removes once it is lost.
+        let renewal = Renewal {
+            schedule: self.schedule.as_ref(),
+            claim: *claim,
+            environment: self.environment.as_ref(),
+            renewed: Mutex::new(self.environment.monotonic()),
         };
         let backed_up = match claim.standing {
             Standing::Live => {
-                let renewal = Renewal {
-                    schedule: self.schedule.as_ref(),
-                    claim: *claim,
-                    environment: self.environment.as_ref(),
-                    renewed: Mutex::new(self.environment.monotonic()),
-                };
                 let backup = Backup {
                     directory: self.directory.as_ref(),
                     log: self.log.as_ref(),
@@ -259,6 +259,7 @@ where
                     layer_limit: self.settings.layer_limit,
                     increments: self.settings.increments,
                     codehub_version: &self.settings.codehub_version,
+                    installation: &installation,
                     progress: &renewal,
                 };
                 match backup.run(claim.repository, self.environment.now()).await {
@@ -270,11 +271,26 @@ where
             }
             Standing::Deleted | Standing::Gone => None,
         };
+        // Without a retention, as an operator's backup is unless one is given, nothing is pruned.
+        let Some(retention) = self.settings.retention else {
+            return Ok(backed_up);
+        };
+        let now = self.environment.now();
+        let prune = Prune {
+            store,
+            format: self.format.as_ref(),
+            installation: &installation,
+            progress: &renewal,
+        };
         let pruned = prune
-            .run(before, claim.standing != Standing::Gone)
+            .run(
+                now,
+                now.saturating_sub(seconds(retention)),
+                claim.standing != Standing::Gone,
+            )
             .await
             .map_err(|error| error.to_string())?;
-        if claim.standing == Standing::Gone && pruned.left == 0 {
+        if claim.standing == Standing::Gone && pruned.left == 0 && pruned.held == 0 {
             self.schedule
                 .forget(claim)
                 .await

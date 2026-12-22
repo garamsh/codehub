@@ -770,6 +770,9 @@ impl PurgeOptions {
     }
 }
 
+/// The days a backup is kept where no retention is given.
+const BACKUP_RETENTION_DAYS: u32 = 30;
+
 /// The scheduled backups of every repository (ADR 0071, point 10), taken only where a destination
 /// is given.
 #[derive(Args, Debug)]
@@ -795,25 +798,33 @@ pub struct BackupOptions {
         value_parser = clap::value_parser!(u32).range(0..=1000)
     )]
     pub backup_increments: u32,
-    /// The days a backup is kept; a repository's newest backup is kept until it is purged.
+    /// The days a backup is kept, 30 where none is given; a repository's newest backup is kept
+    /// until it is purged. `bundle backup` prunes only where it is given.
     #[arg(
         long,
         env = "CODEHUB_BACKUP_RETENTION_DAYS",
-        default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..=36500)
     )]
-    pub backup_retention_days: u32,
+    pub backup_retention_days: Option<u32>,
     #[command(flatten)]
     pub(crate) destination: BundleDestinationOptions,
 }
 
 impl BackupOptions {
-    /// What a backup keeps to, written by `codehub_version`.
+    /// The retention given, where one is.
+    pub(crate) fn given_retention(&self) -> Option<Duration> {
+        self.backup_retention_days
+            .map(|days| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY))
+    }
+
+    /// What the scheduled backups keep to, written by `codehub_version`: they prune at 30 days
+    /// where no retention is given.
     pub(crate) fn settings(&self, codehub_version: &str) -> BackupSettings {
+        let days = self.backup_retention_days.unwrap_or(BACKUP_RETENTION_DAYS);
         BackupSettings {
             interval: Duration::from_secs(u64::from(self.backup_interval_hours) * 60 * 60),
             increments: self.backup_increments,
-            retention: Duration::from_secs(u64::from(self.backup_retention_days) * SECONDS_PER_DAY),
+            retention: Some(Duration::from_secs(u64::from(days) * SECONDS_PER_DAY)),
             layer_limit: LAYER_LIMIT,
             codehub_version: codehub_version.to_owned(),
         }
@@ -1624,7 +1635,7 @@ mod tests {
                 backup_destination: Some("s3://backups/codehub".parse().unwrap()),
                 backup_interval_hours: 24,
                 backup_increments: 30,
-                backup_retention_days: 30,
+                backup_retention_days: Some(30),
                 destination: BundleDestinationOptions {
                     bundle_s3_endpoint: None,
                     bundle_s3_region: None,
