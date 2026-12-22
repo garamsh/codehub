@@ -91,6 +91,7 @@ dependencies = [
  "base64 0.23.1",
  "jwt-signer",
  "metrics",
+ "metrics-exporter-prometheus",
  "opentelemetry",
  "opentelemetry-http",
  "serde",
