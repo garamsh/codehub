@@ -24,13 +24,13 @@ async fn registers_lists_and_removes_a_runner() {
     assert!(first.parse::<u64>().is_ok(), "{first}");
     assert_ne!(first, second);
 
-    let expected = format!("{first} organisation {one} gpu,linux\n{second} organisation {two} -\n");
+    let expected = format!("{first} pool:default {one} gpu,linux\n{second} pool:default {two} -\n");
     assert_eq!(ada.ok(&["runner", "list"]).await, expected);
 
     ada.ok(&["runner", "remove", first]).await;
     assert_eq!(
         ada.ok(&["runner", "list"]).await,
-        format!("{second} organisation {two} -\n")
+        format!("{second} pool:default {two} -\n")
     );
 
     // The control: a registration that is gone is not found.
@@ -66,8 +66,8 @@ async fn registers_a_runner_for_one_repository() {
     assert_eq!(scopes, [(scoped.as_str(), true), (wide.as_str(), false)]);
     let text = ada.ok(&["runner", "list"]).await;
     let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].contains(" repository:"), "{text}");
-    assert!(lines[1].contains(" organisation "), "{text}");
+    assert!(lines[0].contains(" pool:repository-"), "{text}");
+    assert!(lines[1].contains(" pool:default "), "{text}");
 
     let missing = ada
         .ch(&["runner", "register", &lost, "--repo", "nothing"])
@@ -99,4 +99,39 @@ async fn refuses_a_non_admin_the_runner_verbs_with_exit_5() {
     let removal = bob.ch(&["runner", "remove", id.trim()]).await;
     assert_eq!(removal.code, Some(5), "{}", removal.stderr);
     assert_eq!(ada.ok(&["runner", "list"]).await.lines().count(), 1);
+}
+
+#[tokio::test]
+async fn creates_lists_and_registers_into_a_pool() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+
+    ada.ok(&[
+        "pool",
+        "create",
+        "builders",
+        "--kinds",
+        "checks",
+        "--isolation",
+        "none",
+    ])
+    .await;
+    assert_eq!(
+        ada.ok(&["pool", "list"]).await,
+        "builders checks none all\n"
+    );
+
+    let pooled = server.principal_id("pooled").await;
+    let id = ada
+        .ok(&["runner", "register", &pooled, "--pool", "builders"])
+        .await;
+    assert_eq!(
+        ada.ok(&["runner", "list"]).await,
+        format!("{} pool:builders {pooled} -\n", id.trim())
+    );
+
+    // A pool with a registration stays.
+    let refused = ada.ch(&["pool", "remove", "builders"]).await;
+    assert_ne!(refused.code, Some(0), "{}", refused.stderr);
 }

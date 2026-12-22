@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::config::ExecutorKind;
+use crate::driver::Isolation;
 use crate::job_source::{
     Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
 };
@@ -59,6 +60,9 @@ enum WireClaim {
 #[derive(Serialize)]
 struct WireClaimRequest {
     executor: &'static str,
+    isolation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,7 +142,8 @@ pub struct HttpJobSource {
     server: String,
     tokens: TokenSource,
     call_timeout: Duration,
-    executor: Option<ExecutorKind>,
+    executor: Option<(ExecutorKind, Isolation)>,
+    instance: Option<String>,
 }
 
 impl HttpJobSource {
@@ -151,14 +156,23 @@ impl HttpJobSource {
             tokens,
             call_timeout: CALL_TIMEOUT,
             executor: None,
+            instance: None,
         }
     }
 
-    /// The same source, claiming as a runner that runs jobs on `executor`. Without it a claim
+    /// The same source, claiming as a runner that runs jobs on `executor`, whose driver isolates
+    /// them as `isolation` says. Without it a claim
     /// names none, and the server takes it as `host`.
     #[must_use]
-    pub const fn with_executor(mut self, executor: ExecutorKind) -> Self {
-        self.executor = Some(executor);
+    pub const fn with_executor(mut self, executor: ExecutorKind, isolation: Isolation) -> Self {
+        self.executor = Some((executor, isolation));
+        self
+    }
+
+    /// The same source, claiming as the instance `name`. It is sent only beside an executor.
+    #[must_use]
+    pub fn with_instance(mut self, name: String) -> Self {
+        self.instance = Some(name);
         self
     }
 
@@ -215,10 +229,16 @@ impl HttpJobSource {
 #[async_trait]
 impl JobSource for HttpJobSource {
     async fn claim(&self) -> Result<Option<Job>, SourceError> {
-        let body = self.executor.map(|executor| WireClaimRequest {
+        let body = self.executor.map(|(executor, isolation)| WireClaimRequest {
             executor: match executor {
                 ExecutorKind::Host => "host",
             },
+            isolation: match isolation {
+                Isolation::None => "none",
+                Isolation::Container => "container",
+                Isolation::Vm => "vm",
+            },
+            instance: self.instance.clone(),
         });
         let response = self
             .post("/v1/runner/jobs/claim", CLAIM_TIMEOUT, body.as_ref())

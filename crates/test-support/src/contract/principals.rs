@@ -10,7 +10,7 @@ use app::port::driven::principal_directory::{PrincipalDirectory, PrincipalDirect
 use app::port::driving::authentication::Authentication;
 use app::port::driving::members::{Members, MembersError};
 use app::port::driving::repositories::Repositories;
-use app::port::driving::runners::{Runners, RunnersError};
+use app::port::driving::runners::{Runners, RunnersError, Scope};
 
 use crate::contract::Deployment;
 
@@ -151,7 +151,13 @@ pub async fn an_id_no_principal_has_is_neither_a_member_nor_a_runner<H: Deployme
     assert_eq!(
         assembly
             .runners()
-            .register(&ada, &acme, None, unissued(9), Default::default())
+            .register(
+                &ada,
+                &acme,
+                &Scope::Organisation,
+                unissued(9),
+                Default::default()
+            )
             .await,
         Err(RunnersError::Principals(unknown))
     );
@@ -164,15 +170,14 @@ pub async fn an_id_no_principal_has_is_neither_a_member_nor_a_runner<H: Deployme
         .unwrap();
     let registered = assembly
         .runners()
-        .register(&ada, &acme, None, bob, Default::default())
+        .register(&ada, &acme, &Scope::Organisation, bob, Default::default())
         .await
         .unwrap();
     let listed = assembly.runners().list(&ada, &acme).await.unwrap();
     assert!(
         listed
             .iter()
-            .any(|registration| registration.id == registered
-                && registration.registered.principal == bob),
+            .any(|registration| registration.id == registered && registration.principal == bob),
         "{listed:?}"
     );
 }

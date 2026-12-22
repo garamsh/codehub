@@ -66,6 +66,7 @@ mod tests {
     use app::domain::address::Address;
     use app::domain::changeset::Changeset;
     use app::domain::job_token::JobTokenHash;
+    use app::domain::pool::RunnerStatement;
     use app::domain::repository::RepositoryId;
     use app::port::driven::changeset_log::{ChangesetLog, Ref};
     use app::port::driven::derived_data::DerivedData;
@@ -114,7 +115,9 @@ mod tests {
         let _ = derived.put_trees(repository, id, id, BTreeMap::new()).await;
         let _ = derived.root(repository, id).await;
         let token = JobTokenHash::new([0; 32]);
-        let _ = queue.claim(&[], 0, 30, token).await;
+        let _ = queue
+            .claim(&[], &RunnerStatement::default(), 0, 30, token)
+            .await;
         let _ = queue.expire(0).await;
         assert!(database.is_writable().await.unwrap());
         assert!(database.schema_is_current().await.unwrap());

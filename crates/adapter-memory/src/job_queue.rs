@@ -9,19 +9,23 @@ use app::domain::job::{
 };
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::{DraftName, OrganisationName};
+use app::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
 use app::domain::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
-use app::domain::runner::{Registration, RegistrationId};
+use app::domain::runner::RegistrationId;
 use app::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
 
 use crate::lock;
+use crate::runner_registry::{MemoryRunnerRegistry, Registrations};
 
 #[derive(Default)]
 struct Jobs {
     issued: u64,
     held: BTreeMap<JobId, Job>,
+    instances: BTreeMap<(RegistrationId, InstanceName), i64>,
+    assigned: BTreeMap<JobId, InstanceName>,
     runs: BTreeMap<RunId, Run>,
     reserved: BTreeSet<(RepositoryId, Address)>,
     /// The token hash of the latest claim of each job and run, by number.
@@ -46,6 +50,24 @@ impl Jobs {
         if matches!(reporter, Reporter::Job(_)) {
             self.reported.insert(number);
         }
+    }
+
+    /// The registration holding the job or run numbered `job`.
+    fn runner_of(&self, job: JobId) -> Option<RegistrationId> {
+        if let Some(found) = self.held.get(&job) {
+            return matches!(found.state, JobState::Running { .. })
+                .then_some(found.runner)
+                .flatten();
+        }
+        self.runs
+            .get(&RunId::new(job.value()))
+            .filter(|run| {
+                matches!(
+                    run.state,
+                    RunState::Running { .. } | RunState::Reporting { .. }
+                )
+            })
+            .and_then(|run| run.runner)
     }
 
     /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
@@ -79,10 +101,11 @@ impl Jobs {
     }
 }
 
-/// A job queue in memory; it numbers jobs from 1 in the order they were queued.
-#[derive(Default)]
+/// A job queue in memory; it numbers jobs from 1 in the order they were queued. A claim holds the
+/// lock of its registry, so no pool changes while a job is taken.
 pub struct MemoryJobQueue {
     jobs: Arc<Mutex<Jobs>>,
+    registrations: Arc<Mutex<Registrations>>,
 }
 
 /// Cancels the work of a [`MemoryJobQueue`]'s repositories, for the directory that deletes them.
@@ -111,6 +134,15 @@ impl Cancellation {
 }
 
 impl MemoryJobQueue {
+    /// An empty queue whose jobs go to the registrations of `registry`.
+    #[must_use]
+    pub fn serving(registry: &MemoryRunnerRegistry) -> Self {
+        Self {
+            jobs: Arc::default(),
+            registrations: registry.shared(),
+        }
+    }
+
     pub(crate) fn cancellation(&self) -> Cancellation {
         Cancellation {
             jobs: Arc::clone(&self.jobs),
@@ -124,6 +156,14 @@ fn held_by(run: &Run, runners: &[RegistrationId]) -> bool {
 
 fn not_found(run: RunId) -> JobQueueError {
     JobQueueError::NotFound(JobId::new(run.value()))
+}
+
+/// Records which instance holds `job`, just claimed by `runner`.
+fn assign(assigned: &mut BTreeMap<JobId, InstanceName>, job: JobId, runner: &RunnerStatement) {
+    match &runner.instance {
+        Some(instance) => assigned.insert(job, instance.clone()),
+        None => assigned.remove(&job),
+    };
 }
 
 fn seconds(timeout: u64) -> i64 {
@@ -186,14 +226,20 @@ impl JobQueue for MemoryJobQueue {
 
     async fn claim(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
     ) -> Result<Option<Job>, JobQueueError> {
+        let registry = lock(&self.registrations);
+        let registrations = registry.claiming(registrations, runner.isolation);
         let mut held = lock(&self.jobs);
         let Jobs {
-            held: jobs, tokens, ..
+            held: jobs,
+            tokens,
+            assigned,
+            ..
         } = &mut *held;
         for job in jobs.values_mut() {
             if job.state != JobState::Queued {
@@ -212,6 +258,7 @@ impl JobQueue for MemoryJobQueue {
             };
             job.runner = Some(registration.id);
             tokens.insert(job.id.value(), token);
+            assign(assigned, job.id, runner);
             return Ok(Some(job.clone()));
         }
         Ok(None)
@@ -419,13 +466,21 @@ impl JobQueue for MemoryJobQueue {
 
     async fn claim_run(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
     ) -> Result<Option<Run>, JobQueueError> {
+        let registry = lock(&self.registrations);
+        let registrations = registry.claiming(registrations, runner.isolation);
         let mut held = lock(&self.jobs);
-        let Jobs { runs, tokens, .. } = &mut *held;
+        let Jobs {
+            runs,
+            tokens,
+            assigned,
+            ..
+        } = &mut *held;
         for run in runs.values_mut() {
             if run.state != RunState::Queued {
                 continue;
@@ -443,6 +498,7 @@ impl JobQueue for MemoryJobQueue {
             };
             run.runner = Some(registration.id);
             tokens.insert(run.id.value(), token);
+            assign(assigned, JobId::new(run.id.value()), runner);
             return Ok(Some(run.clone()));
         }
         Ok(None)
@@ -594,6 +650,64 @@ impl JobQueue for MemoryJobQueue {
                 token,
             })
         }))
+    }
+
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        for registration in registrations {
+            held.instances
+                .insert((*registration, instance.clone()), now);
+        }
+        Ok(())
+    }
+
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        let mut held = lock(&self.jobs);
+        let Some(runner) = held
+            .runner_of(job)
+            .filter(|runner| registrations.contains(runner))
+        else {
+            return Ok(());
+        };
+        if let Some(instance) = held.assigned.get(&job).cloned() {
+            held.instances.insert((runner, instance), now);
+        }
+        Ok(())
+    }
+
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError> {
+        let held = lock(&self.jobs);
+        Ok(held
+            .instances
+            .iter()
+            .filter(|((registration, _), _)| registrations.contains(registration))
+            .map(|((registration, name), seen_at)| InstanceRecord {
+                registration: *registration,
+                name: name.clone(),
+                seen_at: *seen_at,
+                holds: held
+                    .assigned
+                    .iter()
+                    .filter(|(job, instance)| {
+                        *instance == name && held.runner_of(**job) == Some(*registration)
+                    })
+                    .map(|(job, _)| *job)
+                    .collect(),
+            })
+            .collect())
     }
 
     async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {

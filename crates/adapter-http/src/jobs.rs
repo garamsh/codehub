@@ -8,6 +8,7 @@ use app::domain::changeset::Change;
 use app::domain::file::{File, FileKind};
 use app::domain::job::{Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, StopReason};
 use app::domain::path::{Path, Prefix};
+use app::domain::pool::{InstanceName, Isolation, RunnerStatement};
 use app::domain::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunReport, RunStream};
 use app::port::driving::jobs::{
     Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
@@ -219,13 +220,35 @@ pub enum ExecutorBody {
 }
 
 /// What a runner says of itself when it claims; the body may be absent.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct ClaimRequest {
     #[expect(
         dead_code,
         reason = "parsed to refuse an executor the server does not know"
     )]
     executor: Option<ExecutorBody>,
+    isolation: Option<String>,
+    instance: Option<String>,
+}
+
+impl ClaimRequest {
+    /// What the runner states. One that states no isolation states none, as the host executor
+    /// gives.
+    fn statement(&self) -> Result<RunnerStatement, Problem> {
+        let isolation = match &self.isolation {
+            Some(isolation) => parse::<Isolation>("isolation", isolation)?,
+            None => Isolation::None,
+        };
+        let instance = self
+            .instance
+            .as_deref()
+            .map(|instance| parse::<InstanceName>("instance name", instance))
+            .transpose()?;
+        Ok(RunnerStatement {
+            isolation,
+            instance,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -444,19 +467,22 @@ pub async fn claim(
     AuthenticatedRunner(caller): AuthenticatedRunner,
     Raw(body): Raw,
 ) -> Result<Response, Problem> {
-    if !body.is_empty() {
-        serde_json::from_slice::<ClaimRequest>(&body)
-            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?;
-    }
+    let request: ClaimRequest = if body.is_empty() {
+        ClaimRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|error| Problem::bad_request(format!("the body is not valid: {error}")))?
+    };
+    let runner = request.statement()?;
     let settings = ports.settings;
     let mut waited = Duration::ZERO;
     loop {
         // A run has a person waiting for it, so it goes before a check's job.
-        if let Some(claimed) = ports.jobs.claim_run(&caller, now()).await? {
+        if let Some(claimed) = ports.jobs.claim_run_as(&caller, &runner, now()).await? {
             let body = RunJobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Run(Box::new(body))).into_response());
         }
-        if let Some(claimed) = ports.jobs.claim(&caller, now()).await? {
+        if let Some(claimed) = ports.jobs.claim_as(&caller, &runner, now()).await? {
             let body = JobBody::new(claimed, settings.heartbeat_interval);
             return Ok(Json(ClaimBody::Check(Box::new(body))).into_response());
         }

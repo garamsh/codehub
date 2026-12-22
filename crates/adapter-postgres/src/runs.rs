@@ -7,13 +7,14 @@ use app::domain::draft::Instance;
 use app::domain::job::{Heartbeat, JobId, StopReason};
 use app::domain::job_token::JobTokenHash;
 use app::domain::name::DraftName;
+use app::domain::pool::{InstanceName, RunnerStatement};
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::run::{
     NewRun, NotWritten, ObjectCounts, Run, RunId, RunOutcome, RunResult, RunState, RunStream,
     WriteBack,
 };
-use app::domain::runner::{Registration, RegistrationId};
+use app::domain::runner::RegistrationId;
 use app::port::driven::job_queue::JobQueueError;
 use sqlx::{FromRow, PgPool};
 
@@ -500,15 +501,14 @@ fn not_found(id: RunId) -> JobQueueError {
 pub(crate) async fn claim(
     pool: &PgPool,
     statements: Statements,
-    registrations: &[Registration],
+    registrations: &[RegistrationId],
+    runner: &RunnerStatement,
     now: i64,
     lease: i64,
     token: JobTokenHash,
 ) -> Result<Option<Run>, JobQueueError> {
-    let ids = registrations
-        .iter()
-        .map(|registration| number(registration.id.value(), "registration"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let ids = runners(registrations)?;
+    let reached = conversion::reached_isolations(runner.isolation);
     // A plain read first: with nothing to take, the claim locks no row.
     let waiting = retry::idempotent(|| async {
         statements
@@ -518,13 +518,16 @@ pub(crate) async fn claim(
                  join runner_registrations r \
                      on r.id = any($1) \
                      and r.organisation = u.organisation \
-                     and (r.repository is null or r.repository = u.repository) \
                      and u.labels <@ r.labels \
+                 join runner_pools p \
+                     on p.id = r.pool and p.kinds <> 'checks' and p.isolation = any($2) \
+                     and (p.repositories is null or u.repository = any(p.repositories)) \
                  where u.state = 'queued' \
                  and not exists (select 1 from repositories d \
                      where d.id = u.repository and d.deleted_at is not null))",
             )
             .bind(&ids)
+            .bind(&reached)
             .fetch_one(pool)
             .await
     })
@@ -541,8 +544,10 @@ pub(crate) async fn claim(
              join runner_registrations r \
                  on r.id = any($1) \
                  and r.organisation = u.organisation \
-                 and (r.repository is null or r.repository = u.repository) \
                  and u.labels <@ r.labels \
+             join runner_pools p \
+                 on p.id = r.pool and p.kinds <> 'checks' and p.isolation = any($5) \
+                 and (p.repositories is null or u.repository = any(p.repositories)) \
              where u.state = 'queued' \
                  and not exists (select 1 from repositories d \
                      where d.id = u.repository and d.deleted_at is not null) \
@@ -551,7 +556,8 @@ pub(crate) async fn claim(
              for update of u skip locked) \
          update runs set state = 'running', runner = next.registration, \
              lease_expires_at = $2 + $3, deadline = $2 + runs.timeout_seconds, \
-             updated_at = now(), token_hash = $4, reported_by_job = false \
+             updated_at = now(), token_hash = $4, reported_by_job = false, \
+             runner_instance = $6 \
          from next where runs.id = next.run \
          returning ",
             columns!()
@@ -560,6 +566,8 @@ pub(crate) async fn claim(
         .bind(now)
         .bind(lease)
         .bind(token.bytes().as_slice())
+        .bind(reached)
+        .bind(runner.instance.as_ref().map(InstanceName::as_str))
         .fetch_optional(pool)
         .await
         .map_err(backend)?

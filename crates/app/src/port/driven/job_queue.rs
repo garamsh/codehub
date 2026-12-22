@@ -12,11 +12,12 @@ use crate::domain::draft::Instance;
 use crate::domain::job::{Heartbeat, Job, JobId, JobResult, NewJob, Resolution};
 use crate::domain::job_token::JobTokenHash;
 use crate::domain::name::{DraftName, OrganisationName};
+use crate::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use crate::domain::principal::PrincipalId;
 use crate::domain::repository::RepositoryId;
 use crate::domain::revert::Revert;
 use crate::domain::run::{NewRun, Run, RunId, RunResult};
-use crate::domain::runner::{Registration, RegistrationId};
+use crate::domain::runner::RegistrationId;
 
 /// Which of the two kinds of job a number names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,15 +97,19 @@ pub trait JobQueue: Send + Sync {
 
     /// Gives the oldest queued job that one of `registrations` matches to that registration for
     /// `lease` seconds from `now`, and returns it as running. Its deadline is its check's timeout
-    /// from `now`. `None` where no queued job matches. `token` is recorded with the claim in place
-    /// of any earlier one.
+    /// from `now`. `None` where no queued job matches. `token` and the instance `runner` names are
+    /// recorded with the claim in place of any earlier ones.
+    ///
+    /// The registrations and their pools count as they are when the job is taken: one that was
+    /// removed, or whose pool asks more isolation than `runner` states, matches nothing.
     ///
     /// # Errors
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn claim(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
@@ -245,16 +250,18 @@ pub trait JobQueue: Send + Sync {
     ) -> Result<Vec<RunId>, JobQueueError>;
 
     /// Takes the queued run with the lowest identifier that one of `registrations` may take, as
-    /// [`Registration::takes_run`] says, and holds it for the first such registration for `lease`
+    /// [`Registration::takes_run`](crate::domain::runner::Registration::takes_run) says, and holds it for the first such registration for `lease`
     /// seconds from `now`. Its deadline is its timeout from `now`. `None` where none is queued.
-    /// `token` is recorded with the claim in place of any earlier one.
+    /// `token` and the instance `runner` names are recorded with the claim, and the registrations
+    /// and their pools count, as in [`JobQueue::claim`].
     ///
     /// # Errors
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn claim_run(
         &self,
-        registrations: &[Registration],
+        registrations: &[RegistrationId],
+        runner: &RunnerStatement,
         now: i64,
         lease: i64,
         token: JobTokenHash,
@@ -335,6 +342,41 @@ pub trait JobQueue: Send + Sync {
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError>;
+
+    /// Records that the instance `instance` of each of `registrations` was heard from at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn attend(
+        &self,
+        registrations: &[RegistrationId],
+        instance: &InstanceName,
+        now: i64,
+    ) -> Result<(), JobQueueError>;
+
+    /// Records that the instance holding `job` for one of `registrations` was heard from at
+    /// `now`; nothing where the claim named no instance.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn touch(
+        &self,
+        job: JobId,
+        registrations: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError>;
+
+    /// The instances of `registrations`, by registration then name, each with the jobs it holds.
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn instances(
+        &self,
+        registrations: &[RegistrationId],
+    ) -> Result<Vec<InstanceRecord>, JobQueueError>;
 
     /// Gives the running job or run `job` back to the queue, unchanged and with no runner, where
     /// one of `runners` holds it.

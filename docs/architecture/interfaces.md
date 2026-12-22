@@ -75,9 +75,13 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `repo undelete <org>/<repo>` | Undeletes a repository | ADR 0072 |
 | `member add <subject> [--issuer <issuer>] [--role <role>] [--read <prefix>]... [--write <prefix>]... [--run] [--image-pull] [--image-push] [--release] [--propose]` | Makes a principal a member of the selected repository's organisation, as `admin` or `member` (the default), and grants it access to the repository; `--issuer` defaults to the caller's own | ADR 0025, ADR 0051, ADR 0053, ADR 0074, ADR 0105 |
 | `member remove <subject> [--issuer <issuer>] [--read <prefix>]... [--write <prefix>]...` | Removes a member, or only the grants named | ADR 0025 |
-| `runner register <subject> --issuer <issuer> [--label <label>]... [--repo <repo>]` | Registers a principal as a runner of the organisation, or of one repository in it, and prints the registration's id | ADR 0034 |
-| `runner list` | Lists the organisation's runners: id, scope, issuer, subject and labels | ADR 0034 |
+| `runner register <principal id> [--label <label>]... [--repo <repo> \| --pool <pool>]` | Registers a principal as a runner of the organisation: into the pool `--pool` names, the pool `repository-<id>` of one repository with `--repo`, or the pool `default`; prints the registration's id | ADR 0034, ADR 0080, ADR 0091 |
+| `runner list` | Lists the organisation's runners: id, `pool:<name>`, principal id and labels | ADR 0034, ADR 0080 |
 | `runner remove <id>` | Removes a registration | ADR 0034 |
+| `pool create <pool> --kinds <checks\|runs\|both> --isolation <none\|container\|vm> [--repo <repo>]...` | Makes a runner pool of the organisation, admitting the repositories named or, without any, all of them | ADR 0080 |
+| `pool change <pool> --kinds <kinds> --isolation <isolation> [--repo <repo>]...` | Replaces what a pool admits | ADR 0080 |
+| `pool list` | Lists the organisation's pools: name, kinds, least isolation and repository ids | ADR 0080 |
+| `pool remove <pool>` | Removes a pool that has no registrations | ADR 0080 |
 | `run [--draft <name>] [--prefix <path>] [--add <path>]... [--output <path>]... -- <command>...` | Runs a command on a runner against the workspace, writes its changes back and exits with its code | ADR 0051 |
 | `fetch <path> [<dest>] [--draft <name>] [--run <id>]` | Downloads a file, or the files under a directory, of a run's output tree: the run `--run` names, or otherwise the workspace's latest ended run | ADR 0051 |
 | `checks [<changeset>] [--wait] [--timeout <seconds>]` | Shows the check results of a changeset, the head of `main` by default, and `last-green`; `--wait` polls until every check has ended, giving up after `--timeout`, 600 by default | ADR 0035 |

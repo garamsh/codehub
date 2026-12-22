@@ -310,7 +310,7 @@ A runner is a principal registered to claim the jobs of an organisation's checks
    $ ch runner register "$bob"
    1
    $ ch runner list
-   1 organisation 019b3c1e-9f02-7a11-8c3d-52e7f04a1b96 -
+   1 pool:default 019b3c1e-9f02-7a11-8c3d-52e7f04a1b96 -
    ```
 
 2. Start `codehub-runner` in a third terminal, from the repository root, with bob's token in a file. It stays in the foreground and prints a line when a job starts and when it ends, for example `job 1 ended: Passed`. The token expires after a few minutes and the runner reads the file again before each request, so write the token again with the same `curl` when `ch checks` stops making progress:

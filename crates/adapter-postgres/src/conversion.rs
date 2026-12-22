@@ -8,6 +8,7 @@ use app::domain::file::{File, FileKind};
 use app::domain::job::{JobId, JobState};
 use app::domain::name::Label;
 use app::domain::path::{Component, Path, Prefix};
+use app::domain::pool::Isolation;
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
@@ -23,6 +24,15 @@ pub(crate) fn repository_column(repository: RepositoryId) -> Result<i64, String>
 /// The repository stored as the `bigint` `value`.
 pub(crate) fn repository(value: i64) -> Result<RepositoryId, String> {
     unsigned(value, "repository").map(RepositoryId::new)
+}
+
+/// The `isolation` of every pool a runner stating `stated` reaches.
+pub(crate) fn reached_isolations(stated: Isolation) -> Vec<&'static str> {
+    [Isolation::None, Isolation::Container, Isolation::Vm]
+        .into_iter()
+        .filter(|least| stated >= *least)
+        .map(Isolation::as_str)
+        .collect()
 }
 
 /// The text a principal's id is bound as; a statement casts it to `uuid`.
