@@ -4324,7 +4324,8 @@
                   "executor": {
                     "type": "string",
                     "enum": [
-                      "host"
+                      "host",
+                      "kubernetes"
                     ],
                     "description": "What the runner runs a command with. Absent means `host`."
                   },

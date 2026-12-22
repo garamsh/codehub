@@ -2056,11 +2056,12 @@ async fn hands_a_run_to_a_host_runner_which_reports_it_and_the_changes_are_writt
         )
         .await;
     assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
+    // The kubernetes executor is known (ADR 0096).
     let claimed = api
         .post(
             "/v1/runner/jobs/claim",
             &runner,
-            json!({"executor": "host"}),
+            json!({"executor": "kubernetes"}),
         )
         .await;
     assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);

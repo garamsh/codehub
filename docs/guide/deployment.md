@@ -12,6 +12,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Secret contract
 - Server settings
 - Runner options
+- Kubernetes executor
 - Checking an executor
 - The job agent
 - What the server needs
@@ -225,7 +226,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 
 ## Runner options
 
-A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
+A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`, and the kubernetes executor `container`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
 
 The runner is configured by options, and by the variables where the table gives one. It needs one source of tokens: either `--token-file`, or `--token-endpoint` with `--client-id` and `--client-secret-env`, not both. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
@@ -238,7 +239,8 @@ The runner is configured by options, and by the variables where the table gives 
 | `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
 | `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's environment directory is made, and the host driver's object cache, `objects/`, that its jobs' agents share; the system's temporary directory where absent. Each environment directory is readable by the runner's user only, and the runner holds a lock (`flock`) on it while it lives; at start a runner removes those there that no living runner holds, so runners may share a work directory, the default included, on a file system that supports `flock`. |
 | `--object-cache-size` | `CODEHUB_RUNNER_OBJECT_CACHE_SIZE` | no | The most bytes of files the host driver's object cache keeps between jobs, 10737418240 (10 GiB) by default, which the job agent is given (see The job agent below). |
-| `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the host driver starts in each job's directory; `job-agent` on the `PATH` by default. |
+| `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the driver starts in each job's environment: in the job's directory on host, as the container's command under kubernetes; `job-agent` on the `PATH` by default. |
+| `--job-agent-image` | `CODEHUB_RUNNER_JOB_AGENT_IMAGE` | no | The image holding the job agent, which the kubernetes executor makes each job's Pod from, by digest; required by it, unused by `host`. The runner's own image holds `job-agent` and runs it as user 10001. |
 | `--job-server-url` | `CODEHUB_RUNNER_JOB_SERVER_URL` | no | The server's base URL as a job's environment reaches it, given to the job agent; `--server` where absent. |
 | `--job-token-file` | `CODEHUB_RUNNER_JOB_TOKEN_FILE` | no | Where a job's environment holds its job token, `/run/codehub/job-token` by default; the host driver puts it under the job's directory at that path. Empty, the token goes in a variable of the environment instead. |
 | `--name` | `CODEHUB_RUNNER_NAME` | no | The instance name sent with each claim, unique among the runners of one pool: 1 to 253 printable ASCII characters with no space; the host name where absent, and none is sent where the host name does not have that form. |
@@ -246,7 +248,20 @@ The runner is configured by options, and by the variables where the table gives 
 | `--max-jobs` | `CODEHUB_RUNNER_MAX_JOBS` | no | The most jobs run at once, 1 by default; the runner keeps one claim outstanding while it holds fewer. |
 | `--drain-timeout` | `CODEHUB_RUNNER_DRAIN_TIMEOUT` | no | Seconds running jobs have to end after `SIGTERM`, 600 by default; the runner then stops those left, releases them to the queue and exits. Give the process manager longer than this before it kills the runner. |
 | `--start-timeout` | `CODEHUB_RUNNER_START_TIMEOUT` | no | Seconds a job's environment has to start, 600 by default; one that has not started by then is removed and its job released to the queue for another runner. The host executor starts at once. |
-| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine. |
+| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine; or `kubernetes`, an agent-sandbox `Sandbox` in the pool's job namespace, which states the isolation `container` (see Kubernetes executor below). |
+| `--kubernetes-namespace` | `CODEHUB_RUNNER_KUBERNETES_NAMESPACE` | no | The pool's job namespace, where the kubernetes executor makes each job's Sandbox and Secret; required by it. |
+| `--kubernetes-pool` | `CODEHUB_RUNNER_KUBERNETES_POOL` | no | The pool's name as a label value, set on everything the kubernetes executor makes, so that the sweep of one pool's runners removes only that pool's leftovers; required by it. |
+| `--kubernetes-runtime-class` | `CODEHUB_RUNNER_KUBERNETES_RUNTIME_CLASS` | no | The RuntimeClass each job's Pod runs under; the cluster's default where absent. |
+| `--kubernetes-user` | `CODEHUB_RUNNER_KUBERNETES_USER` | no | The user and group a job's program runs as, and which owns its files, 10001 by default; never 0. |
+| `--kubernetes-api-server` | `CODEHUB_RUNNER_KUBERNETES_API_SERVER` | no | The Kubernetes API server's base URL; inside a cluster, the address its Pods are given in `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` where absent. |
+| `--kubernetes-token-file` | `CODEHUB_RUNNER_KUBERNETES_TOKEN_FILE` | no | A file holding the bearer token for the API server, read again before each call; the Pod's service-account token by default, `/var/run/secrets/kubernetes.io/serviceaccount/token`. The file's content is a secret. |
+| `--kubernetes-ca-file` | `CODEHUB_RUNNER_KUBERNETES_CA_FILE` | no | The PEM bundle the API server's certificate is checked against, alone; the Pod's, `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`, by default. |
+
+## Kubernetes executor
+
+With `--executor kubernetes` the runner makes, for each job, an agent-sandbox `Sandbox` (`agents.x-k8s.io/v1beta1`, agent-sandbox v1.0.14) in the pool's job namespace, so the cluster needs agent-sandbox's controller and its resources. The Sandbox's Pod has one container from the job agent image, started with the job agent's command, given the job's variables and `CODEHUB_CACHE_DIR` on a volume of its own, and working in an empty directory. Its files, the job token among them, are a `Secret` of the Sandbox's name, mounted read-only at their directories. The Pod runs as the non-root user configured, with no service-account token, every capability dropped and the `RuntimeDefault` seccomp profile. The runner waits for the Pod's program to run, up to the start timeout: a Pod that finds no place keeps waiting, and its job is released at the timeout, while one whose image cannot be pulled ends the job as failed with the kubelet's reason. It watches the Pod to its end, takes the container's exit code, its termination reason (such as `OOMKilled`) and its termination message as the end of its output, since it reads no logs, and deletes the Sandbox and the Secret. Everything it makes carries the labels `codehub.garam.sh/pool` and `codehub.garam.sh/environment`, by which a runner of the pool sweeps what another left.
+
+The runner's service account needs, in the job namespace only: `create`, `get`, `list`, `watch` and `delete` on `sandboxes` of `agents.x-k8s.io`; `get`, `list` and `watch` on `pods`; `create`, `get`, `list` and `delete` on `secrets`.
 
 ## Checking an executor
 

@@ -36,7 +36,7 @@ impl Outcome {
     #[must_use]
     pub fn of(result: Result<Ended, DriverError>) -> Self {
         match result {
-            Ok(Ended { end, log }) => {
+            Ok(Ended { end, reason, log }) => {
                 let (line, code) = match end {
                     End::Exited(code) => (
                         format!("exited with code {code}"),
@@ -44,6 +44,11 @@ impl Outcome {
                     ),
                     End::Signalled(_) => ("ended by a signal".to_owned(), 1),
                     End::Stopped => ("stopped: timed out".to_owned(), 1),
+                    End::Terminated => ("ended by the executor".to_owned(), 1),
+                };
+                let line = match reason {
+                    Some(reason) => format!("{line} ({reason})"),
+                    None => line,
                 };
                 Self {
                     stdout: format!("{line}\n{log}"),
@@ -67,9 +72,15 @@ impl Outcome {
     }
 }
 
-/// The environment that runs `command` through the agent `agent`, with no server.
+/// The environment that runs `command` through the agent `agent`, made from `image` where the
+/// driver takes one, with no server.
 #[must_use]
-pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment {
+pub fn environment(
+    agent: &str,
+    image: Option<&str>,
+    command: &str,
+    timeout: Duration,
+) -> Environment {
     let description = JobDescription::Check {
         id: 0,
         command: command.to_owned(),
@@ -81,6 +92,7 @@ pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment
     };
     Environment {
         name: "check-executor".to_owned(),
+        image: image.map(str::to_owned),
         command: vec![agent.to_owned()],
         variables: vec![("CODEHUB_JOB".to_owned(), DESCRIPTION.to_owned())],
         files: vec![EnvironmentFile {
@@ -92,14 +104,22 @@ pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment
     }
 }
 
-/// Runs one job with no files and `command` through `driver`'s agent `agent`, stops it as timed
-/// out once `timeout` has passed since the start was asked, and removes its environment.
-pub async fn run(driver: &dyn Driver, agent: &str, command: &str, timeout: Duration) -> Outcome {
-    let environment = environment(agent, command, timeout);
+/// Runs one job with no files and `command` through `driver`'s agent `agent`, made from `image`
+/// where the driver takes one, stops it as timed out once `timeout` has passed since the start was
+/// asked, and removes its environment.
+pub async fn run(
+    driver: &dyn Driver,
+    agent: &str,
+    image: Option<&str>,
+    command: &str,
+    timeout: Duration,
+) -> Outcome {
+    let environment = environment(agent, image, command, timeout);
     let deadline = tokio::time::Instant::now() + timeout;
     let result = match tokio::time::timeout_at(deadline, driver.start(&environment)).await {
         Err(_elapsed) => Ok(Ended {
             end: End::Stopped,
+            reason: None,
             log: String::new(),
         }),
         Ok(Err(error)) => Err(error),

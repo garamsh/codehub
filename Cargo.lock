@@ -666,6 +666,7 @@ dependencies = [
  "axum",
  "clap",
  "driver-host",
+ "driver-kubernetes",
  "opentelemetry",
  "opentelemetry_sdk",
  "otlp-export",
@@ -1005,6 +1006,20 @@ dependencies = [
  "runner",
  "rustix",
  "test-support",
+ "tokio",
+]
+
+[[package]]
+name = "driver-kubernetes"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "reqwest",
+ "runner",
+ "rustix",
+ "serde_json",
  "tokio",
 ]
 

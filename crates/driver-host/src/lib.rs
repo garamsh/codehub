@@ -346,7 +346,11 @@ impl Driver for HostDriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .text();
-        Ok(Ended { end, log })
+        Ok(Ended {
+            end,
+            reason: None,
+            log,
+        })
     }
 
     async fn stop(&self, name: &str) -> Result<(), DriverError> {

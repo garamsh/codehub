@@ -63,6 +63,8 @@ pub struct Options {
 /// How the runner starts a job's agent (issue #447 item 18).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Agent {
+    /// The image holding the agent, for a driver that makes environments from images.
+    pub image: Option<String>,
     /// The agent's program, as the driver runs it.
     pub command: String,
     /// The server's URL as the job's environment reaches it, in `CODEHUB_SERVER`.
@@ -97,6 +99,7 @@ impl Agent {
         }
         Environment {
             name: format!("{ENVIRONMENT_PREFIX}{}", job.id),
+            image: self.image.clone(),
             command: vec![self.command.clone()],
             variables,
             files,
@@ -468,6 +471,11 @@ async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Repo
         End::Exited(code) => format!("exited with code {code}"),
         End::Signalled(signal) => format!("was ended by signal {signal}"),
         End::Stopped => "was stopped".to_owned(),
+        End::Terminated => "was ended by the executor".to_owned(),
+    };
+    let end = match &ended.reason {
+        Some(reason) => format!("{end} ({reason})"),
+        None => end,
     };
     Some(Report {
         status: Status::Failed,

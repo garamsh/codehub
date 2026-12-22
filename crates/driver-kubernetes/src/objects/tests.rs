@@ -1,0 +1,175 @@
+//! Tests of the objects an environment is made into.
+
+use std::path::PathBuf;
+
+use runner::driver::EnvironmentFile;
+
+use super::*;
+
+fn template() -> Template {
+    Template {
+        namespace: "jobs".into(),
+        pool: "main".into(),
+        runtime_class: None,
+        user: 10001,
+    }
+}
+
+fn environment() -> Environment {
+    Environment {
+        name: "job-7".into(),
+        image: Some("registry.example/agent@sha256:01".into()),
+        command: vec!["job-agent".into()],
+        variables: vec![("CODEHUB_JOB".into(), "7".into())],
+        files: vec![EnvironmentFile {
+            path: PathBuf::from("/run/codehub/job-token"),
+            bytes: b"secret".to_vec(),
+            mode: 0o600,
+        }],
+    }
+}
+
+#[test]
+fn an_environment_name_is_a_short_dns_label() {
+    for name in ["job-7", "check-executor", "a"] {
+        assert!(valid_name(name), "{name}");
+    }
+    for name in ["", "Job-7", "job_7", "-job", "job-", &"a".repeat(49)] {
+        assert!(!valid_name(name), "{name}");
+    }
+    assert!(valid_name(&"a".repeat(48)));
+}
+
+#[test]
+fn a_label_value_is_what_kubernetes_takes() {
+    for value in ["main", "pool.a_b-1", &"a".repeat(63)] {
+        assert!(valid_label_value(value), "{value}");
+    }
+    for value in ["", "-a", "a-", "a b", "a/b", &"a".repeat(64)] {
+        assert!(!valid_label_value(value), "{value}");
+    }
+}
+
+#[test]
+fn the_secret_holds_each_file_under_a_key_of_its_own_with_the_labels() {
+    let secret = secret(&template(), "codehub-job-7-abcde", &environment()).unwrap();
+    assert_eq!(secret["metadata"]["name"], "codehub-job-7-abcde");
+    assert_eq!(secret["metadata"]["namespace"], "jobs");
+    assert_eq!(secret["metadata"]["labels"][POOL_LABEL], "main");
+    assert_eq!(secret["metadata"]["labels"][ENVIRONMENT_LABEL], "job-7");
+    assert_eq!(secret["data"]["file-0"], STANDARD.encode(b"secret"));
+    assert_eq!(secret["immutable"], true);
+}
+
+#[test]
+fn an_environment_without_files_has_no_secret() {
+    let none = Environment {
+        files: Vec::new(),
+        ..environment()
+    };
+    assert_eq!(secret(&template(), "codehub-job-7-abcde", &none), None);
+}
+
+#[test]
+fn the_sandboxs_pod_runs_the_program_with_its_variables_files_and_cache_volume() {
+    let sandbox = sandbox(&template(), "codehub-job-7-abcde", &environment()).unwrap();
+    assert_eq!(sandbox["apiVersion"], "agents.x-k8s.io/v1beta1");
+    assert_eq!(sandbox["kind"], "Sandbox");
+    let pod = &sandbox["spec"]["podTemplate"];
+    assert_eq!(pod["metadata"]["labels"][POOL_LABEL], "main");
+    let spec = &pod["spec"];
+    assert_eq!(spec["restartPolicy"], "Never");
+    assert!(spec.get("runtimeClassName").is_none());
+    let container = &spec["containers"][0];
+    assert_eq!(container["image"], "registry.example/agent@sha256:01");
+    assert_eq!(container["command"], json!(["job-agent"]));
+    assert_eq!(container["workingDir"], WORK_DIR);
+    assert_eq!(
+        container["env"],
+        json!([
+            {"name": "CODEHUB_JOB", "value": "7"},
+            {"name": "CODEHUB_CACHE_DIR", "value": CACHE_DIR},
+        ])
+    );
+    let mount = container["volumeMounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mount| mount["mountPath"] == "/run/codehub")
+        .unwrap();
+    assert_eq!(mount["readOnly"], true);
+    let volume = spec["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == mount["name"])
+        .unwrap();
+    assert_eq!(
+        volume["secret"],
+        json!({
+            "secretName": "codehub-job-7-abcde",
+            "items": [{"key": "file-0", "path": "job-token", "mode": 0o600}],
+        })
+    );
+    let cache = spec["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == "cache")
+        .unwrap();
+    assert_eq!(cache["emptyDir"], json!({}));
+}
+
+#[test]
+fn files_of_one_directory_share_one_volume() {
+    let mut two = environment();
+    two.files.push(EnvironmentFile {
+        path: PathBuf::from("/run/codehub/job.json"),
+        bytes: b"{}".to_vec(),
+        mode: 0o644,
+    });
+    let sandbox = sandbox(&template(), "o", &two).unwrap();
+    let volumes = sandbox["spec"]["podTemplate"]["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let secrets: Vec<&Value> = volumes
+        .iter()
+        .filter(|v| v.get("secret").is_some())
+        .collect();
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0]["secret"]["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_configured_runtime_class_is_named() {
+    let template = Template {
+        runtime_class: Some("kata".into()),
+        ..template()
+    };
+    let sandbox = sandbox(&template, "o", &environment()).unwrap();
+    assert_eq!(
+        sandbox["spec"]["podTemplate"]["spec"]["runtimeClassName"],
+        "kata"
+    );
+}
+
+#[test]
+fn an_environment_with_no_image_or_a_file_at_the_root_is_unfit() {
+    let no_image = Environment {
+        image: None,
+        ..environment()
+    };
+    assert!(sandbox(&template(), "o", &no_image).is_err());
+    let at_root = Environment {
+        files: vec![EnvironmentFile {
+            path: PathBuf::from("/token"),
+            bytes: Vec::new(),
+            mode: 0o600,
+        }],
+        ..environment()
+    };
+    assert!(sandbox(&template(), "o", &at_root).is_err());
+    // The control: the same environment with its file under a directory is fit.
+    assert!(sandbox(&template(), "o", &environment()).is_ok());
+}
