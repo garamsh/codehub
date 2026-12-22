@@ -28,19 +28,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapter-distribution"
-version = "0.0.0"
-dependencies = [
- "app",
- "async-trait",
- "axum",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "adapter-distribution-token"
 version = "0.0.0"
 dependencies = [
@@ -203,6 +190,20 @@ dependencies = [
  "test-support",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "adapter-zot"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "rusty-s3",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -631,7 +632,6 @@ name = "codehub"
 version = "0.0.0"
 dependencies = [
  "adapter-authzen",
- "adapter-distribution",
  "adapter-distribution-token",
  "adapter-filesystem",
  "adapter-garam",
@@ -643,6 +643,7 @@ dependencies = [
  "adapter-postgres",
  "adapter-s3",
  "adapter-toml",
+ "adapter-zot",
  "app",
  "async-trait",
  "aws-lc-rs",
