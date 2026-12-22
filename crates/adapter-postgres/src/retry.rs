@@ -158,6 +158,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_failure_no_failover_explains_wakes_no_one() {
+        // Other tests of this binary notify FAILOVER_SUSPECTED, which the whole process shares, so
+        // the check runs in a process that runs this test alone.
+        const ALONE: &str = "CODEHUB_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "retry::tests::a_failure_no_failover_explains_wakes_no_one",
+                    "--exact",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&child.stdout);
+            // A filter that names no test also succeeds, so the count is asserted too.
+            assert!(
+                child.status.success() && report.contains("1 passed"),
+                "{report}"
+            );
+            return;
+        }
+
         let woken = FAILOVER_SUSPECTED.notified();
         tokio::pin!(woken);
         woken.as_mut().enable();

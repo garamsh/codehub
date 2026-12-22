@@ -280,8 +280,15 @@ pub async fn a_snapshot_of_an_add_a_modify_and_a_delete_answers_those_three_stat
             .url
     );
 
-    // Opening the workspace again answers the same changes.
-    assert_eq!(open(&repo, &ada, "w").await, held);
+    // Opening the workspace again answers the same changes. Each answer signs its own grants,
+    // which expire a fixed time after that, so the expiry of a grant is not compared.
+    let mut again = open(&repo, &ada, "w").await;
+    for (changed, before) in again.changes.iter_mut().zip(&held.changes) {
+        if let (Some(download), Some(earlier)) = (&mut changed.download, &before.download) {
+            download.expires_at = earlier.expires_at;
+        }
+    }
+    assert_eq!(again, held);
 }
 
 /// A snapshot containing a path the caller may not write changes nothing.
