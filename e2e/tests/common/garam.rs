@@ -128,12 +128,8 @@ impl Garam {
                 ("CODEHUB_AUTHZEN_KEY_ID", kid),
                 ("CODEHUB_AUTHZEN_ISSUER", self.issuer.clone()),
                 ("CODEHUB_AUTHZEN_AUDIENCE", "policy".to_owned()),
-                // The pinned garam images predate garam#2085 and know only the service principal.
-                // Drop this setting with the pin that has it, and the default applies (ADR 0070).
-                (
-                    "CODEHUB_AUTHZEN_CLIENT_ID",
-                    "grn:{organisation}/iam/service/codehub".to_owned(),
-                ),
+                // `CODEHUB_AUTHZEN_CLIENT_ID` is left unset: the pinned garam installs codehub in
+                // every organisation (garam#2085), so the default principal applies (ADR 0070).
                 ("CODEHUB_DIRECTORY_CHANGES", changes.to_owned()),
                 ("CODEHUB_DIRECTORY_GARAM_URL", policy.to_owned()),
                 // The token endpoint and the policy service are pinned to the throwaway CA
@@ -182,8 +178,8 @@ impl Garam {
     /// ADR 0054): `sub` the bot, `act.sub` the place, no `cnf`, expiring `expires_in` seconds
     /// from now and issued an hour before that.
     ///
-    /// The pinned images cannot issue one (their exchange has no bots), so the test signs it with
-    /// the issuer's key, whose public half codehub reads from garam's key set.
+    /// The test signs it with the issuer's key, whose public half codehub reads from garam's key
+    /// set, so no bot is registered in garam for it.
     ///
     /// # Panics
     ///
@@ -237,16 +233,20 @@ impl Garam {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    /// Creates an organisation owned by a new person, and returns the person with their tokens.
+    /// Creates an organisation owned by a new person, and returns the person with their tokens,
+    /// holding no role link in garam's policy service.
     ///
     /// The person's sign-in is written as garam's console would write it: a user row and a
     /// session whose cookie is the opaque token this call holds. The organisation is created
     /// through garam's api as the person, and the tokens come from garam's device grant, approved
-    /// as the person's session, and its RFC 8693 token exchange.
+    /// as the person's session, and its RFC 8693 token exchange. Creating the organisation makes
+    /// garam's platform write the owner's role link to the policy service; it is removed again,
+    /// so each test decides whether the person holds one ([`Garam::make_owner`]).
     ///
     /// # Panics
     ///
-    /// Panics if garam refuses a step or the platform's delivery does not finish in time.
+    /// Panics if garam refuses a step, the platform's delivery does not finish in time, or the
+    /// policy service holds no owner's role link of the organisation to remove.
     pub async fn person(&self) -> Person {
         let suffix = rand_hex(6);
         let grn = format!("grn:root/iam/user/e2e-{suffix}");
@@ -276,6 +276,7 @@ impl Garam {
         let org_grn = org["grn"].as_str().unwrap().to_owned();
         let name = org_grn.rsplit('/').next().unwrap().to_owned();
         self.wait_for_delivery();
+        self.remove_platform_owner_link(&org_grn);
 
         let device: Value = self
             .http
@@ -321,11 +322,37 @@ impl Garam {
         }
     }
 
+    /// Removes the owner's role link that garam's platform wrote to the policy service when it
+    /// created the organisation `org_grn`, through the policy service's own `DeletePolicy` as the
+    /// platform, which may remove a link it wrote. The link is found by the name the platform
+    /// gives it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the policy service holds no such link, or does not answer with gRPC status 0.
+    fn remove_platform_owner_link(&self, org_grn: &str) {
+        let link = self.psql(
+            "policy",
+            &format!(
+                "SELECT grn FROM policies WHERE org_grn = '{org_grn}' AND name = 'role link owner'"
+            ),
+        );
+        assert!(
+            !link.is_empty() && !link.contains('\n'),
+            "the policy service holds no single owner's role link of {org_grn}: {link:?}"
+        );
+        self.grpc(
+            "DeletePolicy",
+            &[string(2, org_grn), string(3, &link)].concat(),
+        );
+    }
+
     /// Makes `person` the owner of their organisation in garam's policy service.
     ///
-    /// garam's platform writes this role link when it creates an organisation; this stand-in
-    /// writes it through the policy service's own `CreatePolicy` and `ActivatePolicy`, as the
-    /// platform, signing the call as the platform does.
+    /// garam's platform writes this role link when it creates an organisation, and
+    /// [`Garam::person`] removes that one; this stand-in writes it back through the policy
+    /// service's own `CreatePolicy` and `ActivatePolicy`, as the platform, signing the call as the
+    /// platform does.
     ///
     /// # Panics
     ///
