@@ -278,6 +278,41 @@ pub(crate) async fn receive_file(
     received
 }
 
+/// Lays out the symbolic link of `remote` at `target`, the view's `path`, by way of `staging`, and
+/// says what names it. The link's target is the object `remote` names, which the cache may hold.
+///
+/// # Errors
+///
+/// Fails where the download fails, the object is not at the address `remote` names, or the link
+/// cannot be laid out.
+pub(crate) async fn receive_link(
+    http: &Client,
+    cache: &Cache,
+    remote: Remote<'_>,
+    staging: &Path,
+    target: &Path,
+    path: &str,
+) -> Result<Identity, Failure> {
+    if remote.chunked {
+        return Err(Failure::Other(format!(
+            "{path} is named a chunked symbolic link, which the format does not hold"
+        )));
+    }
+    let bytes = object(http, cache, remote.download, remote.content).await?;
+    let content = address(&bytes);
+    if remote.content.is_some_and(|expected| expected != content) {
+        return Err(Failure::Other(format!(
+            "{} is not what the server named",
+            target.display()
+        )));
+    }
+    crate::view::link(target, path, &bytes, staging)?;
+    Ok(Identity {
+        content,
+        list: None,
+    })
+}
+
 fn failure(path: &Path, error: &io::Error) -> Failure {
     Failure::Other(format!("{}: {error}", path.display()))
 }

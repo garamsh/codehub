@@ -1,20 +1,20 @@
 //! The verbs on a workspace and its view (ADR 0048): `open`, and the verbs that snapshot the view
 //! first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
 use reqwest::Client;
 use serde::Serialize;
 
-use super::{Context, Session, print_json};
+use super::{Context, Session, address, print_json};
 use crate::api::Api;
 use crate::cache::Cache;
 use crate::cli::Open;
-use crate::content::{Remote, Store, identify_file, receive_file};
+use crate::content::{Remote, Store, identify_file, receive_file, receive_link};
 use crate::failure::Failure;
-use crate::view::{Entry, Phase, Rules, View, file_path};
+use crate::view::{Entry, Phase, Rules, View, file_path, link_bytes, target_path};
 use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange};
 
 /// Writes the content of `remote` at `path` of `view`, keeps its chunk list and says what the view
@@ -27,16 +27,20 @@ pub(super) async fn lay_out(
     kind: Kind,
     remote: Remote<'_>,
 ) -> Result<Entry, Failure> {
-    let target = file_path(&view.root, path)?;
-    let identity = receive_file(
-        http,
-        cache,
-        remote,
-        &view.staging(),
-        &target,
-        kind == Kind::Executable,
-    )
-    .await?;
+    let target = target_path(&view.root, path)?;
+    let identity = if kind == Kind::Symlink {
+        receive_link(http, cache, remote, &view.staging(), &target, path).await?
+    } else {
+        receive_file(
+            http,
+            cache,
+            remote,
+            &view.staging(),
+            &target,
+            kind == Kind::Executable,
+        )
+        .await?
+    };
     view.keep_list(&identity)?;
     Ok(Entry {
         kind,
@@ -172,10 +176,27 @@ pub(super) async fn snapshot(
         repository: &view.repository,
     };
     for change in &plan.changes {
-        let SnapshotChange::File { path, content, .. } = change else {
+        let SnapshotChange::File {
+            path,
+            kind,
+            content,
+            ..
+        } = change
+        else {
             continue;
         };
         let target = file_path(&view.root, path)?;
+        if *kind == Kind::Symlink {
+            // A link's content is its target, never what the target holds.
+            let bytes = link_bytes(&target)?;
+            if &address(&bytes) != content {
+                return Err(Failure::Other(format!(
+                    "{path} changed while it was being snapshotted; run the command again"
+                )));
+            }
+            store.upload_bytes(&bytes, BTreeSet::new()).await?;
+            continue;
+        }
         let identity = identify_file(&target)?;
         if &identity.content != content {
             return Err(Failure::Other(format!(
@@ -455,6 +476,104 @@ mod tests {
         std::fs::remove_file(root.join("a.txt")).unwrap();
         out().await.unwrap();
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"held");
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// A view at `work/view` over a cache at `work/cache`, and a grant nothing answers, so that
+    /// only what the cache holds can be laid out.
+    fn cached_view(work: &Path) -> (Cache, View, TransferGrant) {
+        let cache =
+            Cache::from_environment(None, Some(work.join("cache").into_os_string()), None).unwrap();
+        let view = View {
+            root: work.join("view"),
+            repository: "o/r".parse().unwrap(),
+            draft: "default".to_owned(),
+            instance: 0,
+            base: None,
+            prefix: String::new(),
+            phase: Phase::Open,
+            base_files: BTreeMap::new(),
+            recorded: BTreeMap::new(),
+        };
+        let grant = TransferGrant {
+            method: TransferMethod::Get,
+            url: "http://127.0.0.1:1/object".to_owned(),
+            headers: Vec::new(),
+            expires_at: 0,
+        };
+        (cache, view, grant)
+    }
+
+    /// Lays out at `path` of `view` a link to `target`, which the cache holds.
+    async fn lay_link(
+        cache: &Cache,
+        view: &View,
+        grant: &TransferGrant,
+        path: &str,
+        target: &[u8],
+    ) -> Result<Entry, Failure> {
+        cache.keep(Address::of(target), target);
+        let content = address(target);
+        let remote = Remote {
+            download: grant,
+            content: Some(&content),
+            chunked: false,
+            chunks: &[],
+        };
+        lay_out(&Client::new(), cache, view, path, Kind::Symlink, remote).await
+    }
+
+    #[tokio::test]
+    async fn lays_out_a_link_that_keeps_inside_the_view_and_refuses_one_that_climbs_out() {
+        let work = std::env::temp_dir().join(format!("ch-link-test-{}", std::process::id()));
+        let (cache, view, grant) = cached_view(&work);
+
+        let out = lay_link(&cache, &view, &grant, "lib/out", b"../../etc").await;
+        assert!(out.is_err());
+        assert!(std::fs::symlink_metadata(view.root.join("lib/out")).is_err());
+        let root = lay_link(&cache, &view, &grant, "lib/root", b"/etc").await;
+        assert!(root.is_err());
+        assert!(std::fs::symlink_metadata(view.root.join("lib/root")).is_err());
+
+        // The control: a target one level up from `lib/` is laid out as a link to it.
+        let entry = lay_link(&cache, &view, &grant, "lib/up", b"../b")
+            .await
+            .unwrap();
+        assert_eq!(entry.kind, Kind::Symlink);
+        assert_eq!(entry.content, address(b"../b"));
+        assert_eq!(
+            std::fs::read_link(view.root.join("lib/up")).unwrap(),
+            Path::new("../b")
+        );
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn writes_no_file_through_a_link_in_place_of_a_directory() {
+        let work = std::env::temp_dir().join(format!("ch-through-test-{}", std::process::id()));
+        let (cache, view, grant) = cached_view(&work);
+        let http = Client::new();
+        let outside = work.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&view.root).unwrap();
+        std::os::unix::fs::symlink(&outside, view.root.join("out")).unwrap();
+        cache.keep(Address::of(b"held"), b"held");
+        let content = address(b"held");
+        let remote = Remote {
+            download: &grant,
+            content: Some(&content),
+            chunked: false,
+            chunks: &[],
+        };
+
+        let through = lay_out(&http, &cache, &view, "out/a.txt", Kind::Regular, remote).await;
+        assert!(through.is_err());
+        assert!(std::fs::symlink_metadata(outside.join("a.txt")).is_err());
+        // The control: the same file under a real directory is written.
+        lay_out(&http, &cache, &view, "in/a.txt", Kind::Regular, remote)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(view.root.join("in/a.txt")).unwrap(), b"held");
         std::fs::remove_dir_all(&work).unwrap();
     }
 }

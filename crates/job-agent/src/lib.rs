@@ -44,6 +44,9 @@ pub struct Settings {
     pub token: Option<String>,
     /// `CODEHUB_CACHE_DIR`: where the object cache is kept.
     pub cache_dir: Option<PathBuf>,
+    /// `CODEHUB_CACHE_MAX_BYTES`: the most bytes the object cache keeps between jobs;
+    /// [`OBJECT_CACHE_SIZE`] where absent or not a number.
+    pub cache_size: Option<u64>,
     /// Where the job's directory is made: the agent's working directory.
     pub work_dir: PathBuf,
 }
@@ -69,6 +72,7 @@ impl Settings {
             token_file: path("CODEHUB_JOB_TOKEN_FILE"),
             token: text("CODEHUB_JOB_TOKEN"),
             cache_dir: path("CODEHUB_CACHE_DIR"),
+            cache_size: text("CODEHUB_CACHE_MAX_BYTES").and_then(|size| size.parse().ok()),
             work_dir,
         }
     }
@@ -260,7 +264,7 @@ async fn execute(
     let executor = LocalExecutor::new(
         settings.work_dir.clone(),
         cache_dir,
-        OBJECT_CACHE_SIZE,
+        settings.cache_size.unwrap_or(OBJECT_CACHE_SIZE),
         http,
     );
     retry

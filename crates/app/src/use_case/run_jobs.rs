@@ -315,13 +315,16 @@ impl RunJobs {
             .outputs
             .iter()
             .chain(&report.caches)
-            .map(|file| file.file);
-        let changed = report.changes.values().filter_map(|change| match change {
-            Change::File(file) => Some(*file),
-            Change::Deletion => None,
-        });
-        for file in produced.chain(changed) {
-            if defect(&*self.objects, repository, file, self.max_file_size)
+            .map(|file| (&file.path, file.file));
+        let changed = report
+            .changes
+            .iter()
+            .filter_map(|(path, change)| match change {
+                Change::File(file) => Some((path, *file)),
+                Change::Deletion => None,
+            });
+        for (path, file) in produced.chain(changed) {
+            if defect(&*self.objects, repository, path, file, self.max_file_size)
                 .await?
                 .is_some()
             {
