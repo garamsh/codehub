@@ -3,11 +3,12 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::bundle_store::{
-    BundleDestination, BundleFile, BundleStore, BundleStoreError,
+    BundleDestination, BundleFile, BundleStore, BundleStoreError, StoredBlob,
 };
 
 /// A bundle layout in one directory, created as its files are written.
@@ -59,6 +60,29 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::File::open(parent)?.sync_all()
 }
 
+/// Writes `bytes` over `path` where it holds `expected`, under a lock on the file beside it, so
+/// that two writers on this host or a file system with working locks do not both pass.
+fn replace_if(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> std::io::Result<bool> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let held = match fs::read(path) {
+        Ok(held) => Some(held),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if held.as_deref() != expected {
+        return Ok(false);
+    }
+    replace(path, bytes)?;
+    Ok(true)
+}
+
 /// Runs `work` on the runtime's blocking threads.
 async fn blocking<T, F>(work: F) -> Result<T, BundleStoreError>
 where
@@ -70,8 +94,8 @@ where
         .map_err(|error| BundleStoreError(format!("the file system call stopped: {error}")))?
 }
 
-/// The digests of the blobs under `path`.
-fn listed(path: &Path) -> Result<Vec<Address>, BundleStoreError> {
+/// The blobs under `path`, with when each was last modified.
+fn listed(path: &Path) -> Result<Vec<StoredBlob>, BundleStoreError> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -84,7 +108,14 @@ fn listed(path: &Path) -> Result<Vec<Address>, BundleStoreError> {
         if let Some(name) = entry.file_name().to_str()
             && let Ok(digest) = Address::from_str(&format!("sha256:{name}"))
         {
-            found.push(digest);
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map_err(|error| failed(&entry.path(), &error))?;
+            let written = modified.duration_since(UNIX_EPOCH).map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+            found.push(StoredBlob { digest, written });
         }
     }
     Ok(found)
@@ -107,7 +138,21 @@ impl BundleStore for FilesystemBundleStore {
         blocking(move || replace(&path, &bytes).map_err(|error| failed(&path, &error))).await
     }
 
-    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError> {
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, BundleStoreError> {
+        let path = self.path(file);
+        let expected = expected.map(<[u8]>::to_vec);
+        blocking(move || {
+            replace_if(&path, expected.as_deref(), &bytes).map_err(|error| failed(&path, &error))
+        })
+        .await
+    }
+
+    async fn blobs(&self) -> Result<Vec<StoredBlob>, BundleStoreError> {
         let path = self.root.join("blobs/sha256");
         blocking(move || listed(&path)).await
     }

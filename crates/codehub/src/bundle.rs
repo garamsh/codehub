@@ -151,7 +151,7 @@ async fn backup(options: &BundleBackupOptions) -> Result<(), Error> {
     let deployment = &options.deployment;
     let database = connect(&deployment.database).await?;
     let objects = Arc::new(object_store(&deployment.objects, &deployment.timeouts)?);
-    let backups = backups(
+    let mut backups = backups(
         &database,
         objects,
         &options.backup,
@@ -159,6 +159,9 @@ async fn backup(options: &BundleBackupOptions) -> Result<(), Error> {
         &deployment.timeouts,
     )?
     .ok_or(Error::NoBackupDestination)?;
+    // An operator's backup prunes only to a retention given to it: the deployment's may be longer
+    // than the default.
+    backups.settings.retention = options.backup.given_retention();
     let id = PostgresRepositoryDirectory::new(&database)
         .find_repository(&options.organisation, &options.repository)
         .await

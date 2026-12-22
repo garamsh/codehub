@@ -13,7 +13,6 @@ use crate::port::driven::tenancy::bundle_format::{BundleFormat, BundleFormatErro
 use crate::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
 use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use crate::use_case::tenancy::bundle_writing::{Progress, WriteError, Writer};
-use crate::use_case::tenancy::export_bundle::held_metadata;
 
 /// How many increments follow a full bundle before the next backup is full again, by default.
 pub const INCREMENTS: u32 = 30;
@@ -37,6 +36,8 @@ pub struct Backup<'a> {
     pub increments: u32,
     /// The version of codehub writing the bundle.
     pub codehub_version: &'a str,
+    /// The installation backing up, as the backup records it.
+    pub installation: &'a str,
     /// Told between steps; it may stop the backup.
     pub progress: &'a dyn Progress,
 }
@@ -56,8 +57,11 @@ pub enum BackedUp {
 struct Base {
     manifest: Manifest,
     metadata: Metadata,
-    /// How many increments precede it since the last full bundle, itself included.
+    /// How many increments precede it since the last full bundle, itself included; the most
+    /// there can be where an older bundle of the chain cannot be read.
     increments: u32,
+    /// Whether every layer it names is in the layout, so that a backup can build on it.
+    whole: bool,
 }
 
 impl Backup<'_> {
@@ -79,9 +83,12 @@ impl Backup<'_> {
     /// # Errors
     ///
     /// [`BackupError::Gone`] where no repository has this identifier or it is deleted,
-    /// [`BackupError::OtherRepository`] where the layout holds another repository's bundles, and
-    /// otherwise the failure of a port; an object a changeset names that is missing fails it, as
-    /// does a base whose blobs do not have their digests.
+    /// [`BackupError::OtherRepository`] where the layout holds another repository's bundles,
+    /// [`BackupError::OtherInstallation`] where it holds another installation's, both with nothing
+    /// written, [`BackupError::Changed`] where its index changed meanwhile, and otherwise the
+    /// failure of a port; an object a changeset names that is missing fails it. A newest bundle
+    /// that is missing a blob or whose manifest or metadata does not decode is no base: the backup
+    /// is full.
     pub async fn run(&self, repository: RepositoryId, now: i64) -> Result<BackedUp, BackupError> {
         let (organisation, name) = self
             .directory
@@ -95,20 +102,28 @@ impl Backup<'_> {
         let writer = self.writer();
         let index = self.store.read(BundleFile::Index).await?;
         let base = match &index {
-            Some(index) => self.base(&writer, index).await?,
+            Some(index) => self.base(index).await?,
             None => None,
         };
-        if let Some(base) = &base
-            && base.metadata.repository_id != repository
-        {
-            return Err(BackupError::OtherRepository(base.metadata.repository_id));
+        if let Some(base) = &base {
+            if base.metadata.repository_id != repository {
+                return Err(BackupError::OtherRepository(base.metadata.repository_id));
+            }
+            if let Some(other) = &base.metadata.installation
+                && other != self.installation
+            {
+                return Err(BackupError::OtherInstallation(other.clone()));
+            }
         }
-        if base.as_ref().is_some_and(|base| base.metadata.refs == refs) {
+        if base
+            .as_ref()
+            .is_some_and(|base| base.whole && base.metadata.refs == refs)
+        {
             return Ok(BackedUp::Unchanged);
         }
 
         let onto = match base {
-            Some(base) if self.extends(repository, &base, refs).await? => Some(base),
+            Some(base) if base.whole && self.extends(repository, &base, refs).await? => Some(base),
             Some(_) | None => None,
         };
         let (layers, from, backed_up) = match onto {
@@ -140,6 +155,7 @@ impl Backup<'_> {
             base: from,
             created_at: now,
             codehub_version: self.codehub_version.to_owned(),
+            installation: Some(self.installation.to_owned()),
         };
         let manifest = Manifest {
             metadata: writer.write_blob(self.format.metadata(&metadata)?).await?,
@@ -149,25 +165,50 @@ impl Backup<'_> {
         self.store
             .write(BundleFile::Marker, self.format.marker())
             .await?;
-        let index = self
+        let added = self
             .format
             .add(index.as_deref(), manifest, BundleKind::Backup, now)?;
-        self.store.write(BundleFile::Index, index).await?;
+        writer.step().await?;
+        // Written only over the index read, so that what a prune or another backup wrote meanwhile
+        // is never lost.
+        if !self
+            .store
+            .replace(BundleFile::Index, index.as_deref(), added)
+            .await?
+        {
+            return Err(BackupError::Changed);
+        }
         Ok(backed_up)
     }
 
-    /// The newest bundle of `index`, with the number of increments since the last full bundle.
-    async fn base(&self, writer: &Writer<'_>, index: &[u8]) -> Result<Option<Base>, BackupError> {
+    /// The newest bundle of `index`, with the number of increments since the last full bundle;
+    /// `None` where it is missing its manifest or metadata or either does not decode. A store
+    /// that does not answer fails it, so that the backup is tried again rather than taken in full.
+    async fn base(&self, index: &[u8]) -> Result<Option<Base>, BackupError> {
         let bundles = self.format.bundles(index)?;
         let Some(newest) = bundles.last() else {
             return Ok(None);
         };
-        let manifest = self
-            .format
-            .read_manifest(&writer.read_blob(newest.digest).await?)?;
-        let metadata = self
-            .format
-            .read_metadata(&writer.read_blob(manifest.metadata.digest).await?)?;
+        let Some(manifest) = self.intact(newest.digest).await? else {
+            return Ok(None);
+        };
+        let Ok(manifest) = self.format.read_manifest(&manifest) else {
+            return Ok(None);
+        };
+        let Some(metadata) = self.metadata(manifest.metadata.digest).await? else {
+            return Ok(None);
+        };
+        let held: BTreeSet<Address> = self
+            .store
+            .blobs()
+            .await?
+            .into_iter()
+            .map(|blob| blob.digest)
+            .collect();
+        let whole = manifest
+            .layers
+            .iter()
+            .all(|layer| held.contains(&layer.digest));
         // The chain is counted back through the index: a bundle pruned from under it is gone, and
         // so is what it would have added to the count.
         let mut increments = 0_u32;
@@ -176,7 +217,13 @@ impl Backup<'_> {
         while increment {
             increments = increments.saturating_add(1);
             increment = match older.next() {
-                Some(older) => held_metadata(writer, *older).await?.base.is_some(),
+                Some(older) => match self.older_metadata(older.digest).await? {
+                    Some(metadata) => metadata.base.is_some(),
+                    None => {
+                        increments = u32::MAX;
+                        false
+                    }
+                },
                 None => false,
             };
         }
@@ -184,7 +231,38 @@ impl Backup<'_> {
             manifest,
             metadata,
             increments,
+            whole,
         }))
+    }
+
+    /// The bytes of blob `digest`; `None` where the layout lacks it or it does not have its
+    /// digest.
+    async fn intact(&self, digest: Address) -> Result<Option<Vec<u8>>, BackupError> {
+        Ok(self
+            .store
+            .read(BundleFile::Blob(digest))
+            .await?
+            .filter(|bytes| Address::of(bytes) == digest))
+    }
+
+    /// The metadata blob `digest` holds; `None` where it is missing or does not decode.
+    async fn metadata(&self, digest: Address) -> Result<Option<Metadata>, BackupError> {
+        Ok(self
+            .intact(digest)
+            .await?
+            .and_then(|bytes| self.format.read_metadata(&bytes).ok()))
+    }
+
+    /// The metadata of the bundle whose manifest is `digest`; `None` where either is missing or
+    /// does not decode.
+    async fn older_metadata(&self, digest: Address) -> Result<Option<Metadata>, BackupError> {
+        let Some(manifest) = self.intact(digest).await? else {
+            return Ok(None);
+        };
+        let Ok(manifest) = self.format.read_manifest(&manifest) else {
+            return Ok(None);
+        };
+        self.metadata(manifest.metadata.digest).await
     }
 
     /// Whether a backup of `refs` can be an increment onto `base`: the base's `main` is on the
@@ -206,6 +284,8 @@ impl Backup<'_> {
             if id == from {
                 return Ok(true);
             }
+            // A long history is walked one changeset at a time: the claim is kept meanwhile.
+            self.writer().step().await?;
             at = self.log.get(repository, id).await?.parents.first().copied();
         }
         Ok(false)
@@ -219,6 +299,10 @@ pub enum BackupError {
     Gone,
     /// The layout holds the bundles of the repository with this identifier.
     OtherRepository(RepositoryId),
+    /// The layout holds the backups of the installation with this value.
+    OtherInstallation(String),
+    /// The layout's index changed since it was read.
+    Changed,
     /// The repository's names could not be looked up.
     Directory(DirectoryError),
     /// The layers, or the layout, could not be read or written.
@@ -232,6 +316,12 @@ impl fmt::Display for BackupError {
             Self::OtherRepository(id) => {
                 write!(f, "the layout holds bundles of repository {}", id.value())
             }
+            Self::OtherInstallation(other) => write!(
+                f,
+                "the layout holds the backups of another installation ({other}); \
+                 nothing was written there: back this installation up to a new destination"
+            ),
+            Self::Changed => write!(f, "the layout's index changed while the backup was written"),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Write(WriteError::Log(error)) => write!(f, "{error}"),
             Self::Write(WriteError::Objects(error)) => write!(f, "{error}"),

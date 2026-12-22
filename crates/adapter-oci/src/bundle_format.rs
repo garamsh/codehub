@@ -40,6 +40,8 @@ struct Config {
     base: Option<ConfigRefs>,
     created_at: String,
     codehub_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<String>,
 }
 
 /// Each ref a bundle holds, by name, to its changeset's hex address.
@@ -197,6 +199,7 @@ impl BundleFormat for OciBundleFormat {
             base: metadata.base.map(config_refs),
             created_at,
             codehub_version: metadata.codehub_version.clone(),
+            installation: metadata.installation.clone(),
         })
         .map_err(invalid)
     }
@@ -213,6 +216,7 @@ impl BundleFormat for OciBundleFormat {
             repository: config.repository,
             repository_id: RepositoryId::new(config.repository_id),
             codehub_version: config.codehub_version,
+            installation: config.installation,
         })
     }
 
@@ -290,6 +294,15 @@ impl BundleFormat for OciBundleFormat {
             .collect()
     }
 
+    fn exports(&self, index: &[u8]) -> Result<BTreeSet<Address>, BundleFormatError> {
+        read_index(index)?
+            .manifests()
+            .iter()
+            .filter(|held| ref_name(held).is_some_and(|name| name.starts_with("export-")))
+            .map(|held| blob(held, MediaType::ImageManifest.as_ref()).map(|found| found.digest))
+            .collect()
+    }
+
     fn without(
         &self,
         index: &[u8],
@@ -345,6 +358,7 @@ mod tests {
             base: None,
             created_at: 1_700_000_000,
             codehub_version: "0.0.0".to_owned(),
+            installation: Some("installation".to_owned()),
         }
     }
 
@@ -403,6 +417,38 @@ mod tests {
         assert_eq!(named(Some("export-19700101T000000Z")), Some(first));
         assert_eq!(named(Some("backup-19700101T000001Z")), Some(second));
         assert_eq!(named(Some("export-19700101T000001Z")), None);
+    }
+
+    #[test]
+    fn tells_the_exports_of_an_index_from_its_backups() {
+        let exported = Blob::of(b"exported");
+        let backed_up = Blob::of(b"backed up");
+        let index = OciBundleFormat
+            .add(None, exported, BundleKind::Export, 0)
+            .unwrap();
+        let index = OciBundleFormat
+            .add(Some(&index), backed_up, BundleKind::Backup, 1)
+            .unwrap();
+        assert_eq!(
+            OciBundleFormat.exports(&index).unwrap(),
+            BTreeSet::from([exported.digest])
+        );
+    }
+
+    #[test]
+    fn metadata_keeps_its_installation_and_reads_without_one() {
+        let kept = metadata();
+        let read = OciBundleFormat
+            .read_metadata(&OciBundleFormat.metadata(&kept).unwrap())
+            .unwrap();
+        assert_eq!(read, kept);
+        let exported = Metadata {
+            installation: None,
+            ..metadata()
+        };
+        let bytes = OciBundleFormat.metadata(&exported).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("installation"));
+        assert_eq!(OciBundleFormat.read_metadata(&bytes).unwrap(), exported);
     }
 
     #[test]

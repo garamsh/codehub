@@ -257,4 +257,12 @@ impl BackupSchedule for PostgresBackupSchedule {
             .map_err(backend)?;
         Ok(())
     }
+
+    async fn installation(&self) -> Result<String, BackupScheduleError> {
+        self.statements
+            .query_scalar::<String>("select id from installation")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(backend)
+    }
 }

@@ -1,27 +1,33 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::bundle_store::{
-    BundleDestination, BundleFile, BundleStore, BundleStoreError,
+    BundleDestination, BundleFile, BundleStore, BundleStoreError, StoredBlob,
 };
 
 use crate::lock;
 
-/// A bundle layout in memory.
+/// A bundle layout in memory. Each write is stamped with the store's clock, which a test sets;
+/// it starts at 0, so what a test writes without setting it reads as written long ago.
 #[derive(Default)]
 pub struct MemoryBundleStore {
-    files: Mutex<BTreeMap<BundleFile, Vec<u8>>>,
+    files: Mutex<BTreeMap<BundleFile, (Vec<u8>, i64)>>,
+    clock: Mutex<i64>,
 }
 
 impl MemoryBundleStore {
+    /// Stamps the writes from now on as made at `now`.
+    pub fn write_at(&self, now: i64) {
+        *lock(&self.clock) = now;
+    }
+
     /// The files written, so that a test can tamper with one and write it back.
     #[must_use]
     pub fn files(&self) -> Vec<(BundleFile, Vec<u8>)> {
         lock(&self.files)
             .iter()
-            .map(|(file, bytes)| (*file, bytes.clone()))
+            .map(|(file, (bytes, _))| (*file, bytes.clone()))
             .collect()
     }
 }
@@ -29,19 +35,38 @@ impl MemoryBundleStore {
 #[async_trait::async_trait]
 impl BundleStore for MemoryBundleStore {
     async fn read(&self, file: BundleFile) -> Result<Option<Vec<u8>>, BundleStoreError> {
-        Ok(lock(&self.files).get(&file).cloned())
+        Ok(lock(&self.files).get(&file).map(|(bytes, _)| bytes.clone()))
     }
 
     async fn write(&self, file: BundleFile, bytes: Vec<u8>) -> Result<(), BundleStoreError> {
-        lock(&self.files).insert(file, bytes);
+        let now = *lock(&self.clock);
+        lock(&self.files).insert(file, (bytes, now));
         Ok(())
     }
 
-    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError> {
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, BundleStoreError> {
+        let now = *lock(&self.clock);
+        let mut files = lock(&self.files);
+        if files.get(&file).map(|(held, _)| held.as_slice()) != expected {
+            return Ok(false);
+        }
+        files.insert(file, (bytes, now));
+        Ok(true)
+    }
+
+    async fn blobs(&self) -> Result<Vec<StoredBlob>, BundleStoreError> {
         Ok(lock(&self.files)
-            .keys()
-            .filter_map(|file| match file {
-                BundleFile::Blob(digest) => Some(*digest),
+            .iter()
+            .filter_map(|(file, (_, written))| match file {
+                BundleFile::Blob(digest) => Some(StoredBlob {
+                    digest: *digest,
+                    written: *written,
+                }),
                 BundleFile::Marker | BundleFile::Index => None,
             })
             .collect())

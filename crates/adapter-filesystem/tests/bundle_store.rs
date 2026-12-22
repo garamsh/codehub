@@ -52,16 +52,74 @@ async fn lists_the_blobs_by_digest_and_removes_a_file_held_or_not() {
     }
     // What a write cut short leaves beside the blobs is not listed.
     std::fs::write(root.join("blobs/sha256/cut.partial"), b"part").unwrap();
-    let mut listed = store.blobs().await.unwrap();
+    let mut listed: Vec<Address> = store
+        .blobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|blob| blob.digest)
+        .collect();
     listed.sort();
     let mut expected = vec![kept, removed];
     expected.sort();
     assert_eq!(listed, expected);
+    // Each is listed with when it was written, as the file system has it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for blob in store.blobs().await.unwrap() {
+        assert!(u64::try_from(blob.written).unwrap().abs_diff(now) < 600);
+    }
 
     store.remove(BundleFile::Blob(removed)).await.unwrap();
     store.remove(BundleFile::Blob(removed)).await.unwrap();
     store.remove(BundleFile::Index).await.unwrap();
-    assert_eq!(store.blobs().await.unwrap(), vec![kept]);
+    let left: Vec<Address> = store
+        .blobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|blob| blob.digest)
+        .collect();
+    assert_eq!(left, vec![kept]);
+}
+
+#[tokio::test]
+async fn replaces_a_file_only_where_it_holds_what_was_read() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("replaced-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = FilesystemBundleStore::new(&root);
+
+    assert!(
+        store
+            .replace(BundleFile::Index, None, b"first".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .replace(BundleFile::Index, None, b"again".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .replace(BundleFile::Index, Some(b"other"), b"second".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .replace(BundleFile::Index, Some(b"first"), b"second".to_vec())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.read(BundleFile::Index).await.unwrap(),
+        Some(b"second".to_vec())
+    );
 }
 
 #[tokio::test]

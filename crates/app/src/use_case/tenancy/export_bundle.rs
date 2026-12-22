@@ -62,6 +62,7 @@ impl Export<'_> {
             base: None,
             created_at: now,
             codehub_version: self.codehub_version.to_owned(),
+            installation: None,
         };
         let writer = Writer {
             log: self.log,

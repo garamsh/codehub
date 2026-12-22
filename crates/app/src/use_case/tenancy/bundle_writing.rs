@@ -100,7 +100,12 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    async fn step(&self) -> Result<(), WriteError> {
+    /// Tells the progress of a step.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Stopped`] where it says to stop.
+    pub async fn step(&self) -> Result<(), WriteError> {
         if self.progress.proceed().await {
             Ok(())
         } else {
@@ -208,14 +213,18 @@ impl Writer<'_> {
                 Change::Deletion => None,
             })
             .collect();
+        // Each read may be slow, and many come before the first layer closes: the progress is told
+        // before each, so that a long gathering keeps its claim.
         let mut objects = BTreeSet::new();
         for file in files {
+            self.step().await?;
             objects.insert(file.content);
             objects.extend(stored_file::chunk_addresses(self.objects, repository, file).await?);
         }
 
         let mut layers = Layers::default();
         for address in objects {
+            self.step().await?;
             let entry = Entry {
                 kind: EntryKind::Object,
                 address,

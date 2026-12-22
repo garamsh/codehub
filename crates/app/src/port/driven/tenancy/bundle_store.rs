@@ -18,6 +18,15 @@ pub enum BundleFile {
     Blob(Address),
 }
 
+/// A blob a layout holds, and when it was last written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StoredBlob {
+    /// Its digest.
+    pub digest: Address,
+    /// When it was last written, in seconds since 1970-01-01T00:00:00Z, as the store tells it.
+    pub written: i64,
+}
+
 /// Reads and writes the files of one layout.
 #[async_trait::async_trait]
 pub trait BundleStore: Send + Sync {
@@ -36,12 +45,27 @@ pub trait BundleStore: Send + Sync {
     /// The store's [`BundleStoreError`].
     async fn write(&self, file: BundleFile, bytes: Vec<u8>) -> Result<(), BundleStoreError>;
 
-    /// The digests of the blobs the layout holds, in no set order.
+    /// Writes `file` only where it still holds `expected`, or is absent where that is `None`;
+    /// `false`, writing nothing, where it holds anything else. A store that cannot write on a
+    /// condition reads `file` again just before the write and compares, which leaves the moment
+    /// between the two open to another writer.
     ///
     /// # Errors
     ///
     /// The store's [`BundleStoreError`].
-    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError>;
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, BundleStoreError>;
+
+    /// The blobs the layout holds, with when each was last written, in no set order.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`BundleStoreError`].
+    async fn blobs(&self) -> Result<Vec<StoredBlob>, BundleStoreError>;
 
     /// Removes `file`; removing one the layout does not hold succeeds.
     ///

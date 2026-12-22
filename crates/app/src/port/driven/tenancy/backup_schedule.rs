@@ -81,6 +81,14 @@ pub trait BackupSchedule: Send + Sync {
     ///
     /// The schedule's [`BackupScheduleError`].
     async fn forget(&self, claim: &BackupClaim) -> Result<(), BackupScheduleError>;
+
+    /// The value this installation keeps for itself, unique to it: a backup records it, and
+    /// neither a backup nor a prune touches a layout another installation's backups are in.
+    ///
+    /// # Errors
+    ///
+    /// The schedule's [`BackupScheduleError`].
+    async fn installation(&self) -> Result<String, BackupScheduleError>;
 }
 
 /// Why the schedule did not answer; carries a description.
