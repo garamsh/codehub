@@ -35,6 +35,12 @@ impl Retention {
         let wait = self.seconds.max(Self::MIN_PURGE_SECONDS);
         deleted_at.saturating_add(i64::try_from(wait).unwrap_or(i64::MAX))
     }
+
+    /// The latest time of a deletion whose purge is due at `now`.
+    #[must_use]
+    pub fn due_before(self, now: i64) -> i64 {
+        now.saturating_sub(self.purge_at(0))
+    }
 }
 
 impl Default for Retention {
@@ -52,5 +58,11 @@ mod tests {
         assert_eq!(Retention::default().purge_at(1_000), 1_000 + 604_800);
         assert_eq!(Retention::new(3_600).purge_at(1_000), 4_600);
         assert_eq!(Retention::new(0).purge_at(1_000), 1_300);
+    }
+
+    #[test]
+    fn a_deletion_is_due_from_the_time_its_purge_names() {
+        assert_eq!(Retention::new(0).due_before(1_300), 1_000);
+        assert_eq!(Retention::new(3_600).due_before(4_600), 1_000);
     }
 }

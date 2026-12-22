@@ -1,12 +1,18 @@
-//! The settings of the image registry's token endpoint (ADR 0053), and the signer they build.
+//! The settings of the image registry: its token endpoint (ADR 0053) and the signer they build,
+//! and where a purge removes images from (ADR 0097).
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use adapter_distribution::{DistributionImages, InvalidSettings, Settings};
 use adapter_registry_jwt::{Es256RegistryTokenIssuance, InvalidKey};
 use app::port::driven::registry_token_issuance::RegistryTokenIssuance;
+use app::port::driven::repository_images::RepositoryImages;
 use clap::Args;
+
+use crate::settings::redact_url;
 
 /// The settings of the token endpoint. It is on where all four are given, and answers 404 where
 /// none is; some but not all is a mistake and stops the server.
@@ -27,11 +33,66 @@ pub struct RegistryOptions {
     pub registry_key_id: Option<String>,
 }
 
+/// Where a purge removes a repository's images from. It is given where the token endpoint's
+/// settings are, and only there.
+#[derive(Args, Clone, Default)]
+pub struct ImageRemovalOptions {
+    /// The URL of the registry's HTTP API.
+    #[arg(long, env = "CODEHUB_REGISTRY_URL")]
+    pub registry_url: Option<String>,
+}
+
+impl fmt::Debug for ImageRemovalOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { registry_url } = self;
+        f.debug_struct("ImageRemovalOptions")
+            .field("registry_url", &registry_url.as_deref().map(redact_url))
+            .finish()
+    }
+}
+
+impl ImageRemovalOptions {
+    /// What a purge removes images with, or `None` where the deployment runs no registry: neither
+    /// this setting nor the token endpoint's are given.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError`] where one of the two is given without the other, or cannot be used: a
+    /// purge that skipped the images would leave them behind a freed name.
+    pub(crate) fn configure(
+        &self,
+        tokens: &RegistryOptions,
+        connect: Duration,
+        read: Duration,
+    ) -> Result<Option<Arc<dyn RepositoryImages>>, RegistryError> {
+        let (tokens, url) = match (tokens.configure()?, self.registry_url.as_deref()) {
+            (None, None) => return Ok(None),
+            (Some(_), None) => return Err(RegistryError::Removal),
+            (_, Some("")) => return Err(RegistryError::Empty("CODEHUB_REGISTRY_URL")),
+            (None, Some(_)) => return Err(RegistryError::Missing("CODEHUB_REGISTRY_ISSUER")),
+            (Some(tokens), Some(url)) => (tokens, url),
+        };
+        let images = DistributionImages::new(Settings {
+            url,
+            service: tokens.service,
+            issuance: tokens.issuance,
+            connect,
+            read,
+        })
+        .map_err(RegistryError::Images)?;
+        Ok(Some(Arc::new(images)))
+    }
+}
+
 /// Why the token endpoint could not be configured.
 #[derive(Debug)]
 pub enum RegistryError {
     /// Some of the four settings are given and this one is not.
     Missing(&'static str),
+    /// The process purges and the deployment runs a registry, whose URL is not given.
+    Removal,
+    /// The image removal setting cannot be used.
+    Images(InvalidSettings),
     /// This setting is given and empty.
     Empty(&'static str),
     /// The key file could not be read.
@@ -49,6 +110,11 @@ impl fmt::Display for RegistryError {
                  CODEHUB_REGISTRY_SERVICE, CODEHUB_REGISTRY_KEY_FILE and CODEHUB_REGISTRY_KEY_ID \
                  or none, and {setting} is missing"
             ),
+            Self::Removal => f.write_str(
+                "the registry's token endpoint is configured, so purging a repository removes its \
+                 images and needs CODEHUB_REGISTRY_URL, which is missing",
+            ),
+            Self::Images(error) => error.fmt(f),
             Self::Empty(setting) => write!(f, "{setting} is empty"),
             Self::KeyFile(path, error) => write!(
                 f,
@@ -112,6 +178,8 @@ impl RegistryOptions {
 
 #[cfg(test)]
 mod tests {
+    use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
+
     use super::*;
 
     fn options(
@@ -166,6 +234,37 @@ mod tests {
             filled.configure().err(),
             Some(RegistryError::Key(..))
         ));
+    }
+
+    #[test]
+    fn a_purge_takes_the_registry_url_with_the_token_settings_and_never_one_alone() {
+        let second = Duration::from_secs(1);
+        let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = std::env::temp_dir().join(format!("codehub-registry-{}.pem", std::process::id()));
+        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        let on = options(Some("i"), Some("s"), key.to_str(), Some("k"));
+        let off = options(None, None, None, None);
+        let url = |url: &str| ImageRemovalOptions {
+            registry_url: Some(url.to_owned()),
+        };
+        let (none, some) = (
+            ImageRemovalOptions::default(),
+            url("http://registry.example"),
+        );
+        let configure = |removal: &ImageRemovalOptions, tokens: &RegistryOptions| {
+            removal.configure(tokens, second, second)
+        };
+
+        let (both, neither) = (configure(&some, &on), configure(&none, &off));
+        let (tokens_alone, url_alone) = (configure(&none, &on), configure(&some, &off));
+        let empty = configure(&url(""), &on);
+        std::fs::remove_file(&key).unwrap();
+
+        assert!(both.unwrap().is_some());
+        assert!(neither.unwrap().is_none());
+        assert!(matches!(tokens_alone.err(), Some(RegistryError::Removal)));
+        assert!(matches!(url_alone.err(), Some(RegistryError::Missing(_))));
+        assert!(matches!(empty.err(), Some(RegistryError::Empty(_))));
     }
 
     #[test]

@@ -31,18 +31,22 @@ How the system is divided into organisations and repositories, and how a reposit
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
 - **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix, the latter kept under the bucket's `bundles/` (ADR 0088); `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
 - **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
+- **A hidden repository that will not be revealed is purged**: with its organisation, or once its import is abandoned, having recorded no progress for `CODEHUB_ABANDONED_IMPORT_DAYS`, 7 by default. An import records progress when it creates the repository and before each layer, which is how it holds the repository; a purge that has claimed it refuses further progress and its reveal. A single layer that takes longer than the setting therefore ends its import.
 
 ### Deletion
 
 - **Deleting a repository or an organisation leaves a tombstone** in one transaction with its outbox entries: it answers as unknown, its jobs and runs are cancelled, and its name stays held (ADR 0072).
 - **It is undone within the retention**, 7 days by default, by an undelete, which is written to the outbox as a creation (ADR 0072).
-- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073).
+- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
 - **An organisation is deleted only by an explicit call decided as `DeleteOrganisation`**, never on inference (ADR 0067). **Its deletion covers its repositories**, each reported before the organisation's own; its undeletion restores those deleted with it; its members, grants and runners go after its last repository is purged (ADR 0072).
 - **Bundles outlive a purge** until their retention, and restore a purged repository under a new id without its images (ADR 0071, ADR 0072).
 
 ### Mapping onto the hexagon
 
-- **Repository directory** — create, look up, delete and undelete organisations and repositories, and list those due for a purge, writing each repository change to the outbox in the same transaction (ADR 0044, ADR 0072). Its storage is the metadata database, which is PostgreSQL (ADR 0013, `source-control.md` §Current decisions).
+- **Repository directory** — create, look up, delete and undelete organisations and repositories, writing each repository change to the outbox in the same transaction (ADR 0044, ADR 0072). Its storage is the metadata database, which is PostgreSQL (ADR 0013, `source-control.md` §Current decisions).
+- **Directory purge** — claim under a lease what is due, a deletion past its retention or an abandoned import, and remove its rows; a claimed deletion can no longer be undeleted, by the previous version during a rollout either, which a check constraint refuses. Each claim has a token of its own, without which nothing is renewed or removed. Adapter: PostgreSQL.
+- **Object store** — removes a repository's objects a bounded number at a time (`source-control.md`).
+- **Repository images** — remove everything a registry holds under a repository, naming no format (`registry.md`). A registry knows no claim, so the purge tells it how long the name is still held, counted from its last renewal, and no removal is sent that could outlast that.
 - **Bundle store** — write and read the blobs and `index.json` of an OCI image layout at a destination chosen by the operator. Adapters: a filesystem directory and a prefix of an S3-compatible bucket, kept under its `bundles/` namespace (ADR 0071, ADR 0088).
 - **Bundle format** — encode and decode the layout's layers, config, manifest and index. Adapter: `crates/adapter-oci`.
 - **Export and import** are the use cases over these two ports. Import creates the repository through the repository directory's hidden creation and makes it visible with its outbox entry in one transaction.
@@ -53,11 +57,11 @@ How the system is divided into organisations and repositories, and how a reposit
 - **The repository directory** in PostgreSQL (`crates/adapter-postgres/src/repository_directory.rs`) and in memory; a repository's id is the identity column of its row (`crates/adapter-postgres/migrations/0001_initial.sql`).
 - **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam`, with the `codehub` package's `garam` feature, `garam.md`).
 - **Export and import of a full bundle**: `codehub bundle export|import` (`crates/codehub/src/bundle.rs`) over `crates/app/src/use_case/export_bundle.rs` and `crates/app/src/use_case/import_bundle.rs`, the layout in `crates/adapter-oci`, and the bundle stores in `crates/adapter-filesystem` and `crates/adapter-s3/src/bundle_store.rs`, the latter under `bundles/`.
+- **The purge** (`crates/app/src/use_case/purge.rs`), run by the `worker`: a repository's images, its objects, its rows in batches and last its own row, then an organisation's rows after its last repository (`crates/adapter-postgres/src/directory_purge.rs`); an abandoned import is purged the same way.
 
 ## Decided, not built
 
 - **Backup**: `bundle backup`, the `worker`'s daily schedule, increments and the 30-day pruning (ADR 0071).
-- **The purge after the retention** of a deleted repository's or organisation's images, objects and rows, freeing the name (ADR 0072, ADR 0073); pull request #426 is open.
 - **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
 
 ## Rationale

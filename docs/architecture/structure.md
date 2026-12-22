@@ -34,7 +34,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 - **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`.
 - **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/object_store.rs`.
-- **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's JWT, S3 and TOML.
+- **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, CNCF Distribution (until zot replaces it, `registry.md`), a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's JWT, S3 and TOML.
 - **The runner's core is the crate `runner`** (`crates/runner`): its loop and its two ports, the job source and the executor driver, which name no server and no backend. The drivers are crates of their own beside it, `crates/driver-host` and `crates/driver-kubernetes` (issue #447 item 17), and the HTTP job source is in `codehub-runner`.
 - **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 

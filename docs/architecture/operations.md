@@ -56,7 +56,7 @@ How the server is run in production: what bounds a process under load, what it r
 
 ## Decided, not built
 
-- **The `worker`'s backups and purges** (ADR 0071, ADR 0072): the worker delivers the directory outbox, queues owed checks and closes idle workspaces, and runs neither.
+- **The `worker`'s backups** (ADR 0071): the worker delivers the directory outbox, queues owed checks, closes idle workspaces and purges, and runs no backup.
 - **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
 
 ## Rationale
