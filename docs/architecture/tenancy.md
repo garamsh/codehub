@@ -37,7 +37,7 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **Deleting a repository or an organisation leaves a tombstone** in one transaction with its outbox entries: it answers as unknown, its jobs and runs are cancelled, and its name stays held (ADR 0072).
 - **It is undone within the retention**, 7 days by default, by an undelete, which is written to the outbox as a creation (ADR 0072).
-- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
+- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its npm tarballs under `npm/<repository id>/` (ADR 0109), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
 - **An organisation is deleted only by an explicit call decided as `DeleteOrganisation`**, never on inference (ADR 0067). **Its deletion covers its repositories**, each reported before the organisation's own; its undeletion restores those deleted with it; its members, grants and runners go after its last repository is purged (ADR 0072).
 - **Bundles outlive a purge** until their retention, and restore a purged repository under a new id without its images (ADR 0071, ADR 0072).
 
@@ -57,7 +57,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **The repository directory** in PostgreSQL (`crates/adapter-postgres/src/repository_directory.rs`) and in memory; a repository's id is the identity column of its row (`crates/adapter-postgres/migrations/0001_initial.sql`).
 - **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/tenancy/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam`, with the `codehub` package's `garam` feature, `garam.md`).
 - **Export and import of a full bundle**: `codehub bundle export|import` (`crates/codehub/src/bundle.rs`) over `crates/app/src/use_case/tenancy/export_bundle.rs` and `crates/app/src/use_case/tenancy/import_bundle.rs`, the layout in `crates/adapter-oci-layout`, and the bundle stores in `crates/adapter-filesystem` and `crates/adapter-s3/src/bundle_store.rs`, the latter under `bundles/`.
-- **The purge** (`crates/app/src/use_case/tenancy/purge.rs`), run by the `worker`: a repository's images, its objects, its rows in batches and last its own row, then an organisation's rows after its last repository (`crates/adapter-postgres/src/directory_purge.rs`); an abandoned import is purged the same way.
+- **The purge** (`crates/app/src/use_case/tenancy/purge.rs`), run by the `worker`: a repository's images, its objects, its npm tarballs, its rows in batches and last its own row, then an organisation's rows after its last repository (`crates/adapter-postgres/src/directory_purge.rs`); an abandoned import is purged the same way.
 
 ## Decided, not built
 

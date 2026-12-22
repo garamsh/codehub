@@ -1,0 +1,105 @@
+//! The settings of the organisations' npm registries (ADR 0109): the URL clients reach this
+//! server at, which a published package's `repository` must name, and the largest publication
+//! read.
+
+use std::fmt;
+
+use app::domain::registry::package::Origin;
+use clap::Args;
+
+/// The largest publication read by default, in bytes: a tarball of 48 MiB, as base64 in JSON.
+const PUBLISH_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The settings of the npm registries. They are served where the public URL is given, and every
+/// npm route answers 404 where it is not.
+#[derive(Args, Clone, Debug)]
+pub struct NpmOptions {
+    /// The URL clients reach this server at, such as `https://codehub.example.com`: the base of
+    /// every tarball URL, and the host a published package's `repository` must name.
+    #[arg(long, env = "CODEHUB_PUBLIC_URL")]
+    pub public_url: Option<String>,
+    /// The largest request to publish read, in bytes; the tarball is in it as base64.
+    #[arg(long, env = "CODEHUB_NPM_PUBLISH_LIMIT", default_value_t = PUBLISH_LIMIT)]
+    pub npm_publish_limit: usize,
+}
+
+impl Default for NpmOptions {
+    fn default() -> Self {
+        Self {
+            public_url: None,
+            npm_publish_limit: PUBLISH_LIMIT,
+        }
+    }
+}
+
+/// The npm registries as the settings give them.
+pub(crate) struct Npm {
+    /// The public URL, without a `/` at its end.
+    pub(crate) public_url: String,
+    /// Its scheme and authority; a package's `repository` is compared with the authority.
+    pub(crate) origin: Origin,
+    /// The largest publication read, in bytes.
+    pub(crate) publish_limit: usize,
+}
+
+/// The public URL is not an `http` or `https` URL with a host.
+#[derive(Debug)]
+pub struct NpmError(String);
+
+impl fmt::Display for NpmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CODEHUB_PUBLIC_URL {:?} is not an http or https URL with a host, such as \
+             https://codehub.example.com",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NpmError {}
+
+impl NpmOptions {
+    /// The registries, or `None` where the public URL is not given.
+    ///
+    /// # Errors
+    ///
+    /// [`NpmError`] where the public URL is given but is no URL a client could reach.
+    pub(crate) fn configure(&self) -> Result<Option<Npm>, NpmError> {
+        let Some(url) = self.public_url.as_deref() else {
+            return Ok(None);
+        };
+        let origin: Origin = url.parse().map_err(|_| NpmError(url.to_owned()))?;
+        Ok(Some(Npm {
+            public_url: url.trim_end_matches('/').to_owned(),
+            origin,
+            publish_limit: self.npm_publish_limit,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serves_nothing_without_a_public_url() {
+        assert!(matches!(NpmOptions::default().configure(), Ok(None)));
+    }
+
+    #[test]
+    fn trims_the_public_url_and_refuses_one_with_no_host() {
+        let given = |url: &str| NpmOptions {
+            public_url: Some(url.to_owned()),
+            ..NpmOptions::default()
+        };
+        let configured = given("https://Codehub.example.com/").configure();
+        assert!(matches!(
+            configured,
+            Ok(Some(Npm { ref public_url, ref origin, .. }))
+                if public_url == "https://Codehub.example.com"
+                    && origin.to_string() == "https://codehub.example.com"
+        ));
+        assert!(given("codehub.example.com").configure().is_err());
+    }
+}

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::response::IntoResponse;
 
-use adapter_http::{ApiState, Pause, RunnerSettings};
+use adapter_http::{ApiState, NpmRegistry, Pause, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
@@ -25,10 +25,10 @@ use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
     PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
     PostgresDraftStore, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
-use adapter_s3::S3ObjectStore;
+use adapter_s3::{S3ObjectStore, S3PackageTarballs};
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
@@ -37,6 +37,7 @@ use app::port::driven::access::authorisation_decision::{
 };
 use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::checks::backlog::Backlog;
+use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
 use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::bundle_store::BundleStoreError;
@@ -46,6 +47,7 @@ use app::use_case::assembly::Assembly;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
 use app::use_case::tenancy::export_bundle::ExportError;
@@ -59,6 +61,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 mod bundle;
 mod database_timing;
+mod npm;
 mod overload;
 mod postgres;
 mod readiness;
@@ -66,6 +69,7 @@ mod registry;
 mod settings;
 mod telemetry;
 
+pub use npm::{NpmError, NpmOptions};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
@@ -133,6 +137,10 @@ pub enum Error {
     Telemetry(String),
     /// The registry token endpoint could not be configured.
     Registry(RegistryError),
+    /// The npm registries could not be configured.
+    Npm(NpmError),
+    /// The store of the npm registries' tarballs could not be configured.
+    PackageTarballs(PackageTarballsError),
     /// The listening address could not be bound.
     Bind(SocketAddr, std::io::Error),
     /// Signal handlers could not be installed, the address read, the server run or a command's
@@ -203,6 +211,10 @@ impl fmt::Display for Error {
                 write!(f, "configuring telemetry failed: {description}")
             }
             Self::Registry(error) => error.fmt(f),
+            Self::Npm(error) => error.fmt(f),
+            Self::PackageTarballs(error) => {
+                write!(f, "configuring the store of npm tarballs failed: {error}")
+            }
             Self::Bind(address, error) => write!(f, "binding {address} failed: {error}"),
             Self::Serve(error) => write!(f, "serving failed: {error}"),
             Self::BundleStore(error) => {
@@ -517,6 +529,8 @@ struct Http<'a> {
     registry: Option<&'a RegistryOptions>,
     /// The purge's options, for the role that runs the background work.
     purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions)>,
+    /// The npm registries, for a role that serves the user API.
+    npm: Option<&'a NpmOptions>,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -558,6 +572,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: None,
                 registry: Some(&options.registry),
                 purge: None,
+                npm: Some(&options.npm),
             })
             .await
         }
@@ -581,6 +596,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: None,
                 registry: None,
                 purge: None,
+                npm: None,
             })
             .await
         }
@@ -604,6 +620,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: Some(options.backlog.backlog_interval),
                 registry: Some(&options.registry),
                 purge: Some((&options.purge, &options.image_removal)),
+                npm: Some(&options.npm),
             })
             .await
         }
@@ -656,6 +673,22 @@ fn object_store(
     .map_err(Error::ObjectStore)
 }
 
+/// The store of the npm registries' tarballs, beside the objects in the bucket `options` names.
+fn package_tarballs(
+    options: &ObjectOptions,
+    timeouts: &ObjectTimeoutOptions,
+) -> Result<S3PackageTarballs, Error> {
+    S3PackageTarballs::new(
+        &options.s3_endpoint,
+        &options.s3_region,
+        &options.s3_bucket,
+        &options.s3_access_key,
+        &options.s3_secret_key,
+        timeouts.object_timeouts(),
+    )
+    .map_err(Error::PackageTarballs)
+}
+
 /// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
 fn owed_checks_relay(
     adapters: PostLandChecksAdapters,
@@ -701,6 +734,7 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
 fn purging(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
+    tarballs: Arc<dyn PackageTarballs>,
     images: Option<Arc<dyn RepositoryImages>>,
     retention: Retention,
     purge: &PurgeOptions,
@@ -708,6 +742,7 @@ fn purging(
     let purger = Purger {
         directory: Arc::new(PostgresDirectoryPurge::new(database)),
         objects,
+        tarballs,
         images,
         retention,
         abandoned_import: purge.abandoned_import(),
@@ -787,6 +822,10 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     background.push(purging(
         &database,
         objects,
+        Arc::new(package_tarballs(
+            &options.objects,
+            &options.object_timeouts,
+        )?),
         images,
         Retention::new(options.retention.deletion_retention_seconds),
         &options.purge,
@@ -829,7 +868,13 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         backlog,
         registry,
         purge,
+        npm,
     } = http;
+    let npm = npm
+        .map(NpmOptions::configure)
+        .transpose()
+        .map_err(Error::Npm)?
+        .flatten();
     let purge = purge
         .zip(registry)
         .map(|((purge, removal), tokens)| {
@@ -894,8 +939,34 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
     // Built here, before the readiness probe takes the database; only `all` runs it.
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
-    let purge = purge
-        .map(|(options, images)| purging(&database, objects.clone(), images, retention, options));
+    let tarballs: Arc<dyn PackageTarballs> =
+        Arc::new(package_tarballs(object_options, &overload.objects)?);
+    let purge = purge.map(|(options, images)| {
+        purging(
+            &database,
+            objects.clone(),
+            Arc::clone(&tarballs),
+            images,
+            retention,
+            options,
+        )
+    });
+    let npm = npm.map(|npm| {
+        Arc::new(NpmRegistry {
+            packages: Arc::new(PackagesService::new(
+                PackagesAdapters {
+                    directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
+                    authorisation: Arc::clone(&authorisation),
+                    index: Arc::new(PostgresPackageIndex::new(&database)),
+                    tarballs: Arc::clone(&tarballs),
+                },
+                npm.origin,
+                unix_now,
+            )),
+            public_url: npm.public_url,
+            publish_limit: npm.publish_limit,
+        })
+    });
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
@@ -957,6 +1028,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             objects: Some(probed),
         }),
         limits: overload.limits(rate_allowance),
+        npm,
     };
     let (router, background) = match routes {
         Routes::Api => (adapter_http::api_router(state), Vec::new()),

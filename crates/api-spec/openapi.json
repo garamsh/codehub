@@ -6414,6 +6414,727 @@
           }
         ]
       }
+    },
+    "/v1/npm/{org}/{package}": {
+      "get": {
+        "summary": "The package's document (packument) that `npm install` and `npm view` read (ADR 0109): every version's manifest with the `dist` naming its tarball and its `sha512` integrity, and the dist-tags. It is read with `image_pull` on the repository the package belongs to.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The packument.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NpmPackument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry, or the package is not there or the caller may not read its repository with `image_pull`, so its existence is not disclosed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Publishes one version, as `npm publish` sends it (ADR 0109). The manifest's `repository`, as a string or as an object's `url`, must name a repository of this organisation on this server's public URL, `git+` and `.git` allowed; the caller needs `image_push` on it. The first publication binds the name to that repository. The server computes the tarball's SHA-512 and refuses a publication whose `dist.integrity` differs. The body is read up to `CODEHUB_NPM_PUBLISH_LIMIT` bytes. A body with no attachment, as a deprecation is, answers 405.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NpmPublication"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The version is published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "npm reads only the status.",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is malformed; the package's scope is not the organisation's name; the `repository` field is missing or names no repository of this organisation on this server; or the integrity is missing or differs from the tarball's. `detail` says how to fix it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not push to the repository named, or the name belongs to another repository, which is named only to a caller who may read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A published version is not changed: the registry neither unpublishes nor deprecates.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The version is published already; a version is published once.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than `CODEHUB_NPM_PUBLISH_LIMIT`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/npm/{org}/{package}/-rev/{rev}": {
+      "put": {
+        "summary": "Where `npm unpublish` and `npm deprecate` write a package's new revision: refused (ADR 0109).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "required": true,
+            "description": "The revision npm names; ignored.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A published version is not changed: the registry neither unpublishes nor deprecates.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Where `npm unpublish` removes a whole package: refused (ADR 0109).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "required": true,
+            "description": "The revision npm names; ignored.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A published version is not changed: the registry neither unpublishes nor deprecates.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/npm/{org}/{package}/{name}/-/{file}": {
+      "get": {
+        "summary": "A version's tarball, as the packument's `dist.tarball` names it (ADR 0109); read with `image_pull`.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's scope, `@<org>`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The package's name without its scope.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "description": "The tarball's file name, `<name>-<version>.tgz`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tarball, as it was published.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentEncoding": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry, or the package is not there or the caller may not read its repository with `image_pull`, so its existence is not disclosed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/npm/{org}/{package}/{name}/-/{file}/-rev/{rev}": {
+      "delete": {
+        "summary": "Where `npm unpublish` removes a version's tarball: refused (ADR 0109).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's scope, `@<org>`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The package's name without its scope.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "description": "The tarball's file name, `<name>-<version>.tgz`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "required": true,
+            "description": "The revision npm names; ignored.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A published version is not changed: the registry neither unpublishes nor deprecates.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/npm/{org}/-/package/{package}/dist-tags": {
+      "get": {
+        "summary": "The package's dist-tags, as `npm dist-tag ls` reads them (ADR 0109); read with `image_pull`.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each tag and the version it points at.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NpmDistTags"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry, or the package is not there or the caller may not read its repository with `image_pull`, so its existence is not disclosed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/npm/{org}/-/package/{package}/dist-tags/{tag}": {
+      "put": {
+        "summary": "Points the tag at a published version, as `npm dist-tag add` sends it (ADR 0109); with `image_pull` and `image_push`.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "description": "The dist-tag.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string",
+                "description": "The version, as a JSON string."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The tag points at the version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "npm reads only the status.",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tag or the body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the package but not push to its repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry, the package is not there or hidden, or the version is not published.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Removes the tag, as `npm dist-tag rm` sends it (ADR 0109); with `image_pull` and `image_push`. `latest` is not removed.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name, whose registry this is.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "description": "The package's name, `@<org>/<name>`; npm sends the `/` as `%2f`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "description": "The dist-tag.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tag is removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "npm reads only the status.",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tag is malformed or is `latest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented. The body's `error` repeats `detail`, as npm prints it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the package but not push to its repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server serves no npm registry, or the package or the tag is not there or hidden.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8864,6 +9585,86 @@
           "message": {
             "type": "string",
             "description": "The changeset's message; empty or absent takes the draft's description."
+          }
+        }
+      },
+      "NpmDistTags": {
+        "type": "object",
+        "description": "Each dist-tag and the version it points at; `latest` is always there.",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "NpmPackument": {
+        "type": "object",
+        "required": [
+          "_id",
+          "name",
+          "dist-tags",
+          "versions",
+          "time"
+        ],
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "The package's name."
+          },
+          "name": {
+            "type": "string",
+            "description": "The package's name, `@<org>/<name>`."
+          },
+          "dist-tags": {
+            "$ref": "#/components/schemas/NpmDistTags"
+          },
+          "versions": {
+            "type": "object",
+            "description": "Each version's manifest as it was published, with `dist.tarball` and `dist.integrity` (`sha512-` and the digest's base64) set by the server.",
+            "additionalProperties": {
+              "type": "object"
+            }
+          },
+          "time": {
+            "type": "object",
+            "description": "When each version was published, and `created` and `modified`, in RFC 3339 in UTC.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NpmPublication": {
+        "type": "object",
+        "description": "What `npm publish` sends: one version's manifest, the dist-tags to point at it, and its tarball as the one attachment.",
+        "required": [
+          "name",
+          "versions",
+          "_attachments"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The package's name; it must be the path's."
+          },
+          "versions": {
+            "type": "object",
+            "description": "One version and its manifest, whose `name` and `version` must match and whose `dist.integrity` names the tarball's SHA-512.",
+            "additionalProperties": {
+              "type": "object"
+            },
+            "minProperties": 1,
+            "maxProperties": 1
+          },
+          "dist-tags": {
+            "$ref": "#/components/schemas/NpmDistTags"
+          },
+          "_attachments": {
+            "type": "object",
+            "description": "One tarball, its `data` in base64 and its `length` in bytes.",
+            "additionalProperties": {
+              "type": "object"
+            },
+            "minProperties": 1,
+            "maxProperties": 1
           }
         }
       }

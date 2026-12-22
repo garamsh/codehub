@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use adapter_memory::{MemoryDirectoryPurge, MemoryObjectStore, MemoryRepositoryDirectory};
+use adapter_memory::{
+    MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs, MemoryRepositoryDirectory,
+};
 use app::domain::access::principal::PrincipalId;
 use app::domain::source::address::Address;
 use app::domain::tenancy::deletion::{Deletion, Retention};
@@ -252,6 +254,7 @@ struct Worker {
 struct Deployment {
     directory: MemoryRepositoryDirectory,
     objects: Arc<MemoryObjectStore>,
+    tarballs: Arc<MemoryPackageTarballs>,
     images: Arc<Mutex<Vec<&'static str>>>,
     clock: Arc<Clock>,
     repository: RepositoryId,
@@ -276,6 +279,7 @@ impl Deployment {
         Self {
             directory,
             objects: Arc::new(MemoryObjectStore::default()),
+            tarballs: Arc::new(MemoryPackageTarballs::default()),
             images: Arc::new(Mutex::new(vec!["old"])),
             clock: Arc::new(Clock(tokio::time::Instant::now())),
             repository,
@@ -297,6 +301,7 @@ impl Deployment {
             purger: Purger {
                 directory: connection.clone(),
                 objects: self.objects.clone(),
+                tarballs: self.tarballs.clone(),
                 images: Some(registry.clone()),
                 retention: Retention::new(0),
                 abandoned_import: Duration::from_secs(1),

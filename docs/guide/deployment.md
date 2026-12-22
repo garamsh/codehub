@@ -107,6 +107,14 @@ Where `registry.enabled` the chart runs zot (ADR 0097) in the bucket of `s3`, un
 - **A purged repository's blobs** stay readable by digest under its names until the next collection, about two hours at the default `gc` values; its manifests, by tag or by digest, are gone at once.
 - **A key rotation is one switch.** zot trusts one key, so replace `registry.keySecret`'s PEM and JWKS together and restart the registry and the roles that sign (`api`, `worker`); a token signed with the old key fails until its client asks for another.
 
+### The npm registries
+
+Where `npm.publicUrl` is given, the chart sets `CODEHUB_PUBLIC_URL` and `CODEHUB_NPM_PUBLISH_LIMIT` (from `npm.publishLimit`, 64 MiB by default), which the roles that serve the user API read, and each organisation's npm registry answers at `<publicUrl>/v1/npm/<org>/` (ADR 0109, `docs/architecture/registry.md`). Its tarballs go under `npm/` of the bucket of `s3`, and its rows in the deployment's database; it needs nothing else. With `npm.publicUrl` empty, the default, `/v1/npm/` answers 404.
+
+- **`npm.publicUrl` is the URL clients use**, with its scheme and no path: a package's `repository` field must name `<publicUrl>/<org>/<repo>`, and the packument hands out tarball URLs under it. Change it and the packages already published keep the old host in their `repository` field, so their next version is refused until that field is changed.
+- **The route's body limit is the cluster's too.** The server takes a publication up to `npm.publishLimit`; an ingress in front of it needs a limit at least as large on `/v1/npm/`.
+- **A client logs in with a codehub access token**: `npm config set //<host>/v1/npm/<org>/:_authToken <token>` and `@<org>:registry=<publicUrl>/v1/npm/<org>/`. `image_pull` installs and `image_push` publishes, on the package's repository.
+
 ## Secret contract
 
 Every Secret the chart reads, by value path. A Secret is never a value: it exists in the release's namespace before the install, and the chart reads it by `name` and key. The default key is the value's own `key` (`pemKey` and `jwksKey` for the registry's); a Secret of another key is named by setting it.
@@ -224,6 +232,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, worker, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
 | `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
 | `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of zot's HTTP API, which the purge deletes a repository's manifests through (ADR 0097); the purge reads which manifests there are from zot's layouts under `oci/` of the bucket of `CODEHUB_S3_BUCKET`, so zot stores in that bucket. It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
+| `--public-url` | `CODEHUB_PUBLIC_URL` | no | api, all | The URL clients reach the server at, such as `https://codehub.example.com`. The npm registries at `/v1/npm/<org>/` are on where it is given and answer 404 where it is not; a package's `repository` field must name a repository on its host, and each version's tarball is served at a URL built from it (ADR 0109). |
+| `--npm-publish-limit` | `CODEHUB_NPM_PUBLISH_LIMIT` | no | api, all | The most bytes one `npm publish` may send, 67108864 (64 MiB) by default; a larger publication is a 413. It replaces the API's limit on a request body for that route alone. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
 
 ## Runner options

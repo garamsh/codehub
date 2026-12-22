@@ -135,6 +135,11 @@ const ROWS: &str = "
             values ('acme', $r, $h, 'c', 'true', '{}', true, 1, 'passed')
         returning id)
     insert into revert_reservations (repository, changeset, job) select $r, $h, id from job;
+    insert into npm_packages (name, repository) values ('@acme/kit-' || $r, $r);
+    insert into npm_versions (repository, package, version, manifest, digest, published_at)
+        values ($r, '@acme/kit-' || $r, '1.0.0', '{}', decode(repeat('cd', 64), 'hex'), 0);
+    insert into npm_dist_tags (repository, package, tag, version)
+        values ($r, '@acme/kit-' || $r, 'latest', '1.0.0');
 ";
 
 /// The tables that name a repository, each with how many rows it holds for `repository`. A table

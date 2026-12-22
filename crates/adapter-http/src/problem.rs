@@ -46,6 +46,7 @@ pub struct Problem {
     paths: Vec<String>,
     challenge: &'static str,
     retry_after: Option<u64>,
+    npm: bool,
 }
 
 impl Problem {
@@ -56,6 +57,7 @@ impl Problem {
             paths: Vec::new(),
             challenge: BEARER,
             retry_after: None,
+            npm: false,
         }
     }
 
@@ -70,7 +72,25 @@ impl Problem {
             paths: paths.into_iter().collect(),
             challenge: BEARER,
             retry_after: None,
+            npm: false,
         }
+    }
+
+    /// The caller is known but may not take the action.
+    pub(crate) fn forbidden(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, detail)
+    }
+
+    /// The request conflicts with what is stored.
+    pub(crate) fn conflict(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, detail)
+    }
+
+    /// Repeats the detail as an `error` member, the member the npm client prints.
+    #[must_use]
+    pub(crate) fn for_npm(mut self) -> Self {
+        self.npm = true;
+        self
     }
 
     /// The request is malformed: a name, a path, an address or a body does not parse.
@@ -168,6 +188,9 @@ impl IntoResponse for Problem {
         });
         if let (false, Value::Object(members)) = (self.paths.is_empty(), &mut body) {
             members.insert("paths".to_owned(), json!(self.paths));
+        }
+        if let (true, Value::Object(members)) = (self.npm, &mut body) {
+            members.insert("error".to_owned(), json!(self.detail));
         }
         let mut response = (self.status, Json(body)).into_response();
         response.headers_mut().insert(

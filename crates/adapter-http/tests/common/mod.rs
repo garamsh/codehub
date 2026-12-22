@@ -2,7 +2,9 @@
 //!
 //! Every helper panics when a reply is not the one expected, as a failed assertion does.
 
-use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, Readiness, RunnerSettings};
+use adapter_http::{
+    Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Readiness, RunnerSettings,
+};
 use adapter_memory::MemoryRegistryTokenIssuance;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -27,7 +29,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, NPM_URL};
 use test_support::{MemoryDeployment, Taught};
 use tower::ServiceExt;
 
@@ -88,8 +90,16 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
         settings: settings(),
         readiness: Arc::new(()),
         limits: limits(),
+        npm: Some(Arc::new(NpmRegistry {
+            packages: Arc::new(stores.npm()),
+            public_url: NPM_URL.to_owned(),
+            publish_limit: NPM_PUBLISH_LIMIT,
+        })),
     }
 }
+
+/// The largest publication the fixture's npm registries read, in bytes.
+pub const NPM_PUBLISH_LIMIT: usize = 4 << 20;
 
 /// Limits no test but the ones of the limits reaches: a thousand requests a second a principal,
 /// ten thousand in flight, a minute a request and a mebibyte a body.

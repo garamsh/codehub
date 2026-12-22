@@ -21,6 +21,10 @@ data:
   # Where the worker's purge removes images from (ADR 0097).
   CODEHUB_REGISTRY_URL: {{ printf "http://%s-registry:%v" (include "codehub.fullname" .) .Values.registry.service.port | quote }}
   {{- end }}
+  {{- if .Values.npm.publicUrl }}
+  CODEHUB_PUBLIC_URL: {{ .Values.npm.publicUrl | quote }}
+  CODEHUB_NPM_PUBLISH_LIMIT: {{ .Values.npm.publishLimit | int64 | quote }}
+  {{- end }}
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem
   {{- end }}
