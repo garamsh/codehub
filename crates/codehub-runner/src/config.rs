@@ -15,6 +15,29 @@ pub const DEFAULT_JOB_AGENT_COMMAND: &str = "job-agent";
 /// The default of `--drain-timeout`, 10 minutes.
 pub const DEFAULT_DRAIN_TIMEOUT_SECONDS: u64 = 10 * 60;
 
+/// The default of `--start-timeout`, 10 minutes.
+pub const DEFAULT_START_TIMEOUT_SECONDS: u64 = 10 * 60;
+
+/// The user a kubernetes job runs as where no other is given: the job agent image's user.
+pub const DEFAULT_KUBERNETES_USER: u32 = 10001;
+
+/// The CPU a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_CPU: &str = "1";
+
+/// The memory a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_MEMORY: &str = "2Gi";
+
+/// The ephemeral storage a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_EPHEMERAL_STORAGE: &str = "10Gi";
+
+/// Where a Pod holds its service account's token, which the kubernetes driver calls the API
+/// server with where no other file is given.
+pub const DEFAULT_KUBERNETES_TOKEN_FILE: &str =
+    "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+/// Where a Pod holds the certificate of its cluster's authority.
+pub const DEFAULT_KUBERNETES_CA_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
+
 /// The most bytes the host driver's shared object cache keeps between jobs by default: 10 GiB.
 pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
 
@@ -23,6 +46,80 @@ pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
 pub enum ExecutorKind {
     /// As a process of this machine.
     Host,
+    /// As an agent-sandbox `Sandbox` in a Kubernetes namespace (ADR 0096).
+    Kubernetes,
+}
+
+/// The kubernetes driver's settings, for `--executor kubernetes`.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct Kubernetes {
+    /// The namespace of the pool's jobs, in which the runner makes each job's Sandbox and Secret.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_NAMESPACE")]
+    pub kubernetes_namespace: Option<String>,
+
+    /// The pool's name as a label value, which marks what the runner makes so that the pool's
+    /// runners sweep it, and no other pool's.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_POOL")]
+    pub kubernetes_pool: Option<String>,
+
+    /// The RuntimeClass each job's Pod runs under; the cluster's default where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_RUNTIME_CLASS")]
+    pub kubernetes_runtime_class: Option<String>,
+
+    /// The user and group a job's program runs as, and which owns its files; not root.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_USER",
+        default_value_t = DEFAULT_KUBERNETES_USER,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub kubernetes_user: u32,
+
+    /// The CPU each job's Pod asks for and is limited to, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_CPU",
+        default_value = DEFAULT_KUBERNETES_CPU
+    )]
+    pub kubernetes_cpu: String,
+
+    /// The memory each job's Pod asks for and is limited to, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_MEMORY",
+        default_value = DEFAULT_KUBERNETES_MEMORY
+    )]
+    pub kubernetes_memory: String,
+
+    /// The ephemeral storage each job's Pod asks for and is limited to, its working directory and
+    /// object cache included, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE",
+        default_value = DEFAULT_KUBERNETES_EPHEMERAL_STORAGE
+    )]
+    pub kubernetes_ephemeral_storage: String,
+
+    /// The API server's base URL; where absent, the one `KUBERNETES_SERVICE_HOST` and
+    /// `KUBERNETES_SERVICE_PORT` give inside a cluster.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_API_SERVER")]
+    pub kubernetes_api_server: Option<String>,
+
+    /// A file holding the bearer token for the API server, read again before each call.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_TOKEN_FILE",
+        default_value = DEFAULT_KUBERNETES_TOKEN_FILE
+    )]
+    pub kubernetes_token_file: PathBuf,
+
+    /// The PEM bundle of the authorities the API server's certificate is checked against.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_CA_FILE",
+        default_value = DEFAULT_KUBERNETES_CA_FILE
+    )]
+    pub kubernetes_ca_file: PathBuf,
 }
 
 /// What the runner does instead of claiming jobs.
@@ -43,7 +140,7 @@ pub struct CheckExecutor {
     /// Seconds after which the job is stopped as timed out.
     #[arg(
         long,
-        default_value_t = crate::check_executor::DEFAULT_TIMEOUT_SECONDS,
+        default_value_t = runner::check_executor::DEFAULT_TIMEOUT_SECONDS,
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub timeout: u64,
@@ -53,13 +150,17 @@ pub struct CheckExecutor {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The job agent's program, which the host driver starts in each job's directory.
+    /// The job agent's program, which the driver starts in each job's environment.
     #[arg(
         long,
         env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
         default_value = DEFAULT_JOB_AGENT_COMMAND
     )]
     pub job_agent_command: String,
+
+    /// The image holding the job agent, which the kubernetes driver makes each job's Pod from.
+    #[arg(long, env = "CODEHUB_RUNNER_JOB_AGENT_IMAGE")]
+    pub job_agent_image: Option<String>,
 
     /// Where the job's command runs.
     #[arg(
@@ -69,6 +170,10 @@ pub struct CheckExecutor {
         default_value = "host"
     )]
     pub executor: ExecutorKind,
+
+    /// The kubernetes driver's settings.
+    #[command(flatten)]
+    pub kubernetes: Kubernetes,
 }
 
 /// The runner's settings.
@@ -116,7 +221,7 @@ pub struct Config {
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
     pub work_dir: Option<PathBuf>,
 
-    /// The job agent's program, which the host driver starts in each job's directory.
+    /// The job agent's program, which the driver starts in each job's environment.
     #[arg(
         long,
         env = "CODEHUB_RUNNER_JOB_AGENT_COMMAND",
@@ -124,12 +229,16 @@ pub struct Config {
     )]
     pub job_agent_command: String,
 
+    /// The image holding the job agent, which the kubernetes driver makes each job's Pod from.
+    #[arg(long, env = "CODEHUB_RUNNER_JOB_AGENT_IMAGE")]
+    pub job_agent_image: Option<String>,
+
     /// The server's base URL as a job's environment reaches it; `--server` where absent.
     #[arg(long, env = "CODEHUB_RUNNER_JOB_SERVER_URL")]
     pub job_server_url: Option<String>,
 
     /// Where a job's environment holds its job token; empty, the token goes in the variable
-    /// `CODEHUB_JOB_TOKEN` instead.
+    /// `CODEHUB_JOB_TOKEN` instead, which the kubernetes executor refuses.
     #[arg(
         long,
         env = "CODEHUB_RUNNER_JOB_TOKEN_FILE",
@@ -158,6 +267,16 @@ pub struct Config {
     )]
     pub drain_timeout: u64,
 
+    /// Seconds a job's environment has to start, after which it is removed and its job released
+    /// to the queue.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_START_TIMEOUT",
+        default_value_t = DEFAULT_START_TIMEOUT_SECONDS,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub start_timeout: u64,
+
     /// Where a job's command runs.
     #[arg(
         long,
@@ -166,6 +285,10 @@ pub struct Config {
         default_value = "host"
     )]
     pub executor: ExecutorKind,
+
+    /// The kubernetes driver's settings.
+    #[command(flatten)]
+    pub kubernetes: Kubernetes,
 
     /// The most bytes of files the host driver's object cache keeps between jobs; after each job
     /// its agent removes the least recently used until it fits.
@@ -203,13 +326,16 @@ impl fmt::Debug for Config {
             client_secret_env,
             work_dir,
             job_agent_command,
+            job_agent_image,
             job_server_url,
             job_token_file,
             once,
             max_jobs,
             name,
             drain_timeout,
+            start_timeout,
             executor,
+            kubernetes,
             object_cache_size,
         } = self;
         f.debug_struct("Config")
@@ -221,13 +347,16 @@ impl fmt::Debug for Config {
             .field("client_secret_env", client_secret_env)
             .field("work_dir", work_dir)
             .field("job_agent_command", job_agent_command)
+            .field("job_agent_image", job_agent_image)
             .field("job_server_url", job_server_url)
             .field("job_token_file", job_token_file)
             .field("once", once)
             .field("max_jobs", max_jobs)
             .field("name", name)
             .field("drain_timeout", drain_timeout)
+            .field("start_timeout", start_timeout)
             .field("executor", executor)
+            .field("kubernetes", kubernetes)
             .field("object_cache_size", object_cache_size)
             .finish()
     }
@@ -267,6 +396,16 @@ mod tests {
         let config = parse(&[&server[..], &set].concat()).unwrap();
         assert_eq!((config.max_jobs.get(), config.drain_timeout), (3, 5));
         assert_eq!(config.name.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn an_environment_has_ten_minutes_to_start_unless_told_otherwise_and_never_none() {
+        let server = ["--server", "http://s", "--token-file", "/t"];
+        assert_eq!(parse(&server).unwrap().start_timeout, 600);
+        let set = [&server[..], &["--start-timeout", "30"]].concat();
+        assert_eq!(parse(&set).unwrap().start_timeout, 30);
+        let none = [&server[..], &["--start-timeout", "0"]].concat();
+        assert!(parse(&none).is_err());
     }
 
     #[test]
@@ -338,7 +477,62 @@ mod tests {
     }
 
     #[test]
-    fn the_host_executor_is_the_default_and_the_only_one_known() {
+    fn the_kubernetes_executor_takes_its_settings_and_defaults_to_the_pods_credentials() {
+        let config = parse(&[
+            "--server",
+            "http://s",
+            "--token-file",
+            "/t",
+            "--executor",
+            "kubernetes",
+            "--job-agent-image",
+            "registry.example/runner@sha256:01",
+            "--kubernetes-namespace",
+            "jobs",
+            "--kubernetes-pool",
+            "main",
+        ])
+        .unwrap();
+        assert_eq!(config.executor, ExecutorKind::Kubernetes);
+        assert_eq!(
+            config.job_agent_image.as_deref(),
+            Some("registry.example/runner@sha256:01")
+        );
+        let kubernetes = config.kubernetes;
+        assert_eq!(kubernetes.kubernetes_namespace.as_deref(), Some("jobs"));
+        assert_eq!(kubernetes.kubernetes_pool.as_deref(), Some("main"));
+        assert_eq!(kubernetes.kubernetes_runtime_class, None);
+        assert_eq!(kubernetes.kubernetes_user, 10001);
+        assert_eq!(
+            (
+                kubernetes.kubernetes_cpu.as_str(),
+                kubernetes.kubernetes_memory.as_str(),
+                kubernetes.kubernetes_ephemeral_storage.as_str()
+            ),
+            ("1", "2Gi", "10Gi")
+        );
+        assert_eq!(kubernetes.kubernetes_api_server, None);
+        assert_eq!(
+            kubernetes.kubernetes_token_file,
+            PathBuf::from("/var/run/secrets/kubernetes.io/serviceaccount/token")
+        );
+        assert_eq!(
+            kubernetes.kubernetes_ca_file,
+            PathBuf::from("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+        );
+        let root = [
+            "--server",
+            "http://s",
+            "--token-file",
+            "/t",
+            "--kubernetes-user",
+            "0",
+        ];
+        assert!(parse(&root).is_err(), "a job never runs as root");
+    }
+
+    #[test]
+    fn the_host_executor_is_the_default_and_unknown_executors_are_refused() {
         let config = parse(&["--server", "http://s", "--token-file", "/t"]).unwrap();
         assert_eq!(config.executor, ExecutorKind::Host);
         let unknown = [

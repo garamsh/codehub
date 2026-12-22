@@ -165,6 +165,7 @@ fn check_job(id: u64) -> Job {
         id: JobId::new(id),
         token: "job-token".into(),
         heartbeat_interval: Duration::from_secs(5),
+        timeout: Duration::from_secs(600),
         organisation: "acme".into(),
         repository: 3,
         kind: JobKind::Check {
@@ -265,6 +266,7 @@ async fn a_claim_that_names_a_draft_is_a_run_with_its_token() {
     assert_eq!(job.id, JobId::new(11));
     assert_eq!(job.token, "run-token");
     assert_eq!(job.heartbeat_interval, Duration::from_secs(10));
+    assert_eq!(job.timeout, Duration::from_secs(600));
     assert_eq!(
         job.kind,
         JobKind::Run {
@@ -279,12 +281,13 @@ async fn a_claim_that_names_a_check_is_a_check_job_with_its_token() {
     let wire = json!({
         "id": 2, "organisation": "acme", "repository_id": 3,
         "changeset": format!("sha256:{}", "cd".repeat(32)),
-        "check": {"id": "unit", "folder": "", "command": "true", "outputs": [], "caches": []},
+        "check": {"id": "unit", "folder": "", "command": "true", "timeout": 300, "outputs": [], "caches": []},
         "heartbeat_interval": 10, "files": [], "token": "check-token",
     });
     let (source, file) = source_claiming(Seen::default(), Some(wire)).await;
     let job = source.claim().await.unwrap().unwrap();
     assert_eq!(job.token, "check-token");
+    assert_eq!(job.timeout, Duration::from_secs(300));
     assert_eq!(
         job.kind,
         JobKind::Check {
@@ -336,12 +339,18 @@ async fn a_claim_states_the_executor_and_without_one_sends_no_body() {
         .claim()
         .await
         .unwrap();
+    make()
+        .with_executor(ExecutorKind::Kubernetes, Isolation::Container)
+        .claim()
+        .await
+        .unwrap();
     assert_eq!(
         *bodies.lock().unwrap(),
         [
             "",
             r#"{"executor":"host","isolation":"none"}"#,
-            r#"{"executor":"host","isolation":"vm","instance":"runner-1"}"#
+            r#"{"executor":"host","isolation":"vm","instance":"runner-1"}"#,
+            r#"{"executor":"kubernetes","isolation":"container"}"#
         ]
     );
     std::fs::remove_file(file).unwrap();
@@ -529,13 +538,15 @@ fn a_claim_request_names_an_executor_the_schema_lists() {
     let document = document();
     let schema = &document["paths"]["/v1/runner/jobs/claim"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"];
-    let request = WireClaimRequest {
-        executor: "host",
-        isolation: "none",
-        instance: Some("runner-1".to_owned()),
-    };
-    let body = serde_json::to_value(request).unwrap();
-    conforms(&document, &body, schema).unwrap();
+    for (executor, isolation) in [("host", "none"), ("kubernetes", "container")] {
+        let request = WireClaimRequest {
+            executor,
+            isolation,
+            instance: Some("runner-1".to_owned()),
+        };
+        let body = serde_json::to_value(request).unwrap();
+        conforms(&document, &body, schema).unwrap();
+    }
 }
 
 #[test]

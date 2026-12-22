@@ -11,7 +11,9 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::observability::{BacklogGauges, MAX_LABEL_SETS, Observed};
 use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
-use app::port::driven::checks::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
+use app::port::driven::checks::backlog::{
+    Backlog, BacklogError, BacklogReading, PoolBacklog, QueueBacklog,
+};
 use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
@@ -211,6 +213,7 @@ impl Reading {
     fn of(queues: Vec<QueueBacklog>, outbox_pending: u64) -> Self {
         Self(Mutex::new(Ok(BacklogReading {
             queues,
+            pools: Vec::new(),
             outbox_pending,
         })))
     }
@@ -218,6 +221,15 @@ impl Reading {
     fn set(&self, queues: Vec<QueueBacklog>) {
         *self.0.lock().unwrap() = Ok(BacklogReading {
             queues,
+            pools: Vec::new(),
+            outbox_pending: 0,
+        });
+    }
+
+    fn set_pools(&self, pools: Vec<PoolBacklog>) {
+        *self.0.lock().unwrap() = Ok(BacklogReading {
+            queues: Vec::new(),
+            pools,
             outbox_pending: 0,
         });
     }
@@ -231,6 +243,16 @@ impl Backlog for Reading {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+#[cfg(test)]
+fn pool(organisation: &str, name: &str, queued: u64, held: u64) -> PoolBacklog {
+    PoolBacklog {
+        organisation: organisation.parse().unwrap(),
+        pool: name.parse().unwrap(),
+        queued,
+        held,
     }
 }
 
@@ -365,4 +387,52 @@ async fn the_cap_is_per_kind() {
     let depths = series(&text, "codehub_queue_depth");
     assert_eq!(depths.len(), 2 * MAX_LABEL_SETS, "{text}");
     assert!(!text.contains("labels=\"other\""), "{text}");
+}
+
+#[tokio::test]
+async fn a_pool_no_longer_read_is_set_to_zero_once_and_an_idle_pool_reads_zero() {
+    let (recorder, handle) = recording();
+    let _installed = metrics::set_default_local_recorder(&recorder);
+    let backlog = Reading::of(Vec::new(), 0);
+    backlog.set_pools(vec![
+        pool("acme", "builders", 4, 2),
+        pool("acme", "idle", 0, 0),
+    ]);
+    let gauges = BacklogGauges::new();
+
+    gauges.update(&backlog).await.unwrap();
+    let text = handle.render();
+    for line in [
+        "codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"builders\"} 4",
+        "codehub_runner_pool_jobs_held{organisation=\"acme\",pool=\"builders\"} 2",
+        // A pool with nothing queued or held has its series, so a scaler reads 0 and not nothing.
+        "codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"idle\"} 0",
+        "codehub_runner_pool_jobs_held{organisation=\"acme\",pool=\"idle\"} 0",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+
+    // `builders` is removed.
+    backlog.set_pools(vec![pool("acme", "idle", 1, 0)]);
+    gauges.update(&backlog).await.unwrap();
+    let text = handle.render();
+    for line in [
+        "codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"builders\"} 0",
+        "codehub_runner_pool_jobs_held{organisation=\"acme\",pool=\"builders\"} 0",
+        "codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"idle\"} 1",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+
+    // Set to zero once: a value set from outside in between is not set back.
+    metrics::gauge!(
+        "codehub_runner_pool_jobs_queued",
+        "organisation" => "acme",
+        "pool" => "builders"
+    )
+    .set(9.0);
+    gauges.update(&backlog).await.unwrap();
+    let text = handle.render();
+    let line = "codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"builders\"} 9";
+    assert!(text.lines().any(|l| l == line), "{text}");
 }

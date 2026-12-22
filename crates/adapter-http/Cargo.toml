@@ -23,6 +23,7 @@ tracing-opentelemetry.workspace = true
 [dev-dependencies]
 aws-lc-rs.workspace = true
 adapter-memory = { path = "../adapter-memory" }
+metrics-exporter-prometheus.workspace = true
 test-support = { path = "../test-support" }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 

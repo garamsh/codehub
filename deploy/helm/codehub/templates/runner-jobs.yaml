@@ -1,0 +1,151 @@
+{{- /*
+The job namespace of a runner on the kubernetes driver (ADR 0096, issue #381 step 3): the runner's
+ServiceAccount, its Role in that namespace alone (no exec, attach or log, nothing cluster-wide),
+the namespace at the restricted Pod Security level, a NetworkPolicy admitting no ingress and egress
+only to DNS, the server and the destinations the values list, and a ResourceQuota.
+*/ -}}
+{{- if and .Values.runner.enabled (eq .Values.runner.executor "kubernetes") }}
+{{- $r := .Values.runner }}
+{{- $k := $r.kubernetes }}
+{{- $ns := required "runner.kubernetes.namespace.name is required" $k.namespace.name }}
+{{- if eq $ns .Release.Namespace }}
+{{- fail "runner.kubernetes.namespace.name is the release's namespace: the runner's Role there would read every Secret of the server" }}
+{{- end }}
+{{- $name := printf "%s-runner" (include "codehub.fullname" .) }}
+{{- $port := .Values.runnerApi.service.port | default .Values.api.service.port }}
+{{- if not $k.objectStore }}
+{{- fail "runner.kubernetes.objectStore is required: a job reaches the object store and nothing it does not list" }}
+{{- end }}
+{{- $rules := concat $k.objectStore $k.destinations }}
+{{- range $rule := $rules }}
+{{- if not $rule.to }}
+{{- fail "runner.kubernetes: an egress rule names no destination (to), which admits every address, the runner and the API server among them" }}
+{{- end }}
+{{- range $peer := $rule.to }}
+{{- if $peer.ipBlock }}
+{{- if hasSuffix "/0" (toString $peer.ipBlock.cidr) }}
+{{- fail "runner.kubernetes: an egress rule's ipBlock is every address, the runner and the API server among them" }}
+{{- end }}
+{{- if or $peer.podSelector $peer.namespaceSelector }}
+{{- fail "runner.kubernetes: an egress peer has an ipBlock and a selector, which NetworkPolicy does not take together" }}
+{{- end }}
+{{- else if not (and $peer.podSelector $peer.namespaceSelector) }}
+{{- fail "runner.kubernetes: an egress peer is neither an ipBlock nor a podSelector with its namespaceSelector, so it admits whole namespaces, the runner's among them, or the namespace's other jobs" }}
+{{- else }}
+{{- range $selector := list $peer.podSelector $peer.namespaceSelector }}
+{{- if and (empty $selector.matchLabels) (empty $selector.matchExpressions) }}
+{{- fail "runner.kubernetes: an egress peer's selector is empty, which selects every Pod or every namespace, the runner's among them" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $k.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+rules:
+  # Only what the driver calls: it creates, lists and deletes Sandboxes and Secrets, and lists
+  # and watches Pods; it reads no object by name.
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [create, list, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            {{- toYaml $k.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $k.dns.podSelector | nindent 12 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "codehub.selector" (dict "root" . "component" "runnerApi") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ $port }}}
+    {{- toYaml $rules | nindent 4 }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ $name }}-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  hard:
+    pods: {{ $k.quota.pods | quote }}
+    requests.cpu: {{ $k.quota.cpu | quote }}
+    limits.cpu: {{ $k.quota.cpu | quote }}
+    requests.memory: {{ $k.quota.memory | quote }}
+    limits.memory: {{ $k.quota.memory | quote }}
+    requests.ephemeral-storage: {{ $k.quota.ephemeralStorage | quote }}
+    limits.ephemeral-storage: {{ $k.quota.ephemeralStorage | quote }}
+{{- end }}

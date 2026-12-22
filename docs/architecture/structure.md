@@ -36,11 +36,12 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`, each holding one directory per concern; `src/use_case/assembly.rs` and `src/use_case/environment.rs` serve every concern and stay at its root.
 - **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/source/object_store.rs`.
 - **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's token, S3, TOML and zot.
+- **The runner's core is the crate `runner`** (`crates/runner`): its loop and its two ports, the job source and the executor driver, which name no server and no backend. The drivers are crates of their own beside it, `crates/driver-host` and `crates/driver-kubernetes` (issue #447 item 17), and the HTTP job source is in `codehub-runner`.
 - **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 
 ## Decided, not built
 
-- None.
+- **The login module is a hexagon of its own** (ADR 0108): its inside is `crates/login` and its adapters are `crates/login-adapter-<technology>`, under the rules above, composed in the `codehub` package for its `login` role. No login crate names `app` or a core adapter, and neither names a login crate; the two share only libraries that hold no internal type of either side, such as `jwt-signer`.
 
 ## Rationale
 
@@ -48,6 +49,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - Rust as implementation language is recorded in ADR 0002.
 - The partition of the application into a domain ring and an application ring is recorded in ADR 0014, with the reason and the signs that it was wrong.
 - Asynchronous ports and the synchronous domain ring are recorded in ADR 0018. ADR 0050 supersedes its static dispatch: ports are held as shared trait objects through `async-trait`, because the first two of ADR 0018's signs held. Both ADRs record the alternatives not taken and the signs that they were wrong.
+- The login module as a hexagon of its own, over its use cases inside `crates/app`, so the core contains none of its code and the two meet only over OIDC: ADR 0108.
 
 ## Open questions
 

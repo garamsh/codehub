@@ -40,4 +40,5 @@ runner:
   clientSecretSecret: {name: runner, key: client-secret}
 keda:
   enabled: true
+  pool: {organisation: acme, name: builders}
   prometheus: {serverAddress: http://prometheus:9090}

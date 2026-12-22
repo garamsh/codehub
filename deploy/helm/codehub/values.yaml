@@ -256,7 +256,8 @@ registry:
     interval: 1h
 
 # An example of a runner as a Deployment (ADR 0034): it polls the server's runner API and runs
-# jobs with the host driver. Its principal must be registered as a runner of the organisation.
+# jobs with the host driver, or with the kubernetes driver as agent-sandbox Sandboxes in a job
+# namespace (ADR 0096). Its principal must be registered as a runner of the organisation.
 runner:
   enabled: false
   image:
@@ -280,22 +281,66 @@ runner:
   extraEnv: []
   nodeSelector: {}
   tolerations: []
+  # host runs each job as a process of the runner's pod; kubernetes runs it as an agent-sandbox
+  # Sandbox in the job namespace below, which needs agent-sandbox's controller in the cluster.
+  executor: host
+  # The server's base URL as a job's Pod reaches it; the runner-api Service's name in the
+  # release's namespace, or runner.server where that is set, when empty.
+  jobServerUrl: ""
+  kubernetes:
+    # The pool's job namespace: it enforces the restricted Pod Security level, a NetworkPolicy
+    # admitting no ingress and egress only to DNS, the server, the object store and the
+    # destinations below, and a ResourceQuota. The runner's Role is in it alone.
+    namespace: {name: codehub-jobs, create: true}
+    # The pool's name as a label value, on everything the runner makes, so that the pool's
+    # runners sweep only its leftovers. Required.
+    pool: ""
+    # The image each job's Pod runs; the runner image, which holds job-agent, when empty.
+    jobAgentImage: ""
+    runtimeClass: ""
+    # The non-root user a job runs as; the runner image's job-agent runs as 10001.
+    user: 10001
+    # What each job's Pod asks for, which is also its limit.
+    resources: {cpu: "1", memory: 2Gi, ephemeralStorage: 10Gi}
+    # The most the namespace's Pods take together.
+    quota: {pods: 10, cpu: "10", memory: 20Gi, ephemeralStorage: 100Gi}
+    # The cluster's DNS, which every job reaches on port 53.
+    dns:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    # The object store, as NetworkPolicy egress rules (to and ports). Required: a job fetches and
+    # uploads its files there. A peer is an ipBlock narrower than every address, or a podSelector
+    # with its namespaceSelector.
+    objectStore: []
+    # Further destinations a job may reach, such as a package registry, in the same form.
+    destinations: []
 
-# An example of a KEDA ScaledObject that scales the runner Deployment on the queue depth, the
-# number of jobs waiting for a runner, which the worker role reports. It needs KEDA and a
-# Prometheus that scrapes the pods.
+# An example of a KEDA ScaledObject that scales the runner Deployment on its pool's jobs (ADR
+# 0080), which the worker role reports. It needs KEDA and a Prometheus that scrapes the pods.
 keda:
   enabled: false
   minReplicaCount: 0
   maxReplicaCount: 10
   pollingInterval: 15
   cooldownPeriod: 300
+  # The pool the runner's principal is registered in, by its organisation and name. Scale one
+  # Deployment per pool, its runners registering the same labels and stating at least the pool's
+  # isolation: the pool counts every job one of its registrations may take, so jobs this
+  # Deployment's runners cannot claim would scale it up for nothing.
+  pool: {organisation: "", name: ""}
   prometheus:
     serverAddress: ""
-    # Jobs queued (ADR 0056's codehub_queue_depth, kind "job"). Every worker pod reports the whole
-    # backlog, not a share of it, so the query takes the depth of the one pod that reports the most
-    # (summed over its label sets) and does not add the pods up. It assumes the scrape labels each
-    # series with the pod it came from, as a scrape by pod annotation does.
-    query: max(sum by (pod) (codehub_queue_depth{kind="job"}))
-    # Jobs one runner replica is meant to have waiting.
-    threshold: "2"
+    # Where empty, the pool's queued jobs and runs plus those its runners hold
+    # (codehub_runner_pool_jobs_queued and codehub_runner_pool_jobs_held, ADR 0056). The held count
+    # keeps as many replicas as run jobs: on the queued count alone, a pool whose runners keep up
+    # reads 0 and is scaled down while its jobs run. Which pod a scale-down stops is still the
+    # Deployment's choice, so a job longer than the runner's drain timeout is released and starts
+    # over. Every worker pod reports every pool, so each count is the greatest any pod reports, not
+    # their sum. Every pool is reported, at 0 too, so the scaler takes an empty result (no worker
+    # scraped, the backlog read failing, a pool name that matches nothing) as an error and keeps the
+    # replicas it has (ignoreNullValues "false"), rather than as 0, which would scale the runners
+    # that hold jobs down. A query given here is taken as it is, with KEDA's own handling of an
+    # empty result.
+    query: ""
+    # Jobs one runner replica is meant to have; runner.maxJobs where empty.
+    threshold: ""

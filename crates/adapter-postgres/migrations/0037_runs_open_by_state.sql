@@ -1,0 +1,14 @@
+-- no-transaction
+-- The runs queued or held, by state, for the backlog's read of each runner pool (ADR 0080,
+-- `crates/adapter-postgres/src/backlog.rs`), which counts each pool's queued runs and the runs its
+-- runners hold; without it every pool reads the whole table twice. Ended runs, the most of the
+-- table, are left out.
+-- Expand-only: an index the previous version ignores. It is built concurrently, so writes go on
+-- while it scans the table, and so in a migration of its own outside a transaction, with this one
+-- statement and none other: a second statement would put both in one implicit transaction, where a
+-- concurrent build cannot run. That leaves no `lock_timeout` beside it, and none is needed: the
+-- build's lock (share update exclusive) conflicts with no lock a query of either version takes, so
+-- neither its wait nor its hold queues one. A build that fails leaves an invalid index of this name
+-- and the migration unrecorded; the next run then fails on the name, rather than record an index
+-- no query uses, until `drop index concurrently runs_open` removes it.
+create index concurrently runs_open on runs (state) where state in ('queued', 'running', 'reporting');

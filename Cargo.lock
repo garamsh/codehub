@@ -92,6 +92,7 @@ dependencies = [
  "base64 0.23.1",
  "jwt-signer",
  "metrics",
+ "metrics-exporter-prometheus",
  "opentelemetry",
  "opentelemetry-http",
  "serde",
@@ -681,10 +682,13 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "driver-host",
+ "driver-kubernetes",
  "opentelemetry",
  "opentelemetry_sdk",
  "otlp-export",
  "reqwest",
+ "runner",
  "rustix",
  "serde",
  "serde_json",
@@ -1010,6 +1014,31 @@ name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
+name = "driver-host"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "runner",
+ "rustix",
+ "test-support",
+ "tokio",
+]
+
+[[package]]
+name = "driver-kubernetes"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "reqwest",
+ "runner",
+ "rustix",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "dunce"
@@ -2812,6 +2841,17 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "runner"
+version = "0.0.0"
+dependencies = [
+ "api-spec",
+ "async-trait",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
