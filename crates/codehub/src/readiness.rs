@@ -136,6 +136,10 @@ mod tests {
             Ok(RepositoryId::new(1))
         }
 
+        async fn record_import_progress(&self, _: RepositoryId) -> Result<(), DirectoryError> {
+            Ok(())
+        }
+
         async fn reveal_repository(&self, _: RepositoryId) -> Result<(), DirectoryError> {
             Ok(())
         }
@@ -241,6 +245,10 @@ mod tests {
             address: Address,
         ) -> Result<Grant, ObjectStoreError> {
             Err(ObjectStoreError::NotFound(address))
+        }
+
+        async fn remove_batch(&self, _: RepositoryId) -> Result<u64, ObjectStoreError> {
+            Ok(0)
         }
     }
 

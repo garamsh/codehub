@@ -156,6 +156,10 @@ impl RepositoryDirectory for Racing {
             .await
     }
 
+    async fn record_import_progress(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
+        self.inner.record_import_progress(repository).await
+    }
+
     async fn reveal_repository(&self, repository: RepositoryId) -> Result<(), DirectoryError> {
         self.inner.reveal_repository(repository).await
     }

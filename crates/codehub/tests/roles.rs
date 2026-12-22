@@ -134,7 +134,7 @@ async fn the_worker_delivers_the_directory_outbox() {
     assert_eq!(count(&database, entries).await, 1);
 
     // The default `none` accepts and discards every entry it is given.
-    let _worker = Server::start_role("worker", &database, &[]);
+    let worker = Server::start_role("worker", &database, &[]);
 
     let deadline = Instant::now() + Duration::from_secs(30);
     while count(&database, entries).await != 0 {
@@ -144,6 +144,10 @@ async fn the_worker_delivers_the_directory_outbox() {
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    // It also purges, and was given no registry.
+    let log = worker.stdout_lines();
+    let warned = |line: &String| line.contains("the purge removes no images");
+    assert_eq!(log.iter().filter(|line| warned(line)).count(), 1, "{log:?}");
 }
 
 /// A migrated database holding one outbox entry.

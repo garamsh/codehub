@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::response::IntoResponse;
 
@@ -23,10 +23,10 @@ use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
-    PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory,
-    PostgresRateAllowance, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
+    PostgresDraftStore, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
+    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::deletion::Retention;
@@ -37,7 +37,8 @@ use app::port::driven::backlog::Backlog;
 use app::port::driven::bundle_store::BundleStoreError;
 use app::port::driven::directory_changes::DirectoryChanges;
 use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
-use app::port::driven::object_store::ObjectStoreError;
+use app::port::driven::object_store::{ObjectStore, ObjectStoreError};
+use app::port::driven::repository_images::RepositoryImages;
 use app::port::driving::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::environment::BackgroundEnvironment;
@@ -47,6 +48,7 @@ use app::use_case::import_bundle::ImportError;
 use app::use_case::landing_attempts::LandingAttempts;
 use app::use_case::owed_checks_relay::OwedChecksRelay;
 use app::use_case::post_land_checks::PostLandChecksAdapters;
+use app::use_case::purge::Purger;
 use app::use_case::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
@@ -65,15 +67,15 @@ mod telemetry;
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
-pub use registry::{RegistryError, RegistryOptions};
+pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
     AuthzenClientOptions, AuthzenProfile, BundleCommand, BundleDeploymentOptions,
     BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
     BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
     ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, OwedChecksOptions, Role, RunnerApiOptions, RunnerOptions, SignerKind,
-    TransitOptions, WorkerOptions,
+    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
+    SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
@@ -238,11 +240,26 @@ fn unix_now() -> i64 {
 struct ServerEnvironment {
     /// Starts each line the task logs.
     task: &'static str,
+    /// The moment its monotonic time counts from.
+    started: Instant,
+}
+
+impl ServerEnvironment {
+    fn new(task: &'static str) -> Self {
+        Self {
+            task,
+            started: Instant::now(),
+        }
+    }
 }
 
 impl BackgroundEnvironment for ServerEnvironment {
     fn now(&self) -> i64 {
         unix_now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.started.elapsed()
     }
 
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
@@ -496,6 +513,8 @@ struct Http<'a> {
     backlog: Option<NonZeroU32>,
     /// The registry token endpoint, for a role that serves the user API.
     registry: Option<&'a RegistryOptions>,
+    /// The purge's options, for the role that runs the background work.
+    purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions)>,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -536,6 +555,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 telemetry,
                 backlog: None,
                 registry: Some(&options.registry),
+                purge: None,
             })
             .await
         }
@@ -558,6 +578,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 telemetry,
                 backlog: None,
                 registry: None,
+                purge: None,
             })
             .await
         }
@@ -580,6 +601,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 telemetry,
                 backlog: Some(options.backlog.backlog_interval),
                 registry: Some(&options.registry),
+                purge: Some((&options.purge, &options.image_removal)),
             })
             .await
         }
@@ -609,9 +631,7 @@ fn relay(
     Arc::new(DirectoryRelay::new(
         Arc::new(PostgresDirectoryOutbox::new(database)),
         changes,
-        Arc::new(ServerEnvironment {
-            task: "directory relay",
-        }),
+        Arc::new(ServerEnvironment::new("directory relay")),
         Duration::from_secs(delivery_wait),
     ))
 }
@@ -643,9 +663,7 @@ fn owed_checks_relay(
     OwedChecksRelay::new(
         adapters,
         attempts,
-        Arc::new(ServerEnvironment {
-            task: "owed-checks relay",
-        }),
+        Arc::new(ServerEnvironment::new("owed-checks relay")),
         Duration::from_secs(owed.owed_checks_grace_seconds),
     )
 }
@@ -666,9 +684,7 @@ fn expiring(database: &Database, idle: Duration) -> Background {
             queue: Arc::new(PostgresJobQueue::new(database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(database)),
         },
-        Arc::new(ServerEnvironment {
-            task: "workspace expiry",
-        }),
+        Arc::new(ServerEnvironment::new("workspace expiry")),
         idle,
     );
     Box::pin(async move { expiry.run().await })
@@ -679,11 +695,34 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
     Box::pin(async move { relay.run().await })
 }
 
-/// Delivers the directory outbox, queues owed checks, expires idle workspaces, and answers the
-/// probes on the listening
-/// address.
+/// The purge of what is past its retention, as a background task.
+fn purging(
+    database: &Database,
+    objects: Arc<dyn ObjectStore>,
+    images: Option<Arc<dyn RepositoryImages>>,
+    retention: Retention,
+    purge: &PurgeOptions,
+) -> Background {
+    let purger = Purger {
+        directory: Arc::new(PostgresDirectoryPurge::new(database)),
+        objects,
+        images,
+        retention,
+        abandoned_import: purge.abandoned_import(),
+        environment: Arc::new(ServerEnvironment::new("purge")),
+    };
+    Box::pin(async move { purger.run().await })
+}
+
+/// Delivers the directory outbox, queues owed checks, expires idle workspaces, purges what is
+/// past its retention, and answers the probes on the listening address.
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
+    let timeouts = options.object_timeouts.object_timeouts();
+    let images = options
+        .image_removal
+        .configure(&options.registry, timeouts.connect, timeouts.read)
+        .map_err(Error::Registry)?;
     let database = connect(&options.database).await?;
     let changes: Arc<dyn DirectoryChanges> = match delivery {
         None => Arc::new(()),
@@ -712,7 +751,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     ));
     let owed_checks = owed_checks_relay(
         PostLandChecksAdapters {
-            objects,
+            objects: objects.clone(),
             derived: Arc::new(PostgresDerivedData::new(&database)),
             log: Arc::new(PostgresChangesetLog::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -730,7 +769,21 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             Duration::from_secs(u64::from(options.backlog.backlog_interval.get())),
         )),
     );
+    if images.is_none() {
+        tracing::warn!(
+            "no image registry is configured, so the purge removes no images: where a registry \
+             does take codehub's tokens, a repository created under a purged one's name sees the \
+             old images; give this role the registry settings of the api"
+        );
+    }
     let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    background.push(purging(
+        &database,
+        objects,
+        images,
+        Retention::new(options.retention.deletion_retention_seconds),
+        &options.purge,
+    ));
     background.extend(options.expiry.idle().map(|idle| expiring(&database, idle)));
     let readiness = Probe {
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -768,7 +821,18 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         telemetry,
         backlog,
         registry,
+        purge,
     } = http;
+    let purge = purge
+        .zip(registry)
+        .map(|((purge, removal), tokens)| {
+            let timeouts = overload.objects.object_timeouts();
+            removal
+                .configure(tokens, timeouts.connect, timeouts.read)
+                .map(|images| (purge, images))
+        })
+        .transpose()
+        .map_err(Error::Registry)?;
     let registry = registry
         .map(RegistryOptions::configure)
         .transpose()
@@ -823,6 +887,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
     // Built here, before the readiness probe takes the database; only `all` runs it.
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
+    let purge = purge
+        .map(|(options, images)| purging(&database, objects.clone(), images, retention, options));
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
@@ -892,6 +958,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             let mut background = vec![delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
+            background.extend(purge);
             (adapter_http::router(state), background)
         }
     };

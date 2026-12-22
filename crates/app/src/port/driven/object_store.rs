@@ -98,6 +98,14 @@ pub trait ObjectStore: Send + Sync {
         repository: RepositoryId,
         address: Address,
     ) -> Result<Grant, ObjectStoreError>;
+
+    /// Removes a bounded number of the repository's objects, for its purge, and returns how
+    /// many; 0 once none is left.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`ObjectStoreError`].
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError>;
 }
 
 /// Why the object store did not answer.
