@@ -16,6 +16,9 @@ pub const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 /// Where the environment holds the job's description, which `CODEHUB_JOB` names.
 pub const DESCRIPTION: &str = "/run/codehub/job.json";
 
+/// How long past its timeout the check's environment may run before its backend ends it.
+const DEADLINE_GRACE: Duration = Duration::from_secs(60);
+
 /// The exit code of a driver error, which no end of the command gives.
 const DRIVER_ERROR_CODE: u8 = 125;
 
@@ -101,6 +104,7 @@ pub fn environment(
             bytes: serde_json::to_vec(&description).unwrap_or_default(),
             mode: 0o644,
         }],
+        deadline: Some(timeout + DEADLINE_GRACE),
     }
 }
 

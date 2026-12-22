@@ -290,7 +290,8 @@ registry:
       limits: {memory: 1Gi}
 
 # An example of a runner as a Deployment (ADR 0034): it polls the server's runner API and runs
-# jobs with the host driver. Its principal must be registered as a runner of the organisation.
+# jobs with the host driver, or with the kubernetes driver as agent-sandbox Sandboxes in a job
+# namespace (ADR 0096). Its principal must be registered as a runner of the organisation.
 runner:
   enabled: false
   image:
@@ -314,6 +315,39 @@ runner:
   extraEnv: []
   nodeSelector: {}
   tolerations: []
+  # host runs each job as a process of the runner's pod; kubernetes runs it as an agent-sandbox
+  # Sandbox in the job namespace below, which needs agent-sandbox's controller in the cluster.
+  executor: host
+  # The server's base URL as a job's Pod reaches it; the runner-api Service's name in the
+  # release's namespace, or runner.server where that is set, when empty.
+  jobServerUrl: ""
+  kubernetes:
+    # The pool's job namespace: it enforces the restricted Pod Security level, a NetworkPolicy
+    # admitting no ingress and egress only to DNS, the server, the object store and the
+    # destinations below, and a ResourceQuota. The runner's Role is in it alone.
+    namespace: {name: codehub-jobs, create: true}
+    # The pool's name as a label value, on everything the runner makes, so that the pool's
+    # runners sweep only its leftovers. Required.
+    pool: ""
+    # The image each job's Pod runs; the runner image, which holds job-agent, when empty.
+    jobAgentImage: ""
+    runtimeClass: ""
+    # The non-root user a job runs as; the runner image's job-agent runs as 10001.
+    user: 10001
+    # What each job's Pod asks for, which is also its limit.
+    resources: {cpu: "1", memory: 2Gi, ephemeralStorage: 10Gi}
+    # The most the namespace's Pods take together.
+    quota: {pods: 10, cpu: "10", memory: 20Gi, ephemeralStorage: 100Gi}
+    # The cluster's DNS, which every job reaches on port 53.
+    dns:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    # The object store, as NetworkPolicy egress rules (to and ports). Required: a job fetches and
+    # uploads its files there. A peer is an ipBlock narrower than every address, or a podSelector
+    # with its namespaceSelector.
+    objectStore: []
+    # Further destinations a job may reach, such as a package registry, in the same form.
+    destinations: []
 
 # An example of a KEDA ScaledObject that scales the runner Deployment on the queue depth, the
 # number of jobs waiting for a runner, which the worker role reports. It needs KEDA and a

@@ -17,7 +17,7 @@ use std::time::Duration;
 use driver_host::HostDriver;
 use driver_kubernetes::KubernetesDriver;
 use driver_kubernetes::api::ApiClient;
-use driver_kubernetes::objects::Template;
+use driver_kubernetes::objects::{Resources, Template};
 use runner::check_executor;
 use runner::core::{Agent, Mode, Options};
 use runner::driver::Driver;
@@ -212,6 +212,11 @@ async fn kubernetes(settings: &Kubernetes) -> Result<KubernetesDriver, Error> {
             pool,
             runtime_class: settings.kubernetes_runtime_class.clone(),
             user: settings.kubernetes_user,
+            resources: Resources {
+                cpu: settings.kubernetes_cpu.clone(),
+                memory: settings.kubernetes_memory.clone(),
+                ephemeral_storage: settings.kubernetes_ephemeral_storage.clone(),
+            },
         },
     )
     .map_err(Error::Kubernetes)
