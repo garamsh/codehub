@@ -161,7 +161,14 @@ impl Stack {
         }
         let mut up = words(&["up", "--detach", "--wait"]);
         up.extend(self.up.iter().cloned());
-        self.compose(&up).await?;
+        if let Err(error) = self.compose(&up).await {
+            // A service that never became healthy is removed with the stack, so its log is printed
+            // first: it is the only account of why it failed.
+            let _ = self
+                .compose(&words(&["logs", "--no-color", "--tail", "200"]))
+                .await;
+            return Err(error);
+        }
         run(command, signals).await
     }
 
