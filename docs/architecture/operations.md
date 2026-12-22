@@ -57,6 +57,7 @@ How the server is run in production: what bounds a process under load, what it r
 ## Decided, not built
 
 - **The `worker`'s backups and purges** (ADR 0071, ADR 0072): the worker delivers the directory outbox, queues owed checks and closes idle workspaces, and runs neither.
+- **The `login` role** (ADR 0108): the login module as a role of the `codehub` binary with its own listening address, database connection and schema `login`, migrated by `migrate`, not ready while that schema is older than the binary, and a chart Deployment of its own, off by default.
 - **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
 
 ## Rationale
@@ -64,6 +65,7 @@ How the server is run in production: what bounds a process under load, what it r
 - Limits are per process and refuse quickly with a status the caller can act on, instead of queueing (ADR 0055); a shared limit uses the PostgreSQL the replicas already share, in batches, so most requests cost no statement (ADR 0063).
 - Metrics are scraped and traces pushed, because a scrape needs no collector and a span lives in the process that holds it; `app` records through facades so it holds no registry (ADR 0056).
 - A Deployment per role is what ADR 0052's split is for; the chart installs no database so the operator's choice of PostgreSQL mode stays theirs (ADR 0054, ADR 0057).
+- The login module is one more role rather than a binary of its own, so one image, release and chart carry it, and its schema is its own so the core's migrations and an install without it are unchanged (ADR 0108).
 - A fault run is real PostgreSQL promotion, a real pooler and real pod termination, since a mock of the cluster tests only the harness's idea of a failure (ADR 0057).
 
 ## Open questions

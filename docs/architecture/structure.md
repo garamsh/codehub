@@ -39,6 +39,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 ## Decided, not built
 
+- **The login module is a hexagon of its own** (ADR 0108): its inside is `crates/login` and its adapters are `crates/login-adapter-<technology>`, under the rules above, composed in the `codehub` package for its `login` role. No login crate names `app` or a core adapter, and neither names a login crate; the two share only libraries that hold no internal type of either side, such as `jwt-signer`.
 - **The application is divided by concern one level down**: `domain/`, `port/` and `use_case/` each split into source, access, checks, registry and tenancy, with `docs/convention/stack-rust.md` changed alongside (issue #447 item 16). Its first step is bundle J of issue #446.
 
 ## Rationale
@@ -47,6 +48,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - Rust as implementation language is recorded in ADR 0002.
 - The partition of the application into a domain ring and an application ring is recorded in ADR 0014, with the reason and the signs that it was wrong.
 - Asynchronous ports and the synchronous domain ring are recorded in ADR 0018. ADR 0050 supersedes its static dispatch: ports are held as shared trait objects through `async-trait`, because the first two of ADR 0018's signs held. Both ADRs record the alternatives not taken and the signs that they were wrong.
+- The login module as a hexagon of its own, over its use cases inside `crates/app`, so the core contains none of its code and the two meet only over OIDC: ADR 0108.
 
 ## Open questions
 

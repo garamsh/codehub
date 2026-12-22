@@ -1,6 +1,6 @@
 # ADR 0100: A bot acts within its owner's authority, on a short token the login module issues by exchange with the owner as `sub` and the bot as `act`
 
-> Status: accepted
+> Status: accepted; a cluster proving each exchange by its SPIFFE workload identity alone superseded by ADR-0108
 > Date: 2026-12-21
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
