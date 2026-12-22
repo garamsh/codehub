@@ -86,19 +86,22 @@ pub async fn expiry_spares_a_workspace_with_a_run_in_progress<H: RunnerDeploymen
     let kept = workspace(&harness, &repo, &ada).await;
     let idle = i64::try_from(IDLE.as_secs()).unwrap();
 
+    let other = DraftId {
+        principal: ada.principal().id(),
+        name: draft("other"),
+    };
+    // Recorded after `work`, so both are idle at a cutoff counted from it.
+    let latest = harness.drafts().get(repo.id, &other).await.unwrap();
+
     sweep(
         &harness,
         harness.drafts().clone(),
-        kept.recorded_at + idle + 1,
+        latest.recorded_at + idle + 1,
     )
     .await;
 
     assert_eq!(workspace(&harness, &repo, &ada).await, kept);
     // Control: the sweep closed the workspace without a run.
-    let other = DraftId {
-        principal: ada.principal().id(),
-        name: draft("other"),
-    };
     assert!(harness.drafts().get(repo.id, &other).await.is_err());
 }
 
