@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use app::domain::credential::Credential;
-use app::domain::principal::Identity;
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Identity;
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};

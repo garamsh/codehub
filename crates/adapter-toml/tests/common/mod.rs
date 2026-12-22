@@ -2,9 +2,9 @@
 //! drafts staged and landed through the driving ports.
 
 use adapter_toml::TomlCheckDefinitions;
-use app::domain::check::CheckDefinition;
-use app::domain::run::RunSettings;
-use app::port::driven::check_definitions::CheckFileError;
+use app::domain::checks::check::CheckDefinition;
+use app::domain::checks::run::RunSettings;
+use app::port::driven::checks::check_definitions::CheckFileError;
 use test_support::{Definitions, MemoryDeployment};
 
 /// The check definitions read from TOML.

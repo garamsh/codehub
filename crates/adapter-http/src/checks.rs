@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use app::domain::address::Address;
-use app::domain::job::{Job, JobId, JobState};
-use app::domain::name::DraftName;
-use app::domain::principal::Caller;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::port::driven::changeset_log::Ref;
+use app::domain::access::principal::Caller;
+use app::domain::checks::job::{Job, JobId, JobState};
+use app::domain::source::address::Address;
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::name::DraftName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::changeset_log::Ref;
 use app::port::driving::checks::{Plan, PlanOutcome, RunReason};
 use axum::Json;
 use axum::extract::State;

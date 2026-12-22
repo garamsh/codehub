@@ -163,7 +163,7 @@ fn a_driver_error_goes_to_standard_error_with_code_125() {
     assert_eq!(outcome.stdout, "");
     assert_eq!(
         outcome.stderr,
-        "check-executor: starting the job agent failed: down\n"
+        "check-executor: starting the environment's program failed: down\n"
     );
 }
 

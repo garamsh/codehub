@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
 
 use crate::lock;
 

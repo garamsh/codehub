@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use app::domain::name::CheckName;
+use app::domain::tenancy::name::CheckName;
 use sha2::{Digest, Sha256};
 
 /// The longest name a check may have, in bytes.

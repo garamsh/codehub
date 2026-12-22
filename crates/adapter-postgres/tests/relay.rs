@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use adapter_postgres::{Database, PostgresDirectoryOutbox};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::port::driven::directory_changes::{
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
-use app::port::driven::directory_outbox::DirectoryOutbox;
-use app::port::driving::repositories::Repositories;
-use app::use_case::relay::{DirectoryRelay, LEASE, Pass};
+use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
+use app::port::driving::tenancy::repositories::Repositories;
+use app::use_case::tenancy::relay::{DirectoryRelay, LEASE, Pass};
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::{Deployment, RealTime};

@@ -11,19 +11,19 @@ use std::time::{Duration, Instant};
 
 use tracing::Instrument;
 
-use crate::domain::address::Address;
-use crate::domain::credential::Credential;
-use crate::domain::principal::{Identity, Principal};
-use crate::domain::repository::RepositoryId;
-use crate::port::driven::authorisation_decision::{
+use crate::domain::access::credential::Credential;
+use crate::domain::access::principal::{Identity, Principal};
+use crate::domain::source::address::Address;
+use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use crate::port::driven::backlog::{Backlog, BacklogError, QueueBacklog};
-use crate::port::driven::directory_changes::{
+use crate::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use crate::port::driven::checks::backlog::{Backlog, BacklogError, QueueBacklog};
+use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use crate::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
-use crate::port::driven::identity_verification::{IdentityError, IdentityVerification};
-use crate::port::driven::object_store::{Grant, ObjectStore, ObjectStoreError};
 
 /// Seconds a landing waited at its repository's gate.
 pub const LANDING_GATE_WAIT: &str = "codehub_landing_gate_wait_seconds";

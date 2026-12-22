@@ -2,18 +2,18 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::address::Address;
-use app::domain::check::{CheckDefinition, Command, Timeout};
-use app::domain::file::{File, FileKind};
-use app::domain::job::{JobId, JobState};
-use app::domain::name::Label;
-use app::domain::path::{Component, Path, Prefix};
-use app::domain::pool::Isolation;
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::domain::runner::RegistrationId;
-use app::port::driven::membership::{Access, Role};
+use app::domain::access::principal::PrincipalId;
+use app::domain::checks::check::{CheckDefinition, Command, Timeout};
+use app::domain::checks::job::{JobId, JobState};
+use app::domain::checks::pool::Isolation;
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::address::Address;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Component, Path, Prefix};
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::name::Label;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::membership::{Access, Role};
 
 /// The `bigint` a repository is stored under.
 pub(crate) fn repository_column(repository: RepositoryId) -> Result<i64, String> {

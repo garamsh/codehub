@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_oidc::OidcIdentityVerification;
-use app::domain::credential::Credential;
-use app::domain::principal::Identity;
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Identity;
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use futures_util::future::join_all;

@@ -1,0 +1,575 @@
+//! The post-land checks of a landing on `main` (ADR 0035): queuing its checks, expiring jobs,
+//! settling an ended job and reverting the changeset of a blocking failure.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::domain::checks::check::CheckDefinition;
+use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
+use crate::domain::source::address::Address;
+use crate::domain::source::changeset::{Change, Changeset};
+use crate::domain::source::draft::{Draft, Instance};
+use crate::domain::source::revert::{self, AUTHOR, Revert};
+use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::job_queue::JobQueue;
+use crate::port::driven::checks::job_queue::JobQueueError;
+use crate::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
+use crate::port::driven::source::changeset_log::ChangesetLog;
+use crate::port::driven::source::changeset_log::ChangesetLogError;
+use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driving::checks::jobs::JobsError;
+use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
+use crate::port::driving::source::source_control::{LandError, Landing};
+use crate::use_case::checks::last_green::move_refs;
+use crate::use_case::checks::tree_checks::{
+    DefinitionsError, Files, Resolved, Unreadable, read_definitions, resolve, tree_files,
+};
+use crate::use_case::source::land::land;
+use crate::use_case::source::landing_attempts::LandingAttempts;
+use crate::use_case::source::read_file::file_at;
+use crate::use_case::source::source_control::{AfterLanding, AfterLandingError};
+
+/// Why an ended job was not settled.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SettleError {
+    /// The job queue failed.
+    Queue(JobQueueError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+    /// A blocking check ended in failure and its changeset was not reverted.
+    Revert(RevertError),
+}
+
+impl fmt::Display for SettleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Queue(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+            Self::Revert(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SettleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Queue(error) => Some(error),
+            Self::Log(error) => Some(error),
+            Self::Derived(error) => Some(error),
+            Self::Revert(error) => Some(error),
+        }
+    }
+}
+
+impl From<JobQueueError> for SettleError {
+    fn from(error: JobQueueError) -> Self {
+        Self::Queue(error)
+    }
+}
+
+impl From<ChangesetLogError> for SettleError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+impl From<DerivedDataError> for SettleError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+impl From<ProgressError> for SettleError {
+    fn from(error: ProgressError) -> Self {
+        match error {
+            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Derived(error) => Self::Derived(error),
+            ProgressError::Log(error) => Self::Log(error),
+        }
+    }
+}
+
+impl From<RevertError> for SettleError {
+    fn from(error: RevertError) -> Self {
+        Self::Revert(error)
+    }
+}
+
+impl From<SettleError> for JobsError {
+    fn from(error: SettleError) -> Self {
+        match error {
+            SettleError::Queue(error) => Self::Queue(error),
+            SettleError::Log(error) => Self::Log(error),
+            SettleError::Derived(error) => Self::Derived(error),
+            SettleError::Revert(error) => Self::Revert(error),
+        }
+    }
+}
+
+/// Why the waiting checks of a changeset were not resolved.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProgressError {
+    /// The job queue failed.
+    Queue(JobQueueError),
+    /// Derived data failed.
+    Derived(DerivedDataError),
+    /// The changeset log failed.
+    Log(ChangesetLogError),
+}
+
+impl fmt::Display for ProgressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Queue(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+            Self::Log(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProgressError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Queue(error) => Some(error),
+            Self::Derived(error) => Some(error),
+            Self::Log(error) => Some(error),
+        }
+    }
+}
+
+impl From<JobQueueError> for ProgressError {
+    fn from(error: JobQueueError) -> Self {
+        Self::Queue(error)
+    }
+}
+
+impl From<DerivedDataError> for ProgressError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
+    }
+}
+
+impl From<ChangesetLogError> for ProgressError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+impl From<ProgressError> for QueueChecksError {
+    fn from(error: ProgressError) -> Self {
+        match error {
+            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Derived(error) => Self::Derived(error),
+            ProgressError::Log(error) => Self::Log(error),
+        }
+    }
+}
+
+impl From<ProgressError> for RevertError {
+    fn from(error: ProgressError) -> Self {
+        match error {
+            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Derived(error) => Self::Derived(error),
+            ProgressError::Log(error) => Self::Log(error),
+        }
+    }
+}
+
+/// The driven ports the post-land checks are built over.
+pub struct PostLandChecksAdapters {
+    /// Stores blobs.
+    pub objects: Arc<dyn ObjectStore>,
+    /// Stores derived data.
+    pub derived: Arc<dyn DerivedData>,
+    /// Stores changesets and the refs.
+    pub log: Arc<dyn ChangesetLog>,
+    /// Finds a repository's organisation.
+    pub directory: Arc<dyn RepositoryDirectory>,
+    /// Holds the jobs.
+    pub queue: Arc<dyn JobQueue>,
+    /// Reads the check definitions.
+    pub definitions: Arc<dyn CheckDefinitions>,
+    /// Holds the entries of the checks landings owe.
+    pub owed: Arc<dyn OwedChecks>,
+}
+
+/// The post-land checks over the driven ports a landing and the queuing of its checks use, with
+/// the number of times a revert that lost the compare-and-swap on `main` is tried.
+pub struct PostLandChecks {
+    adapters: PostLandChecksAdapters,
+    attempts: LandingAttempts,
+}
+
+impl PostLandChecks {
+    /// Post-land checks over `adapters`, each revert tried at most `attempts` times.
+    pub const fn new(adapters: PostLandChecksAdapters, attempts: LandingAttempts) -> Self {
+        Self { adapters, attempts }
+    }
+}
+
+impl AfterLanding for PostLandChecks {
+    /// Records the checks `landed` defines in `repository` and queues those that need nothing,
+    /// unless their key passed already, or moves `last-green` to it where none blocks. Where its
+    /// definitions cannot be read, the failure is recorded as a failed blocking
+    /// job and `landed` is reverted, with `timestamp` as the revert's time. The landing's
+    /// owed-checks entry is deleted once this is done.
+    ///
+    /// # Errors
+    ///
+    /// [`AfterLandingError::Queue`] where the checks were not queued, and
+    /// [`AfterLandingError::Revert`] where the revert failed.
+    async fn after_landing(
+        &self,
+        repository: RepositoryId,
+        landed: Address,
+        timestamp: i64,
+    ) -> Result<(), AfterLandingError> {
+        let owed = OwedCheck {
+            repository,
+            changeset: landed,
+        };
+        self.queue_owed(owed, timestamp).await
+    }
+}
+
+impl PostLandChecks {
+    /// Does what [`AfterLanding::after_landing`] does for the landing `owed` names, and then
+    /// deletes its entry. It may be done more than once: a check that has a job gets no other, and
+    /// a changeset is reverted at most once. The entry stays where this fails.
+    ///
+    /// # Errors
+    ///
+    /// [`AfterLandingError::Queue`] where the checks were not queued, and
+    /// [`AfterLandingError::Revert`] where the revert failed.
+    pub async fn queue_owed(
+        &self,
+        owed: OwedCheck,
+        timestamp: i64,
+    ) -> Result<(), AfterLandingError> {
+        let unreadable = self
+            .queue(owed.repository, owed.changeset)
+            .await
+            .map_err(AfterLandingError::Queue)?;
+        if let Some(failed) = unreadable {
+            self.revert_on_blocking_failure(&failed, timestamp)
+                .await
+                .map_err(AfterLandingError::Revert)?;
+        }
+        self.delete_entry(owed).await;
+        Ok(())
+    }
+
+    /// Deletes the entry of checks that are queued. A failure leaves it for the relay, which
+    /// queues nothing twice, so it is logged and fails nothing.
+    async fn delete_entry(&self, owed: OwedCheck) {
+        if let Err(error) = self.adapters.owed.delete(owed).await {
+            tracing::warn!(repository = %owed.repository, changeset = %owed.changeset, %error,
+                "an owed-checks entry was not deleted");
+        }
+    }
+
+    /// Acts on time having passed to `now`: expires the queue's jobs and, for each job that timed
+    /// out, resolves the checks of its changeset that wait for it and, where it blocks, reverts the
+    /// changeset with `now` as the revert's time.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the job queue, or of a revert.
+    pub async fn expire(&self, now: i64) -> Result<(), RevertError> {
+        for job in self.adapters.queue.expire(now).await? {
+            self.resume(job.repository, job.changeset).await?;
+            if job.check.blocking {
+                self.revert_on_blocking_failure(&job, now).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What `ended`, a job that has just ended, means for its changeset: the checks that wait for
+    /// it are queued, passed from the cache or skipped, a blocking failure reverts the changeset
+    /// with `now` as the revert's time, and `last-green` advances where every blocking check of the
+    /// changeset has passed.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the job queue, derived data or the changeset log, or of a revert.
+    pub async fn settle(&self, ended: &Job, now: i64) -> Result<(), SettleError> {
+        self.resume(ended.repository, ended.changeset).await?;
+        match ended.state {
+            JobState::Failed | JobState::TimedOut => {
+                if ended.check.blocking {
+                    self.revert_on_blocking_failure(ended, now).await?;
+                }
+            }
+            JobState::Waiting
+            | JobState::Queued
+            | JobState::Running { .. }
+            | JobState::Passed
+            | JobState::Cancelled
+            | JobState::Skipped
+            | JobState::Cached => {}
+        }
+        Ok(())
+    }
+
+    /// Settles every waiting check of `changeset` in `repository` whose needs have ended, and
+    /// repeats while that settles more, then moves `last-green`, and each folder's `last-green`, to
+    /// `changeset` where the checks that hold it back have passed.
+    ///
+    /// A check whose needs have all passed is keyed: where its key passed in the repository it is
+    /// recorded as passed from the cache, with the output tree of the run that passed; otherwise it
+    /// is queued. A check any of whose needs failed, timed out, was cancelled or was skipped is
+    /// recorded as skipped. A check with no needs is settled where it was recorded, which is how
+    /// the checks without needs are queued together.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the job queue, derived data or the changeset log.
+    pub async fn resume(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<(), RevertError> {
+        self.progress(repository, changeset).await?;
+        Ok(())
+    }
+
+    async fn progress(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<(), ProgressError> {
+        let adapters = &self.adapters;
+        loop {
+            let jobs = adapters.queue.of_changeset(repository, changeset).await?;
+            let mut settled = false;
+            for job in jobs.iter().filter(|job| job.state == JobState::Waiting) {
+                let Some(resolution) = self.resolution(job, &jobs, changeset).await? else {
+                    continue;
+                };
+                settled |= adapters.queue.resolve(job.id, resolution).await?;
+            }
+            if !settled {
+                move_refs::<ProgressError>(
+                    &*adapters.log,
+                    &*adapters.derived,
+                    &*adapters.queue,
+                    repository,
+                    changeset,
+                    &jobs,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
+    /// What becomes of the waiting `job` among `jobs`, the jobs of its changeset; `None` where a
+    /// check it needs has not ended.
+    async fn resolution(
+        &self,
+        job: &Job,
+        jobs: &[Job],
+        changeset: Address,
+    ) -> Result<Option<Resolution>, ProgressError> {
+        let adapters = &self.adapters;
+        let root = adapters.derived.root(job.repository, changeset).await?;
+        let files = Files::Landed {
+            derived: &*adapters.derived,
+            repository: job.repository,
+            root,
+        };
+        let dependencies = match resolve(&files, &job.check, Needs::of(&job.check, jobs)).await? {
+            Resolved::Waiting => return Ok(None),
+            Resolved::Skipped => return Ok(Some(Resolution::Skip)),
+            Resolved::Ready(dependencies) => dependencies,
+        };
+        let key = dependencies.key(&job.check);
+        Ok(Some(
+            match adapters.queue.passed_with_key(job.repository, key).await? {
+                Some(output_tree) => Resolution::Cache { key, output_tree },
+                None => Resolution::Queue { key },
+            },
+        ))
+    }
+
+    /// Records the checks `landed` defines as waiting and resolves them. Returns the failed job recorded where the definitions could not be read, which the caller is to
+    /// revert for; `None` otherwise.
+    async fn queue(
+        &self,
+        repository: RepositoryId,
+        landed: Address,
+    ) -> Result<Option<Job>, QueueChecksError> {
+        let adapters = &self.adapters;
+        let (organisation, _) = adapters
+            .directory
+            .names_of(repository)
+            .await?
+            .ok_or(QueueChecksError::NoRepository(repository))?;
+        let job = |check: CheckDefinition| NewJob {
+            organisation: organisation.clone(),
+            repository,
+            changeset: landed,
+            check,
+        };
+
+        let file = adapters.definitions.file();
+        let root = adapters.derived.root(repository, landed).await?;
+        let files = tree_files(&*adapters.derived, repository, root).await?;
+        let definitions = match read_definitions(
+            &*adapters.objects,
+            &*adapters.definitions,
+            repository,
+            &files,
+        )
+        .await
+        {
+            Ok(definitions) => definitions,
+            Err(DefinitionsError::Objects(error)) => return Err(error.into()),
+            Err(DefinitionsError::Unreadable(Unreadable { folder, reason })) => {
+                let unreadable = job(CheckDefinition::unreadable(&folder, file));
+                let failed = adapters
+                    .queue
+                    .record_failed(unreadable, reason.into_bytes())
+                    .await?;
+                return Ok(Some(failed));
+            }
+        };
+
+        adapters
+            .queue
+            .queue(definitions.into_iter().map(job).collect())
+            .await?;
+        self.progress(repository, landed).await?;
+        Ok(None)
+    }
+
+    /// Where the blocking check `job` has failed or timed out, reverts its changeset on `main`:
+    /// lands a changeset authored by the server that undoes what the changeset changed against its
+    /// first parent, through the landing merge, with `timestamp` as its time. It is called wherever
+    /// a blocking check ends in failure or in a timeout, or its definitions could not be read.
+    ///
+    /// The revert is reserved in the job queue before anything lands, and the reservation is kept
+    /// where the revert then fails, so a changeset is reverted at most once. It is recorded with
+    /// `job`: as landed, or as conflicting with later changes, which lands nothing, or as failed
+    /// with the reason where reading or landing it fails, after which the error is returned, or
+    /// [`RevertError::Unrecorded`] with both where recording the failure fails too. A
+    /// landed revert has its own checks queued. Nothing is reverted where another job of the
+    /// changeset holds the reservation, where the changeset is itself a revert the server made, or
+    /// where `job` did not fail or time out.
+    async fn revert_on_blocking_failure(
+        &self,
+        job: &Job,
+        timestamp: i64,
+    ) -> Result<(), RevertError> {
+        let adapters = &self.adapters;
+        let repository = job.repository;
+        let Some(message) = revert::message(job.changeset, &job.check.name, job.state) else {
+            return Ok(());
+        };
+        let changeset = adapters.log.get(repository, job.changeset).await?;
+        if revert::is_automatic(&changeset) {
+            return Ok(());
+        }
+        if !adapters.queue.reserve_revert(job.id).await? {
+            return Ok(());
+        }
+
+        let recorded = match self.land_revert(job, changeset, message, timestamp).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                let revert = Revert::failed(&error);
+                return Err(match adapters.queue.record_revert(job.id, revert).await {
+                    Ok(_) => error,
+                    Err(recording) => RevertError::Unrecorded {
+                        error: Box::new(error),
+                        recording,
+                    },
+                });
+            }
+        };
+
+        adapters
+            .queue
+            .record_revert(job.id, recorded.clone())
+            .await?;
+        if let Revert::Landed(landed) = recorded {
+            // The revert is never reverted in its turn, so a failed unreadable-definitions job it
+            // leaves behind needs no further action.
+            self.queue(repository, landed)
+                .await
+                .map_err(RevertError::ChecksNotQueued)?;
+            self.delete_entry(OwedCheck {
+                repository,
+                changeset: landed,
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Lands the changeset that undoes `changeset`, which `job` reserved the revert of, and
+    /// returns what came of it. Nothing is recorded.
+    async fn land_revert(
+        &self,
+        job: &Job,
+        changeset: Changeset,
+        message: String,
+        timestamp: i64,
+    ) -> Result<Revert, RevertError> {
+        let adapters = &self.adapters;
+        let repository = job.repository;
+        let parent_root = match changeset.parents.first() {
+            Some(parent) => Some(adapters.derived.root(repository, *parent).await?),
+            None => None,
+        };
+        let root = Some(adapters.derived.root(repository, job.changeset).await?);
+        let mut before = BTreeMap::new();
+        let mut after = BTreeMap::new();
+        for path in changeset.changes.keys() {
+            if let Some(file) = file_at(&*adapters.derived, repository, parent_root, path).await? {
+                before.insert(path.clone(), file);
+            }
+            if let Some(file) = file_at(&*adapters.derived, repository, root, path).await? {
+                after.insert(path.clone(), file);
+            }
+        }
+        let undo: BTreeMap<_, Change> = revert::inverse(&before, &after);
+
+        // No store holds this draft, so it has no instance of its own.
+        let staged = Draft {
+            instance: Instance::new(0),
+            version: 0,
+            base: Some(job.changeset),
+            description: String::new(),
+            recorded_at: timestamp,
+            changes: undo,
+        };
+        let landing = Landing { message, timestamp };
+        match land(
+            &*adapters.objects,
+            &*adapters.log,
+            &*adapters.derived,
+            repository,
+            AUTHOR,
+            staged,
+            landing,
+            self.attempts,
+        )
+        .await
+        {
+            Ok(landed) => Ok(Revert::Landed(landed)),
+            Err(LandError::Conflicts(conflicts)) => {
+                Ok(Revert::Conflicted(conflicts.into_keys().collect()))
+            }
+            Err(error) => Err(RevertError::Land(error)),
+        }
+    }
+}

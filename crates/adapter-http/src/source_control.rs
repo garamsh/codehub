@@ -3,15 +3,15 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::draft::Precondition;
-use app::domain::file::{File, FileKind};
-use app::domain::principal::Caller;
-use app::domain::repository::RepositoryId;
-use app::port::driven::object_store::{Grant, GrantMethod};
-use app::port::driving::chunk_download::ChunkDownload;
-use app::port::driving::source_control::{FileBlame, Landing, Walk};
+use app::domain::access::principal::Caller;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::draft::Precondition;
+use app::domain::source::file::{File, FileKind};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::object_store::{Grant, GrantMethod};
+use app::port::driving::source::chunk_download::ChunkDownload;
+use app::port::driving::source::source_control::{FileBlame, Landing, Walk};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

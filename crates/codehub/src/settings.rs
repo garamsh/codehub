@@ -12,11 +12,11 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use app::domain::deletion::Retention;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use app::use_case::administration::Administration;
-use app::use_case::landing_attempts::LandingAttempts;
+use app::domain::tenancy::deletion::Retention;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::use_case::access::administration::Administration;
+use app::use_case::source::landing_attempts::LandingAttempts;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;

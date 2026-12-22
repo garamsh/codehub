@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::port::driven::directory_changes::{
+use app::port::driven::tenancy::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
 };
 use oauth_client::{PinnedCa, TokenClient, http_client};

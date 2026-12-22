@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::Mutex;
 
-use app::domain::address::Address;
-use app::domain::draft::Instance;
-use app::domain::job::CacheRef;
-use app::domain::path::{Path, Prefix};
-use app::domain::repository::RepositoryId;
-use app::port::driven::cache_refs::{CacheRefs, CacheRefsError};
+use app::domain::checks::job::CacheRef;
+use app::domain::source::address::Address;
+use app::domain::source::draft::Instance;
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::cache_refs::{CacheRefs, CacheRefsError};
 
 use crate::lock;
 

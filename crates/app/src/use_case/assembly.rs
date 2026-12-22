@@ -4,37 +4,37 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::domain::deletion::Retention;
-use crate::port::driven::authorisation_decision::AuthorisationDecision;
-use crate::port::driven::cache_refs::CacheRefs;
-use crate::port::driven::changeset_log::ChangesetLog;
-use crate::port::driven::check_definitions::CheckDefinitions;
-use crate::port::driven::derived_data::DerivedData;
-use crate::port::driven::directory_changes::DirectoryChanges;
-use crate::port::driven::draft_store::DraftStore;
-use crate::port::driven::identity_verification::IdentityVerification;
-use crate::port::driven::job_queue::JobQueue;
-use crate::port::driven::membership::Membership;
-use crate::port::driven::object_store::ObjectStore;
-use crate::port::driven::owed_checks::OwedChecks;
-use crate::port::driven::principal_directory::PrincipalDirectory;
-use crate::port::driven::registry_token_issuance::RegistryTokenIssuance;
-use crate::port::driven::release_refs::ReleaseRefs;
-use crate::port::driven::repository_directory::RepositoryDirectory;
-use crate::port::driven::runner_registry::RunnerRegistry;
-use crate::use_case::administration::Administration;
-use crate::use_case::authentication::AuthenticationService;
+use crate::domain::tenancy::deletion::Retention;
+use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
+use crate::port::driven::access::identity_verification::IdentityVerification;
+use crate::port::driven::access::membership::Membership;
+use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::job_queue::JobQueue;
+use crate::port::driven::checks::owed_checks::OwedChecks;
+use crate::port::driven::checks::runner_registry::RunnerRegistry;
+use crate::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
+use crate::port::driven::source::changeset_log::ChangesetLog;
+use crate::port::driven::source::derived_data::DerivedData;
+use crate::port::driven::source::draft_store::DraftStore;
+use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::source::release_refs::ReleaseRefs;
+use crate::port::driven::tenancy::directory_changes::DirectoryChanges;
+use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::use_case::access::administration::Administration;
+use crate::use_case::access::authentication::AuthenticationService;
+use crate::use_case::access::members::{MembersAdapters, MembersService};
+use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
+use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
+use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
-use crate::use_case::jobs::{JobsAdapters, JobsService};
-use crate::use_case::landing_attempts::LandingAttempts;
-use crate::use_case::members::{MembersAdapters, MembersService};
-use crate::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
-use crate::use_case::registry_token::{RegistryTokenAdapters, RegistryTokenService};
-use crate::use_case::relay::Delivery;
-use crate::use_case::repositories::{RepositoriesAdapters, RepositoriesService};
-use crate::use_case::runners::{RunnersAdapters, RunnersService};
-use crate::use_case::runs::{RunsAdapters, RunsService};
-use crate::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
+use crate::use_case::source::landing_attempts::LandingAttempts;
+use crate::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use crate::use_case::tenancy::relay::Delivery;
+use crate::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesService};
 
 /// The driving ports as the application ships them, over the driven ports it is given: source
 /// control queues the checks of each landing, and the jobs and the checks revert a changeset
@@ -87,7 +87,7 @@ pub struct Assembly {
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
     /// How long a workspace is held without a record before it expires; `None` where expiry is
-    /// off. Source control tells it; [`crate::use_case::expiry`] does the closing.
+    /// off. Source control tells it; [`crate::use_case::source::expiry`] does the closing.
     pub idle_expiry: Option<Duration>,
 }
 

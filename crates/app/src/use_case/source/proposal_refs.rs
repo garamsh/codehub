@@ -1,0 +1,87 @@
+//! Creating, moving and deleting proposal refs: each points at a changeset made of its proposer's
+//! draft on the draft's base, appended to the log without moving `main`, and each is changed by a
+//! compare-and-swap on that ref alone (ADR 0105). Whether the caller may is decided before any of
+//! these.
+
+use std::fmt::Display;
+
+use crate::domain::source::address::Address;
+use crate::domain::source::changeset::Changeset;
+use crate::domain::source::draft::Draft;
+use crate::domain::source::proposal::ProposalName;
+use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::source::derived_data::DerivedData;
+use crate::port::driving::source::source_control::{LandError, Landing, ProposalError};
+use crate::use_case::source::ancestry;
+use crate::use_case::source::land::derive_trees;
+
+/// The driven ports a proposal ref is made and changed over.
+pub(crate) struct Proposing<'a> {
+    pub(crate) log: &'a dyn ChangesetLog,
+    pub(crate) derived: &'a dyn DerivedData,
+}
+
+impl Proposing<'_> {
+    /// Makes a changeset of `staged`'s changes on its base, authored by `author` as `landing`
+    /// says, and points the proposal ref `name` at it where the ref is at `expected`, creating it
+    /// where `expected` is `None`. Returns the changeset's identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`ProposalError`], naming why the ref was not changed. A changeset appended before a
+    /// compare-and-swap that fails stays in the log, as a landing's does.
+    pub(crate) async fn put(
+        &self,
+        repository: RepositoryId,
+        name: &ProposalName,
+        author: &(impl Display + ?Sized),
+        staged: Draft,
+        landing: Landing,
+        expected: Option<Address>,
+    ) -> Result<Address, ProposalError> {
+        let changeset = Changeset {
+            parents: staged.base.into_iter().collect(),
+            author: author.to_string(),
+            timestamp: landing.timestamp,
+            message: landing.message,
+            changes: staged.changes,
+        };
+        let trees = derive_trees(self.derived, repository, &changeset).await?;
+        let id = changeset.id().map_err(LandError::Encode)?;
+        self.derived
+            .put_trees(repository, id, trees.value, trees.objects)
+            .await?;
+        self.log.append(repository, changeset).await?;
+        ancestry::record::<ProposalError>(self.log, self.derived, repository, id, staged.base)
+            .await?;
+        self.log
+            .compare_and_swap(repository, Ref::Proposal(name.clone()), expected, id)
+            .await?;
+        Ok(id)
+    }
+
+    /// Removes the proposal ref `name` where it points at `expected`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProposalError::Missing`] where there is no such ref, and [`ProposalError::Moved`] where
+    /// it points elsewhere.
+    pub(crate) async fn delete(
+        &self,
+        repository: RepositoryId,
+        name: &ProposalName,
+        expected: Address,
+    ) -> Result<(), ProposalError> {
+        let proposal = Ref::Proposal(name.clone());
+        if self
+            .log
+            .read_ref(repository, proposal.clone())
+            .await?
+            .is_none()
+        {
+            return Err(ProposalError::Missing(name.clone()));
+        }
+        Ok(self.log.delete_ref(repository, proposal, expected).await?)
+    }
+}

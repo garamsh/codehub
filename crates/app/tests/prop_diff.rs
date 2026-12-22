@@ -1,9 +1,9 @@
 //! The line diff of a path between the base and a draft: what a reader applying it gets, and
 //! when it says binary or kind-only.
 
-use app::domain::diff::{ContentDiff, diff};
-use app::domain::file::FileKind;
-use app::domain::path::Path;
+use app::domain::source::diff::{ContentDiff, diff};
+use app::domain::source::file::FileKind;
+use app::domain::source::path::Path;
 use proptest::collection::vec;
 use proptest::prelude::*;
 

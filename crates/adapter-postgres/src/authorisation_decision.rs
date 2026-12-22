@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use app::domain::name::OrganisationName;
-use app::domain::path::Prefix;
-use app::domain::principal::Principal;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::Principal;
+use app::domain::source::path::Prefix;
+use app::domain::tenancy::name::OrganisationName;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::membership::{Access, Role};
+use app::port::driven::access::membership::{Access, Role};
 use sqlx::PgPool;
 
 use crate::conversion;

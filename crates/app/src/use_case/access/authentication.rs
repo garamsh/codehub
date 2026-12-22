@@ -1,0 +1,58 @@
+//! The authentication driving port, served by the identity verification and the principal
+//! directory it is given.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::domain::access::credential::Credential;
+use crate::domain::access::principal::{Caller, PRINCIPAL_ID_RANDOM_BYTES, Principal, PrincipalId};
+use crate::port::driven::access::identity_verification::IdentityVerification;
+use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::port::driving::access::authentication::{Authentication, AuthenticationError};
+
+/// Authentication by the identity verification the composition site passes to it, resolving
+/// each verified identity to its principal in the principal directory (ADR 0091).
+#[derive(Clone)]
+pub struct AuthenticationService {
+    identity: Arc<dyn IdentityVerification>,
+    principals: Arc<dyn PrincipalDirectory>,
+}
+
+impl AuthenticationService {
+    /// Authentication that verifies credentials with `identity` and resolves the identities to
+    /// principals in `principals`.
+    pub fn new(
+        identity: Arc<dyn IdentityVerification>,
+        principals: Arc<dyn PrincipalDirectory>,
+    ) -> Self {
+        Self {
+            identity,
+            principals,
+        }
+    }
+}
+
+/// A new principal's id, issued now.
+fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
+    let mut random = [0; PRINCIPAL_ID_RANDOM_BYTES];
+    aws_lc_rs::rand::fill(&mut random).map_err(|_| AuthenticationError::Entropy)?;
+    // A clock set before 1970 issues ids at the epoch; ids stay unique by their random bits.
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    Ok(PrincipalId::new_v7(millis, random))
+}
+
+#[async_trait::async_trait]
+impl Authentication for AuthenticationService {
+    async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
+        let identity = self.identity.verify(credential).await?;
+        let id = self
+            .principals
+            .resolve(&identity, new_principal_id()?)
+            .await?;
+        Ok(Caller::new(Principal::new(id, identity)))
+    }
+}

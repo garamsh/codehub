@@ -1,9 +1,9 @@
 use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::CONTENT_LENGTH;

@@ -3,18 +3,18 @@
 use crate::contract::access::Admin;
 use crate::contract::merged::append;
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::address::Address;
-use app::domain::path::Path;
-use app::domain::principal::Caller;
-use app::domain::release::{ReleaseName, ReleaseRef};
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::Caller;
+use app::domain::source::address::Address;
+use app::domain::source::path::Path;
+use app::domain::source::release::{ReleaseName, ReleaseRef};
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::membership::{Access, Role};
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driving::access::AccessError;
-use app::port::driving::members::MembersError;
-use app::port::driving::source_control::{
+use app::port::driving::access::members::MembersError;
+use app::port::driving::source::source_control::{
     ReleaseChange, ReleaseError, SourceControl, SourceControlError,
 };
 

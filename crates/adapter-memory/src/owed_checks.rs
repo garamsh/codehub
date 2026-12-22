@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::owed_checks::{OwedCheck, OwedChecks, OwedChecksError};
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks, OwedChecksError};
 
 use crate::lock;
 

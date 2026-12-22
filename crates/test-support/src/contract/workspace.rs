@@ -8,29 +8,29 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::diff::{ContentDiff, KindChange};
-use app::domain::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
-use app::domain::file::{File, FileKind};
-use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, Principal};
-use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Caller, Principal};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::diff::{ContentDiff, KindChange};
+use app::domain::source::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::changeset_log::ChangesetLog;
-use app::port::driven::derived_data::DerivedDataError;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
-use app::port::driven::membership::{Access, Role};
-use app::port::driven::object_store::{GrantMethod, ObjectStore};
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::source::changeset_log::ChangesetLog;
+use app::port::driven::source::derived_data::DerivedDataError;
+use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
+use app::port::driven::source::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
-use app::port::driving::file_refusal::{FileRefusal, ListError, TargetError};
-use app::port::driving::source_control::{
+use app::port::driving::source::file_refusal::{FileRefusal, ListError, TargetError};
+use app::port::driving::source::source_control::{
     Landing, ListFilesError, ListedFile, SourceControl, SourceControlError, Workspace,
     WorkspaceError,
 };
-use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
 use chunking::{ChunkList, MAX_CHUNK};
 
 async fn list<H: Deployment>(

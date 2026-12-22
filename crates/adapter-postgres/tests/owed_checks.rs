@@ -6,16 +6,16 @@ pub mod common;
 
 use std::collections::BTreeMap;
 
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::check::CheckDefinition;
-use app::domain::job::NewJob;
-use app::domain::path::Prefix;
-use app::domain::repository::RepositoryId;
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::job_queue::JobQueue;
-use app::port::driven::owed_checks::{OwedCheck, OwedChecks};
+use app::domain::checks::check::CheckDefinition;
+use app::domain::checks::job::NewJob;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::path::Prefix;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::Deployment;
