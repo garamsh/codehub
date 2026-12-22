@@ -144,6 +144,7 @@ impl Server {
                     "CODEHUB_REGISTRY_SERVICE",
                     env("CODEHUB_TEST_REGISTRY_SERVICE"),
                 ),
+                ("CODEHUB_REGISTRY_URL", env("CODEHUB_TEST_REGISTRY_URL")),
                 (
                     "CODEHUB_REGISTRY_KEY_FILE",
                     keys.join("registry.pem").display().to_string(),

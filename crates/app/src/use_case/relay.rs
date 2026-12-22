@@ -188,7 +188,10 @@ where
 }
 
 /// The result of `work` where it completes before `limit` does, and `None` otherwise.
-async fn within<T>(work: impl Future<Output = T>, limit: impl Future<Output = ()>) -> Option<T> {
+pub(crate) async fn within<T>(
+    work: impl Future<Output = T>,
+    limit: impl Future<Output = ()>,
+) -> Option<T> {
     let mut work = pin!(work);
     let mut limit = pin!(limit);
     poll_fn(|context| {

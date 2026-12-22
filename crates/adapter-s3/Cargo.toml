@@ -9,7 +9,8 @@ app = { path = "../app" }
 async-trait.workspace = true
 base64.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
-rusty-s3.workspace = true
+# `full` is what `DeleteObjects` and the parsing of its answers need.
+rusty-s3 = { workspace = true, features = ["full"] }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

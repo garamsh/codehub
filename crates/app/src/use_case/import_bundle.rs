@@ -66,6 +66,7 @@ impl Import<'_> {
 
         let mut written = Written::default();
         for layer in &manifest.layers {
+            self.directory.record_import_progress(id).await?;
             let bytes = self.blob(*layer).await?;
             for entry in self.format.entries(&bytes)? {
                 self.apply(id, entry, &mut written).await?;

@@ -305,6 +305,10 @@ impl BackgroundEnvironment for RealTime {
         i64::try_from(since.as_secs()).unwrap()
     }
 
+    fn monotonic(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn sleep(&self, duration: std::time::Duration) -> impl Future<Output = ()> + Send {
         tokio::time::sleep(duration)
     }
@@ -321,6 +325,10 @@ pub struct At(pub i64);
 impl BackgroundEnvironment for At {
     fn now(&self) -> i64 {
         self.0
+    }
+
+    fn monotonic(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
     }
 
     fn sleep(&self, _duration: std::time::Duration) -> impl Future<Output = ()> + Send {
@@ -390,6 +398,10 @@ pub struct Frozen;
 impl BackgroundEnvironment for Frozen {
     fn now(&self) -> i64 {
         i64::MIN
+    }
+
+    fn monotonic(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
     }
 
     fn sleep(&self, _duration: std::time::Duration) -> impl Future<Output = ()> + Send {

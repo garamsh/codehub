@@ -52,6 +52,15 @@ pub trait RepositoryDirectory: Send + Sync {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError>;
 
+    /// Records that the import writing the hidden `repository` has made progress now, which is
+    /// what keeps it from being purged as abandoned. Creating it records the first.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::Backend`] where the repository is not hidden, or its purge has started:
+    /// the import must then stop.
+    async fn record_import_progress(&self, repository: RepositoryId) -> Result<(), DirectoryError>;
+
     /// Makes the hidden `repository` visible and writes its creation to the outbox, in one step.
     /// A repository that is already visible is left as it is, and nothing is written.
     ///
