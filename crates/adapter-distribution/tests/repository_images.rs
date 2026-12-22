@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_distribution::{DistributionImages, Settings};
-use app::port::driven::registry_token_issuance::{
+use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
-use app::port::driven::repository_images::{RepositoryImages, RepositoryImagesError};
+use app::port::driven::registry::repository_images::{RepositoryImages, RepositoryImagesError};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};

@@ -3,10 +3,10 @@ use std::fmt::Display;
 use std::io::Read;
 use std::str::FromStr;
 
-use app::domain::address::Address;
-use app::domain::bundle::{Blob, Entry, EntryKind, Manifest, Metadata, Refs};
-use app::domain::repository::RepositoryId;
-use app::port::driven::bundle_format::{BundleFormat, BundleFormatError};
+use app::domain::source::address::Address;
+use app::domain::tenancy::bundle::{Blob, Entry, EntryKind, Manifest, Metadata, Refs};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::bundle_format::{BundleFormat, BundleFormatError};
 use oci_spec::image::{
     Descriptor, Digest, ImageIndex, ImageIndexBuilder, ImageManifest, ImageManifestBuilder,
     MediaType,

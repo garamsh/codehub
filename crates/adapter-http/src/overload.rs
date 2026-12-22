@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use app::domain::principal::PrincipalId;
-use app::port::driven::rate_allowance::{BucketShape, RateAllowance, Share};
+use app::domain::access::principal::PrincipalId;
+use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance, Share};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};

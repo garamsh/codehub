@@ -7,28 +7,30 @@ use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, Spec, check, land, land_checks, organisation, runner, text,
 };
 use crate::contract::{Repo, draft};
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::job::{Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason};
-use app::domain::job_token::JobTokenHash;
-use app::domain::path::Path;
-use app::domain::pool::RunnerStatement;
-use app::domain::principal::Caller;
-use app::domain::proposal::ProposalName;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::domain::runner::RegistrationId;
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
-use app::port::driven::job_queue::JobQueue;
-use app::port::driven::runner_registry::RunnerRegistry;
+use app::domain::access::principal::Caller;
+use app::domain::checks::job::{
+    Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason,
+};
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::RunnerStatement;
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::path::Path;
+use app::domain::source::proposal::ProposalName;
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
+use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driving::checks::Checks;
-use app::port::driving::jobs::{Jobs, JobsError};
-use app::port::driving::revert::RevertError;
-use app::port::driving::source_control::LandError;
-use app::use_case::jobs::{JobsAdapters, JobsService};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::port::driving::checks::jobs::{Jobs, JobsError};
+use app::port::driving::checks::revert::RevertError;
+use app::port::driving::source::source_control::LandError;
+use app::use_case::checks::jobs::{JobsAdapters, JobsService};
+use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::use_case::source::landing_attempts::LandingAttempts;
 
 /// What the log that fails every move of `main` says.
 const BACKEND_DOWN: &str = "log down";

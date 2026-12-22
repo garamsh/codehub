@@ -8,7 +8,7 @@ pub mod common;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use app::domain::address::Address;
+use app::domain::source::address::Address;
 use chunking::ChunkList;
 use common::{file, repository, serve, unique};
 

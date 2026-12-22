@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use app::domain::name::{OrganisationName, TeamName};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::port::driven::membership::{Grant, Membership, MembershipError, Role};
+use app::domain::access::principal::PrincipalId;
+use app::domain::tenancy::name::{OrganisationName, TeamName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::membership::{Grant, Membership, MembershipError, Role};
 
 use crate::authorisation_decision::MemoryAuthorisationDecision;
 use crate::lock;

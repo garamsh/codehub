@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use app::port::driven::directory_changes::{
+use app::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
 

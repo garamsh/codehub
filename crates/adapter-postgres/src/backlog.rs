@@ -1,4 +1,4 @@
-use app::port::driven::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
+use app::port::driven::checks::backlog::{Backlog, BacklogError, BacklogReading, QueueBacklog};
 use sqlx::PgPool;
 
 use crate::database::Database;

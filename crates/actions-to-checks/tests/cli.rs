@@ -6,8 +6,8 @@ mod cli {
     use std::process::{Command, Output};
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use app::domain::path::Prefix;
-    use app::port::driven::check_definitions::CheckDefinitions;
+    use app::domain::source::path::Prefix;
+    use app::port::driven::checks::check_definitions::CheckDefinitions;
 
     static NEXT: AtomicU32 = AtomicU32::new(0);
 

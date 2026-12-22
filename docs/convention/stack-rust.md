@@ -34,15 +34,27 @@ hexagonal unit takes these names:
 - `crates/app` — the application crate. Its domain ring is
   `src/domain/` and the modules under it. Its application ring is the
   rest of the crate: the use cases, under `src/use_case/`, and the
-  ports. `src/port/driving/<conversation>.rs` and
-  `src/port/driven/<conversation>.rs` each declare one trait, named for
-  the conversation; a directory exists once it holds a port. The port's
-  error type is declared in the same file. A type that more than one
-  port of a direction carries in its signature, and that is not pure
-  enough for `src/domain/`, gets a file of its own beside them,
-  `src/port/<direction>/<type's subject>.rs`, which declares no trait:
-  in one port's file it would make the others import a sibling port,
-  and under `src/use_case/` it would make a port depend on a use case.
+  ports, under `src/port/driving/` and `src/port/driven/`. Each of
+  these four directories holds a module per concern, `<concern>/mod.rs`,
+  which declares the concern's modules beside it:
+  `src/domain/<concern>/<subject>.rs`,
+  `src/use_case/<concern>/<use case>.rs` and
+  `src/port/<direction>/<concern>/<conversation>.rs`. A module that
+  serves every concern is `<directory>/<subject>.rs`, beside the
+  concern modules. A module named as its concern is held in that
+  concern's `mod.rs`, after the concern's module declarations, since a
+  file `<concern>/<concern>.rs` repeats its parent's name, which
+  `clippy::module_inception` warns of.
+  `src/port/<direction>/<concern>/<conversation>.rs` declares one trait,
+  named for the conversation; a directory exists once it holds a port.
+  The port's error type is declared in the same file. A type that more
+  than one port of a direction carries in its signature, and that is
+  not pure enough for `src/domain/`, gets a file of its own beside the
+  ports of its main user,
+  `src/port/<direction>/<concern>/<type's subject>.rs`, which declares
+  no trait: in one port's file it would make the others import a
+  sibling port, and under `src/use_case/` it would make a port depend on
+  a use case.
 - `crates/adapter-<technology>` — one crate per technology, named for
   it (`adapter-postgres`, `adapter-http`). One module per port it
   implements, `src/<conversation>.rs`. `crates/adapter-memory` holds

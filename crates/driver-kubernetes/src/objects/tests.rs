@@ -58,13 +58,34 @@ fn a_label_value_is_what_kubernetes_takes() {
 
 #[test]
 fn the_secret_holds_each_file_under_a_key_of_its_own_with_the_labels() {
-    let secret = secret(&template(), "codehub-job-7-abcde", &environment()).unwrap();
+    let secret = secret(&template(), "codehub-job-7-abcde", None, &environment()).unwrap();
     assert_eq!(secret["metadata"]["name"], "codehub-job-7-abcde");
     assert_eq!(secret["metadata"]["namespace"], "jobs");
     assert_eq!(secret["metadata"]["labels"][POOL_LABEL], "main");
     assert_eq!(secret["metadata"]["labels"][ENVIRONMENT_LABEL], "job-7");
     assert_eq!(secret["data"]["file-0"], STANDARD.encode(b"secret"));
     assert_eq!(secret["immutable"], true);
+    assert_eq!(secret["metadata"].get("ownerReferences"), None);
+}
+
+#[test]
+fn a_secret_given_its_sandboxs_uid_is_owned_by_the_sandbox() {
+    let secret = secret(
+        &template(),
+        "codehub-job-7-abcde",
+        Some("0b5e-uid"),
+        &environment(),
+    )
+    .unwrap();
+    assert_eq!(
+        secret["metadata"]["ownerReferences"],
+        json!([{
+            "apiVersion": SANDBOX_API_VERSION,
+            "kind": "Sandbox",
+            "name": "codehub-job-7-abcde",
+            "uid": "0b5e-uid",
+        }])
+    );
 }
 
 #[test]
@@ -73,7 +94,10 @@ fn an_environment_without_files_has_no_secret() {
         files: Vec::new(),
         ..environment()
     };
-    assert_eq!(secret(&template(), "codehub-job-7-abcde", &none), None);
+    assert_eq!(
+        secret(&template(), "codehub-job-7-abcde", None, &none),
+        None
+    );
 }
 
 #[test]

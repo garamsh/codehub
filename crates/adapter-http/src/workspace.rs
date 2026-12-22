@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::diff::ContentDiff;
-use app::domain::draft::{ChangeStatus, Edit};
-use app::domain::file::File;
-use app::domain::name::DraftName;
-use app::domain::path::Path;
-use app::port::driving::source_control::{ListedFile, PathDiff, Workspace};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::diff::ContentDiff;
+use app::domain::source::draft::{ChangeStatus, Edit};
+use app::domain::source::file::File;
+use app::domain::source::path::Path;
+use app::domain::tenancy::name::DraftName;
+use app::port::driving::source::source_control::{ListedFile, PathDiff, Workspace};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

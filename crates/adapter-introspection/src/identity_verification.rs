@@ -1,9 +1,9 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use app::domain::credential::Credential;
-use app::domain::principal::Identity;
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Identity;
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use serde::Deserialize;
 
 /// Identity verification by RFC 7662 token introspection. Every verification is one request to

@@ -3,10 +3,10 @@
 
 pub mod generators;
 
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::file_version::FileVersionNode;
-use app::domain::tree::{Entry, Tree};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::file_version::FileVersionNode;
+use app::domain::source::tree::{Entry, Tree};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};

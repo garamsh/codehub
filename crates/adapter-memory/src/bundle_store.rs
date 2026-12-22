@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::port::driven::bundle_store::{BundleFile, BundleStore, BundleStoreError};
+use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
 
 use crate::lock;
 

@@ -3,7 +3,7 @@
 #[cfg(test)]
 pub mod common;
 
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use axum::http::{Method, StatusCode};
 use common::Api;
 use serde_json::json;

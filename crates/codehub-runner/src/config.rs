@@ -238,7 +238,7 @@ pub struct Config {
     pub job_server_url: Option<String>,
 
     /// Where a job's environment holds its job token; empty, the token goes in the variable
-    /// `CODEHUB_JOB_TOKEN` instead.
+    /// `CODEHUB_JOB_TOKEN` instead, which the kubernetes executor refuses.
     #[arg(
         long,
         env = "CODEHUB_RUNNER_JOB_TOKEN_FILE",

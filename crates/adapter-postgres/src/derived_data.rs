@@ -4,15 +4,15 @@ use crate::conversion;
 use crate::database::Database;
 use crate::retry;
 use crate::statements::Statements;
-use app::domain::address::Address;
-use app::domain::ancestry::{Jump, Skip};
-use app::domain::blame::{Blame, Run};
-use app::domain::encoding::EncodeError;
-use app::domain::file_version::FileVersionNode;
-use app::domain::path::Path;
-use app::domain::repository::RepositoryId;
-use app::domain::tree::Tree;
-use app::port::driven::derived_data::{DerivedData, DerivedDataError};
+use app::domain::source::address::Address;
+use app::domain::source::ancestry::{Jump, Skip};
+use app::domain::source::blame::{Blame, Run};
+use app::domain::source::encoding::EncodeError;
+use app::domain::source::file_version::FileVersionNode;
+use app::domain::source::path::Path;
+use app::domain::source::tree::Tree;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use sqlx::PgPool;
 
 /// Derived data in PostgreSQL. Each value is a function of its changeset, so recording one again

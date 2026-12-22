@@ -144,8 +144,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         image: config.job_agent_image,
         command: config.job_agent_command,
         server: config.job_server_url.unwrap_or(server),
-        token_file: (!config.job_token_file.is_empty())
-            .then(|| PathBuf::from(config.job_token_file)),
+        token_file: job_token_file(config.executor, &config.job_token_file)?,
     };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signal)?;
@@ -166,6 +165,22 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     }
     ran.map_err(Error::Claim)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Where a job's environment holds its job token: `file`, or none where it is empty, which puts
+/// the token in a variable instead. The kubernetes executor refuses an empty one, since a
+/// variable is written into the Pod's spec, which whoever reads the Sandbox or the Pod reads.
+fn job_token_file(executor: ExecutorKind, file: &str) -> Result<Option<PathBuf>, Error> {
+    if !file.is_empty() {
+        return Ok(Some(PathBuf::from(file)));
+    }
+    match executor {
+        ExecutorKind::Host => Ok(None),
+        ExecutorKind::Kubernetes => Err(Error::Kubernetes(
+            "an empty --job-token-file would put the job token in the Pod's spec; give a path"
+                .to_owned(),
+        )),
+    }
 }
 
 /// The machine's host name, the default name of a runner instance.
@@ -273,5 +288,20 @@ mod tests {
         assert_eq!(url("10.0.0.1").as_deref(), Some("https://10.0.0.1:443"));
         assert_eq!(url("fd00::1").as_deref(), Some("https://[fd00::1]:443"));
         assert_eq!(in_cluster(None, Some("443".to_owned())), None);
+    }
+
+    #[test]
+    fn an_empty_job_token_file_puts_the_token_in_a_variable_on_host_and_is_refused_on_kubernetes() {
+        assert_eq!(
+            job_token_file(ExecutorKind::Host, "").unwrap(),
+            None,
+            "a variable"
+        );
+        let refused = job_token_file(ExecutorKind::Kubernetes, "").unwrap_err();
+        assert!(refused.to_string().contains("Pod's spec"), "{refused}");
+        assert_eq!(
+            job_token_file(ExecutorKind::Kubernetes, "/run/codehub/job-token").unwrap(),
+            Some(PathBuf::from("/run/codehub/job-token"))
+        );
     }
 }

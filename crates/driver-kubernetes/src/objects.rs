@@ -126,9 +126,15 @@ fn file_key(index: usize) -> String {
 }
 
 /// The `Secret` named `object` holding `environment`'s files, one key each, or none where it has
-/// no file.
+/// no file. Where `owner`, the UID of the Sandbox of the same name, is given, the Secret is the
+/// Sandbox's, and the garbage collector deletes it with the Sandbox where no runner does.
 #[must_use]
-pub fn secret(template: &Template, object: &str, environment: &Environment) -> Option<Value> {
+pub fn secret(
+    template: &Template,
+    object: &str,
+    owner: Option<&str>,
+    environment: &Environment,
+) -> Option<Value> {
     if environment.files.is_empty() {
         return None;
     }
@@ -138,7 +144,7 @@ pub fn secret(template: &Template, object: &str, environment: &Environment) -> O
         .enumerate()
         .map(|(index, file)| (file_key(index), STANDARD.encode(&file.bytes)))
         .collect();
-    Some(json!({
+    let mut secret = json!({
         "apiVersion": "v1",
         "kind": "Secret",
         "metadata": {
@@ -149,7 +155,16 @@ pub fn secret(template: &Template, object: &str, environment: &Environment) -> O
         "type": "Opaque",
         "immutable": true,
         "data": data,
-    }))
+    });
+    if let (Some(uid), Some(metadata)) = (owner, secret.get_mut("metadata")) {
+        metadata["ownerReferences"] = json!([{
+            "apiVersion": SANDBOX_API_VERSION,
+            "kind": "Sandbox",
+            "name": object,
+            "uid": uid,
+        }]);
+    }
+    Some(secret)
 }
 
 /// Why an environment cannot be made into a `Sandbox`.

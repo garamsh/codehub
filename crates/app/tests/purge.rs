@@ -7,19 +7,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use adapter_memory::{MemoryDirectoryPurge, MemoryObjectStore, MemoryRepositoryDirectory};
-use app::domain::address::Address;
-use app::domain::deletion::{Deletion, Retention};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_purge::{
+use app::domain::access::principal::PrincipalId;
+use app::domain::source::address::Address;
+use app::domain::tenancy::deletion::{Deletion, Retention};
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::registry::repository_images::{
+    NameHeld, RepositoryImages, RepositoryImagesError,
+};
+use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
-use app::port::driven::object_store::ObjectStore;
-use app::port::driven::repository_directory::RepositoryDirectory;
-use app::port::driven::repository_images::{NameHeld, RepositoryImages, RepositoryImagesError};
+use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::purge::{Purged, Purger};
+use app::use_case::tenancy::purge::{Purged, Purger};
 
 /// A time after every claim these tests make has lapsed or been recorded.
 const LATER: i64 = i64::MAX / 2;

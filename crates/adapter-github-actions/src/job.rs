@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::check::{Pattern, Timeout};
-use app::domain::name::Label;
-use app::domain::path::Path;
+use app::domain::checks::check::{Pattern, Timeout};
+use app::domain::source::path::Path;
+use app::domain::tenancy::name::Label;
 use serde_norway::{Mapping, Value};
 
 use crate::Shared;

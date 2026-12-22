@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use adapter_introspection::IntrospectionIdentityVerification;
-use app::domain::credential::Credential;
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
+use app::domain::access::credential::Credential;
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use serde_json::{Value, json};
 use test_support::{env, keycloak_token, token_endpoint, wait_for_token_endpoint};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

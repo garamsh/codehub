@@ -1,7 +1,7 @@
 use adapter_toml::{TomlCheckDefinitions, WrittenCheck, write_checks};
-use app::domain::check::CheckDefinition;
-use app::domain::path::Prefix;
-use app::port::driven::check_definitions::CheckDefinitions;
+use app::domain::checks::check::CheckDefinition;
+use app::domain::source::path::Prefix;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
 
 use super::*;
 

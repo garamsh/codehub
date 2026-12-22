@@ -26,14 +26,27 @@ fn a_running_container_is_running() {
 }
 
 #[test]
-fn an_image_that_cannot_be_had_fails_the_start_with_the_kubelets_reason() {
+fn an_image_pull_backing_off_waits_for_the_start_timeout() {
     let backoff = with_state(
         "Pending",
         json!({"waiting": {"reason": "ImagePullBackOff", "message": "Back-off pulling image"}}),
     );
     assert_eq!(
         seen(&backoff),
-        Seen::Failed("ImagePullBackOff: Back-off pulling image".into())
+        Seen::Waiting,
+        "a registry may fail for a while"
+    );
+}
+
+#[test]
+fn an_image_name_that_is_not_one_fails_the_start_with_the_kubelets_reason() {
+    let invalid = with_state(
+        "Pending",
+        json!({"waiting": {"reason": "InvalidImageName", "message": "couldn't parse image"}}),
+    );
+    assert_eq!(
+        seen(&invalid),
+        Seen::Failed("InvalidImageName: couldn't parse image".into())
     );
 }
 
