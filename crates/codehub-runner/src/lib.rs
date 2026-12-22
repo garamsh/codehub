@@ -1,13 +1,9 @@
 //! The `codehub-runner` binary's library and its composition site: claims the jobs of a codehub
-//! server and starts each one's agent in an environment of a driver (ADR 0096).
+//! server and starts each one's agent in an environment of a driver (ADR 0096). The loop and its
+//! ports are the crate `runner`'s, and each driver a crate of its own.
 
-pub mod check_executor;
 pub mod config;
-pub mod core;
-pub mod driver;
-pub mod host;
 pub mod http_source;
-pub mod job_source;
 mod telemetry;
 pub mod token;
 mod traceparent;
@@ -18,15 +14,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use driver_host::HostDriver;
+use runner::check_executor;
+use runner::core::{Agent, Mode, Options};
+use runner::driver::Driver;
+use runner::job_source::{JobSource, SourceError};
 use tokio::signal::unix::{SignalKind, signal};
 
 pub use crate::config::Config;
 use crate::config::{CheckExecutor, Command, ExecutorKind};
-use crate::core::{Agent, Mode, Options};
-use crate::driver::Driver;
-use crate::host::HostDriver;
 use crate::http_source::HttpJobSource;
-use crate::job_source::{JobSource, SourceError};
 use crate::telemetry::Telemetry;
 use crate::token::{ClientCredentials, Secret, TokenSource};
 
@@ -108,6 +105,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         },
         max_jobs: config.max_jobs,
         drain_timeout: Duration::from_secs(config.drain_timeout),
+        start_timeout: Duration::from_secs(config.start_timeout),
     };
     let name = config.name.or_else(|| config::default_name(&host_name()));
     let driver: Arc<dyn Driver> = match config.executor {
@@ -146,7 +144,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
             options.max_jobs
         ),
     }
-    let ran = core::run(source, driver, &agent, options, async move {
+    let ran = runner::core::run(source, driver, &agent, options, async move {
         terminate.recv().await;
     })
     .await;

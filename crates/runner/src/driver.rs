@@ -1,13 +1,12 @@
-//! The executor driver port (ADR 0096): starts a disposable environment, waits for its end, and
-//! stops and removes it, and lists the environments it holds for the sweep (ADR 0080). It speaks
-//! only of environments, and names no job, check or repository; the runner turns a job into an
-//! environment.
+//! The executor driver port (ADR 0096): starts a disposable environment, waits for its end, stops
+//! and removes it, each an operation of its own, and lists the environments it holds for the sweep
+//! (ADR 0080). It speaks only of environments, and names no job, check or repository; the runner
+//! turns a job into an environment.
 
 use std::fmt;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use tokio::sync::watch;
 
 /// A file the environment starts with.
 #[derive(Clone, PartialEq, Eq)]
@@ -65,59 +64,30 @@ pub struct Ended {
     pub log: String,
 }
 
-/// Why a driver could not start an environment or wait for it.
+/// Why a driver could not start, wait for, stop or remove an environment.
 #[derive(Debug)]
 pub enum DriverError {
     /// The environment could not be made or removed.
     Environment(std::io::Error),
     /// The environment's program could not be started.
     Start(std::io::Error),
+    /// The driver holds no started environment of this name.
+    Unknown(String),
 }
 
 impl fmt::Display for DriverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Environment(error) => write!(f, "making the environment failed: {error}"),
-            Self::Start(error) => write!(f, "starting the job agent failed: {error}"),
+            Self::Environment(error) => {
+                write!(f, "making or removing the environment failed: {error}")
+            }
+            Self::Start(error) => write!(f, "starting the environment's program failed: {error}"),
+            Self::Unknown(name) => write!(f, "no environment {name} was started"),
         }
     }
 }
 
 impl std::error::Error for DriverError {}
-
-/// The sending half of a stop request.
-pub struct StopSignal(watch::Sender<bool>);
-
-impl StopSignal {
-    /// Asks the driver to stop the environment.
-    pub fn send(&self) {
-        self.0.send_replace(true);
-    }
-}
-
-/// The receiving half of a stop request, which a driver watches while an environment runs.
-pub struct Stop(watch::Receiver<bool>);
-
-impl Stop {
-    /// A signal and the request it sends.
-    #[must_use]
-    pub fn channel() -> (StopSignal, Self) {
-        let (sender, receiver) = watch::channel(false);
-        (StopSignal(sender), Self(receiver))
-    }
-
-    /// Waits until a stop is requested. Where the signal is dropped without one, never returns.
-    pub async fn requested(&mut self) {
-        loop {
-            if *self.0.borrow_and_update() {
-                return;
-            }
-            if self.0.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }
-    }
-}
 
 /// How far a driver keeps an environment from the machine and from other environments, as a
 /// pool's least isolation names it (ADR 0080).
@@ -131,20 +101,38 @@ pub enum Isolation {
     Vm,
 }
 
-/// Starts environments on one backend.
+/// Starts environments on one backend, each by its name, as operations of their own: the runner
+/// bounds a start by its start timeout apart from the wait that follows (ADR 0080).
 #[async_trait]
 pub trait Driver: Send + Sync {
     /// How far the driver isolates an environment. Only a driver that isolates leaves environments
     /// a runner that ended may not have removed, so only its environments are swept.
     fn isolation(&self) -> Isolation;
 
-    /// Starts `environment`, waits for its program to end, and removes it. Where `stop` requests
-    /// one, stops the program and returns [`End::Stopped`].
+    /// Makes `environment` and starts its program, and returns once the program runs. A start
+    /// that is abandoned, its future dropped, leaves what it made for [`Driver::remove`].
     ///
     /// # Errors
     ///
     /// A [`DriverError`] where the environment could not be made or its program not started.
-    async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError>;
+    async fn start(&self, environment: &Environment) -> Result<(), DriverError>;
+
+    /// Waits for the program of the started environment `name` to end. Where [`Driver::stop`]
+    /// was asked, it returns [`End::Stopped`] once the program has gone.
+    ///
+    /// # Errors
+    ///
+    /// A [`DriverError`] where no such environment was started or the backend could not be asked.
+    async fn wait(&self, name: &str) -> Result<Ended, DriverError>;
+
+    /// Asks the program of the started environment `name` to end, and returns without waiting for
+    /// it: the termination request, then a kill after a grace period, are the backend's. Stopping
+    /// an environment that is not there, or has ended, succeeds.
+    ///
+    /// # Errors
+    ///
+    /// A [`DriverError`] where the backend could not be asked.
+    async fn stop(&self, name: &str) -> Result<(), DriverError>;
 
     /// The names of the environments the driver holds on its backend, whether or not this
     /// runner started them, for the sweep.
@@ -154,8 +142,8 @@ pub trait Driver: Send + Sync {
     /// A [`DriverError`] where the backend could not be asked.
     async fn list(&self) -> Result<Vec<String>, DriverError>;
 
-    /// Removes the environment named `name`, with what its program left running. Removing one
-    /// that is not there succeeds.
+    /// Removes the environment named `name`, with what its program left running, whether or not
+    /// this runner started it. Removing one that is not there succeeds.
     ///
     /// # Errors
     ///

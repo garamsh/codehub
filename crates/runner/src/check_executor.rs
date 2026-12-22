@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use api_spec::job::JobDescription;
 
-use crate::driver::{Driver, DriverError, End, Ended, Environment, EnvironmentFile, Stop};
+use crate::driver::{Driver, DriverError, End, Ended, Environment, EnvironmentFile};
 
 /// How long the job runs before it is stopped as timed out, in seconds, where none is given.
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
@@ -92,20 +92,32 @@ pub fn environment(agent: &str, command: &str, timeout: Duration) -> Environment
     }
 }
 
-/// Runs one job with no files and `command` through `driver`'s agent `agent`, and stops it as
-/// timed out after `timeout`.
+/// Runs one job with no files and `command` through `driver`'s agent `agent`, stops it as timed
+/// out once `timeout` has passed since the start was asked, and removes its environment.
 pub async fn run(driver: &dyn Driver, agent: &str, command: &str, timeout: Duration) -> Outcome {
     let environment = environment(agent, command, timeout);
-    let (signal, stop) = Stop::channel();
-    let running = driver.run(&environment, stop);
-    tokio::pin!(running);
-    let result = tokio::select! {
-        result = &mut running => result,
-        () = tokio::time::sleep(timeout) => {
-            signal.send();
-            running.await
+    let deadline = tokio::time::Instant::now() + timeout;
+    let result = match tokio::time::timeout_at(deadline, driver.start(&environment)).await {
+        Err(_elapsed) => Ok(Ended {
+            end: End::Stopped,
+            log: String::new(),
+        }),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(())) => {
+            let waiting = driver.wait(&environment.name);
+            tokio::pin!(waiting);
+            tokio::select! {
+                ended = &mut waiting => ended,
+                () = tokio::time::sleep_until(deadline) => match driver.stop(&environment.name).await {
+                    Ok(()) => waiting.await,
+                    Err(error) => Err(error),
+                },
+            }
         }
     };
+    if let Err(error) = driver.remove(&environment.name).await {
+        eprintln!("check-executor: removing the environment failed: {error}");
+    }
     Outcome::of(result)
 }
 

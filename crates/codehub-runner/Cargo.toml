@@ -5,16 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-api-spec = { path = "../api-spec" }
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+driver-host = { path = "../driver-host" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 otlp-export = { path = "../otlp-export" }
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
-rustix = { workspace = true, features = ["process", "rand", "std", "system"] }
+runner = { path = "../runner" }
+rustix = { workspace = true, features = ["rand", "std", "system"] }
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
@@ -22,7 +22,9 @@ tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+api-spec = { path = "../api-spec" }
 axum = { workspace = true, features = ["http1", "json", "query", "tokio"] }
+serde_json.workspace = true
 test-support = { path = "../test-support" }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
