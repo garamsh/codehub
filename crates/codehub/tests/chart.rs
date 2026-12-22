@@ -332,6 +332,84 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
     }
 }
 
+/// The values that render the runner Deployment and its KEDA scaler for the pool `builders` of
+/// `acme`, with runners of four jobs each.
+#[cfg(test)]
+const KEDA: [&str; 18] = [
+    "--set",
+    "runner.enabled=true",
+    "--set",
+    "runner.tokenEndpoint=https://idp.example.com/token",
+    "--set",
+    "runner.clientId=runner",
+    "--set",
+    "runner.clientSecretSecret.name=runner",
+    "--set",
+    "runner.maxJobs=4",
+    "--set",
+    "keda.enabled=true",
+    "--set",
+    "keda.prometheus.serverAddress=http://prometheus:9090",
+    "--set",
+    "keda.pool.organisation=acme",
+    "--set",
+    "keda.pool.name=builders",
+];
+
+#[test]
+fn scales_the_runner_deployment_on_its_pools_queued_and_held_jobs() {
+    let objects = render(&KEDA);
+
+    let scaler = &object(&objects, "ScaledObject", "codehub-runner")["spec"];
+    // It scales the runner Deployment the chart renders.
+    assert_eq!(scaler["scaleTargetRef"]["name"], "codehub-runner");
+    object(&objects, "Deployment", "codehub-runner");
+    let trigger = &scaler["triggers"][0]["metadata"];
+    assert_eq!(
+        trigger["query"],
+        "max(codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"builders\"}) \
+         + max(codehub_runner_pool_jobs_held{organisation=\"acme\",pool=\"builders\"})"
+    );
+    // A replica is meant to have as many jobs as it runs at once.
+    assert_eq!(trigger["threshold"], "4");
+
+    // A query and a threshold given are taken as they are.
+    let mut args = KEDA.to_vec();
+    args.extend([
+        "--set",
+        "keda.prometheus.query=sum(up)",
+        "--set",
+        "keda.prometheus.threshold=7",
+    ]);
+    let objects = render(&args);
+    let trigger =
+        &object(&objects, "ScaledObject", "codehub-runner")["spec"]["triggers"][0]["metadata"];
+    assert_eq!(trigger["query"], "sum(up)");
+    assert_eq!(trigger["threshold"], "7");
+}
+
+#[test]
+fn refuses_a_scaler_without_its_pool_or_with_a_pool_that_is_not_a_name() {
+    // The control: the values render.
+    assert!(helm(&KEDA).is_ok());
+    for (set, what) in [
+        (
+            "keda.pool.organisation=",
+            "keda.pool.organisation is required",
+        ),
+        ("keda.pool.name=", "keda.pool.name is required"),
+        (
+            "keda.pool.name=x\"} or vector(100)",
+            "is not an organisation or pool name",
+        ),
+    ] {
+        let mut args = KEDA.to_vec();
+        args.extend(["--set", set]);
+        let refusal = helm(&args).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
 /// The values that sign the AuthZEN assertions in OpenBao Transit rather than with a key file.
 #[cfg(test)]
 const TRANSIT: [&str; 12] = [

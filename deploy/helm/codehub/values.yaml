@@ -315,21 +315,23 @@ runner:
   nodeSelector: {}
   tolerations: []
 
-# An example of a KEDA ScaledObject that scales the runner Deployment on the queue depth, the
-# number of jobs waiting for a runner, which the worker role reports. It needs KEDA and a
-# Prometheus that scrapes the pods.
+# An example of a KEDA ScaledObject that scales the runner Deployment on its pool's jobs (ADR
+# 0080), which the worker role reports. It needs KEDA and a Prometheus that scrapes the pods.
 keda:
   enabled: false
   minReplicaCount: 0
   maxReplicaCount: 10
   pollingInterval: 15
   cooldownPeriod: 300
+  # The pool the runner's principal is registered in, by its organisation and name.
+  pool: {organisation: "", name: ""}
   prometheus:
     serverAddress: ""
-    # Jobs queued (ADR 0056's codehub_queue_depth, kind "job"). Every worker pod reports the whole
-    # backlog, not a share of it, so the query takes the depth of the one pod that reports the most
-    # (summed over its label sets) and does not add the pods up. It assumes the scrape labels each
-    # series with the pod it came from, as a scrape by pod annotation does.
-    query: max(sum by (pod) (codehub_queue_depth{kind="job"}))
-    # Jobs one runner replica is meant to have waiting.
-    threshold: "2"
+    # Where empty, the pool's queued jobs and runs plus those its runners hold
+    # (codehub_runner_pool_jobs_queued and codehub_runner_pool_jobs_held, ADR 0056). The held count
+    # keeps the replicas that run jobs: on the queued count alone, a pool whose runners keep up
+    # reads 0 and is scaled down while its jobs run. Every worker pod reports every pool, so each
+    # count is the greatest any pod reports, not their sum.
+    query: ""
+    # Jobs one runner replica is meant to have; runner.maxJobs where empty.
+    threshold: ""
