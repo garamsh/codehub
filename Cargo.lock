@@ -28,13 +28,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapter-distribution"
+name = "adapter-distribution-token"
 version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
- "axum",
- "reqwest",
+ "aws-lc-rs",
+ "jsonwebtoken",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",
@@ -125,7 +126,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapter-oci"
+name = "adapter-oci-layout"
 version = "0.0.0"
 dependencies = [
  "app",
@@ -168,20 +169,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adapter-registry-jwt"
-version = "0.0.0"
-dependencies = [
- "app",
- "async-trait",
- "aws-lc-rs",
- "jsonwebtoken",
- "rcgen",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "adapter-s3"
 version = "0.0.0"
 dependencies = [
@@ -205,6 +192,20 @@ dependencies = [
  "test-support",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "adapter-zot"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "rusty-s3",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -633,18 +634,18 @@ name = "codehub"
 version = "0.0.0"
 dependencies = [
  "adapter-authzen",
- "adapter-distribution",
+ "adapter-distribution-token",
  "adapter-filesystem",
  "adapter-garam",
  "adapter-http",
  "adapter-introspection",
  "adapter-memory",
- "adapter-oci",
+ "adapter-oci-layout",
  "adapter-oidc",
  "adapter-postgres",
- "adapter-registry-jwt",
  "adapter-s3",
  "adapter-toml",
+ "adapter-zot",
  "app",
  "async-trait",
  "aws-lc-rs",

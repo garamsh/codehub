@@ -745,7 +745,12 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let timeouts = options.object_timeouts.object_timeouts();
     let images = options
         .image_removal
-        .configure(&options.registry, timeouts.connect, timeouts.read)
+        .configure(
+            &options.registry,
+            &options.objects,
+            timeouts.connect,
+            timeouts.read,
+        )
         .map_err(Error::Registry)?;
     let database = connect(&options.database).await?;
     let changes: Arc<dyn DirectoryChanges> = match delivery {
@@ -863,7 +868,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .map(|((purge, removal), tokens)| {
             let timeouts = overload.objects.object_timeouts();
             removal
-                .configure(tokens, timeouts.connect, timeouts.read)
+                .configure(tokens, object_options, timeouts.connect, timeouts.read)
                 .map(|images| (purge, images))
         })
         .transpose()

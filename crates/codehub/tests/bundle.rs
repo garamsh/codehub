@@ -5,7 +5,7 @@ use adapter_memory::{
     MemoryBundleStore, MemoryChangesetLog, MemoryDerivedData, MemoryObjectStore,
     MemoryRepositoryDirectory,
 };
-use adapter_oci::OciBundleFormat;
+use adapter_oci_layout::OciBundleFormat;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::{Change, Changeset};
 use app::domain::source::file::{File, FileKind};

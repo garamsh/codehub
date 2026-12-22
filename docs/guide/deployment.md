@@ -109,15 +109,18 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
-### Registry garbage collection
+### The registry
 
-Where the registry is enabled the chart renders the CronJob `<release>-registry-gc` (`registry.gc`, ADR 0073), weekly by default (`registry.gc.schedule`). It makes the registry Deployment read-only, waits for the rollout, runs `registry garbage-collect --delete-untagged`, and makes the registry writable again whether the collection succeeded or not.
+Where `registry.enabled` the chart runs zot (ADR 0097) in the bucket of `s3`, under `oci/`, with the credentials given there; it keeps nothing of its own. It takes OCI and Docker schema2 manifests and manifest lists.
 
-- **Pushes are refused while it runs**; pulls go on. Choose a quiet hour.
-- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest, and deleting a tag removes the tag only. The next collection reclaims the bytes.
-- **An image to keep carries a tag**: a manifest no tag reaches, such as one pushed by digest only, is removed. A multi-platform image pushed by tag keeps every platform.
-- **A run killed without warning** (its node is lost) can leave the registry read-only until the next run. Make it writable by hand: `kubectl set env deployment/<release>-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-`.
-- **The kubectl image** (`registry.gc.kubectlImage`) needs `kubectl` and `sh`.
+- **An upgrade from the registry before zot starts empty.** The old registry's images are not moved: push again the images still needed. The old values `registry.storage`, `registry.httpSecret` and `registry.replicas` make the chart refuse to render, so that none is passed over in silence; remove them.
+
+- **One pod.** zot rewrites a name's index whole on each push and deletion, so the Deployment runs one pod and replaces it whole (`Recreate`): pushes and pulls wait while it restarts.
+- **Collection runs online** every `registry.gc.interval` and takes what no manifest holds of what is older than `registry.gc.delay`, an hour each by default. Nothing is made read-only.
+- **A manifest with no tag is collected**, unless an index lists it. An image pulled by its digest alone must keep a tag, or it goes at a collection.
+- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest. The next collection reclaims the bytes.
+- **A purged repository's blobs** stay readable by digest under its names until the next collection, about two hours at the default `gc` values; its manifests, by tag or by digest, are gone at once.
+- **A key rotation is one switch.** zot trusts one key, so replace `registry.keySecret`'s PEM and JWKS together and restart the registry and the roles that sign (`api`, `worker`); a token signed with the old key fails until its client asks for another.
 
 ## Secret contract
 
@@ -128,9 +131,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `postgres.urlSecret` | `url` | The URL of the writable primary the roles connect to, a transaction-mode pooler's where one is used (ADR 0054). | PostgreSQL URL | `api`, `runner-api`, `worker`; `migrate` where `postgres.migrateUrlSecret` names none | yes |
 | `postgres.migrateUrlSecret` | `url` | A direct URL of the primary, which holds the advisory lock the migrations take. | PostgreSQL URL | `migrate` | no; `postgres.urlSecret` where it names none |
 | `postgres.readUrlSecret` | `url` | The URL of a read replica. | PostgreSQL URL | `api`, `runner-api` | no; reads go to the primary where it names none |
-| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker` | yes |
-| `registry.storage.secretKeySecret` | `secret-key` | The secret key the registry stores images with. | string | registry | where `registry.enabled` |
-| `registry.httpSecret` | `http-secret` | The `http.secret` the registry's replicas share. | random string | registry | where `registry.enabled` |
+| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker`; the registry | yes |
 | `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api`, `worker` | where `registry.enabled` |
 | `registry.keySecret` (`jwksKey`) | `jwks.json` | The JWKS of that key's public half, whose `kid` is `registry.keyId`. | JSON (RFC 7517) | registry | where `registry.enabled`; the same Secret as `pemKey` |
 | `authzen.keySecret` | `key.pem` | The private key that signs the `private-key-jwt` assertions (ADR 0042); mounted at `/etc/codehub/authzen/key.pem`, named by `CODEHUB_AUTHZEN_KEY_FILE`. | PEM PKCS#8, RSA or P-256 | `api`, `runner-api`, `worker` | where `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` is `private-key-jwt`; nothing is mounted where it names none |
@@ -143,8 +144,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 
 - **Names on the cluster that runs codehub for garam** (garamsh/discussions#6, discussioncomment-19779859, agreed 2026-11-21): namespace `codehub`, release `codehub`.
   - `codehub-db-runtime`, `codehub-db-migrate` and `codehub-db-read`, key `url`, for the three PostgreSQL values: the pooler, `-rw` directly, and `-ro`.
-  - `codehub-s3`, key `secret-key`, for both `s3.secretKeySecret` and `registry.storage.secretKeySecret`; its identity is scoped to the buckets `codehub` and `codehub-registry`.
-  - `codehub-registry-http`, key `secret`, so `registry.httpSecret.key` is `secret`.
+  - `codehub-s3`, key `secret-key`, for `s3.secretKeySecret`, which the registry stores with too; its identity is scoped to the bucket `codehub`.
   - `codehub-registry-signing`, keys `key.pem` and `jwks.json`, so `registry.keySecret.pemKey` is `key.pem`.
   - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint. With `authzen.signer: transit` this Secret is not used: the key is aurora's Transit key `codehub-authzen` (mount `transit`, Kubernetes auth role `codehub-transit` bound to the ServiceAccount `codehub-api`), and garam reads its public keys from `/.well-known/jwks.json` (ADR 0068).
   - `garam-policy-ca`, key `ca.crt`, for `authzen.caSecret`: the CA of garam's policy service, which serves the decision point and the directory changes. `garam-server-root`, key `ca.crt`, for `authzen.tokenCaSecret`: the root CA of garam's token endpoint. Both are in namespace `codehub`, and each holds one or several certificates (discussioncomment-19779859, 2026-11-21).
@@ -234,11 +234,11 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--directory-garam-url` | `CODEHUB_DIRECTORY_GARAM_URL` | no | api, worker, all | The base URL of garam's policy service, which the entity changes are sent to; required with `garam`. |
 | `--workspace-idle-days` | `CODEHUB_WORKSPACE_IDLE_DAYS` | no | api, worker, all | Days, at most 36500, a workspace may go with nothing recorded into it before it is closed without landing, 30 by default; `0` never closes one. `worker` and `all` close them; `api` answers when a workspace expires, so give `api` and `worker` the same value (ADR 0075). |
 | `--directory-delivery-wait` | `CODEHUB_DIRECTORY_DELIVERY_WAIT` | no | api, all | Seconds, at most 3600, creating a repository waits for its change to reach the receiver, 2 by default; the creation is answered either way, and an undelivered change is retried. |
-| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, worker, all | The `iss` of the tokens the registry's token endpoint issues, which the registry's `auth.token.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
-| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |
+| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, worker, all | The `iss` of the tokens the registry's token endpoint issues, which zot's `http.auth.bearer.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
+| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, zot's `http.auth.bearer.service`; a request for another service is a 400. |
 | `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, worker, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
 | `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
-| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of the registry's HTTP API, which the purge deletes a repository's manifests through (ADR 0097). It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
+| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of zot's HTTP API, which the purge deletes a repository's manifests through (ADR 0097); the purge reads which manifests there are from zot's layouts under `oci/` of the bucket of `CODEHUB_S3_BUCKET`, so zot stores in that bucket. It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
 | `--backup-destination` | `CODEHUB_BACKUP_DESTINATION` | no | worker, all | Where the repositories are backed up: a directory or `s3://bucket/prefix`, kept under `bundles/<prefix>`; no backup where unset (ADR 0071). |
 | `--backup-interval-hours` | `CODEHUB_BACKUP_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one backup of a repository to its next. |
@@ -310,7 +310,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
-  Give each its own image registry too. Images are named `<org>/<repo>/<name>`, so where two deployments share a registry the purge of `acme/app` in one removes the images of `acme/app` in the other.
+  Its image registry stores under `oci/` of the same bucket, so each deployment has its own registry too. Images are named `<org>/<repo>/<name>`, so where two deployments shared a registry the purge of `acme/app` in one would remove the images of `acme/app` in the other.
   The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.
 

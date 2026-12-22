@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use adapter_filesystem::{FilesystemBundleDestination, FilesystemBundleStore};
-use adapter_oci::OciBundleFormat;
+use adapter_oci_layout::OciBundleFormat;
 use adapter_postgres::{
     Database, PostgresBackupSchedule, PostgresChangesetLog, PostgresDerivedData,
     PostgresRepositoryDirectory,
