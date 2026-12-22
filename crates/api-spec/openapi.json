@@ -6484,7 +6484,8 @@
         "type": "string",
         "enum": [
           "regular",
-          "executable"
+          "executable",
+          "symlink"
         ]
       },
       "NewName": {
@@ -6961,6 +6962,11 @@
           },
           "executable": {
             "type": "boolean"
+          },
+          "symlink": {
+            "type": "boolean",
+            "description": "Whether the file is a symbolic link, whose target is the object at its address.",
+            "default": false
           },
           "download": {
             "$ref": "#/components/schemas/TransferGrant"

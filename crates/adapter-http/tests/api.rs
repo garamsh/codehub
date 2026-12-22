@@ -1507,6 +1507,54 @@ async fn reports_each_outcome_as_its_own_state() {
 const WORK: &str = "/v1/orgs/acme/repos/app/drafts/work";
 
 #[tokio::test]
+async fn snapshots_a_symlink_that_keeps_inside_and_refuses_one_that_climbs_out() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let opened = api.send(Method::PUT, WORK, Some(&ada), None).await;
+    assert_eq!(opened.status, StatusCode::OK);
+
+    let out = api.upload(&ada, "acme", "../../etc").await;
+    let refused = api
+        .post(
+            &format!("{WORK}/snapshot"),
+            &ada,
+            json!({"changes": [
+                {"path": "lib/up", "action": "file", "kind": "symlink", "content": out},
+            ]}),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("climbs above the repository root"),
+        "{}",
+        refused.body
+    );
+
+    // The control: a target one level up from `lib/` is recorded, and read back as a link.
+    let inside = api.upload(&ada, "acme", "../b").await;
+    let taken = api
+        .post(
+            &format!("{WORK}/snapshot"),
+            &ada,
+            json!({"changes": [
+                {"path": "lib/up", "action": "file", "kind": "symlink", "content": inside},
+            ]}),
+        )
+        .await;
+    assert_eq!(taken.status, StatusCode::NO_CONTENT);
+    let read = api.get(WORK, &ada).await;
+    let changes = read.body["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["path"], "lib/up");
+    assert_eq!(changes[0]["kind"], "symlink");
+    assert_eq!(api.download("acme", &changes[0]["download"]).await, "../b");
+}
+
+#[tokio::test]
 async fn opens_snapshots_diffs_restores_and_lands_a_workspace() {
     let api = Api::new();
     let ada = api.token("ada");

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::config::ExecutorKind;
+use crate::driver::Isolation;
 use crate::job_source::{
     Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
 };
@@ -72,6 +73,18 @@ enum WireHeartbeat {
     Ended,
 }
 
+/// The body of the question which jobs are held.
+#[derive(Serialize)]
+struct WireHeldRequest {
+    jobs: Vec<u64>,
+}
+
+/// Its answer.
+#[derive(Deserialize)]
+struct WireHeld {
+    held: Vec<u64>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum WireReason {
@@ -129,7 +142,7 @@ pub struct HttpJobSource {
     server: String,
     tokens: TokenSource,
     call_timeout: Duration,
-    executor: Option<ExecutorKind>,
+    executor: Option<(ExecutorKind, Isolation)>,
     instance: Option<String>,
 }
 
@@ -147,11 +160,12 @@ impl HttpJobSource {
         }
     }
 
-    /// The same source, claiming as a runner that runs jobs on `executor`. Without it a claim
+    /// The same source, claiming as a runner that runs jobs on `executor`, whose driver isolates
+    /// them as `isolation` says. Without it a claim
     /// names none, and the server takes it as `host`.
     #[must_use]
-    pub const fn with_executor(mut self, executor: ExecutorKind) -> Self {
-        self.executor = Some(executor);
+    pub const fn with_executor(mut self, executor: ExecutorKind, isolation: Isolation) -> Self {
+        self.executor = Some((executor, isolation));
         self
     }
 
@@ -215,15 +229,16 @@ impl HttpJobSource {
 #[async_trait]
 impl JobSource for HttpJobSource {
     async fn claim(&self) -> Result<Option<Job>, SourceError> {
-        let body = self.executor.map(|executor| {
-            let (executor, isolation) = match executor {
-                ExecutorKind::Host => ("host", "none"),
-            };
-            WireClaimRequest {
-                executor,
-                isolation,
-                instance: self.instance.clone(),
-            }
+        let body = self.executor.map(|(executor, isolation)| WireClaimRequest {
+            executor: match executor {
+                ExecutorKind::Host => "host",
+            },
+            isolation: match isolation {
+                Isolation::None => "none",
+                Isolation::Container => "container",
+                Isolation::Vm => "vm",
+            },
+            instance: self.instance.clone(),
         });
         let response = self
             .post("/v1/runner/jobs/claim", CLAIM_TIMEOUT, body.as_ref())
@@ -313,6 +328,29 @@ impl JobSource for HttpJobSource {
             }
         };
         sent.map(|_| ())
+    }
+
+    async fn release(&self, job: JobId) -> Result<(), SourceError> {
+        self.post(
+            &format!("/v1/runner/jobs/{job}/release"),
+            self.call_timeout,
+            None::<&()>,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError> {
+        let body = WireHeldRequest {
+            jobs: jobs.iter().map(|job| job.value()).collect(),
+        };
+        let answer: WireHeld = self
+            .post("/v1/runner/jobs/held", self.call_timeout, Some(&body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| SourceError::Malformed(error.to_string()))?;
+        Ok(answer.held.into_iter().map(JobId::new).collect())
     }
 }
 

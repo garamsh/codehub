@@ -1,7 +1,9 @@
 //! Runs a job's command as a process of the agent's machine, in a directory of its own, with the
 //! job's files fetched into it, and collects what the command left.
 
+use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -235,6 +237,14 @@ impl LocalExecutor {
             self.fetch(job, file, dir, counts).await?;
         }
         for cache in job.run.iter().flat_map(|run| &run.caches) {
+            // A link of the job's files in the cache path's place would lead its files elsewhere.
+            match place(dir, &cache.path).await? {
+                Place::Linked => return Err(download_failed(&cache.path, &THROUGH_A_LINK)),
+                Place::Reached(Some(metadata)) if metadata.file_type().is_symlink() => {
+                    return Err(download_failed(&cache.path, &THROUGH_A_LINK));
+                }
+                Place::Reached(_) => {}
+            }
             let base = dir.join(cache.path.as_path());
             tokio::fs::create_dir_all(&base)
                 .await
@@ -244,6 +254,10 @@ impl LocalExecutor {
                 })?;
             for file in &cache.files {
                 self.fetch(job, file, &base, counts).await?;
+                if file.symlink {
+                    // A link's own time is not set: setting it would set its target's.
+                    continue;
+                }
                 let path = base.join(file.path.as_path());
                 set_modified(&path, UNIX_EPOCH + Duration::from_secs(CACHE_FILE_SECONDS))
                     .await
@@ -256,7 +270,8 @@ impl LocalExecutor {
         Ok(())
     }
 
-    /// Writes the file into `dir`, putting a chunked one together from its chunks.
+    /// Writes the file into `dir`, putting a chunked one together from its chunks and making a
+    /// link where it is one. Nothing is written through a link.
     async fn fetch(
         &self,
         job: &Job,
@@ -267,8 +282,14 @@ impl LocalExecutor {
         let target = dir.join(file.path.as_path());
         let path = &file.path;
         let failed = |error: std::io::Error| download_failed(path, &error);
+        if matches!(place(dir, path).await?, Place::Linked) {
+            return Err(download_failed(path, &THROUGH_A_LINK));
+        }
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(failed)?;
+        }
+        if file.symlink {
+            return self.fetch_link(job, file, &target, counts).await;
         }
         self.fetch_object(path, file.address, &file.download, &target, counts)
             .await?;
@@ -288,6 +309,38 @@ impl LocalExecutor {
         tokio::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
             .await
             .map_err(failed)
+    }
+
+    /// Makes `target` the link `file` is, to the target its object holds. A target the format
+    /// refuses (ADR 0107) is not laid out: it could lead out of the job's directory.
+    async fn fetch_link(
+        &self,
+        job: &Job,
+        file: &JobFile,
+        target: &Path,
+        counts: &mut ObjectCounts,
+    ) -> Result<(), ExecutorError> {
+        let path = &file.path;
+        if file.chunked {
+            return Err(download_failed(path, &"a symbolic link is never chunked"));
+        }
+        // Outside the job's directory, so that no file of the job can be in its place.
+        let part = self.work_dir.join(format!("link-{}", job.id));
+        self.fetch_object(path, file.address, &file.download, &part, counts)
+            .await?;
+        let read = tokio::fs::read(&part).await;
+        if let Err(error) = tokio::fs::remove_file(&part).await {
+            eprintln!(
+                "job {}: removing a fetched link target failed: {error}",
+                job.id
+            );
+        }
+        let bytes = read.map_err(|error| download_failed(path, &error))?;
+        let depth = path.as_path().components().count().saturating_sub(1);
+        link_target::check(&bytes, depth).map_err(|error| download_failed(path, &error))?;
+        tokio::fs::symlink(OsStr::from_bytes(&bytes), target)
+            .await
+            .map_err(|error| download_failed(path, &error))
     }
 
     /// Replaces the chunk list at `target` with the file it lists, by way of `part`. Each chunk
@@ -647,6 +700,20 @@ async fn changes(
         match place(dir, &file.path).await? {
             Place::Reached(None) => changes.push(Change::Deleted(file.path.clone())),
             Place::Linked => refused.push(file.path.to_string()),
+            // A link is never written back (ADR 0051); one the run left as it was sent is no
+            // change.
+            Place::Reached(Some(metadata)) if metadata.file_type().is_symlink() => {
+                let at = dir.join(file.path.as_path());
+                let target = tokio::fs::read_link(&at)
+                    .await
+                    .map_err(|error| collect_failed(&file.path, &error))?;
+                let unchanged = file.symlink
+                    && Address::new(Sha256::digest(target.as_os_str().as_bytes()).into())
+                        == file.address;
+                if !unchanged {
+                    refused.push(file.path.to_string());
+                }
+            }
             Place::Reached(Some(metadata)) if metadata.is_file() => {
                 let executable = metadata.permissions().mode() & 0o111 != 0;
                 let bytes = read_file(dir, &file.path).await?;
@@ -712,6 +779,9 @@ async fn changes(
     refused.dedup();
     Ok((changes, refused))
 }
+
+/// Why a file is not written where a link stands in the way.
+const THROUGH_A_LINK: &str = "a directory on its way is a symbolic link";
 
 fn download_failed(path: &RelativePath, reason: &dyn std::fmt::Display) -> ExecutorError {
     ExecutorError::Download {
@@ -779,6 +849,13 @@ impl LocalExecutor {
     ) -> (Result<Execution, ExecutorError>, ObjectCounts) {
         let mut counts = ObjectCounts::default();
         let result = self.run_in_directory(job, &mut stop, &mut counts).await;
+        // Partial files a killed agent left go first, then the least recently used objects.
+        if let Err(error) = self.cached(ObjectCache::clean).await {
+            eprintln!(
+                "job {}: removing partial files from the object cache failed: {error}",
+                job.id
+            );
+        }
         if let Err(error) = self.cached(ObjectCache::evict).await {
             eprintln!(
                 "job {}: evicting from the object cache failed: {error}",

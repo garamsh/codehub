@@ -1,6 +1,7 @@
 //! The executor driver port (ADR 0096): starts a disposable environment, waits for its end, and
-//! stops and removes it. It speaks only of environments, and names no job, check or repository;
-//! the runner turns a job into an environment.
+//! stops and removes it, and lists the environments it holds for the sweep (ADR 0080). It speaks
+//! only of environments, and names no job, check or repository; the runner turns a job into an
+//! environment.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -118,9 +119,25 @@ impl Stop {
     }
 }
 
+/// How far a driver keeps an environment from the machine and from other environments, as a
+/// pool's least isolation names it (ADR 0080).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Isolation {
+    /// None: the environment's program runs as the runner's user on the runner's machine.
+    None,
+    /// A container of its own.
+    Container,
+    /// A virtual machine of its own.
+    Vm,
+}
+
 /// Starts environments on one backend.
 #[async_trait]
 pub trait Driver: Send + Sync {
+    /// How far the driver isolates an environment. Only a driver that isolates leaves environments
+    /// a runner that ended may not have removed, so only its environments are swept.
+    fn isolation(&self) -> Isolation;
+
     /// Starts `environment`, waits for its program to end, and removes it. Where `stop` requests
     /// one, stops the program and returns [`End::Stopped`].
     ///
@@ -128,4 +145,20 @@ pub trait Driver: Send + Sync {
     ///
     /// A [`DriverError`] where the environment could not be made or its program not started.
     async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError>;
+
+    /// The names of the environments the driver holds on its backend, whether or not this
+    /// runner started them, for the sweep.
+    ///
+    /// # Errors
+    ///
+    /// A [`DriverError`] where the backend could not be asked.
+    async fn list(&self) -> Result<Vec<String>, DriverError>;
+
+    /// Removes the environment named `name`, with what its program left running. Removing one
+    /// that is not there succeeds.
+    ///
+    /// # Errors
+    ///
+    /// A [`DriverError`] where the backend could not remove it.
+    async fn remove(&self, name: &str) -> Result<(), DriverError>;
 }

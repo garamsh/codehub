@@ -65,3 +65,8 @@ async fn a_caller_who_does_not_administer_may_not_manage_pools() {
 async fn a_claim_follows_a_pool_changed_since_its_registrations_were_read() {
     runners::a_claim_follows_a_pool_changed_since_its_registrations_were_read::<Harness>().await;
 }
+
+#[tokio::test]
+async fn an_instance_is_listed_with_the_jobs_it_holds_until_it_releases_them() {
+    runners::an_instance_is_listed_with_the_jobs_it_holds_until_it_releases_them::<Harness>().await;
+}

@@ -553,3 +553,39 @@ pub async fn a_claim_follows_a_pool_changed_since_its_registrations_were_read<
     let claimed = harness.queue().claim(&ids, &vm, 0, 30, token).await;
     assert!(claimed.unwrap().is_some());
 }
+
+/// An instance is listed with every job it holds, and no longer with one it released, which is
+/// then held by the instance that takes it next.
+pub async fn an_instance_is_listed_with_the_jobs_it_holds_until_it_releases_them<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let acme = organisation("acme");
+    land_checks(&repo, &ada, "checks", &[check("unit"), check("lint")]).await;
+    let bot = runner(&harness, &ada, &acme, "bot", &[]).await;
+    let named = |name: &str| RunnerStatement {
+        isolation: Isolation::None,
+        instance: Some(name.parse().unwrap()),
+    };
+    let (one, two) = (named("one"), named("two"));
+    let jobs = harness.jobs();
+    let first = jobs.claim_as(&bot, &one, 0).await.unwrap().unwrap().job.id;
+    let second = jobs.claim_as(&bot, &one, 0).await.unwrap().unwrap().job.id;
+    let default = PoolName::organisation_wide();
+    let held = async || -> Vec<Vec<JobId>> {
+        let runners = harness.runners();
+        let listed = runners.pool_runners(&ada, &acme, &default).await.unwrap();
+        let instances = listed[0].instances.iter();
+        instances.map(|instance| instance.holds.clone()).collect()
+    };
+    assert_eq!(held().await, [vec![first, second]]);
+
+    jobs.release(&bot, first, 1).await.unwrap();
+    assert_eq!(held().await, [vec![second]]);
+    let again = jobs.claim_as(&bot, &two, 2).await.unwrap().unwrap().job.id;
+
+    assert_eq!(again, first);
+    assert_eq!(held().await, [vec![second], vec![first]]);
+}

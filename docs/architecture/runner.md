@@ -37,7 +37,7 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
 - **An instance name** (`--name`, by default the host name) is unique among a pool's instances and labels what the instance creates. Several instances may share one principal. The server records each instance's last claim or heartbeat and its held jobs, shown in the pool's listing.
 - **Several jobs.** `--max-jobs <n>` (1 by default): an instance keeps one claim outstanding while it holds fewer than `n` jobs, each with its own heartbeat and environment.
 - **Release.** A job whose environment did not start within its driver's start timeout, and each job held when a drain ends, is released: back to the queue at once, its job token refused.
-- **Drain.** On SIGTERM an instance stops claiming, lets its jobs run up to `--drain-timeout` (10 minutes), then stops and removes the rest, releases their jobs and exits.
+- **Drain.** On SIGTERM an instance stops claiming, lets its jobs run up to `--drain-timeout` (10 minutes), then stops and removes the rest, releases their jobs and exits. A claim in flight at SIGTERM is dropped, so a job the server had already handed to it waits for its lease to expire.
 - **Sweep.** At start and once a minute, an instance on an isolating driver removes each environment labelled with its pool whose job the server says no runner holds.
 - **Autoscaling.** The server reports queued and held jobs per pool in `/metrics`; a deployment scales instances on the queued count, and a cluster scales nodes on what waits for a place.
 
@@ -67,7 +67,7 @@ The runner stops its job when a heartbeat answers stop.
 
 - **It receives** the run's files with a download grant each, the trees of the workspace's cache refs, the command, the run's `add` and `outputs` paths and the timeout.
 - **It finds** the files of each cache tree with the modification time 1970-01-01T00:00:01Z, set after their bytes and permissions are written, and the run's own files with the time they were written. A build tool that compares times therefore sees every source as newer than what a cache holds.
-- **It reads** every sent, `add` and `outputs` path without following a symbolic link; anything but a regular file is not reported as a change, and is recorded as refused.
+- **It reads** every sent, `add` and `outputs` path without following a symbolic link; anything but a regular file is not reported as a change, and is recorded as refused, but for a symbolic link sent to the job and left with the same target, which is no change (ADR 0107).
 - **It reports** how the run ended: exited with a code (128 plus the signal's number for a command ended by a signal), timed out, cancelled, or failed in the executor. Where the command started, whatever its end, it reports:
   - its standard output and standard error, kept apart, each uploaded as one object, whole up to 64 MiB and otherwise its last 64 MiB with the cut recorded;
   - the files under `outputs` and the cache paths, from which the server builds the output tree and the cache trees;
@@ -83,7 +83,7 @@ The runner stops its job when a heartbeat answers stop.
 - The cache is the `object-cache` library, which `ch`'s cache (ADR 0084) is built on too.
 - An object enters it only once its bytes match its address, and is copied into the job's directory, never linked.
 - An object enters it when the agent downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
-- It is bounded at 10 GiB: after each job its agent removes the least recently used objects until it is within the bound.
+- It is bounded at 10 GiB, or at what the runner's `--object-cache-size` gives on host: after each job its agent removes the partial files a killed agent left an hour before, then the least recently used objects until it is within the bound.
 - For each job the agent counts the objects it downloaded and those it took from the cache, logs both and reports them with the result.
 - A file above 8 MiB that a job leaves is uploaded as chunks with a chunk list, and a chunked file it is sent is assembled from its chunks (ADR 0082).
 
@@ -109,17 +109,17 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **The runner API** `/v1/runner/jobs/claim`, `…/{id}/heartbeat`, `…/{id}/result`, `…/{id}/uploads`, `…/{id}/release` and `/v1/runner/jobs/held`, and **the job API** `/v1/job/{id}`, `…/uploads` and `…/result`, served by `runner-api` (`crates/adapter-http/src/lib.rs`, `crates/adapter-http/src/job_api.rs`); the claim issues the job token (`crates/app/src/domain/job_token.rs`), and `crates/api-spec/job.json` describes the job API.
 - **Registration** of a principal by its id (ADR 0091) into a pool, with labels, and routing by pool and labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
-- **Pools** (ADR 0080): create, change, list and remove under administer-runners, the migration of existing registrations to `default` and `repository-<id>` (`crates/adapter-postgres/migrations/0035_runner_pools.sql`), the claim's stated isolation against every pool of the caller, and each instance's last contact and held jobs in the pool's listing (`crates/app/src/domain/pool.rs`); `codehub-runner` states its executor, isolation and `--name` with each claim.
+- **Pools** (ADR 0080): create, change, list and remove under administer-runners, the migration of existing registrations to `default` and `repository-<id>` (`crates/adapter-postgres/migrations/0035_runner_pools.sql`), the claim's stated isolation against every pool of the caller, and each instance's last contact and held jobs in the pool's listing (`crates/app/src/domain/pool.rs`); `codehub-runner` states its executor, its driver's isolation and `--name` with each claim.
 - **The job queue** with the result cache and revert reservations, and **cache refs**, in PostgreSQL and in memory (`crates/adapter-postgres/src/job_queue.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
-- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--job-server-url`, `--job-token-file`, a token file or client credentials, and `check-executor`. For each claim it starts the job agent in an environment through the host driver and heartbeats the lease; it reports a job only where the agent ended without reporting it, and calls neither the job API nor `release` and `held` (ADR 0096).
+- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--object-cache-size`, `--job-server-url`, `--job-token-file`, a token file or client credentials, `check-executor`, and `--name`, `--max-jobs` and `--drain-timeout` (ADR 0080). For each claim it starts the job agent in an environment of its own through the host driver and heartbeats the lease, keeping one claim outstanding while it holds fewer than `--max-jobs` jobs; it reports a job only where the agent ended without reporting it, and never calls the job API (ADR 0096). On `SIGTERM` it drains, and releases the jobs left when the drain times out; under an isolating driver it sweeps at start and once a minute, asking `held` (`crates/codehub-runner/src/core.rs`).
 - **The job agent `job-agent`** (`crates/job-agent`): describes its job through the job API, fetches and checks the files, runs the command, uploads what the object store lacks through granted URLs and reports, with `CODEHUB_SERVER`, `CODEHUB_JOB`, `CODEHUB_JOB_TOKEN_FILE` or `CODEHUB_JOB_TOKEN`, and `CODEHUB_CACHE_DIR` (issue #447 items 17 to 19); it depends on `api-spec`'s `job` module, not on `codehub-runner`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
 - **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the job agent (`crates/job-agent/src/local.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/job-agent/src/job.rs`) and uploaded as its chunks and their list; the runner itself never reads the job API (ADR 0096).
 
 ## Decided, not built
 
-- **Several jobs per runner instance** (ADR 0080): `--max-jobs`, `--drain-timeout`, release, drain and sweep in `codehub-runner`; pull request #416 is open.
-- **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait, stop, remove and list, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18); pull request #416.
+- **The release of a job whose environment did not start within its driver's start timeout** (ADR 0080), which needs the driver port's start apart from its wait; the host driver starts at once.
+- **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait and stop as operations of their own, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
 
 ## Rationale

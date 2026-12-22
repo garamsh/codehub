@@ -26,6 +26,7 @@ use crate::problem::Problem;
 pub enum KindBody {
     Regular,
     Executable,
+    Symlink,
 }
 
 impl From<FileKind> for KindBody {
@@ -33,6 +34,7 @@ impl From<FileKind> for KindBody {
         match kind {
             FileKind::Regular => Self::Regular,
             FileKind::Executable => Self::Executable,
+            FileKind::Symlink => Self::Symlink,
         }
     }
 }
@@ -42,6 +44,7 @@ impl From<KindBody> for FileKind {
         match kind {
             KindBody::Regular => Self::Regular,
             KindBody::Executable => Self::Executable,
+            KindBody::Symlink => Self::Symlink,
         }
     }
 }

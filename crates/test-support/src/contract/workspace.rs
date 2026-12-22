@@ -25,7 +25,7 @@ use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 use app::port::driven::membership::{Access, Role};
 use app::port::driven::object_store::{GrantMethod, ObjectStore};
 use app::port::driving::access::AccessError;
-use app::port::driving::file_refusal::{FileRefusal, ListError};
+use app::port::driving::file_refusal::{FileRefusal, ListError, TargetError};
 use app::port::driving::source_control::{
     Landing, ListFilesError, ListedFile, SourceControl, SourceControlError, Workspace,
     WorkspaceError,
@@ -1598,6 +1598,61 @@ pub async fn a_snapshot_takes_only_content_stored_as_the_chunking_rules_say<H: D
     );
     let edits = vec![("big", Edit::Record(Change::File(chunked(content))))];
     snapshot(&repo, &ada, "large", edits).await.unwrap();
+}
+
+/// A symbolic link is recorded only where its target is stored whole and, resolved from the
+/// link's directory, keeps inside the repository; the workspace then holds it as a link
+/// (ADR 0107).
+pub async fn a_snapshot_takes_a_symlink_only_where_its_target_keeps_inside_the_repository<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    open(&repo, &ada, "links").await;
+    let refused = async |file: File| {
+        let edits = vec![("lib/up", Edit::Record(Change::File(file)))];
+        match snapshot(&repo, &ada, "links", edits).await {
+            Err(SourceControlError::Workspace(error)) => error,
+            other => panic!("the snapshot was not refused: {other:?}"),
+        }
+    };
+
+    for (target, error) in [
+        (&b"../../etc"[..], TargetError::Escapes),
+        (b"/etc/passwd", TargetError::Absolute),
+        (b"./b", TargetError::NotNormal),
+    ] {
+        let link = upload(&repo, target, FileKind::Symlink).await;
+        assert_eq!(
+            refused(link).await,
+            WorkspaceError::FileRefused(link.content, FileRefusal::SymlinkTarget(error)),
+            "{target:?}"
+        );
+    }
+    let inside = upload(&repo, b"../b", FileKind::Symlink).await;
+    let chunked = File {
+        chunked: true,
+        ..inside
+    };
+    assert_eq!(
+        refused(chunked).await,
+        WorkspaceError::FileRefused(inside.content, FileRefusal::ChunkedSymlink)
+    );
+    assert!(workspace(&repo, &ada, "links").await.changes.is_empty());
+
+    // The control: a target one level up from `lib/` stays inside, and is recorded as a link.
+    let edits = vec![("lib/up", Edit::Record(Change::File(inside)))];
+    snapshot(&repo, &ada, "links", edits).await.unwrap();
+    let changes = workspace(&repo, &ada, "links").await.changes;
+    let kinds: Vec<_> = changes
+        .iter()
+        .map(|changed| (changed.path.to_string(), changed.kind, changed.content))
+        .collect();
+    assert_eq!(
+        kinds,
+        [("lib/up".to_owned(), FileKind::Symlink, Some(inside.content))]
+    );
 }
 
 /// A snapshot whose preconditions hold is applied; one whose preconditions no longer hold applies

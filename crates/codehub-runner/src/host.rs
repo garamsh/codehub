@@ -2,7 +2,9 @@
 //! process group of the runner's user started in it. It isolates nothing: a runner on it must be
 //! trusted with what its jobs run.
 
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -10,12 +12,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustix::process::{Pid, Signal};
+use rustix::process::{Pid, Signal, geteuid};
 use rustix::rand::{GetRandomFlags, getrandom};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::driver::{Driver, DriverError, End, Ended, Environment, Stop};
+use crate::driver::{Driver, DriverError, End, Ended, Environment, Isolation, Stop};
+
+/// What the name of each environment's directory under the work directory starts with.
+const ENVIRONMENT_DIR_PREFIX: &str = "codehub-env-";
 
 /// How much of the program's output the log keeps.
 pub const LOG_LIMIT: usize = 64 * 1024;
@@ -31,6 +36,7 @@ const DRAIN_WAIT: Duration = Duration::from_secs(5);
 pub struct HostDriver {
     work_dir: PathBuf,
     cache_dir: PathBuf,
+    cache_size: Option<u64>,
     hidden: Vec<String>,
     grace: Duration,
 }
@@ -43,6 +49,7 @@ impl HostDriver {
     pub fn new(work_dir: PathBuf) -> Self {
         Self {
             cache_dir: work_dir.join("objects"),
+            cache_size: None,
             work_dir,
             hidden: Vec::new(),
             grace: STOP_GRACE,
@@ -55,6 +62,46 @@ impl HostDriver {
     pub fn hiding(mut self, name: String) -> Self {
         self.hidden.push(name);
         self
+    }
+
+    /// The same driver, giving every environment `size` in `CODEHUB_CACHE_MAX_BYTES` as the most
+    /// bytes the shared object cache keeps between jobs.
+    #[must_use]
+    pub const fn with_cache_size(mut self, size: u64) -> Self {
+        self.cache_size = Some(size);
+        self
+    }
+
+    /// Removes the environment directories that runners now dead left under the work directory,
+    /// and returns how many. One whose runner lives is locked by it (see [`Claimed`]) and is left,
+    /// so runners may share a work directory; so is one of another user.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error while listing the work directory, or locking or removing a directory there.
+    pub async fn clear(&self) -> std::io::Result<usize> {
+        let work_dir = self.work_dir.clone();
+        blocking(move || {
+            let entries = match std::fs::read_dir(&work_dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+                Err(error) => return Err(error),
+            };
+            let mut removed = 0;
+            for entry in entries {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(ENVIRONMENT_DIR_PREFIX)
+                    && remove_abandoned(&entry.path())?
+                {
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })
+        .await
     }
 
     /// The same driver, giving a stopped program `grace` to end before it is killed.
@@ -76,16 +123,24 @@ impl HostDriver {
         for file in &environment.files {
             let at = dir.join(inside(&file.path));
             if let Some(parent) = at.parent() {
-                tokio::fs::create_dir_all(parent)
+                let parent = parent.to_owned();
+                blocking(move || private_dir(&parent, true))
                     .await
                     .map_err(DriverError::Environment)?;
             }
-            tokio::fs::write(&at, &file.bytes)
+            // The file has its mode from its creation, so no other user reads it meanwhile.
+            let mut written = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(file.mode)
+                .open(&at)
                 .await
                 .map_err(DriverError::Environment)?;
-            tokio::fs::set_permissions(&at, std::fs::Permissions::from_mode(file.mode))
+            written
+                .write_all(&file.bytes)
                 .await
                 .map_err(DriverError::Environment)?;
+            written.flush().await.map_err(DriverError::Environment)?;
             placed.push((file.path.display().to_string(), at.display().to_string()));
         }
         let Some((program, arguments)) = environment.command.split_first() else {
@@ -125,6 +180,9 @@ impl HostDriver {
             command.env(name, value);
         }
         command.env("CODEHUB_CACHE_DIR", &self.cache_dir);
+        if let Some(size) = self.cache_size {
+            command.env("CODEHUB_CACHE_MAX_BYTES", size.to_string());
+        }
         let mut child = command.spawn().map_err(DriverError::Start)?;
         let group = child
             .id()
@@ -179,25 +237,119 @@ impl HostDriver {
 
 #[async_trait]
 impl Driver for HostDriver {
+    fn isolation(&self) -> Isolation {
+        Isolation::None
+    }
+
     async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError> {
-        let dir = self.work_dir.join(format!(
-            "codehub-env-{}-{:016x}",
-            environment.name,
-            random().map_err(DriverError::Environment)?
-        ));
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .map_err(DriverError::Environment)?;
-        let result = self.run_in(&dir, environment, stop).await;
-        if let Err(error) = tokio::fs::remove_dir_all(&dir).await {
+        let work_dir = self.work_dir.clone();
+        let name = environment.name.clone();
+        let claimed = blocking(move || {
+            std::fs::create_dir_all(&work_dir)?;
+            Claimed::make(&work_dir, &name)
+        })
+        .await
+        .map_err(DriverError::Environment)?;
+        let result = self.run_in(&claimed.dir, environment, stop).await;
+        if let Err(error) = tokio::fs::remove_dir_all(&claimed.dir).await {
             eprintln!(
                 "environment {}: removing {} failed: {error}",
                 environment.name,
-                dir.display()
+                claimed.dir.display()
             );
         }
         result
     }
+
+    /// An environment of this driver is removed by the run that made it, and a program it left
+    /// is not one the driver could tell from the runner's own: there is nothing to sweep.
+    async fn list(&self) -> Result<Vec<String>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    async fn remove(&self, _: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+}
+
+/// An environment's directory, locked for as long as this value lives. The lock is an exclusive
+/// `flock` on the directory itself, which the kernel frees when the runner dies however it dies,
+/// so a directory whose lock can be taken has no living runner.
+struct Claimed {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Claimed {
+    /// Makes and locks a new directory under `work_dir` for the environment `name`. It is
+    /// returned empty and locked, so nothing secret is in a directory another runner may remove.
+    fn make(work_dir: &Path, name: &str) -> std::io::Result<Self> {
+        loop {
+            let dir = work_dir.join(format!("{ENVIRONMENT_DIR_PREFIX}{name}-{:016x}", random()?));
+            private_dir(&dir, false)?;
+            // A runner that starts between the two calls takes the lock first and removes the
+            // directory; another is made then.
+            if let Some(lock) = lock(&dir)? {
+                return Ok(Self { dir, _lock: lock });
+            }
+        }
+    }
+}
+
+/// Locks the directory `dir`, or answers none where another holds its lock or it is gone.
+fn lock(dir: &Path) -> std::io::Result<Option<File>> {
+    let file = match File::open(dir) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    lock_opened(file, dir)
+}
+
+/// Locks `file`, the directory `dir` opened, as [`lock`] does.
+fn lock_opened(file: File, dir: &Path) -> std::io::Result<Option<File>> {
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    // The directory may have been removed after it was opened, by the lock's previous holder.
+    Ok(dir.try_exists()?.then_some(file))
+}
+
+/// Removes the environment directory `dir` unless a living runner holds its lock or it is not a
+/// directory of the runner's user, and returns whether it did.
+fn remove_abandoned(dir: &Path) -> std::io::Result<bool> {
+    let metadata = match std::fs::symlink_metadata(dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() || metadata.uid() != geteuid().as_raw() {
+        return Ok(false);
+    }
+    let Some(_lock) = lock(dir)? else {
+        return Ok(false);
+    };
+    std::fs::remove_dir_all(dir)?;
+    Ok(true)
+}
+
+/// Makes `dir` readable by the runner's user only, with its missing parents where `parents`.
+fn private_dir(dir: &Path, parents: bool) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(parents)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Runs `work`, which blocks on the file system, off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 /// `path` as a path under a directory: its normal components only.

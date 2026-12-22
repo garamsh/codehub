@@ -161,3 +161,11 @@ async fn a_precondition_is_checked_again_after_another_record_moves_the_draft() 
     workspace::a_precondition_is_checked_again_after_another_record_moves_the_draft::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_snapshot_takes_a_symlink_only_where_its_target_keeps_inside_the_repository() {
+    workspace::a_snapshot_takes_a_symlink_only_where_its_target_keeps_inside_the_repository::<
+        Harness,
+    >()
+    .await;
+}

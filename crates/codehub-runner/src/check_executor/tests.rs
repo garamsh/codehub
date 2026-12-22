@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use crate::driver::Isolation;
 use crate::host::HostDriver;
 
 use super::*;
@@ -36,6 +37,18 @@ impl Recording {
 
 #[async_trait]
 impl Driver for Recording {
+    fn isolation(&self) -> Isolation {
+        Isolation::None
+    }
+
+    async fn list(&self) -> Result<Vec<String>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    async fn remove(&self, _: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     async fn run(&self, environment: &Environment, _stop: Stop) -> Result<Ended, DriverError> {
         self.environments.lock().unwrap().push(environment.clone());
         Ok(Ended {
