@@ -4,7 +4,8 @@
 {{- end }}
 {{- $k := .Values.keda }}
 {{- $query := $k.prometheus.query }}
-{{- if not $query }}
+{{- $default := not $query }}
+{{- if $default }}
 {{- $organisation := required "keda.pool.organisation is required where keda.prometheus.query is empty" $k.pool.organisation }}
 {{- $pool := required "keda.pool.name is required where keda.prometheus.query is empty" $k.pool.name }}
 {{- range (list $organisation $pool) }}
@@ -35,4 +36,7 @@ spec:
         serverAddress: {{ required "keda.prometheus.serverAddress is required" $k.prometheus.serverAddress | quote }}
         query: {{ $query | quote }}
         threshold: {{ default .Values.runner.maxJobs $k.prometheus.threshold | quote }}
+        {{- if $default }}
+        ignoreNullValues: "false"
+        {{- end }}
 {{- end }}

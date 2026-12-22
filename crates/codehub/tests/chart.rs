@@ -372,6 +372,10 @@ fn scales_the_runner_deployment_on_its_pools_queued_and_held_jobs() {
     );
     // A replica is meant to have as many jobs as it runs at once.
     assert_eq!(trigger["threshold"], "4");
+    // An empty result is an error, not 0: the default query has a value for every pool, so an
+    // empty one says the reading is missing, and taking it as 0 would scale away runners that
+    // hold jobs.
+    assert_eq!(trigger["ignoreNullValues"], "false");
 
     // A query and a threshold given are taken as they are.
     let mut args = KEDA.to_vec();
@@ -386,6 +390,8 @@ fn scales_the_runner_deployment_on_its_pools_queued_and_held_jobs() {
         &object(&objects, "ScaledObject", "codehub-runner")["spec"]["triggers"][0]["metadata"];
     assert_eq!(trigger["query"], "sum(up)");
     assert_eq!(trigger["threshold"], "7");
+    // A query given keeps KEDA's own handling of an empty result.
+    assert!(trigger.get("ignoreNullValues").is_none(), "{trigger:?}");
 }
 
 #[test]

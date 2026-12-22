@@ -323,15 +323,24 @@ keda:
   maxReplicaCount: 10
   pollingInterval: 15
   cooldownPeriod: 300
-  # The pool the runner's principal is registered in, by its organisation and name.
+  # The pool the runner's principal is registered in, by its organisation and name. Scale one
+  # Deployment per pool, its runners registering the same labels and stating at least the pool's
+  # isolation: the pool counts every job one of its registrations may take, so jobs this
+  # Deployment's runners cannot claim would scale it up for nothing.
   pool: {organisation: "", name: ""}
   prometheus:
     serverAddress: ""
     # Where empty, the pool's queued jobs and runs plus those its runners hold
     # (codehub_runner_pool_jobs_queued and codehub_runner_pool_jobs_held, ADR 0056). The held count
-    # keeps the replicas that run jobs: on the queued count alone, a pool whose runners keep up
-    # reads 0 and is scaled down while its jobs run. Every worker pod reports every pool, so each
-    # count is the greatest any pod reports, not their sum.
+    # keeps as many replicas as run jobs: on the queued count alone, a pool whose runners keep up
+    # reads 0 and is scaled down while its jobs run. Which pod a scale-down stops is still the
+    # Deployment's choice, so a job longer than the runner's drain timeout is released and starts
+    # over. Every worker pod reports every pool, so each count is the greatest any pod reports, not
+    # their sum. Every pool is reported, at 0 too, so the scaler takes an empty result (no worker
+    # scraped, the backlog read failing, a pool name that matches nothing) as an error and keeps the
+    # replicas it has (ignoreNullValues "false"), rather than as 0, which would scale the runners
+    # that hold jobs down. A query given here is taken as it is, with KEDA's own handling of an
+    # empty result.
     query: ""
     # Jobs one runner replica is meant to have; runner.maxJobs where empty.
     threshold: ""
