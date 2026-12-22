@@ -236,7 +236,6 @@ impl Api {
     }
 
     /// The router the fixture sends to, for a request it builds itself.
-    #[must_use]
     pub fn router(&self) -> Router {
         self.router.clone()
     }

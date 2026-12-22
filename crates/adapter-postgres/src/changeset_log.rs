@@ -582,6 +582,42 @@ impl ChangesetLog for PostgresChangesetLog {
         })
         .collect()
     }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        let column = repository_column(repository)?;
+        let after = after.map(|after| after.digest().to_vec());
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // From the primary: a changeset appended a moment ago is one a sweep must read.
+        retry::idempotent(|| {
+            let after = after.clone();
+            async move {
+                self.statements
+                    .query_as::<(Vec<u8>, Vec<u8>)>(
+                        "select id, encoding from changesets \
+                         where repository = $1 and ($2::bytea is null or id > $2) \
+                         order by id limit $3",
+                    )
+                    .bind(column)
+                    .bind(after)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await
+            }
+        })
+        .await
+        .map_err(backend)?
+        .into_iter()
+        .map(|(id, encoding)| {
+            let id = conversion::address(id).map_err(ChangesetLogError::Backend)?;
+            Ok((id, Changeset::decode(&encoding).map_err(backend)?))
+        })
+        .collect()
+    }
 }
 
 #[cfg(test)]

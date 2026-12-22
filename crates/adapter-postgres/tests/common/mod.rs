@@ -8,9 +8,10 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
-    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
+    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -45,6 +46,8 @@ pub struct Harness {
     pub identity: Arc<MemoryIdentityVerification>,
     /// The principal directory.
     pub principals: Arc<PostgresPrincipalDirectory>,
+    /// The collection marks.
+    pub marks: Arc<PostgresCollectionMarks>,
     /// Organisation membership and grants.
     pub membership: Arc<PostgresMembership>,
     /// The authorisation decision.
@@ -97,10 +100,12 @@ impl Harness {
             outbox: Arc::new(PostgresDirectoryOutbox::new(&database)),
             identity: Arc::new(MemoryIdentityVerification::default()),
             principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
+            marks: Arc::new(PostgresCollectionMarks::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
-            queue: Arc::new(PostgresJobQueue::new(&database)),
+            // One run a page, so a test with more than one run reads more than one page.
+            queue: Arc::new(PostgresJobQueue::new(&database).reading_runs_by(1)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
             releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
@@ -136,6 +141,7 @@ impl Deployment for Harness {
     type Definitions = TomlCheckDefinitions;
     type Principals = PostgresPrincipalDirectory;
     type Packages = PostgresPackageIndex;
+    type Marks = PostgresCollectionMarks;
 
     async fn start() -> Self {
         Self::new().await
@@ -179,6 +185,10 @@ impl Deployment for Harness {
 
     fn tarballs(&self) -> &Arc<MemoryPackageTarballs> {
         &self.tarballs
+    }
+
+    fn marks(&self) -> &Arc<PostgresCollectionMarks> {
+        &self.marks
     }
 
     fn membership(&self) -> &Arc<PostgresMembership> {

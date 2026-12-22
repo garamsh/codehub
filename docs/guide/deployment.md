@@ -8,6 +8,8 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Images
 - Server roles
 - Exporting and importing a repository
+- Backing up the repositories
+- Collecting unreferenced objects
 - Kubernetes
 - Secret contract
 - Server settings
@@ -56,10 +58,10 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 |---|---|
 | `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
 | `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
-| `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
+| `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), and backing the repositories up where a destination is set (ADR 0071). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
-| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
+| `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
@@ -79,7 +81,39 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
-- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+- Memory: an export, an import and a backup hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+
+## Backing up the repositories
+
+With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or `s3://bucket/prefix`, the `worker` and `all` roles back every visible repository up into its own layout, `<destination>/<repository id>/` (ADR 0071). Without it they take no backup.
+
+- A repository is backed up every `--backup-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one that fails is tried again within an hour.
+- A backup is an increment onto the newest bundle while that bundle's `main` is on the current `main`'s first-parent chain, and full otherwise or after `--backup-increments` increments, 30 by default. A backup with nothing new writes nothing.
+- Bundles older than `--backup-retention-days`, 30 by default, are removed, with the blobs no bundle left names once they were written more than a day before: a backup still writing its blobs keeps them. A repository's newest bundle stays while it exists, deleted or not; once it is purged its layout empties as its bundles age out. An export an operator wrote into a layout is never removed.
+- A worker that loses its lease, as one stalled past it does, stops before its next write or removal. The index is written only over the one the worker read: a directory destination holds a lock beside it while it compares and writes, and an `s3` destination sends `If-Match` (or `If-None-Match` for a first index) with the tag it read. A store that ignores those headers leaves the moment between the read and the write open to another worker, and so does a directory on a network file system whose locks do not reach every host.
+- Each backup records the installation that took it, a value its database keeps from its first migration. A layout holding another installation's backups is neither written nor pruned, and each pass over it fails with that reason.
+- An `s3` destination is reached with the object store's settings unless `--bundle-s3-*` name another store, as for an export.
+- `codehub bundle backup --organisation acme --repository widgets --backup-destination s3://backups/codehub` backs one repository up now under the same lease; it refuses while a worker is backing it up. It prunes the layout only where `--backup-retention-days` (or its variable) is given, so that a deployment keeping backups longer than 30 days loses none to it.
+- To restore, import the layout: `codehub bundle import --from s3://backups/codehub/<repository id> --organisation acme --repository widgets-restored`. An increment holds every layer of its base, so the newest bundle imports alone. A newest bundle missing a layer, or whose manifest or metadata does not decode, is backed up over in full at the next pass. The prune keeps the newest bundle that imports, one whose manifest and metadata decode and whose every layer is there, and prunes nothing from a layout where none does, which it logs. It takes a bundle whose manifest the layout lacks out of the index, since nothing can restore it, and logs it; it keeps one whose manifest or metadata does not decode, as one a later codehub wrote may not, and removes no blob from that layout while it is there, which it also logs.
+- An installation rebuilt with a new database, as after the database is lost, is a new installation: give it a new `--backup-destination` and import from the old one. Its repository ids start again, so pointed at the old destination it would find the old layouts under its own ids; it refuses them, and backs those repositories up nowhere until it has a destination of its own. A database restored from its own backup to an earlier point keeps its installation, but give it a new `--backup-destination` too and import from the old one where needed: a repository created after that point is created again under an id the old destination already holds, and the restored installation, which cannot tell the two apart, would add to and prune the other repository's layout.
+- `codehub_bundle_backups_total` counts the passes by `outcome`: `full`, `increment`, `unchanged`, `pruned` or `failed`.
+
+## Collecting unreferenced objects
+
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), where `--collection-enabled` is given. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+
+- The collection is off by default. An installation cannot yet tell that its object store is its own, so two installations given one bucket, as a staging copy pointed at production's, would each delete the objects only the other references. Turn it on only where the bucket holds this installation's objects alone; it will be on by default once an installation checks that (issue #468).
+
+- A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
+- A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
+- What is referenced is what any changeset the log holds names, on a ref or not, what an open workspace stages, the trees of the cache refs and the outputs of the jobs and runs, followed to their files and chunks. Cache refs and outputs are kept however old for now; their removal after the output retention is not built.
+- An upload or a request that references a marked object removes the mark first, so the object stays. One that meets an object a sweep has claimed for deletion is answered as missing it, as an object never uploaded is.
+- A sweep that cannot read a tree or a chunk list a reference reaches deletes nothing and fails.
+- A sweep that stopped between claiming objects and deleting them leaves them claimed, and the next sweep of the repository deletes them. Turning `--collection-enabled` off leaves such objects claimed, and answered as missing, until it is on again; each was unreferenced for at least two graces when it was claimed. To turn the collection off with no claim left, wait until `codehub_collection_sweeps_total` counts no `stopped` or `failed` pass since each repository's last `swept` one.
+- A database restored to a point older than the grace may name objects a sweep has deleted since. Keep `--collection-grace-days` longer than the database's backups are kept, so that every point a restore can reach is younger than the grace.
+- A sweep renews its lease as it reads and checks it anew before each batch of deletions, so a sweep that stalled past its lease deletes nothing more once another worker holds the repository.
+- Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
+- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
 
 ## Kubernetes
 
@@ -237,6 +271,17 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--npm-publish-limit` | `CODEHUB_NPM_PUBLISH_LIMIT` | no | api, all | The most bytes one `npm publish` may send, 67108864 (64 MiB) by default; a larger publication is a 413. It replaces the API's limit on a request body for that route alone. |
 | `--npm-publish-concurrency` | `CODEHUB_NPM_PUBLISH_CONCURRENCY` | no | api, all | The publications a process reads at once, at least 1, 2 by default; one more is answered 503 with `Retry-After` before its body is read. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
+| `--backup-destination` | `CODEHUB_BACKUP_DESTINATION` | no | worker, all | Where the repositories are backed up: a directory or `s3://bucket/prefix`, kept under `bundles/<prefix>`; no backup where unset (ADR 0071). |
+| `--backup-interval-hours` | `CODEHUB_BACKUP_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one backup of a repository to its next. |
+| `--backup-increments` | `CODEHUB_BACKUP_INCREMENTS` | no | worker, all | Increments, 0 to 1000, default 30, after a full backup before the next is full again. |
+| `--backup-retention-days` | `CODEHUB_BACKUP_RETENTION_DAYS` | no | worker, all | Days, 1 to 36500, default 30, a backup is kept; a repository's newest is kept until it is purged. `bundle backup` prunes only where it is given. |
+| `--bundle-s3-endpoint` | `CODEHUB_BUNDLE_S3_ENDPOINT` | no | worker, all | The endpoint of an `s3` backup destination's store; the object store's where unset. |
+| `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
+| `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
+| `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
+| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083); off by default. |
+| `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
+| `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
 ## Runner options
 

@@ -15,6 +15,7 @@ use crate::domain::checks::run::{NewRun, Run, RunId, RunResult};
 use crate::domain::checks::runner::RegistrationId;
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::Instance;
+use crate::domain::source::file::File;
 use crate::domain::source::revert::Revert;
 use crate::domain::tenancy::name::{DraftName, OrganisationName};
 use crate::domain::tenancy::repository::RepositoryId;
@@ -406,6 +407,26 @@ pub trait JobQueue: Send + Sync {
     ///
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn expire(&self, now: i64) -> Result<Vec<Job>, JobQueueError>;
+
+    /// What `repository`'s jobs and runs reference in the object store, which a collection sweep
+    /// keeps (ADR 0083).
+    ///
+    /// # Errors
+    ///
+    /// [`JobQueueError::Backend`] where the queue fails.
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError>;
+}
+
+/// What a repository's jobs and runs reference in the object store.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Referenced {
+    /// Trees in the object store: the jobs' and runs' output trees, and the cache trees runs
+    /// started with.
+    pub trees: Vec<Address>,
+    /// Files: what runs were sent and what they changed.
+    pub files: Vec<File>,
+    /// Single objects: the runs' standard output and standard error.
+    pub objects: Vec<Address>,
 }
 
 /// Why the job queue refused or did not answer.

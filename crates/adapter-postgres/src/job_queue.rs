@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
@@ -13,7 +15,7 @@ use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::job_queue::{
-    JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
+    JobKind, JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
 };
 use sqlx::{FromRow, PgConnection, PgPool};
 
@@ -22,6 +24,9 @@ use crate::database::Database;
 use crate::retry;
 use crate::runs;
 use crate::statements::Statements;
+
+/// The runs `referenced` reads at a time, unless [`PostgresJobQueue::reading_runs_by`] says.
+const RUN_PAGE: i64 = 1000;
 
 /// The columns of a job, in the order [`JobRow`] reads them.
 macro_rules! job_columns {
@@ -42,6 +47,7 @@ macro_rules! job_columns {
 pub struct PostgresJobQueue {
     pool: PgPool,
     statements: Statements,
+    run_page: i64,
 }
 
 impl PostgresJobQueue {
@@ -51,6 +57,17 @@ impl PostgresJobQueue {
         Self {
             pool: database.pool.clone(),
             statements: database.statements,
+            run_page: RUN_PAGE,
+        }
+    }
+
+    /// The queue reading `page` runs at a time in [`JobQueue::referenced`]; the tests make it small
+    /// so that a few runs fill more than one page. A page of no runs reads one.
+    #[must_use]
+    pub fn reading_runs_by(self, page: u16) -> Self {
+        Self {
+            run_page: i64::from(page.max(1)),
+            ..self
         }
     }
 }
@@ -924,5 +941,93 @@ impl JobQueue for PostgresJobQueue {
         let timed_out = expire_at(self.statements, &mut transaction, now).await?;
         transaction.commit().await.map_err(backend)?;
         Ok(timed_out)
+    }
+
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
+        let repository = conversion::repository_column(repository).map_err(backend)?;
+        let address = |bytes: Vec<u8>| conversion::address(bytes).map_err(backend);
+        let outputs = self
+            .statements
+            .query_scalar::<Vec<u8>>(
+                "select distinct output_tree from jobs \
+                 where repository = $1 and output_tree is not null",
+            )
+            .bind(repository)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        let mut trees = BTreeSet::new();
+        let mut streams = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for tree in outputs {
+            trees.insert(address(tree)?);
+        }
+        // A page of runs at a time, each page's objects told once: runs of one workspace send the
+        // same files again and again, and every run of a repository may be many.
+        let mut after = i64::MIN;
+        loop {
+            let last = self
+                .statements
+                .query_scalar::<Option<i64>>(
+                    "select max(id) from (select id from runs \
+                     where repository = $1 and id > $2 order by id limit $3) page",
+                )
+                .bind(repository)
+                .bind(after)
+                .bind(self.run_page)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(backend)?;
+            let Some(last) = last else {
+                break;
+            };
+            let rows = self
+                .statements
+                .query_as::<(String, Vec<u8>)>(
+                    "with page as (select * from runs \
+                         where repository = $1 and id > $2 and id <= $3) \
+                     select 'tree', tree from page, unnest(page.cache_trees) tree \
+                     union select 'tree', output_tree from page where output_tree is not null \
+                     union select 'stream', stdout_address from page \
+                         where stdout_address is not null \
+                     union select 'stream', stderr_address from page \
+                         where stderr_address is not null \
+                     union select file.kind, file.content \
+                         from page, unnest(page.file_kinds, page.file_contents) file(kind, content) \
+                     union select change.kind, change.content \
+                         from page, unnest(page.change_kinds, page.change_contents) \
+                             change(kind, content) \
+                         where change.kind <> 'deleted'",
+                )
+                .bind(repository)
+                .bind(after)
+                .bind(last)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(backend)?;
+            for (kind, content) in rows {
+                match kind.as_str() {
+                    "tree" => {
+                        trees.insert(address(content)?);
+                    }
+                    "stream" => {
+                        streams.insert(address(content)?);
+                    }
+                    // A deletion's content is empty, and is left out above.
+                    _ => {
+                        files.insert((kind, content));
+                    }
+                }
+            }
+            after = last;
+        }
+        Ok(Referenced {
+            trees: trees.into_iter().collect(),
+            files: files
+                .into_iter()
+                .map(|(kind, content)| conversion::file(&kind, address(content)?).map_err(backend))
+                .collect::<Result<_, _>>()?,
+            objects: streams.into_iter().collect(),
+        })
     }
 }

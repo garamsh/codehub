@@ -11,6 +11,7 @@ pub mod access;
 pub mod blame;
 pub mod cache_refs;
 pub mod checks;
+pub mod collection;
 pub mod deletion;
 pub mod history;
 pub mod job_api;
@@ -55,6 +56,7 @@ use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::collection_marks::CollectionMarks;
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::draft_store::DraftStore;
 use app::port::driven::source::object_store::ObjectStore;
@@ -128,6 +130,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Principals: PrincipalDirectory + 'static;
     /// The npm registries' rows.
     type Packages: PackageIndex + 'static;
+    /// The collection marks.
+    type Marks: CollectionMarks + 'static;
 
     /// A deployment of its own, with no repository.
     fn start() -> impl Future<Output = Self> + Send;
@@ -187,6 +191,8 @@ pub trait Deployment: Sized + Send + Sync {
             || NPM_NOW,
         )
     }
+    /// The collection marks.
+    fn marks(&self) -> &Arc<Self::Marks>;
 
     /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
     /// it.
@@ -202,6 +208,7 @@ pub trait Deployment: Sized + Send + Sync {
     fn assembly(&self) -> Assembly {
         Assembly {
             objects: self.objects().clone(),
+            marks: self.marks().clone(),
             log: self.log().clone(),
             owed: self.owed().clone(),
             derived: self.derived().clone(),
@@ -264,6 +271,7 @@ pub trait Deployment: Sized + Send + Sync {
             assembly.max_upload_size,
         )
         .with_proposers_drafting(assembly.administration == Administration::BuiltIn)
+        .with_collection_marks(assembly.marks)
     }
 
     /// The identity `name` of the deployment's issuer.

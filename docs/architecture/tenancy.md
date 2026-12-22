@@ -29,7 +29,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **A backup is a snapshot of the refs**, read once, and then of immutable rows and objects only, so landing goes on (ADR 0071).
 - **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the changesets reachable from the current refs and not from the base's with the objects they name; full otherwise, or every 30 increments (ADR 0071).
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
-- **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix, the latter kept under the bucket's `bundles/` (ADR 0088); `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071).
+- **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix, the latter kept under the bucket's `bundles/` (ADR 0088); `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071). A backup and a prune stop once their lease is lost, write the index only over the one they read, and leave a blob no bundle names for a day; each backup records its installation (`installation`), and a layout holding another installation's backups is neither written nor pruned.
 - **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
 - **A hidden repository that will not be revealed is purged**: with its organisation, or once its import is abandoned, having recorded no progress for `CODEHUB_ABANDONED_IMPORT_DAYS`, 7 by default. An import records progress when it creates the repository and before each layer, which is how it holds the repository; a purge that has claimed it refuses further progress and its reveal. A single layer that takes longer than the setting therefore ends its import.
 
@@ -50,6 +50,8 @@ How the system is divided into organisations and repositories, and how a reposit
 - **Bundle store** — write and read the blobs and `index.json` of an OCI image layout at a destination chosen by the operator. Adapters: a filesystem directory and a prefix of an S3-compatible bucket, kept under its `bundles/` namespace (ADR 0071, ADR 0088).
 - **Bundle format** — encode and decode the layout's layers, config, manifest and index. Adapter: `crates/adapter-oci-layout`.
 - **Export and import** are the use cases over these two ports. Import creates the repository through the repository directory's hidden creation and makes it visible with its outbox entry in one transaction.
+- **Bundle destination** — the layout of each repository, `<repository id>/` under the backup destination. Adapters: as the bundle store's.
+- **Backup schedule** — when each repository's layout is next due, claimed by one worker at a time under a lease with a token of its own, and where its repository stands: visible, deleted, or purged. A layout's row outlives its repository's, so a purged repository's layout ages out whole. Adapters: PostgreSQL (`repository_backups`, and the one-row `installation` its backups record) and in memory.
 
 ## Built
 
@@ -57,11 +59,11 @@ How the system is divided into organisations and repositories, and how a reposit
 - **The repository directory** in PostgreSQL (`crates/adapter-postgres/src/repository_directory.rs`) and in memory; a repository's id is the identity column of its row (`crates/adapter-postgres/migrations/0001_initial.sql`).
 - **The directory outbox and its relay** (`crates/adapter-postgres/src/directory_outbox.rs`, `crates/app/src/use_case/tenancy/relay.rs`), run by the `worker`, delivering through the no-op adapter, the in-memory one or garam's (`crates/adapter-garam`, with the `codehub` package's `garam` feature, `garam.md`).
 - **Export and import of a full bundle**: `codehub bundle export|import` (`crates/codehub/src/bundle.rs`) over `crates/app/src/use_case/tenancy/export_bundle.rs` and `crates/app/src/use_case/tenancy/import_bundle.rs`, the layout in `crates/adapter-oci-layout`, and the bundle stores in `crates/adapter-filesystem` and `crates/adapter-s3/src/bundle_store.rs`, the latter under `bundles/`.
+- **Backup**: the `worker`'s schedule (`crates/app/src/use_case/tenancy/backups.rs`, daily by default, `--backup-*`) and `codehub bundle backup`, each under the schedule's lease (`crates/adapter-postgres/src/backup_schedule.rs`); a backup is an increment onto the newest bundle or full (`backup_bundle.rs`), and a layout is pruned of bundles past their retention, an existing repository's newest bundle that imports kept, nothing pruned where none imports, and a purged one's emptied; a bundle missing its manifest is taken out of the index and one that does not decode kept with every blob of its layout (`prune_bundles.rs`).
 - **The purge** (`crates/app/src/use_case/tenancy/purge.rs`), run by the `worker`: a repository's images, its objects, its npm tarballs, its rows in batches and last its own row, then an organisation's rows after its last repository (`crates/adapter-postgres/src/directory_purge.rs`); an abandoned import is purged the same way.
 
 ## Decided, not built
 
-- **Backup**: `bundle backup`, the `worker`'s daily schedule, increments and the 30-day pruning (ADR 0071).
 - **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
 
 ## Rationale

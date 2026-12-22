@@ -113,6 +113,15 @@ impl ChangesetLog for FailsMainSwap {
     ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
         self.0.proposal_refs(repository).await
     }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.0.changesets(repository, after, limit).await
+    }
 }
 
 /// Claims the next job as `bot` at `now` and reports it as `result` to a jobs service whose log

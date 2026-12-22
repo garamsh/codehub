@@ -106,6 +106,40 @@ pub trait ObjectStore: Send + Sync {
     ///
     /// The store's [`ObjectStoreError`].
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError>;
+
+    /// Up to `limit` of the repository's objects, by address from the first after `after`, each
+    /// with when it was last written; only the objects held under the repository's content
+    /// addresses, never another key of the store (ADR 0083).
+    ///
+    /// # Errors
+    ///
+    /// The store's [`ObjectStoreError`].
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError>;
+
+    /// Removes the repository's objects at `addresses`; one that is not held is passed over.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`ObjectStoreError`].
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError>;
+}
+
+/// An object as [`ObjectStore::written`] lists it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Written {
+    /// Its address.
+    pub address: Address,
+    /// When it was last written, in seconds since 1970-01-01T00:00:00Z.
+    pub written_at: i64,
 }
 
 /// Why the object store did not answer.
