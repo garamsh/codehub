@@ -180,6 +180,50 @@ async fn an_operator_claims_a_layout_not_yet_due_unless_it_is_held() {
 }
 
 #[tokio::test]
+async fn the_collection_schedule_keeps_its_own_due_times() {
+    let harness = Harness::new().await;
+    let ada = harness.caller("ada").await;
+    let id = harness.repository(&ada, "acme").await.id;
+    let database = Database::connect(&harness.url(), 2).await.unwrap();
+    let (backups, collections) = (
+        PostgresBackupSchedule::new(&database),
+        PostgresBackupSchedule::collections(&database),
+    );
+
+    let backup = backups.claim(NOW, LEASE).await.unwrap().unwrap();
+    backups.finish(&backup, NOW + DAY).await.unwrap();
+    let collection = collections.claim(NOW, LEASE).await.unwrap().unwrap();
+    assert_eq!(
+        (collection.repository, collection.standing),
+        (id, Standing::Live)
+    );
+    collections
+        .finish(&collection, NOW + 2 * DAY)
+        .await
+        .unwrap();
+
+    assert_eq!(collections.claim(NOW + DAY, LEASE).await.unwrap(), None);
+    assert_eq!(
+        backups
+            .claim(NOW + DAY, LEASE)
+            .await
+            .unwrap()
+            .unwrap()
+            .repository,
+        id
+    );
+    assert_eq!(
+        collections
+            .claim(NOW + 2 * DAY, LEASE)
+            .await
+            .unwrap()
+            .unwrap()
+            .repository,
+        id
+    );
+}
+
+#[tokio::test]
 async fn each_database_keeps_one_installation_value_of_its_own() {
     let (one, other) = (Harness::new().await, Harness::new().await);
 

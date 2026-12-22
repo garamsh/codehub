@@ -27,6 +27,9 @@ data:
   CODEHUB_BACKUP_INCREMENTS: {{ .Values.backup.increments | quote }}
   CODEHUB_BACKUP_RETENTION_DAYS: {{ .Values.backup.retentionDays | quote }}
   {{- end }}
+  CODEHUB_COLLECTION_ENABLED: {{ .Values.collection.enabled | quote }}
+  CODEHUB_COLLECTION_INTERVAL_HOURS: {{ .Values.collection.intervalHours | quote }}
+  CODEHUB_COLLECTION_GRACE_DAYS: {{ .Values.collection.graceDays | quote }}
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem
   {{- end }}

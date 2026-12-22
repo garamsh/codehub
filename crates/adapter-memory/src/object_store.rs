@@ -4,7 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::port::driven::source::object_store::{
+    Grant, GrantMethod, ObjectStore, ObjectStoreError, Written,
+};
 
 use crate::lock;
 
@@ -15,7 +17,32 @@ const GRANT_LIFETIME: i64 = 900;
 /// stands in for the client puts the bytes with [`ObjectStore::put`].
 #[derive(Default)]
 pub struct MemoryObjectStore {
-    objects: Mutex<BTreeMap<(RepositoryId, Address), Vec<u8>>>,
+    objects: Mutex<BTreeMap<(RepositoryId, Address), Held>>,
+}
+
+/// An object and when it was last written, in seconds since 1970-01-01T00:00:00Z.
+struct Held {
+    bytes: Vec<u8>,
+    written_at: i64,
+}
+
+impl MemoryObjectStore {
+    /// Says that `repository`'s object at `address` was last written at `written_at`, as a store
+    /// whose objects aged would; does nothing where the object is not held.
+    pub fn written_at(&self, repository: RepositoryId, address: Address, written_at: i64) {
+        if let Some(held) = lock(&self.objects).get_mut(&(repository, address)) {
+            held.written_at = written_at;
+        }
+    }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 fn grant(
@@ -24,16 +51,11 @@ fn grant(
     method: GrantMethod,
     headers: Vec<(String, String)>,
 ) -> Grant {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        });
     Grant {
         url: format!("memory://{repository}/{address}"),
         method,
         headers,
-        expires_at: now.saturating_add(GRANT_LIFETIME),
+        expires_at: now().saturating_add(GRANT_LIFETIME),
     }
 }
 
@@ -45,7 +67,13 @@ impl ObjectStore for MemoryObjectStore {
         bytes: Vec<u8>,
     ) -> Result<Address, ObjectStoreError> {
         let address = Address::of(&bytes);
-        lock(&self.objects).insert((repository, address), bytes);
+        lock(&self.objects).insert(
+            (repository, address),
+            Held {
+                bytes,
+                written_at: now(),
+            },
+        );
         Ok(address)
     }
 
@@ -56,7 +84,7 @@ impl ObjectStore for MemoryObjectStore {
     ) -> Result<Vec<u8>, ObjectStoreError> {
         lock(&self.objects)
             .get(&(repository, address))
-            .cloned()
+            .map(|held| held.bytes.clone())
             .ok_or(ObjectStoreError::NotFound(address))
     }
 
@@ -67,7 +95,7 @@ impl ObjectStore for MemoryObjectStore {
     ) -> Result<u64, ObjectStoreError> {
         lock(&self.objects)
             .get(&(repository, address))
-            .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+            .map(|held| u64::try_from(held.bytes.len()).unwrap_or(u64::MAX))
             .ok_or(ObjectStoreError::NotFound(address))
     }
 
@@ -106,5 +134,36 @@ impl ObjectStore for MemoryObjectStore {
         let held = objects.len();
         objects.retain(|(owner, _), _| *owner != repository);
         Ok(u64::try_from(held.saturating_sub(objects.len())).unwrap_or(u64::MAX))
+    }
+
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        Ok(lock(&self.objects)
+            .iter()
+            .filter(|((owner, address), _)| {
+                *owner == repository && after.is_none_or(|after| *address > after)
+            })
+            .take(limit)
+            .map(|((_, address), held)| Written {
+                address: *address,
+                written_at: held.written_at,
+            })
+            .collect())
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        let mut objects = lock(&self.objects);
+        for address in addresses {
+            objects.remove(&(repository, *address));
+        }
+        Ok(())
     }
 }

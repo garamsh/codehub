@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::{Draft, DraftId, Edit, Instance};
+use crate::domain::source::file::File;
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
 
@@ -104,6 +105,13 @@ pub trait DraftStore: Send + Sync {
     ///
     /// [`DraftStoreError::Backend`] where the store fails.
     async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError>;
+
+    /// Every file the repository's open drafts stage, which a collection sweep keeps (ADR 0083).
+    ///
+    /// # Errors
+    ///
+    /// [`DraftStoreError::Backend`] where the store fails.
+    async fn staged(&self, repository: RepositoryId) -> Result<Vec<File>, DraftStoreError>;
 }
 
 /// Why the draft store refused or did not answer.

@@ -257,6 +257,15 @@ impl ChangesetLog for RivalsLandFirst {
     ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
         self.inner.proposal_refs(repository).await
     }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.inner.changesets(repository, after, limit).await
+    }
 }
 
 /// An authorisation decision that counts the decisions asked of the one it wraps.
@@ -591,6 +600,15 @@ impl ChangesetLog for CountsLandingsInFlight {
     ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
         self.inner.proposal_refs(repository).await
     }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.inner.changesets(repository, after, limit).await
+    }
 }
 
 /// Lands the draft of each of `landings` at once through one source control, and returns the most
@@ -833,6 +851,15 @@ impl ChangesetLog for CountsReads {
         repository: RepositoryId,
     ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
         self.inner.proposal_refs(repository).await
+    }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.inner.changesets(repository, after, limit).await
     }
 }
 

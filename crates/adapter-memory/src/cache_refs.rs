@@ -102,4 +102,19 @@ impl CacheRefs for MemoryCacheRefs {
             .retain(|(held, of, _), _| (*held, *of) != (repository, instance));
         Ok(())
     }
+
+    async fn trees(&self, repository: RepositoryId) -> Result<Vec<Address>, CacheRefsError> {
+        let mut trees: Vec<Address> = lock(&self.refs)
+            .iter()
+            .filter(|((of, _, _), _)| *of == repository)
+            .map(|(_, cache)| cache.tree)
+            .collect();
+        trees.extend(
+            lock(&self.workspace_refs)
+                .iter()
+                .filter(|((of, _, _), _)| *of == repository)
+                .map(|(_, tree)| *tree),
+        );
+        Ok(trees)
+    }
 }

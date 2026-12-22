@@ -10,7 +10,7 @@ use adapter_memory::MemoryObjectStore;
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
 use app::port::driving::checks::jobs::Jobs;
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
@@ -29,6 +29,23 @@ struct CountingObjects {
 
 #[async_trait::async_trait]
 impl ObjectStore for CountingObjects {
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        self.inner.written(repository, after, limit).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        self.inner.remove(repository, addresses).await
+    }
+
     async fn put(
         &self,
         repository: RepositoryId,

@@ -4,8 +4,10 @@
 pub mod ancestry;
 pub mod blame;
 mod close;
+pub mod collection;
 pub mod expiry;
 pub mod history;
+pub(crate) mod kept_objects;
 pub mod land;
 pub mod landing_attempts;
 pub mod landing_gates;

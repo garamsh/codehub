@@ -17,6 +17,7 @@ use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::access::administration::Administration;
+use app::use_case::source::collection::CollectionSettings;
 use app::use_case::source::landing_attempts::LandingAttempts;
 use app::use_case::tenancy::backup_bundle::INCREMENTS;
 use app::use_case::tenancy::backups::BackupSettings;
@@ -309,6 +310,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) backup: Box<BackupOptions>,
     #[command(flatten)]
+    pub(crate) collection: CollectionOptions,
+    #[command(flatten)]
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
@@ -368,6 +371,8 @@ pub struct AllOptions {
     pub(crate) purge: PurgeOptions,
     #[command(flatten)]
     pub(crate) backup: Box<BackupOptions>,
+    #[command(flatten)]
+    pub(crate) collection: CollectionOptions,
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
@@ -827,6 +832,43 @@ impl BackupOptions {
             retention: Some(Duration::from_secs(u64::from(days) * SECONDS_PER_DAY)),
             layer_limit: LAYER_LIMIT,
             codehub_version: codehub_version.to_owned(),
+        }
+    }
+}
+
+/// The collection of the objects nothing references (ADR 0083), which every repository has.
+#[derive(Args, Debug)]
+pub struct CollectionOptions {
+    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
+    /// Two installations that share one object store would delete each other's objects, so it is
+    /// off until each installation can tell that the store is its own.
+    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    pub collection_enabled: bool,
+    /// The hours from one sweep of a repository's objects to its next.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_INTERVAL_HOURS",
+        default_value_t = 24,
+        value_parser = clap::value_parser!(u32).range(1..=8760)
+    )]
+    pub collection_interval_hours: u32,
+    /// The days an object nothing references is kept before a sweep marks it, and a mark before
+    /// the object is deleted; at least 2, so that an upload in flight is never taken.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_GRACE_DAYS",
+        default_value_t = 7,
+        value_parser = clap::value_parser!(u32).range(2..=36500)
+    )]
+    pub collection_grace_days: u32,
+}
+
+impl CollectionOptions {
+    /// What the sweeps keep to.
+    pub(crate) fn settings(&self) -> CollectionSettings {
+        CollectionSettings {
+            interval: Duration::from_secs(u64::from(self.collection_interval_hours) * 60 * 60),
+            grace: Duration::from_secs(u64::from(self.collection_grace_days) * SECONDS_PER_DAY),
         }
     }
 }
@@ -1643,6 +1685,11 @@ mod tests {
                     bundle_s3_secret_key: Some("bundle-secret-value".to_owned()),
                 },
             }),
+            collection: CollectionOptions {
+                collection_enabled: false,
+                collection_interval_hours: 24,
+                collection_grace_days: 7,
+            },
             image_removal: ImageRemovalOptions::default(),
             overload: OverloadOptions {
                 rate_limit_per_second: NonZeroU32::MIN,
@@ -1751,7 +1798,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 85, "{all:?}");
+        assert_eq!(all.len(), 88, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1812,6 +1859,11 @@ mod tests {
             "bundle-s3-access-key",
             "bundle-s3-secret-key",
         ];
+        let collection = [
+            "collection-enabled",
+            "collection-interval-hours",
+            "collection-grace-days",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -1824,6 +1876,7 @@ mod tests {
                 &owed_checks,
                 &purge,
                 &backup,
+                &collection,
             ]),
         );
         without(
@@ -1839,6 +1892,7 @@ mod tests {
                 &migration,
                 &owed_checks,
                 &backup,
+                &collection,
             ]),
         );
         without(

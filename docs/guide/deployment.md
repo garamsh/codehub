@@ -8,6 +8,8 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Images
 - Server roles
 - Exporting and importing a repository
+- Backing up the repositories
+- Collecting unreferenced objects
 - Kubernetes
 - Secret contract
 - Server settings
@@ -95,6 +97,23 @@ With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or
 - To restore, import the layout: `codehub bundle import --from s3://backups/codehub/<repository id> --organisation acme --repository widgets-restored`. An increment holds every layer of its base, so the newest bundle imports alone. A newest bundle missing a layer, or whose manifest or metadata does not decode, is backed up over in full at the next pass. The prune keeps the newest bundle that imports, one whose manifest and metadata decode and whose every layer is there, and prunes nothing from a layout where none does, which it logs. It takes a bundle whose manifest the layout lacks out of the index, since nothing can restore it, and logs it; it keeps one whose manifest or metadata does not decode, as one a later codehub wrote may not, and removes no blob from that layout while it is there, which it also logs.
 - An installation rebuilt with a new database, as after the database is lost, is a new installation: give it a new `--backup-destination` and import from the old one. Its repository ids start again, so pointed at the old destination it would find the old layouts under its own ids; it refuses them, and backs those repositories up nowhere until it has a destination of its own. A database restored from its own backup to an earlier point keeps its installation, but give it a new `--backup-destination` too and import from the old one where needed: a repository created after that point is created again under an id the old destination already holds, and the restored installation, which cannot tell the two apart, would add to and prune the other repository's layout.
 - `codehub_bundle_backups_total` counts the passes by `outcome`: `full`, `increment`, `unchanged`, `pruned` or `failed`.
+
+## Collecting unreferenced objects
+
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), where `--collection-enabled` is given. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+
+- The collection is off by default. An installation cannot yet tell that its object store is its own, so two installations given one bucket, as a staging copy pointed at production's, would each delete the objects only the other references. Turn it on only where the bucket holds this installation's objects alone; it will be on by default once an installation checks that (issue #468).
+
+- A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
+- A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
+- What is referenced is what any changeset the log holds names, on a ref or not, what an open workspace stages, the trees of the cache refs and the outputs of the jobs and runs, followed to their files and chunks. Cache refs and outputs are kept however old for now; their removal after the output retention is not built.
+- An upload or a request that references a marked object removes the mark first, so the object stays. One that meets an object a sweep has claimed for deletion is answered as missing it, as an object never uploaded is.
+- A sweep that cannot read a tree or a chunk list a reference reaches deletes nothing and fails.
+- A sweep that stopped between claiming objects and deleting them leaves them claimed, and the next sweep of the repository deletes them. Turning `--collection-enabled` off leaves such objects claimed, and answered as missing, until it is on again; each was unreferenced for at least two graces when it was claimed. To turn the collection off with no claim left, wait until `codehub_collection_sweeps_total` counts no `stopped` or `failed` pass since each repository's last `swept` one.
+- A database restored to a point older than the grace may name objects a sweep has deleted since. Keep `--collection-grace-days` longer than the database's backups are kept, so that every point a restore can reach is younger than the grace.
+- A sweep renews its lease as it reads and checks it anew before each batch of deletions, so a sweep that stalled past its lease deletes nothing more once another worker holds the repository.
+- Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
+- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
 
 ## Kubernetes
 
@@ -248,6 +267,9 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
 | `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
 | `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
+| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083); off by default. |
+| `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
+| `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
 ## Runner options
 

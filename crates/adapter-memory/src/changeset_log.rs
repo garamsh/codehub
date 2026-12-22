@@ -167,4 +167,18 @@ impl ChangesetLog for MemoryChangesetLog {
             })
             .collect())
     }
+
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        Ok(lock(&self.changesets)
+            .iter()
+            .filter(|((of, id), _)| *of == repository && after.is_none_or(|after| *id > after))
+            .take(limit)
+            .map(|((_, id), changeset)| (*id, changeset.clone()))
+            .collect())
+    }
 }

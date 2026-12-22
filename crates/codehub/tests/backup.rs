@@ -732,6 +732,26 @@ struct SlowObjects {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl ObjectStore for SlowObjects {
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<
+        Vec<app::port::driven::source::object_store::Written>,
+        app::port::driven::source::object_store::ObjectStoreError,
+    > {
+        self.inner.written(repository, after, limit).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), app::port::driven::source::object_store::ObjectStoreError> {
+        self.inner.remove(repository, addresses).await
+    }
+
     async fn put(
         &self,
         repository: RepositoryId,

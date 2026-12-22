@@ -25,7 +25,9 @@ use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
+use app::port::driven::checks::job_queue::{
+    JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
+};
 use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::revert::RevertError;
@@ -47,6 +49,15 @@ struct FailsMainSwap(Arc<adapter_memory::MemoryChangesetLog>);
 
 #[async_trait::async_trait]
 impl ChangesetLog for FailsMainSwap {
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.0.changesets(repository, after, limit).await
+    }
+
     async fn append(
         &self,
         repository: RepositoryId,
@@ -128,6 +139,10 @@ struct RecordRefusingQueue(Arc<MemoryJobQueue>);
 
 #[async_trait::async_trait]
 impl JobQueue for RecordRefusingQueue {
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
+        self.0.referenced(repository).await
+    }
+
     async fn queue(&self, jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError> {
         self.0.queue(jobs).await
     }
