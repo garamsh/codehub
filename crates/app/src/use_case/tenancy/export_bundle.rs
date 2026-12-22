@@ -40,6 +40,7 @@ impl Export<'_> {
     /// # Errors
     ///
     /// [`ExportError::OtherRepository`] where the layout holds bundles of another repository,
+    /// [`ExportError::Changed`] where its index changed meanwhile,
     /// and otherwise the failure of a port; an object a changeset names that is missing fails it.
     pub async fn run(
         &self,
@@ -91,10 +92,18 @@ impl Export<'_> {
         self.store
             .write(BundleFile::Marker, self.format.marker())
             .await?;
-        let index = self
+        let added = self
             .format
             .add(index.as_deref(), manifest, BundleKind::Export, now)?;
-        self.store.write(BundleFile::Index, index).await?;
+        // Written only over the index read, so that what a worker's backup or prune wrote
+        // meanwhile is never lost.
+        if !self
+            .store
+            .replace(BundleFile::Index, index.as_deref(), added)
+            .await?
+        {
+            return Err(ExportError::Changed);
+        }
         Ok(())
     }
 
@@ -152,6 +161,9 @@ pub enum ExportError {
         /// Its name.
         repository: String,
     },
+    /// The layout's index changed while the export was written, as a worker's backup or prune
+    /// changes it: nothing was added to the index, and the export can be run again.
+    Changed,
     /// The repository could not be looked up.
     Directory(DirectoryError),
     /// The changeset log failed.
@@ -175,6 +187,10 @@ impl fmt::Display for ExportError {
             } => write!(
                 f,
                 "the layout holds bundles of {organisation}/{repository}; name another"
+            ),
+            Self::Changed => write!(
+                f,
+                "the layout's index changed while the export was written; run it again"
             ),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),

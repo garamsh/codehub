@@ -1,18 +1,18 @@
 //! The settings of the image registry: its token endpoint (ADR 0053) and the signer they build,
-//! and where a purge removes images from (ADR 0097).
+//! and the zot a purge removes images from (ADR 0097).
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_distribution::{DistributionImages, InvalidSettings, Settings};
-use adapter_registry_jwt::{Es256RegistryTokenIssuance, InvalidKey};
+use adapter_distribution_token::{Es256RegistryTokenIssuance, InvalidKey};
+use adapter_zot::{InvalidSettings, Settings, Store, ZotImages};
 use app::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use app::port::driven::registry::repository_images::RepositoryImages;
 use clap::Args;
 
-use crate::settings::redact_url;
+use crate::settings::{ObjectOptions, redact_url};
 
 /// The settings of the token endpoint. It is on where all four are given, and answers 404 where
 /// none is; some but not all is a mistake and stops the server.
@@ -33,11 +33,12 @@ pub struct RegistryOptions {
     pub registry_key_id: Option<String>,
 }
 
-/// Where a purge removes a repository's images from. It is given where the token endpoint's
+/// The zot a purge removes a repository's images from. It is given where the token endpoint's
 /// settings are, and only there.
 #[derive(Args, Clone, Default)]
 pub struct ImageRemovalOptions {
-    /// The URL of the registry's HTTP API.
+    /// The URL of zot's HTTP API. zot stores under `oci/` of the object store's bucket, which
+    /// the purge reads the manifests of a repository's images from.
     #[arg(long, env = "CODEHUB_REGISTRY_URL")]
     pub registry_url: Option<String>,
 }
@@ -53,7 +54,7 @@ impl fmt::Debug for ImageRemovalOptions {
 
 impl ImageRemovalOptions {
     /// What a purge removes images with, or `None` where the deployment runs no registry: neither
-    /// this setting nor the token endpoint's are given.
+    /// this setting nor the token endpoint's are given. zot stores in the bucket `objects` names.
     ///
     /// # Errors
     ///
@@ -62,6 +63,7 @@ impl ImageRemovalOptions {
     pub(crate) fn configure(
         &self,
         tokens: &RegistryOptions,
+        objects: &ObjectOptions,
         connect: Duration,
         read: Duration,
     ) -> Result<Option<Arc<dyn RepositoryImages>>, RegistryError> {
@@ -72,10 +74,17 @@ impl ImageRemovalOptions {
             (None, Some(_)) => return Err(RegistryError::Missing("CODEHUB_REGISTRY_ISSUER")),
             (Some(tokens), Some(url)) => (tokens, url),
         };
-        let images = DistributionImages::new(Settings {
+        let images = ZotImages::new(Settings {
             url,
             service: tokens.service,
             issuance: tokens.issuance,
+            store: Store {
+                endpoint: &objects.s3_endpoint,
+                region: &objects.s3_region,
+                bucket: &objects.s3_bucket,
+                access_key: &objects.s3_access_key,
+                secret_key: &objects.s3_secret_key,
+            },
             connect,
             read,
         })
@@ -251,8 +260,18 @@ mod tests {
             ImageRemovalOptions::default(),
             url("http://registry.example"),
         );
+        let objects = ObjectOptions {
+            s3_endpoint: "http://objects.example".to_owned(),
+            s3_region: "us-east-1".to_owned(),
+            s3_bucket: "codehub".to_owned(),
+            s3_access_key: "access".to_owned(),
+            s3_secret_key: "secret".to_owned(),
+            max_object_size: 1,
+            max_file_size: 1,
+            grant_expiry_seconds: 1,
+        };
         let configure = |removal: &ImageRemovalOptions, tokens: &RegistryOptions| {
-            removal.configure(tokens, second, second)
+            removal.configure(tokens, &objects, second, second)
         };
 
         let (both, neither) = (configure(&some, &on), configure(&none, &off));

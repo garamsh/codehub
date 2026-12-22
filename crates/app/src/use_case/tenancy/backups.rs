@@ -318,6 +318,22 @@ where
             )
             .await
             .map_err(|error| error.to_string())?;
+        if pruned.missing > 0 {
+            self.environment.log(&format!(
+                "backup: repository {}: {} bundles whose manifest the layout lacks left its index; \
+                 they could not be restored",
+                claim.repository.value(),
+                pruned.missing
+            ));
+        }
+        if pruned.unreadable > 0 {
+            self.environment.log(&format!(
+                "backup: repository {}: {} bundles do not decode, as a later codehub's may not; \
+                 they are kept, and no blob is removed from the layout while they are there",
+                claim.repository.value(),
+                pruned.unreadable
+            ));
+        }
         if claim.standing == Standing::Gone && pruned.left == 0 && pruned.held == 0 {
             self.schedule
                 .forget(claim)

@@ -50,11 +50,11 @@ CODEHUB_GARAM_E2E_COMPOSE := $(CURDIR)/compose.garam.yaml
 E2E_STACK := "$(BIN)/e2e-stack"
 
 # Runs the e2e package (the nextest profile e2e), against the same services and variables as `test`,
-# on the binaries `build` produced. The registry tests (names containing registry_) need
-# Distribution v3 (ADR 0053), whose image is public: the harness adds the registry, a profile of
-# compose.yaml, to the running check services without recreating them, and removes the registry
-# and its bucket service afterwards; the registry's bucket stays in the store, which `services-down`
-# removes. Name them in TEST_ARGS to run only them, as `make e2e TEST_ARGS=registry_`.
+# on the binaries `build` produced. The registry tests (names containing registry_) need zot
+# (ADR 0097), whose image is public: the harness adds the registry, a profile of compose.yaml, to
+# the running check services without recreating them, and removes it afterwards; what it stored
+# under `oci/` of the bucket stays in the store, which `services-down` removes. Name them in
+# TEST_ARGS to run only them, as `make e2e TEST_ARGS=registry_`.
 e2e: export CODEHUB_REGISTRY_E2E_DIR := $(CARGO_TARGET_DIR)/registry-e2e
 e2e: build services
 	$(E2E_STACK) registry -- cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_)' $(TEST_ARGS)
@@ -130,7 +130,7 @@ ci:
 
 # Lints the chart (deploy/helm/codehub), renders it for each set of values in its ci/ directory and
 # reports how many sets and objects (a set that renders no object fails), then asserts what the
-# garam values render: the routes, the key mounts and what the chart refuses
+# garam values render: the routes, the key mounts, the registry and what the chart refuses
 # (crates/codehub/tests/chart.rs). The run fails where it selects no test.
 .PHONY: helm-check
 helm-check:

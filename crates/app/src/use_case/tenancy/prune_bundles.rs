@@ -1,7 +1,7 @@
 //! Retention: removes from a layout the bundles older than the retention, then every blob no
 //! remaining bundle names (ADR 0071, point 11).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -33,13 +33,32 @@ pub struct Prune<'a> {
 /// What a prune left.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Pruned {
-    /// The bundles removed from the index.
+    /// The bundles removed from the index, past the retention or missing their manifest.
     pub removed: usize,
+    /// Of those, the bundles whose manifest the layout lacks: no import can restore them.
+    pub missing: usize,
     /// The bundles left.
     pub left: usize,
+    /// Of those, the bundles whose manifest or metadata does not decode, as a later codehub's
+    /// may not: while there is one, no blob is removed from the layout.
+    pub unreadable: usize,
     /// The blobs no bundle names that were written too recently to remove. With no bundle left
     /// either, the layout is gone.
     pub held: usize,
+}
+
+/// A bundle of the index, as far as it could be read.
+enum Read {
+    /// The layout lacks its manifest.
+    Missing,
+    /// Its manifest, or its metadata, does not decode.
+    Unreadable(Vec<Address>),
+    /// Its manifest decodes: the blobs it names, and when it was made where that is known, from
+    /// its metadata or else from the index.
+    Readable {
+        blobs: Vec<Address>,
+        created_at: Option<i64>,
+    },
 }
 
 impl Prune<'_> {
@@ -50,13 +69,17 @@ impl Prune<'_> {
     /// the one read, so that a backup added meanwhile stays; a layout left with no bundle and no
     /// blob loses its index and marker too.
     ///
+    /// A bundle whose manifest the layout lacks cannot be restored: it leaves the index, and is
+    /// not the newest. One whose metadata the layout lacks is as old as the index says, and is
+    /// kept, with its blobs, where the index says nothing. One whose manifest or metadata does not
+    /// decode may be a later codehub's: it is kept, and no blob is removed while it is there.
+    ///
     /// # Errors
     ///
     /// [`PruneError::OtherInstallation`] where the layout holds another installation's backups,
     /// with nothing written or removed; [`PruneError::Changed`] where the index changed since it
     /// was read; [`PruneError::Stopped`] where the progress says to stop; and otherwise the
-    /// store's or the format's. A bundle whose manifest or metadata cannot be read fails it,
-    /// since its age is not known.
+    /// store's or the format's, a layout that does not answer among them.
     pub async fn run(
         &self,
         now: i64,
@@ -66,32 +89,42 @@ impl Prune<'_> {
         let index = self.store.read(BundleFile::Index).await?;
         let mut kept = BTreeSet::new();
         let mut removed = BTreeSet::new();
+        let mut missing = 0_usize;
+        let mut unreadable = 0_usize;
         let mut left = 0_usize;
         if let Some(index) = &index {
             let bundles = self.format.bundles(index)?;
             let exports = self.format.exports(index)?;
-            let newest = bundles.last().map(|newest| newest.digest);
+            let created = self.format.created(index)?;
+            let mut read = Vec::with_capacity(bundles.len());
             for bundle in &bundles {
-                let manifest = self
-                    .format
-                    .read_manifest(&self.blob(bundle.digest).await?)?;
-                let metadata = self
-                    .format
-                    .read_metadata(&self.blob(manifest.metadata.digest).await?)?;
-                if let Some(other) = &metadata.installation
-                    && other != self.installation
-                {
-                    return Err(PruneError::OtherInstallation(other.clone()));
-                }
-                if exports.contains(&bundle.digest)
-                    || metadata.created_at >= before
-                    || (keep_newest && Some(bundle.digest) == newest)
-                {
-                    kept.insert(bundle.digest);
-                    kept.insert(manifest.metadata.digest);
-                    kept.extend(manifest.layers.iter().map(|layer| layer.digest));
-                } else {
-                    removed.insert(bundle.digest);
+                read.push((bundle.digest, self.read(bundle.digest, &created).await?));
+            }
+            let newest = read
+                .iter()
+                .rev()
+                .find(|(_, bundle)| !matches!(bundle, Read::Missing))
+                .map(|(digest, _)| *digest);
+            for (digest, bundle) in read {
+                match bundle {
+                    Read::Missing => {
+                        missing = missing.saturating_add(1);
+                        removed.insert(digest);
+                    }
+                    Read::Unreadable(blobs) => {
+                        unreadable = unreadable.saturating_add(1);
+                        kept.extend(blobs);
+                    }
+                    Read::Readable { blobs, created_at } => {
+                        if exports.contains(&digest)
+                            || created_at.is_none_or(|created_at| created_at >= before)
+                            || (keep_newest && Some(digest) == newest)
+                        {
+                            kept.extend(blobs);
+                        } else {
+                            removed.insert(digest);
+                        }
+                    }
                 }
             }
             left = bundles.len().saturating_sub(removed.len());
@@ -108,18 +141,21 @@ impl Prune<'_> {
             }
         }
         // Blobs a backup wrote and never named, as one stopped before its index, go too, once
-        // they are old enough that no backup can still be writing them.
+        // they are old enough that no backup can still be writing them. What a bundle that does
+        // not decode names is not known, so then none goes.
         let mut held = 0_usize;
-        for blob in self.store.blobs().await? {
-            if kept.contains(&blob.digest) {
-                continue;
+        if unreadable == 0 {
+            for blob in self.store.blobs().await? {
+                if kept.contains(&blob.digest) {
+                    continue;
+                }
+                if blob.written > now.saturating_sub(UNNAMED_GRACE) {
+                    held = held.saturating_add(1);
+                    continue;
+                }
+                self.step().await?;
+                self.store.remove(BundleFile::Blob(blob.digest)).await?;
             }
-            if blob.written > now.saturating_sub(UNNAMED_GRACE) {
-                held = held.saturating_add(1);
-                continue;
-            }
-            self.step().await?;
-            self.store.remove(BundleFile::Blob(blob.digest)).await?;
         }
         if left == 0 && held == 0 {
             self.step().await?;
@@ -128,8 +164,49 @@ impl Prune<'_> {
         }
         Ok(Pruned {
             removed: removed.len(),
+            missing,
             left,
+            unreadable,
             held,
+        })
+    }
+
+    /// The bundle whose manifest is `digest`, as far as it can be read, made when `created` says
+    /// where its metadata is missing.
+    async fn read(
+        &self,
+        digest: Address,
+        created: &BTreeMap<Address, i64>,
+    ) -> Result<Read, PruneError> {
+        let Some(bytes) = self.store.read(BundleFile::Blob(digest)).await? else {
+            return Ok(Read::Missing);
+        };
+        let Ok(manifest) = self.format.read_manifest(&bytes) else {
+            return Ok(Read::Unreadable(vec![digest]));
+        };
+        let mut blobs = vec![digest, manifest.metadata.digest];
+        blobs.extend(manifest.layers.iter().map(|layer| layer.digest));
+        let Some(bytes) = self
+            .store
+            .read(BundleFile::Blob(manifest.metadata.digest))
+            .await?
+        else {
+            return Ok(Read::Readable {
+                blobs,
+                created_at: created.get(&digest).copied(),
+            });
+        };
+        let Ok(metadata) = self.format.read_metadata(&bytes) else {
+            return Ok(Read::Unreadable(blobs));
+        };
+        if let Some(other) = &metadata.installation
+            && other != self.installation
+        {
+            return Err(PruneError::OtherInstallation(other.clone()));
+        }
+        Ok(Read::Readable {
+            blobs,
+            created_at: Some(metadata.created_at),
         })
     }
 
@@ -139,15 +216,6 @@ impl Prune<'_> {
         } else {
             Err(PruneError::Stopped)
         }
-    }
-
-    async fn blob(&self, digest: Address) -> Result<Vec<u8>, PruneError> {
-        self.store
-            .read(BundleFile::Blob(digest))
-            .await?
-            .ok_or_else(|| {
-                PruneError::Store(BundleStoreError(format!("the layout lacks blob {digest}")))
-            })
     }
 }
 

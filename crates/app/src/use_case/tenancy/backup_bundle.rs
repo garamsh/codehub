@@ -101,19 +101,17 @@ impl Backup<'_> {
         };
         let writer = self.writer();
         let index = self.store.read(BundleFile::Index).await?;
+        if let Some(index) = &index {
+            self.same_installation(index).await?;
+        }
         let base = match &index {
             Some(index) => self.base(index).await?,
             None => None,
         };
-        if let Some(base) = &base {
-            if base.metadata.repository_id != repository {
-                return Err(BackupError::OtherRepository(base.metadata.repository_id));
-            }
-            if let Some(other) = &base.metadata.installation
-                && other != self.installation
-            {
-                return Err(BackupError::OtherInstallation(other.clone()));
-            }
+        if let Some(base) = &base
+            && base.metadata.repository_id != repository
+        {
+            return Err(BackupError::OtherRepository(base.metadata.repository_id));
         }
         if base
             .as_ref()
@@ -179,6 +177,23 @@ impl Backup<'_> {
             return Err(BackupError::Changed);
         }
         Ok(backed_up)
+    }
+
+    /// Fails with [`BackupError::OtherInstallation`] where any bundle of `index` that records an
+    /// installation records another one: an export, which records none, may be the newest above
+    /// another installation's backups.
+    async fn same_installation(&self, index: &[u8]) -> Result<(), BackupError> {
+        for bundle in self.format.bundles(index)? {
+            if let Some(Metadata {
+                installation: Some(other),
+                ..
+            }) = self.older_metadata(bundle.digest).await?
+                && other != self.installation
+            {
+                return Err(BackupError::OtherInstallation(other));
+            }
+        }
+        Ok(())
     }
 
     /// The newest bundle of `index`, with the number of increments since the last full bundle;

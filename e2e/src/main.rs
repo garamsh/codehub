@@ -7,8 +7,8 @@
 //! - `e2e-stack keys <dir>` writes the keys alone into `dir`, a directory that exists.
 //!
 //! The stacks, named by the variables of `dev/test.env` and the Makefile:
-//! - `registry`: Distribution, the `registry` profile of `CODEHUB_E2E_COMPOSE`, added to the
-//!   running check services, with its keys in `CODEHUB_REGISTRY_E2E_DIR`;
+//! - `registry`: zot, the `registry` profile of `CODEHUB_E2E_COMPOSE`, added to the running check
+//!   services, with its keys in `CODEHUB_REGISTRY_E2E_DIR`;
 //! - `garam`: `CODEHUB_GARAM_E2E_COMPOSE` as the project `CODEHUB_GARAM_E2E_PROJECT`, with its keys
 //!   in `CODEHUB_GARAM_E2E_DIR`;
 //! - `pg-modes`: the `pg-modes` profile of `CODEHUB_E2E_COMPOSE` as the project
@@ -112,14 +112,20 @@ impl Stack {
                     OsString::from("--profile"),
                     OsString::from("registry"),
                 ],
-                up: words(&["--wait-timeout", "90", "--no-recreate", "registry"]),
+                up: words(&[
+                    "--wait-timeout",
+                    "90",
+                    "--no-recreate",
+                    "registry",
+                    "registry-ready",
+                ]),
                 down: words(&[
                     "rm",
                     "--stop",
                     "--force",
                     "--volumes",
                     "registry",
-                    "registry-bucket",
+                    "registry-ready",
                 ]),
                 keys: Some(PathBuf::from(var("CODEHUB_REGISTRY_E2E_DIR")?)),
             }),
@@ -168,8 +174,40 @@ impl Stack {
         }
         let mut up = words(&["up", "--detach", "--wait"]);
         up.extend(self.up.iter().cloned());
-        self.compose(&up).await?;
+        if let Err(error) = self.compose(&up).await {
+            // A service that never became healthy is removed with the stack, so its log is printed
+            // first: it is the only account of why it failed.
+            let _ = self
+                .compose(&words(&["logs", "--no-color", "--tail", "200"]))
+                .await;
+            self.print_health().await;
+            return Err(error);
+        }
         run(command, signals).await
+    }
+
+    /// Prints each container's last health probes, whose output its log does not hold. Best effort:
+    /// it only adds to an error already on its way.
+    async fn print_health(&self) {
+        let Ok(listed) = Command::new("docker")
+            .arg("compose")
+            .args(&self.compose)
+            .args(["ps", "--all", "--quiet"])
+            .output()
+            .await
+        else {
+            return;
+        };
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        let containers: Vec<&str> = listed.split_whitespace().collect();
+        if containers.is_empty() {
+            return;
+        }
+        let _ = Command::new("docker")
+            .args(["inspect", "--format", "{{.Name}} {{json .State.Health}}"])
+            .args(containers)
+            .status()
+            .await;
     }
 
     /// Takes the stack down and removes its keys.

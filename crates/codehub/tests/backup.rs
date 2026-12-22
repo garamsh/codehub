@@ -8,7 +8,7 @@ use adapter_memory::{
     MemoryBundleDestination, MemoryBundleStore, MemoryChangesetLog, MemoryDerivedData,
     MemoryObjectStore, MemoryRepositoryDirectory,
 };
-use adapter_oci::OciBundleFormat;
+use adapter_oci_layout::OciBundleFormat;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::{Change, Changeset};
 use app::domain::source::file::{File, FileKind};
@@ -125,6 +125,18 @@ impl Deployment {
         increments: u32,
         now: i64,
     ) -> Result<BackedUp, BackupError> {
+        self.try_backup_with(store, repository, increments, now, &Unstopped)
+            .await
+    }
+
+    async fn try_backup_with(
+        &self,
+        store: &dyn BundleStore,
+        repository: RepositoryId,
+        increments: u32,
+        now: i64,
+        progress: &dyn Progress,
+    ) -> Result<BackedUp, BackupError> {
         let installation = self.installation().await;
         Backup {
             directory: self.directory.as_ref(),
@@ -136,7 +148,7 @@ impl Deployment {
             increments,
             codehub_version: "test",
             installation: &installation,
-            progress: &Unstopped,
+            progress,
         }
         .run(repository, now)
         .await
@@ -174,6 +186,24 @@ impl Deployment {
             progress,
         }
         .run(now, before, keep_newest)
+        .await
+    }
+
+    async fn export(
+        &self,
+        store: &dyn BundleStore,
+        now: i64,
+    ) -> Result<(), app::use_case::tenancy::export_bundle::ExportError> {
+        app::use_case::tenancy::export_bundle::Export {
+            directory: self.directory.as_ref(),
+            log: self.log.as_ref(),
+            objects: self.objects.as_ref(),
+            store,
+            format: &OciBundleFormat,
+            layer_limit: u64::MAX,
+            codehub_version: "test",
+        }
+        .run(&organisation(), &name("widgets"), now)
         .await
     }
 
@@ -1237,5 +1267,407 @@ async fn an_export_in_a_layout_is_never_pruned() {
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+/// An export records no installation, so a new installation's backup looks past an export above an
+/// old installation's backups, and refuses the layout.
+#[tokio::test]
+async fn an_export_above_an_old_installation_s_backups_still_refuses_a_new_one() {
+    let old = Deployment::new().await;
+    old.land("one", b"one", FileKind::Regular).await;
+    let destination = Arc::new(MemoryBundleDestination::default());
+    assert_eq!(old.backups(&destination, START).pass().await, Swept::Done);
+    let layout = destination.of(old.id);
+    old.land("two", b"two", FileKind::Regular).await;
+    old.export(layout.as_ref(), START + DAY).await.unwrap();
+    let new = Deployment::new().await;
+    assert_eq!(new.id, old.id);
+    new.land("other", b"other", FileKind::Regular).await;
+    let before = layout.files();
+
+    let backed_up = new
+        .backups(&destination, START + 2 * DAY)
+        .back_up(new.id)
+        .await;
+
+    let Err(BackUpError::Failed(reason)) = backed_up else {
+        panic!("the backup was refused");
+    };
+    assert!(reason.contains("another installation"), "{reason}");
+    assert_eq!(layout.files(), before);
+}
+
+/// The digest of the manifest of bundle `at` of `store`, the oldest being 0.
+#[cfg(test)]
+async fn bundle(store: &MemoryBundleStore, at: usize) -> Address {
+    let index = store.read(BundleFile::Index).await.unwrap().unwrap();
+    OciBundleFormat
+        .bundles(&index)
+        .unwrap()
+        .get(at)
+        .unwrap()
+        .digest
+}
+
+/// The digest of the metadata of the bundle whose manifest is `manifest`.
+#[cfg(test)]
+async fn metadata_of(store: &MemoryBundleStore, manifest: Address) -> Address {
+    let bytes = store
+        .read(BundleFile::Blob(manifest))
+        .await
+        .unwrap()
+        .unwrap();
+    OciBundleFormat
+        .read_manifest(&bytes)
+        .unwrap()
+        .metadata
+        .digest
+}
+
+/// A bundle whose manifest the layout lacks cannot be restored: the prune takes it out of the
+/// index instead of failing on it, and keeps the bundle before it as the newest.
+#[tokio::test]
+async fn a_bundle_missing_its_manifest_leaves_the_index_and_is_not_the_newest() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    deployment.land("two", b"two", FileKind::Regular).await;
+    deployment.backup(&store, 30, START + DAY).await;
+    let first = bundle(&store, 0).await;
+    let broken = bundle(&store, 1).await;
+    store.remove(BundleFile::Blob(broken)).await.unwrap();
+
+    let pruned = deployment
+        .prune(&store, START + 60 * DAY, true)
+        .await
+        .unwrap();
+
+    assert_eq!((pruned.removed, pruned.missing, pruned.left), (1, 1, 1));
+    assert_eq!(bundle(&store, 0).await, first);
+    // The next backup builds on what is left, and the next prune finds nothing broken.
+    assert_eq!(
+        deployment.backup(&store, 30, START + 61 * DAY).await,
+        BackedUp::Increment
+    );
+    let pruned = deployment
+        .prune(&store, START + 61 * DAY, true)
+        .await
+        .unwrap();
+    assert_eq!(pruned.missing, 0);
+}
+
+/// A bundle whose metadata the layout lacks is as old as the index says it is; where the index
+/// gives no time, it is kept, and so are the blobs it names.
+#[tokio::test]
+async fn a_bundle_missing_its_metadata_is_as_old_as_the_index_says() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    deployment.land("two", b"two", FileKind::Regular).await;
+    deployment.backup(&store, 30, START + DAY).await;
+    let first = bundle(&store, 0).await;
+    let metadata = metadata_of(&store, first).await;
+    store.remove(BundleFile::Blob(metadata)).await.unwrap();
+    let index = store.read(BundleFile::Index).await.unwrap().unwrap();
+    // The same index, its first bundle named with no time.
+    let unnamed = String::from_utf8(index.clone())
+        .unwrap()
+        .replace("backup-20260101T000000Z", "renamed");
+    assert_ne!(unnamed.as_bytes(), index.as_slice());
+    let aged = MemoryBundleStore::default();
+    for (file, bytes) in store.files() {
+        aged.write(file, bytes).await.unwrap();
+    }
+    aged.write(BundleFile::Index, unnamed.into_bytes())
+        .await
+        .unwrap();
+
+    let pruned = deployment
+        .prune(&store, START + 60 * DAY, true)
+        .await
+        .unwrap();
+    let kept = deployment
+        .prune(&aged, START + 60 * DAY, true)
+        .await
+        .unwrap();
+
+    assert_eq!((pruned.removed, pruned.left), (1, 1));
+    assert_eq!((kept.removed, kept.left), (0, 2));
+    assert!(aged.read(BundleFile::Blob(first)).await.unwrap().is_some());
+    assert_eq!(layers(&aged).await, vec![1, 2]);
+}
+
+/// A bundle whose metadata does not decode may be a later codehub's: it is kept, and no blob is
+/// removed while it is there, though the bundles past the retention still leave the index.
+#[tokio::test]
+async fn a_bundle_that_does_not_decode_is_kept_and_no_blob_is_removed() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 0, START).await;
+    deployment.land("two", b"two", FileKind::Regular).await;
+    deployment.backup(&store, 0, START + DAY).await;
+    deployment.land("three", b"three", FileKind::Regular).await;
+    deployment.backup(&store, 0, START + 50 * DAY).await;
+    let oldest = bundle(&store, 0).await;
+    let later = bundle(&store, 1).await;
+    let metadata = metadata_of(&store, later).await;
+    store
+        .write(
+            BundleFile::Blob(metadata),
+            b"a later codehub's metadata".to_vec(),
+        )
+        .await
+        .unwrap();
+
+    let pruned = deployment
+        .prune(&store, START + 60 * DAY, true)
+        .await
+        .unwrap();
+
+    assert_eq!((pruned.removed, pruned.unreadable, pruned.left), (1, 1, 2));
+    assert_eq!(bundle(&store, 0).await, later);
+    assert!(
+        store
+            .read(BundleFile::Blob(oldest))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// A backup writes its index only over the one it read: a worker that took the claim and backed
+/// up meanwhile keeps its bundle, and the layout imports what it backed up.
+#[tokio::test]
+async fn a_backup_never_writes_over_an_index_another_wrote_meanwhile() {
+    let deployment = Deployment::new().await;
+    deployment.land("file", b"a", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    deployment.land("file", b"b", FileKind::Regular).await;
+    let interloper = Interloper {
+        deployment: &deployment,
+        store: &store,
+        at: START + DAY + 60,
+        done: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let backed_up = deployment
+        .try_backup_with(&store, deployment.id, 30, START + DAY, &interloper)
+        .await;
+
+    assert!(
+        matches!(backed_up, Err(BackupError::Changed)),
+        "{backed_up:?}"
+    );
+    let imported = deployment.import(&store, "copy").await;
+    assert_eq!(
+        deployment.log.read_ref(imported, Ref::Main).await.unwrap(),
+        deployment
+            .log
+            .read_ref(deployment.id, Ref::Main)
+            .await
+            .unwrap()
+    );
+}
+
+/// A layout that backs the repository up into its inner store the first time the marker is
+/// written, as a worker does while an operator's export is writing.
+#[cfg(test)]
+struct BackedUpMeanwhile<'a> {
+    deployment: &'a Deployment,
+    inner: &'a MemoryBundleStore,
+    done: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl BundleStore for BackedUpMeanwhile<'_> {
+    async fn read(
+        &self,
+        file: BundleFile,
+    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.inner.read(file).await
+    }
+
+    async fn write(
+        &self,
+        file: BundleFile,
+        bytes: Vec<u8>,
+    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        if file == BundleFile::Marker && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.deployment
+                .land("late", b"late", FileKind::Regular)
+                .await;
+            self.deployment
+                .backup(self.inner, 30, START + DAY + 60)
+                .await;
+        }
+        self.inner.write(file, bytes).await
+    }
+
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.inner.replace(file, expected, bytes).await
+    }
+
+    async fn blobs(
+        &self,
+    ) -> Result<
+        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
+        app::port::driven::tenancy::bundle_store::BundleStoreError,
+    > {
+        self.inner.blobs().await
+    }
+
+    async fn remove(
+        &self,
+        file: BundleFile,
+    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.inner.remove(file).await
+    }
+}
+
+/// An export writes its index only over the one it read: a worker's backup written meanwhile
+/// stays, and the export says to run it again.
+#[tokio::test]
+async fn an_export_never_writes_over_an_index_a_backup_wrote_meanwhile() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    let layout = BackedUpMeanwhile {
+        deployment: &deployment,
+        inner: &store,
+        done: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let exported = deployment.export(&layout, START + DAY).await;
+
+    assert!(
+        matches!(
+            exported,
+            Err(app::use_case::tenancy::export_bundle::ExportError::Changed)
+        ),
+        "{exported:?}"
+    );
+    assert_eq!(layers(&store).await.len(), 2);
+    let imported = deployment.import(&store, "copy").await;
+    assert_eq!(
+        deployment.log.read_ref(imported, Ref::Main).await.unwrap(),
+        deployment
+            .log
+            .read_ref(deployment.id, Ref::Main)
+            .await
+            .unwrap()
+    );
+}
+
+/// A repository of chunked files whose chunk lists take longer than the lease to read is still
+/// backed up: the claim is renewed between the reads of the chunk lists too.
+#[tokio::test]
+async fn reading_the_chunk_lists_longer_than_the_lease_keeps_the_claim() {
+    let deployment = Deployment::new().await;
+    // One large file at twenty paths: its chunk list is read once for each.
+    let bytes: Vec<u8> = (0..9 * 1024 * 1024_u32)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect();
+    let list = ChunkList::of(bytes.as_slice()).unwrap();
+    for (offset, chunk) in list.placed() {
+        let start = usize::try_from(offset).unwrap();
+        let end = start + chunk.length as usize;
+        deployment
+            .objects
+            .put(deployment.id, bytes.get(start..end).unwrap().to_vec())
+            .await
+            .unwrap();
+    }
+    let content = deployment
+        .objects
+        .put(deployment.id, list.encode())
+        .await
+        .unwrap();
+    for file in 0..20 {
+        deployment
+            .land_file(
+                &format!("file-{file}"),
+                File {
+                    chunked: true,
+                    kind: FileKind::Regular,
+                    content,
+                },
+            )
+            .await;
+    }
+    let destination = Arc::new(MemoryBundleDestination::default());
+    let clock = Clock(Arc::default());
+    let objects = Arc::new(SlowObjects {
+        inner: deployment.objects.clone(),
+        clock: clock.clone(),
+        rival: Arc::new(deployment.directory.backups()),
+        repository: deployment.id,
+        rival_claimed: std::sync::Mutex::new(None),
+    });
+    let backups = Backups {
+        objects: objects.clone(),
+        ..deployment.backups_in(&destination, clock.clone())
+    };
+
+    assert_eq!(backups.pass().await, Swept::Done);
+
+    assert_eq!(*objects.rival_claimed.lock().unwrap(), Some(false));
+    assert_eq!(
+        layers(destination.of(deployment.id).as_ref()).await,
+        vec![1]
+    );
+}
+
+/// A purged repository's layout holding a blob too recent to remove is not forgotten: a later
+/// pass removes the blob, and only then is the layout forgotten.
+#[tokio::test]
+async fn a_purged_repository_s_layout_with_a_recent_blob_is_kept_until_it_goes() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let destination = Arc::new(MemoryBundleDestination::default());
+    assert_eq!(
+        deployment.backups(&destination, START).pass().await,
+        Swept::Done
+    );
+    purge(&deployment).await;
+    let later = START + 60 * DAY;
+    let layout = destination.of(deployment.id);
+    layout.write_at(later);
+    layout
+        .write(BundleFile::Blob(Address::of(b"recent")), b"recent".to_vec())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        deployment.backups(&destination, later).pass().await,
+        Swept::Done
+    );
+    assert_ne!(layout.files(), Vec::new());
+
+    assert_eq!(
+        deployment
+            .backups(&destination, later + 2 * DAY)
+            .pass()
+            .await,
+        Swept::Done
+    );
+    assert_eq!(layout.files(), Vec::new());
+    assert_eq!(
+        deployment
+            .backups(&destination, later + 4 * DAY)
+            .pass()
+            .await,
+        Swept::Idle
     );
 }
