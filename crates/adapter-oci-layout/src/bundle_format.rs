@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 use std::io::Read;
 use std::str::FromStr;
@@ -12,9 +12,9 @@ use oci_spec::image::{
     MediaType,
 };
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
+use time::{OffsetDateTime, PrimitiveDateTime};
 
 const ARTIFACT_TYPE: &str = "application/vnd.garamsh.codehub.bundle.v1";
 const CONFIG_TYPE: &str = "application/vnd.garamsh.codehub.bundle.config.v1+json";
@@ -118,6 +118,17 @@ fn write_index(manifests: Vec<Descriptor>) -> Result<Vec<u8>, BundleFormatError>
         .build()
         .map_err(invalid)?;
     serde_json::to_vec(&index).map_err(invalid)
+}
+
+/// The time `stamp`, as [`BundleFormat::add`] writes it in a bundle's name; `None` where it is
+/// not one.
+fn stamped(stamp: &str) -> Option<i64> {
+    PrimitiveDateTime::parse(
+        stamp,
+        format_description!("[year][month][day]T[hour][minute][second]Z"),
+    )
+    .ok()
+    .map(|at| at.assume_utc().unix_timestamp())
 }
 
 fn ref_name(descriptor: &Descriptor) -> Option<&str> {
@@ -303,6 +314,21 @@ impl BundleFormat for OciBundleFormat {
             .collect()
     }
 
+    fn created(&self, index: &[u8]) -> Result<BTreeMap<Address, i64>, BundleFormatError> {
+        let mut created = BTreeMap::new();
+        for held in read_index(index)?.manifests() {
+            let stamp = ref_name(held).and_then(|name| {
+                name.strip_prefix("backup-")
+                    .or_else(|| name.strip_prefix("export-"))
+            });
+            let Some(at) = stamp.and_then(stamped) else {
+                continue;
+            };
+            created.insert(blob(held, MediaType::ImageManifest.as_ref())?.digest, at);
+        }
+        Ok(created)
+    }
+
     fn without(
         &self,
         index: &[u8],
@@ -360,6 +386,28 @@ mod tests {
             codehub_version: "0.0.0".to_owned(),
             installation: Some("installation".to_owned()),
         }
+    }
+
+    #[test]
+    fn the_index_gives_each_bundle_the_time_it_was_added_at() {
+        let backup = Blob::of(b"backup");
+        let export = Blob::of(b"export");
+        let index = OciBundleFormat
+            .add(None, backup, BundleKind::Backup, 1_700_000_000)
+            .unwrap();
+        let index = OciBundleFormat
+            .add(Some(&index), export, BundleKind::Export, 1_700_000_061)
+            .unwrap();
+
+        let created = OciBundleFormat.created(&index).unwrap();
+
+        assert_eq!(
+            created,
+            BTreeMap::from([
+                (backup.digest, 1_700_000_000),
+                (export.digest, 1_700_000_061)
+            ])
+        );
     }
 
     #[test]

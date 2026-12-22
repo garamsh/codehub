@@ -1,7 +1,7 @@
 //! The bundle format: how a bundle's layers, metadata, manifest and index are written as bytes
 //! and read back (ADR 0071). The format itself is the adapter's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::domain::source::address::Address;
@@ -84,6 +84,15 @@ pub trait BundleFormat: Send + Sync {
     ///
     /// [`BundleFormatError`] where `index` is not an index of this format.
     fn exports(&self, index: &[u8]) -> Result<BTreeSet<Address>, BundleFormatError>;
+
+    /// When `index` says each bundle was made, in seconds since 1970-01-01T00:00:00Z, by the
+    /// digest of its manifest: the time the index names it by, to the second. A bundle whose name
+    /// gives no time is not listed.
+    ///
+    /// # Errors
+    ///
+    /// [`BundleFormatError::Invalid`] where `index` is not an index.
+    fn created(&self, index: &[u8]) -> Result<BTreeMap<Address, i64>, BundleFormatError>;
 
     /// `index` without the bundles whose manifest is one of `removed`.
     ///
