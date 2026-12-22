@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use runner::driver::EnvironmentFile;
+
 use super::*;
-use crate::driver::EnvironmentFile;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -37,9 +38,20 @@ fn environment(
     }
 }
 
+/// Starts `environment`, waits for its end and removes it, as the runner does.
 async fn run(driver: &HostDriver, environment: &Environment) -> Ended {
-    let (_signal, stop) = Stop::channel();
-    driver.run(environment, stop).await.unwrap()
+    driver.start(environment).await.unwrap();
+    let ended = driver.wait(&environment.name).await.unwrap();
+    driver.remove(&environment.name).await.unwrap();
+    ended
+}
+
+/// The names of what is left in `dir`.
+fn left(dir: &Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect()
 }
 
 #[tokio::test]
@@ -53,10 +65,7 @@ async fn the_program_runs_in_a_directory_of_its_own_that_is_removed_after() {
     assert_eq!(ended.end, End::Exited(3));
     assert!(ended.log.contains("codehub-env-job-7-"), "{}", ended.log);
     assert!(ended.log.contains("oops"), "{}", ended.log);
-    let left: Vec<_> = std::fs::read_dir(&work)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    let left = left(&work);
     assert!(left.is_empty(), "{left:?}");
     std::fs::remove_dir_all(&work).unwrap();
 }
@@ -156,11 +165,7 @@ async fn clearing_removes_the_environments_no_runner_holds_and_nothing_else() {
     std::fs::create_dir_all(work.join("objects")).unwrap();
     let driver = HostDriver::new(work.clone());
     assert_eq!(driver.clear().await.unwrap(), 1);
-    let left: Vec<_> = std::fs::read_dir(&work)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, ["objects"]);
+    assert_eq!(left(&work), ["objects"]);
     // A work directory that is not there yet has nothing to clear.
     let absent = HostDriver::new(work.join("absent"));
     assert_eq!(absent.clear().await.unwrap(), 0);
@@ -221,36 +226,95 @@ async fn a_stop_asks_the_program_to_end_and_kills_it_after_the_grace() {
     let driver = HostDriver::new(work.clone()).with_grace(Duration::from_millis(300));
     // A program that ends on SIGTERM, and one that ignores it.
     for script in ["sleep 60 & wait", "trap '' TERM; while :; do sleep 1; done"] {
-        let (signal, stop) = Stop::channel();
         let environment = environment(script, &[], Vec::new());
-        let running = driver.run(&environment, stop);
-        tokio::pin!(running);
+        driver.start(&environment).await.unwrap();
+        let waiting = driver.wait(&environment.name);
+        tokio::pin!(waiting);
         let started = Instant::now();
         tokio::select! {
-            _ = &mut running => panic!("it ended by itself"),
-            () = tokio::time::sleep(Duration::from_millis(300)) => signal.send(),
+            _ = &mut waiting => panic!("it ended by itself"),
+            () = tokio::time::sleep(Duration::from_millis(300)) => {
+                driver.stop(&environment.name).await.unwrap();
+            }
         }
-        let ended = running.await.unwrap();
+        let ended = waiting.await.unwrap();
         assert_eq!(ended.end, End::Stopped);
         assert!(started.elapsed() < Duration::from_secs(20), "{script}");
+        driver.remove(&environment.name).await.unwrap();
     }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_asked_before_the_wait_stops_the_program_once_waited_for() {
+    let work = scratch();
+    let driver = HostDriver::new(work.clone()).with_grace(Duration::from_millis(300));
+    let environment = environment("sleep 60", &[], Vec::new());
+    driver.start(&environment).await.unwrap();
+    driver.stop(&environment.name).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(20), driver.wait(&environment.name))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.end, End::Stopped);
+    driver.remove(&environment.name).await.unwrap();
+    assert!(left(&work).is_empty());
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_started_environment_no_wait_took_kills_its_program_and_its_directory() {
+    let work = scratch();
+    let driver = HostDriver::new(work.clone());
+    let marker = work.join("marker");
+    let script = format!("sleep 1; touch {}", marker.display());
+    let environment = environment(&script, &[], Vec::new());
+    driver.start(&environment).await.unwrap();
+    assert_eq!(left(&work).len(), 1, "its directory is made");
+    driver.remove(&environment.name).await.unwrap();
+    assert!(left(&work).is_empty());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!marker.exists(), "the program was killed");
+    // The environment is gone: it is not waited for, and removing it again succeeds.
+    assert!(matches!(
+        driver.wait(&environment.name).await,
+        Err(DriverError::Unknown(_))
+    ));
+    driver.remove(&environment.name).await.unwrap();
+    driver.stop(&environment.name).await.unwrap();
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_second_start_of_a_started_name_is_refused() {
+    let work = scratch();
+    let driver = HostDriver::new(work.clone());
+    let environment = environment("sleep 60", &[], Vec::new());
+    driver.start(&environment).await.unwrap();
+    let error = driver.start(&environment).await.unwrap_err();
+    assert!(matches!(error, DriverError::Environment(_)), "{error}");
+    driver.remove(&environment.name).await.unwrap();
+    // The control: once removed, the name starts again.
+    driver.start(&environment).await.unwrap();
+    driver.remove(&environment.name).await.unwrap();
     std::fs::remove_dir_all(&work).unwrap();
 }
 
 #[tokio::test]
 async fn a_program_that_is_not_there_is_a_start_error_and_its_directory_is_removed() {
     let work = scratch();
-    let (_signal, stop) = Stop::channel();
     let environment = Environment {
         command: vec!["/nonexistent/job-agent".into()],
         ..environment("", &[], Vec::new())
     };
-    let error = HostDriver::new(work.clone())
-        .run(&environment, stop)
-        .await
-        .unwrap_err();
+    let driver = HostDriver::new(work.clone());
+    let error = driver.start(&environment).await.unwrap_err();
     assert!(matches!(error, DriverError::Start(_)), "{error}");
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    assert!(matches!(
+        driver.wait(&environment.name).await,
+        Err(DriverError::Unknown(_))
+    ));
     std::fs::remove_dir_all(&work).unwrap();
 }
 

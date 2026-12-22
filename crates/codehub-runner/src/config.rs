@@ -15,6 +15,9 @@ pub const DEFAULT_JOB_AGENT_COMMAND: &str = "job-agent";
 /// The default of `--drain-timeout`, 10 minutes.
 pub const DEFAULT_DRAIN_TIMEOUT_SECONDS: u64 = 10 * 60;
 
+/// The default of `--start-timeout`, 10 minutes.
+pub const DEFAULT_START_TIMEOUT_SECONDS: u64 = 10 * 60;
+
 /// The most bytes the host driver's shared object cache keeps between jobs by default: 10 GiB.
 pub const DEFAULT_OBJECT_CACHE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
 
@@ -43,7 +46,7 @@ pub struct CheckExecutor {
     /// Seconds after which the job is stopped as timed out.
     #[arg(
         long,
-        default_value_t = crate::check_executor::DEFAULT_TIMEOUT_SECONDS,
+        default_value_t = runner::check_executor::DEFAULT_TIMEOUT_SECONDS,
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub timeout: u64,
@@ -158,6 +161,16 @@ pub struct Config {
     )]
     pub drain_timeout: u64,
 
+    /// Seconds a job's environment has to start, after which it is removed and its job released
+    /// to the queue.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_START_TIMEOUT",
+        default_value_t = DEFAULT_START_TIMEOUT_SECONDS,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub start_timeout: u64,
+
     /// Where a job's command runs.
     #[arg(
         long,
@@ -209,6 +222,7 @@ impl fmt::Debug for Config {
             max_jobs,
             name,
             drain_timeout,
+            start_timeout,
             executor,
             object_cache_size,
         } = self;
@@ -227,6 +241,7 @@ impl fmt::Debug for Config {
             .field("max_jobs", max_jobs)
             .field("name", name)
             .field("drain_timeout", drain_timeout)
+            .field("start_timeout", start_timeout)
             .field("executor", executor)
             .field("object_cache_size", object_cache_size)
             .finish()
@@ -267,6 +282,16 @@ mod tests {
         let config = parse(&[&server[..], &set].concat()).unwrap();
         assert_eq!((config.max_jobs.get(), config.drain_timeout), (3, 5));
         assert_eq!(config.name.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn an_environment_has_ten_minutes_to_start_unless_told_otherwise_and_never_none() {
+        let server = ["--server", "http://s", "--token-file", "/t"];
+        assert_eq!(parse(&server).unwrap().start_timeout, 600);
+        let set = [&server[..], &["--start-timeout", "30"]].concat();
+        assert_eq!(parse(&set).unwrap().start_timeout, 30);
+        let none = [&server[..], &["--start-timeout", "0"]].concat();
+        assert!(parse(&none).is_err());
     }
 
     #[test]

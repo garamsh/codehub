@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::StatusCode;
+use runner::driver::Isolation;
+use runner::job_source::{
+    Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
+};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::config::ExecutorKind;
-use crate::driver::Isolation;
-use crate::job_source::{
-    Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
-};
 use crate::token::TokenSource;
 
 /// How long a claim may take. The server holds it, so this exceeds any hold.

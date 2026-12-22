@@ -1,7 +1,7 @@
 //! The runner's loop: claim jobs up to a limit, start each one's agent in an environment of its
 //! own while heartbeating it, report the job where the agent could not, release it where the
-//! runner gives it up, drain on shutdown, and sweep the environments no runner holds (ADR 0080,
-//! ADR 0096).
+//! runner gives it up or its environment did not start in time, drain on shutdown, and sweep the
+//! environments no runner holds (ADR 0080, ADR 0096).
 
 use std::convert::Infallible;
 use std::future::{Future, pending};
@@ -16,9 +16,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, sleep_until};
 use tracing::Instrument;
 
-use crate::driver::{
-    Driver, End, Ended, Environment, EnvironmentFile, Isolation, Stop, StopSignal,
-};
+use crate::driver::{Driver, DriverError, End, Ended, Environment, EnvironmentFile, Isolation};
 use crate::job_source::{
     Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
 };
@@ -58,6 +56,8 @@ pub struct Options {
     /// How long held jobs have to end once shutdown is asked, before they are stopped and
     /// released.
     pub drain_timeout: Duration,
+    /// How long a job's environment has to start before it is removed and its job released.
+    pub start_timeout: Duration,
 }
 
 /// How the runner starts a job's agent (issue #447 item 18).
@@ -184,6 +184,7 @@ async fn serve(
                             Arc::clone(driver),
                             job,
                             environment,
+                            options.start_timeout,
                             abandon.subscribe(),
                         );
                         jobs.spawn(run.instrument(span));
@@ -205,6 +206,40 @@ async fn serve(
 fn log_lost(ended: Result<(), JoinError>) {
     if let Err(error) = ended {
         eprintln!("a job's task failed: {error}");
+    }
+}
+
+/// The sending half of a request to stop a job's environment.
+struct StopSignal(watch::Sender<bool>);
+
+impl StopSignal {
+    /// Asks for the environment to be stopped.
+    fn send(&self) {
+        self.0.send_replace(true);
+    }
+}
+
+/// The receiving half of a stop request, which the job's task watches while its environment
+/// starts and runs.
+struct Stop(watch::Receiver<bool>);
+
+impl Stop {
+    /// A signal and the request it sends.
+    fn channel() -> (StopSignal, Self) {
+        let (sender, receiver) = watch::channel(false);
+        (StopSignal(sender), Self(receiver))
+    }
+
+    /// Waits until a stop is requested. Where the signal is dropped without one, never returns.
+    async fn requested(&mut self) {
+        loop {
+            if *self.0.borrow_and_update() {
+                return;
+            }
+            if self.0.changed().await.is_err() {
+                pending::<()>().await;
+            }
+        }
     }
 }
 
@@ -234,6 +269,7 @@ async fn run_job(
     driver: Arc<dyn Driver>,
     job: Job,
     environment: Environment,
+    start_timeout: Duration,
     mut abandon: watch::Receiver<bool>,
 ) {
     match &job.kind {
@@ -246,33 +282,44 @@ async fn run_job(
             job.id, job.organisation, job.repository
         ),
     }
-    let (signal, stop) = Stop::channel();
+    let (signal, mut stop) = Stop::channel();
     let stopping = Mutex::new(None);
-    let running = driver
-        .run(&environment, stop)
-        .instrument(tracing::info_span!("environment"));
-    tokio::pin!(running);
-    let result = tokio::select! {
-        result = &mut running => result,
-        never = keep_alive(source.as_ref(), &job, &signal, &stopping) => match never {},
-        never = give_up(&mut abandon, &signal, &stopping) => match never {},
+    let ran = {
+        let watched = drive(driver.as_ref(), &environment, start_timeout, &mut stop)
+            .instrument(tracing::info_span!("environment"));
+        tokio::select! {
+            ran = watched => ran,
+            never = keep_alive(source.as_ref(), &job, &signal, &stopping) => match never {},
+            never = give_up(&mut abandon, &signal, &stopping) => match never {},
+        }
     };
+    if let Err(error) = driver.remove(&environment.name).await {
+        eprintln!("job {}: removing its environment failed: {error}", job.id);
+    }
     let stopping = *stopping.lock().unwrap_or_else(PoisonError::into_inner);
-    let outcome = match (result, stopping) {
+    let outcome = match (ran, stopping) {
         // An environment that ended by itself is reported, even where the drain gave it up.
-        (Ok(ended), _) if ended.end != End::Stopped => {
+        (Ran::Ended(Ok(ended)), _) if ended.end != End::Stopped => {
             match settle(source.as_ref(), &job, &ended).await {
                 Some(report) => Outcome::Report(report),
                 None => Outcome::Forget,
             }
         }
         (_, Some(Stopping::Released)) => Outcome::Release,
-        (Err(error), _) => Outcome::Report(Report {
+        (Ran::NotStarted, None) => {
+            eprintln!(
+                "job {}: its environment did not start within {} s",
+                job.id,
+                start_timeout.as_secs()
+            );
+            Outcome::Release
+        }
+        (Ran::Ended(Err(error)), _) => Outcome::Report(Report {
             status: Status::Failed,
             output: error.to_string(),
         }),
-        (Ok(_), Some(Stopping::Asked(reason))) => Outcome::Report(stopped(reason)),
-        (Ok(_), Some(Stopping::NotHeld) | None) => Outcome::Forget,
+        (_, Some(Stopping::Asked(reason))) => Outcome::Report(stopped(reason)),
+        (_, Some(Stopping::NotHeld) | None) => Outcome::Forget,
     };
     match outcome {
         Outcome::Report(report) => {
@@ -289,6 +336,43 @@ async fn run_job(
         }
         Outcome::Forget => eprintln!("job {} ended", job.id),
     }
+}
+
+/// How far a job's environment got.
+enum Ran {
+    /// It did not start within the start timeout, or a stop came before it started.
+    NotStarted,
+    /// It started, or could not, and this is how it ended.
+    Ended(Result<Ended, DriverError>),
+}
+
+/// Starts `environment` within `start_timeout`, waits for its end, and asks the driver to stop it
+/// once `stop` is requested. A stop requested before the start completes abandons the start.
+async fn drive(
+    driver: &dyn Driver,
+    environment: &Environment,
+    start_timeout: Duration,
+    stop: &mut Stop,
+) -> Ran {
+    let started = tokio::select! {
+        started = tokio::time::timeout(start_timeout, driver.start(environment)) => started,
+        () = stop.requested() => return Ran::NotStarted,
+    };
+    match started {
+        Err(_elapsed) => return Ran::NotStarted,
+        Ok(Err(error)) => return Ran::Ended(Err(error)),
+        Ok(Ok(())) => {}
+    }
+    let waiting = driver.wait(&environment.name);
+    tokio::pin!(waiting);
+    tokio::select! {
+        ended = &mut waiting => return Ran::Ended(ended),
+        () = stop.requested() => {}
+    }
+    if let Err(error) = driver.stop(&environment.name).await {
+        eprintln!("environment {}: stopping failed: {error}", environment.name);
+    }
+    Ran::Ended(waiting.await)
 }
 
 /// Stops the environment once the drain gives up on the running jobs, and then waits forever.

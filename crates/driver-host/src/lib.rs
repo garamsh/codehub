@@ -1,7 +1,8 @@
 //! The host driver (ADR 0096): an environment is a directory of this machine, and its program a
 //! process group of the runner's user started in it. It isolates nothing: a runner on it must be
-//! trusted with what its jobs run.
+//! trusted with what its jobs run. It implements the driver port of the crate `runner`.
 
+use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -12,12 +13,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use runner::driver::{Driver, DriverError, End, Ended, Environment, Isolation};
 use rustix::process::{Pid, Signal, geteuid};
 use rustix::rand::{GetRandomFlags, getrandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
-
-use crate::driver::{Driver, DriverError, End, Ended, Environment, Isolation, Stop};
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 /// What the name of each environment's directory under the work directory starts with.
 const ENVIRONMENT_DIR_PREFIX: &str = "codehub-env-";
@@ -39,6 +41,22 @@ pub struct HostDriver {
     cache_size: Option<u64>,
     hidden: Vec<String>,
     grace: Duration,
+    /// The environments started and not yet removed, by name.
+    started: Mutex<HashMap<String, Arc<Started>>>,
+}
+
+/// A started environment: its locked directory and its program, until it is removed.
+struct Started {
+    claimed: Claimed,
+    /// The program, until a wait or the removal takes it.
+    child: Mutex<Option<Child>>,
+    /// The program's process group.
+    group: Option<Pid>,
+    log: Arc<Mutex<Tail>>,
+    /// The tasks reading the program's output into the log, until a wait takes them.
+    drains: Mutex<Vec<JoinHandle<()>>>,
+    /// Set once a stop is asked.
+    stop: watch::Sender<bool>,
 }
 
 impl HostDriver {
@@ -53,6 +71,7 @@ impl HostDriver {
             work_dir,
             hidden: Vec::new(),
             grace: STOP_GRACE,
+            started: Mutex::new(HashMap::new()),
         }
     }
 
@@ -111,12 +130,12 @@ impl HostDriver {
         self
     }
 
-    async fn run_in(
+    /// Places the environment's files under `dir` and starts its program there.
+    async fn spawn_in(
         &self,
         dir: &Path,
         environment: &Environment,
-        mut stop: Stop,
-    ) -> Result<Ended, DriverError> {
+    ) -> Result<Spawned, DriverError> {
         // A file lands under the directory at its path, and a variable that names the file's
         // path names where it landed.
         let mut placed = Vec::new();
@@ -196,6 +215,95 @@ impl HostDriver {
         if let Some(err) = child.stderr.take() {
             drains.push(tokio::spawn(read_into(err, Arc::clone(&log))));
         }
+        Ok(Spawned {
+            child,
+            group,
+            log,
+            drains,
+        })
+    }
+
+    /// The started environment `name`.
+    fn get(&self, name: &str) -> Option<Arc<Started>> {
+        self.started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
+    }
+}
+
+/// A program just started, with the tasks reading its output.
+struct Spawned {
+    child: Child,
+    group: Option<Pid>,
+    log: Arc<Mutex<Tail>>,
+    drains: Vec<JoinHandle<()>>,
+}
+
+#[async_trait]
+impl Driver for HostDriver {
+    fn isolation(&self) -> Isolation {
+        Isolation::None
+    }
+
+    /// Makes the environment's directory, places its files and starts its program, which is
+    /// running when this returns: the host driver starts at once.
+    async fn start(&self, environment: &Environment) -> Result<(), DriverError> {
+        if self.get(&environment.name).is_some() {
+            return Err(DriverError::Environment(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                format!("environment {} is already started", environment.name),
+            )));
+        }
+        let work_dir = self.work_dir.clone();
+        let name = environment.name.clone();
+        let claimed = blocking(move || {
+            std::fs::create_dir_all(&work_dir)?;
+            Claimed::make(&work_dir, &name)
+        })
+        .await
+        .map_err(DriverError::Environment)?;
+        match self.spawn_in(&claimed.dir, environment).await {
+            Ok(spawned) => {
+                let (stop, _) = watch::channel(false);
+                let started = Started {
+                    claimed,
+                    child: Mutex::new(Some(spawned.child)),
+                    group: spawned.group,
+                    log: spawned.log,
+                    drains: Mutex::new(spawned.drains),
+                    stop,
+                };
+                self.started
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(environment.name.clone(), Arc::new(started));
+                Ok(())
+            }
+            Err(error) => {
+                remove_dir(&environment.name, &claimed.dir).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Waits for the program to exit, or, once a stop is asked, sends its process group `SIGTERM`
+    /// and `SIGKILL` after the grace; then kills what it left running in its group and returns the
+    /// end of its output.
+    async fn wait(&self, name: &str) -> Result<Ended, DriverError> {
+        let started = self
+            .get(name)
+            .ok_or_else(|| DriverError::Unknown(name.to_owned()))?;
+        let taken = started
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(mut child) = taken else {
+            return Err(DriverError::Unknown(name.to_owned()));
+        };
+        let mut stop = started.stop.subscribe();
         let end = tokio::select! {
             status = child.wait() => {
                 let status = status.map_err(DriverError::Start)?;
@@ -205,21 +313,24 @@ impl HostDriver {
                     (None, None) => End::Exited(-1),
                 }
             }
-            () = stop.requested() => {
-                signal(group, Signal::TERM);
+            () = stopped(&mut stop) => {
+                signal(started.group, Signal::TERM);
                 if tokio::time::timeout(self.grace, child.wait()).await.is_err() {
-                    signal(group, Signal::KILL);
+                    signal(started.group, Signal::KILL);
                     let _ = child.wait().await;
                 }
                 End::Stopped
             }
         };
         // Whatever the program left running in its group goes with it.
-        signal(group, Signal::KILL);
-        let aborts: Vec<_> = drains
-            .iter()
-            .map(tokio::task::JoinHandle::abort_handle)
-            .collect();
+        signal(started.group, Signal::KILL);
+        let drains = std::mem::take(
+            &mut *started
+                .drains
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let aborts: Vec<_> = drains.iter().map(JoinHandle::abort_handle).collect();
         let drained = async {
             for drain in drains {
                 let _ = drain.await;
@@ -230,45 +341,76 @@ impl HostDriver {
                 abort.abort();
             }
         }
-        let log = log.lock().unwrap_or_else(PoisonError::into_inner).text();
+        let log = started
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .text();
         Ok(Ended { end, log })
     }
-}
 
-#[async_trait]
-impl Driver for HostDriver {
-    fn isolation(&self) -> Isolation {
-        Isolation::None
-    }
-
-    async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError> {
-        let work_dir = self.work_dir.clone();
-        let name = environment.name.clone();
-        let claimed = blocking(move || {
-            std::fs::create_dir_all(&work_dir)?;
-            Claimed::make(&work_dir, &name)
-        })
-        .await
-        .map_err(DriverError::Environment)?;
-        let result = self.run_in(&claimed.dir, environment, stop).await;
-        if let Err(error) = tokio::fs::remove_dir_all(&claimed.dir).await {
-            eprintln!(
-                "environment {}: removing {} failed: {error}",
-                environment.name,
-                claimed.dir.display()
-            );
+    async fn stop(&self, name: &str) -> Result<(), DriverError> {
+        if let Some(started) = self.get(name) {
+            started.stop.send_replace(true);
         }
-        result
+        Ok(())
     }
 
-    /// An environment of this driver is removed by the run that made it, and a program it left
-    /// is not one the driver could tell from the runner's own: there is nothing to sweep.
+    /// An environment of this driver is removed by the runner that started it, and a program it
+    /// left is not one the driver could tell from the runner's own: there is nothing to sweep.
     async fn list(&self) -> Result<Vec<String>, DriverError> {
         Ok(Vec::new())
     }
 
-    async fn remove(&self, _: &str) -> Result<(), DriverError> {
+    /// Kills the program where no wait took it, with its group, and removes the directory. An
+    /// environment this runner did not start is not one it can find: removing it succeeds.
+    async fn remove(&self, name: &str) -> Result<(), DriverError> {
+        let removed = self
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
+        let Some(started) = removed else {
+            return Ok(());
+        };
+        let taken = started
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(mut child) = taken {
+            signal(started.group, Signal::KILL);
+            let _ = child.wait().await;
+        }
+        let drains = std::mem::take(
+            &mut *started
+                .drains
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for drain in drains {
+            drain.abort();
+        }
+        remove_dir(name, &started.claimed.dir).await;
         Ok(())
+    }
+}
+
+/// Waits until `stop` holds a stop request, or forever where its sender is gone without one.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Removes the environment `name`'s directory `dir`, and logs a failure: a directory left behind
+/// is removed by the next runner that starts.
+async fn remove_dir(name: &str, dir: &Path) {
+    if let Err(error) = tokio::fs::remove_dir_all(dir).await {
+        eprintln!(
+            "environment {name}: removing {} failed: {error}",
+            dir.display()
+        );
     }
 }
 

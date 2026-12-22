@@ -245,6 +245,7 @@ The runner is configured by options, and by the variables where the table gives 
 | `--once` | - | no | Claim once, run the job, and exit. |
 | `--max-jobs` | `CODEHUB_RUNNER_MAX_JOBS` | no | The most jobs run at once, 1 by default; the runner keeps one claim outstanding while it holds fewer. |
 | `--drain-timeout` | `CODEHUB_RUNNER_DRAIN_TIMEOUT` | no | Seconds running jobs have to end after `SIGTERM`, 600 by default; the runner then stops those left, releases them to the queue and exits. Give the process manager longer than this before it kills the runner. |
+| `--start-timeout` | `CODEHUB_RUNNER_START_TIMEOUT` | no | Seconds a job's environment has to start, 600 by default; one that has not started by then is removed and its job released to the queue for another runner. The host executor starts at once. |
 | `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine. |
 
 ## Checking an executor

@@ -1,6 +1,6 @@
 //! Tests of the runner's loop against a scripted server and a scripted driver.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
 
@@ -115,15 +115,32 @@ impl JobSource for Source {
     }
 }
 
-/// Ends after `after` with `end`, or when asked to stop; keeps the environments it was given, and
-/// how many run at once. An isolating one lists `listed` and keeps what it was asked to remove.
+/// How the scripted driver answers a start.
+#[derive(Clone)]
+enum Starting {
+    /// It starts at once.
+    Starts,
+    /// It cannot start, for this reason.
+    Fails(String),
+    /// It starts after this long.
+    Slow(Duration),
+    /// It never starts, as a backend that finds no place for the environment.
+    Hangs,
+}
+
+/// Starts as `starting` says, then ends after `after` with `end`, or once asked to stop; keeps the
+/// environments it was given, how many run at once, the stops it was asked and what it removed. An
+/// isolating one lists `listed`.
 struct Runs {
+    starting: Starting,
     after: Duration,
-    end: Result<End, String>,
+    end: End,
     started: Mutex<Vec<Environment>>,
     running: Mutex<(usize, usize)>,
     isolation: Isolation,
     listed: Vec<String>,
+    stops: Mutex<HashMap<String, watch::Sender<bool>>>,
+    stopped: Mutex<Vec<String>>,
     removed: Mutex<Vec<String>>,
 }
 
@@ -133,16 +150,39 @@ impl Driver for Runs {
         self.isolation
     }
 
-    async fn run(&self, environment: &Environment, stop: Stop) -> Result<Ended, DriverError> {
+    async fn start(&self, environment: &Environment) -> Result<(), DriverError> {
         self.started.lock().unwrap().push(environment.clone());
-        {
-            let mut running = self.running.lock().unwrap();
-            running.0 += 1;
-            running.1 = running.1.max(running.0);
+        match self.starting.clone() {
+            Starting::Starts => {}
+            Starting::Fails(text) => {
+                return Err(DriverError::Start(std::io::Error::other(text)));
+            }
+            Starting::Slow(after) => tokio::time::sleep(after).await,
+            Starting::Hangs => pending::<()>().await,
         }
-        let ended = self.wait(stop).await;
+        let (sender, _) = watch::channel(false);
+        self.stops
+            .lock()
+            .unwrap()
+            .insert(environment.name.clone(), sender);
+        let mut running = self.running.lock().unwrap();
+        running.0 += 1;
+        running.1 = running.1.max(running.0);
+        Ok(())
+    }
+
+    async fn wait(&self, name: &str) -> Result<Ended, DriverError> {
+        let ended = self.waited(name).await;
         self.running.lock().unwrap().0 -= 1;
         ended
+    }
+
+    async fn stop(&self, name: &str) -> Result<(), DriverError> {
+        self.stopped.lock().unwrap().push(name.to_owned());
+        if let Some(sender) = self.stops.lock().unwrap().get(name) {
+            sender.send_replace(true);
+        }
+        Ok(())
     }
 
     async fn list(&self) -> Result<Vec<String>, DriverError> {
@@ -156,14 +196,27 @@ impl Driver for Runs {
 }
 
 impl Runs {
-    async fn wait(&self, mut stop: Stop) -> Result<Ended, DriverError> {
+    async fn waited(&self, name: &str) -> Result<Ended, DriverError> {
+        let Some(mut stop) = self
+            .stops
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(watch::Sender::subscribe)
+        else {
+            return Err(DriverError::Unknown(name.to_owned()));
+        };
         tokio::select! {
-            () = stop.requested() => Ok(Ended { end: End::Stopped, log: String::new() }),
-            () = tokio::time::sleep(self.after) => match &self.end {
-                Ok(end) => Ok(Ended { end: *end, log: "agent log".into() }),
-                Err(text) => Err(DriverError::Start(std::io::Error::other(text.clone()))),
-            },
+            () = stopped(&mut stop) => Ok(Ended { end: End::Stopped, log: String::new() }),
+            () = tokio::time::sleep(self.after) => Ok(Ended { end: self.end, log: "agent log".into() }),
         }
+    }
+}
+
+/// Waits until `stop` holds a stop request, or forever where its sender is gone without one.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -173,12 +226,15 @@ fn ends(end: End) -> Runs {
 
 fn ends_after(after: Duration, end: End) -> Runs {
     Runs {
+        starting: Starting::Starts,
         after,
-        end: Ok(end),
+        end,
         started: Mutex::new(Vec::new()),
         running: Mutex::new((0, 0)),
         isolation: Isolation::None,
         listed: Vec::new(),
+        stops: Mutex::new(HashMap::new()),
+        stopped: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
     }
 }
@@ -188,6 +244,7 @@ fn options(mode: Mode, max_jobs: usize) -> Options {
         mode,
         max_jobs: NonZeroUsize::new(max_jobs).unwrap(),
         drain_timeout: Duration::from_secs(30),
+        start_timeout: Duration::from_secs(600),
     }
 }
 
@@ -296,7 +353,7 @@ async fn a_failed_question_whether_the_agent_reported_is_asked_again() {
 async fn an_environment_the_driver_could_not_start_is_reported_failed_with_the_error() {
     let source = Arc::new(Source::with_job());
     let driver = Arc::new(Runs {
-        end: Err("bad".into()),
+        starting: Starting::Fails("bad".into()),
         ..ends(End::Exited(0))
     });
     once(&source, &driver).await.unwrap();
@@ -304,6 +361,75 @@ async fn an_environment_the_driver_could_not_start_is_reported_failed_with_the_e
     assert_eq!(report.status, Status::Failed);
     assert!(report.output.contains("bad"), "{}", report.output);
     assert_eq!(*source.heartbeats.lock().unwrap(), 0, "nothing is asked");
+    assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
+    assert_eq!(*source.releases.lock().unwrap(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_environment_that_does_not_start_in_time_is_removed_and_its_job_released() {
+    let source = Arc::new(Source::with_job());
+    let driver = Arc::new(Runs {
+        starting: Starting::Hangs,
+        ..ends(End::Exited(0))
+    });
+    let begun = Instant::now();
+    let quick = Options {
+        start_timeout: Duration::from_secs(22),
+        ..options(Mode::Once, 1)
+    };
+    run(source.clone(), driver.clone(), &agent(), quick, pending())
+        .await
+        .unwrap();
+    assert_eq!(
+        begun.elapsed(),
+        Duration::from_secs(22),
+        "the start timeout"
+    );
+    assert_eq!(*source.releases.lock().unwrap(), [JobId::new(7)]);
+    assert_eq!(source.reported(), []);
+    assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
+    // The job was heartbeated every 5 s while it waited for its start, so its lease held.
+    assert_eq!(*source.heartbeats.lock().unwrap(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_environment_that_starts_within_the_timeout_runs_to_its_end() {
+    // The control of the release above: a slow start, within the same timeout.
+    let source = Arc::new(Source::with_job().answering(Ok(Heartbeat::Ended)));
+    let driver = Arc::new(Runs {
+        starting: Starting::Slow(Duration::from_secs(15)),
+        ..ends(End::Exited(0))
+    });
+    let quick = Options {
+        start_timeout: Duration::from_secs(22),
+        ..options(Mode::Once, 1)
+    };
+    run(source.clone(), driver.clone(), &agent(), quick, pending())
+        .await
+        .unwrap();
+    assert_eq!(*source.releases.lock().unwrap(), []);
+    assert_eq!(source.reported(), [], "its agent reported");
+    assert_eq!(driver.started.lock().unwrap().len(), 1);
+    assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_environment_starts_abandons_the_start_and_reports_the_reason() {
+    let source = Arc::new(Source::with_job());
+    source
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(Heartbeat::Stop(StopReason::Cancelled)));
+    let driver = Arc::new(Runs {
+        starting: Starting::Hangs,
+        ..ends(End::Exited(0))
+    });
+    once(&source, &driver).await.unwrap();
+    let [report] = source.reported().try_into().unwrap();
+    assert_eq!(report.status, Status::Cancelled);
+    assert_eq!(*source.releases.lock().unwrap(), []);
+    assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -343,6 +469,8 @@ async fn a_stop_from_the_server_stops_the_environment_and_is_reported_by_reason(
         once(&source, &driver).await.unwrap();
         let [report] = source.reported().try_into().unwrap();
         assert_eq!(report.status, status);
+        assert_eq!(*driver.stopped.lock().unwrap(), ["job-7"]);
+        assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
     }
 }
 
