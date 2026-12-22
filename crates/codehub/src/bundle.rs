@@ -4,7 +4,7 @@
 use std::io::Write;
 
 use adapter_filesystem::FilesystemBundleStore;
-use adapter_oci::OciBundleFormat;
+use adapter_oci_layout::OciBundleFormat;
 use adapter_postgres::{PostgresChangesetLog, PostgresDerivedData, PostgresRepositoryDirectory};
 use adapter_s3::{S3BundleStore, S3ObjectStore};
 use app::domain::tenancy::bundle::LAYER_LIMIT;

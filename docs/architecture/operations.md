@@ -54,14 +54,13 @@ How the server is run in production: what bounds a process under load, what it r
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to ECR.
-- **The registry** is a Deployment of Distribution (`templates/registry.yaml`) with replicas sharing one `http.secret` and the bucket (`registry.md`), with a weekly garbage-collection CronJob that holds it read-only for the collection (ADR 0073).
+- **The registry** is a Deployment of zot (`templates/registry.yaml`), one pod replaced whole, storing under `oci/` of the object store's bucket and collecting online (`registry.md`, ADR 0097).
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
 
 ## Decided, not built
 
 - **The `worker`'s backups** (ADR 0071): the worker delivers the directory outbox, queues owed checks, closes idle workspaces and purges, and runs no backup.
 - **The `login` role** (ADR 0108): the login module as a role of the `codehub` binary with its own listening address, database connection and schema `login`, migrated by `migrate`; its database user reads only that schema and the core's roles' user cannot read it (issue #470, lead decision of 2026-12-22; `docs/guide/deployment.md` §PostgreSQL); not ready while that schema is older than the binary, and a chart Deployment of its own, off by default.
-- **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
 
 ## Rationale
 

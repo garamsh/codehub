@@ -36,8 +36,6 @@ registry:
   enabled: true
   keyId: registry-key-1
   realm: https://codehub.garam.sh/v1/registry/token
-  storage: {endpoint: https://s3.example.com, region: us-east-1, bucket: codehub-registry, accessKey: access, secretKeySecret: {name: codehub-s3, key: secret-key}}
-  httpSecret: {name: codehub-registry-http, key: secret}
   keySecret: {name: codehub-registry-signing, pemKey: key.pem, jwksKey: jwks.json}
   httpRoute:
     enabled: true

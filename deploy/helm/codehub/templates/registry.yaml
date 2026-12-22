@@ -1,7 +1,47 @@
+{{- /* Values of the registry before zot (ADR 0097), which a render would otherwise pass over in
+silence. */}}
+{{- $removed := dict
+  "storage" "zot stores in the bucket of s3, under oci/, and takes no storage of its own"
+  "httpSecret" "zot needs no secret shared between pods"
+  "replicas" "zot runs as one pod, since it rewrites a name's index whole on each push" }}
+{{- range $value, $reason := $removed }}
+{{- if hasKey $.Values.registry $value }}
+{{- fail (printf "registry.%s is no longer a value: %s; remove it" $value $reason) }}
+{{- end }}
+{{- end }}
 {{- if .Values.registry.enabled }}
 {{- $r := .Values.registry }}
+{{- $s3 := .Values.s3 }}
 {{- $name := printf "%s-registry" (include "codehub.fullname" .) }}
 {{- $selector := dict "root" . "component" "registry" }}
+{{- $config := dict
+  "distSpecVersion" "1.1.1"
+  "storage" (dict
+    "rootDirectory" "/var/lib/registry"
+    "dedupe" false
+    "remoteCache" false
+    "gc" true
+    "gcDelay" $r.gc.delay
+    "gcInterval" $r.gc.interval
+    "storageDriver" (dict
+      "name" "s3"
+      "rootdirectory" "/oci"
+      "regionendpoint" (required "s3.endpoint is required" $s3.endpoint)
+      "region" (required "s3.region is required" $s3.region)
+      "bucket" (required "s3.bucket is required" $s3.bucket)
+      "forcepathstyle" true
+      "secure" (hasPrefix "https://" $s3.endpoint)))
+  "http" (dict
+    "address" "0.0.0.0"
+    "port" (toString $r.service.port)
+    "compat" (list "docker2s2")
+    "auth" (dict
+      "bearer" (dict
+        "realm" (required "registry.realm is required" $r.realm)
+        "service" $r.tokenService
+        "issuer" $r.issuer
+        "cert" (printf "/etc/registry/key/%s" $r.keySecret.jwksKey))))
+  "log" (dict "level" "info") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,36 +50,8 @@ metadata:
     {{- include "codehub.labels" . | nindent 4 }}
     app.kubernetes.io/component: registry
 data:
-  config.yml: |
-    version: 0.1
-    log:
-      level: info
-    http:
-      addr: :{{ $r.service.port }}
-      # The secret comes from REGISTRY_HTTP_SECRET.
-    storage:
-      s3:
-        regionendpoint: {{ required "registry.storage.endpoint is required" $r.storage.endpoint | quote }}
-        region: {{ required "registry.storage.region is required" $r.storage.region | quote }}
-        bucket: {{ required "registry.storage.bucket is required" $r.storage.bucket | quote }}
-        forcepathstyle: {{ $r.storage.pathStyle }}
-      delete:
-        enabled: true
-      redirect:
-        disable: false
-    auth:
-      token:
-        realm: {{ required "registry.realm is required" $r.realm | quote }}
-        service: {{ $r.tokenService | quote }}
-        issuer: {{ $r.issuer | quote }}
-        jwks: /etc/registry/key/{{ $r.keySecret.jwksKey }}
-        signingalgorithms:
-          - ES256
-    health:
-      storagedriver:
-        enabled: true
-        interval: 10s
-        threshold: 3
+  config.json: |
+    {{- toPrettyJson $config | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -49,16 +61,18 @@ metadata:
     {{- include "codehub.labels" . | nindent 4 }}
     app.kubernetes.io/component: registry
 spec:
-  {{- if not $r.autoscaling.enabled }}
-  replicas: {{ $r.replicas }}
-  {{- end }}
+  # One pod, and the old one gone before the new one starts: zot rewrites a name's index.json
+  # whole on each push and delete, so two pods writing one name could lose the other's write.
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "codehub.selector" $selector | nindent 6 }}
   template:
     metadata:
       annotations:
-        checksum/config: {{ toYaml (omit $r "httpRoute" "gc") | sha256sum }}
+        checksum/config: {{ toJson $config | sha256sum }}
       labels:
         {{- include "codehub.labels" . | nindent 8 }}
         app.kubernetes.io/component: registry
@@ -72,7 +86,6 @@ spec:
         runAsUser: 10001
         seccompProfile:
           type: RuntimeDefault
-      {{- include "codehub.antiAffinity" (merge (dict "mode" $r.antiAffinity) $selector) | nindent 6 }}
       {{- with $r.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -84,18 +97,20 @@ spec:
       containers:
         - name: registry
           image: {{ printf "%s:%s@%s" $r.image.repository $r.image.tag $r.image.digest }}
-          args: [serve, /etc/registry/config/config.yml]
+          args: [serve, /etc/registry/config/config.json]
           ports:
             - name: http
               containerPort: {{ $r.service.port }}
           env:
-            {{- include "codehub.secretEnv" (dict "name" "REGISTRY_HTTP_SECRET" "secret" $r.httpSecret "what" "registry.httpSecret") | nindent 12 }}
-            - name: REGISTRY_STORAGE_S3_ACCESSKEY
-              value: {{ required "registry.storage.accessKey is required" $r.storage.accessKey | quote }}
-            {{- include "codehub.secretEnv" (dict "name" "REGISTRY_STORAGE_S3_SECRETKEY" "secret" $r.storage.secretKeySecret "what" "registry.storage.secretKeySecret") | nindent 12 }}
+            # zot's S3 driver reads these where the configuration names no credentials.
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ required "s3.accessKey is required" $s3.accessKey | quote }}
+            {{- include "codehub.secretEnv" (dict "name" "AWS_SECRET_ACCESS_KEY" "secret" $s3.secretKeySecret "what" "s3.secretKeySecret") | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/registry/config, readOnly: true}
             - {name: key, mountPath: /etc/registry/key, readOnly: true}
+            # What zot builds at start from the bucket; nothing in it outlives the pod.
+            - {name: local, mountPath: /var/lib/registry}
           resources:
             {{- toYaml $r.resources | nindent 12 }}
           securityContext:
@@ -103,14 +118,14 @@ spec:
             capabilities:
               drop: [ALL]
           startupProbe:
-            httpGet: {path: /, port: http}
+            httpGet: {path: /startupz, port: http}
             periodSeconds: 2
             failureThreshold: 60
           livenessProbe:
-            httpGet: {path: /, port: http}
+            httpGet: {path: /livez, port: http}
             periodSeconds: 10
           readinessProbe:
-            httpGet: {path: /, port: http}
+            httpGet: {path: /readyz, port: http}
             periodSeconds: 5
             failureThreshold: 2
       volumes:
@@ -123,6 +138,8 @@ spec:
             items:
               - key: {{ $r.keySecret.jwksKey }}
                 path: {{ $r.keySecret.jwksKey }}
+        - name: local
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -142,12 +159,4 @@ spec:
       {{- if $r.service.nodePort }}
       nodePort: {{ $r.service.nodePort }}
       {{- end }}
-{{- if $r.autoscaling.enabled }}
----
-{{ include "codehub.hpa" (merge (dict "target" $name "values" $r) $selector) }}
-{{- end }}
-{{- if $r.podDisruptionBudget.enabled }}
----
-{{ include "codehub.pdb" (merge (dict "target" $name "values" $r) $selector) }}
-{{- end }}
 {{- end }}
