@@ -16,6 +16,7 @@ use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
 use crate::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::source::changeset_log::ChangesetLog;
+use crate::port::driven::source::collection_marks::CollectionMarks;
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::ObjectStore;
@@ -31,6 +32,7 @@ use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
 use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
+use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
 use crate::use_case::tenancy::relay::Delivery;
@@ -42,6 +44,9 @@ use crate::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesS
 pub struct Assembly {
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// Holds the collection marks, which every reference to an object and every object the
+    /// services write is kept from collection by (ADR 0083).
+    pub marks: Arc<dyn CollectionMarks>,
     /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
     /// Holds the entries of the checks landings owe, which `log`'s swaps of `main` write.
@@ -95,6 +100,14 @@ pub struct Assembly {
 pub type ShippedSourceControl = SourceControlService<Arc<PostLandChecks>>;
 
 impl Assembly {
+    /// The object store, whose writes keep what they write from collection (ADR 0083).
+    fn kept_objects(&self) -> Arc<dyn ObjectStore> {
+        Arc::new(KeptObjects {
+            objects: Arc::clone(&self.objects),
+            marks: Arc::clone(&self.marks),
+        })
+    }
+
     /// The authentication port.
     pub fn authentication(&self) -> AuthenticationService {
         AuthenticationService::new(Arc::clone(&self.identity), Arc::clone(&self.principals))
@@ -163,6 +176,7 @@ impl Assembly {
             },
             self.max_upload_size,
         )
+        .with_collection_marks(Arc::clone(&self.marks))
         .with_landing_attempts(self.attempts)
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
@@ -181,7 +195,7 @@ impl Assembly {
     /// The driven ports of the post-land checks, which the owed-checks relay is built over too.
     pub fn post_land_checks_adapters(&self) -> PostLandChecksAdapters {
         PostLandChecksAdapters {
-            objects: Arc::clone(&self.objects),
+            objects: self.kept_objects(),
             derived: Arc::clone(&self.derived),
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
@@ -220,6 +234,7 @@ impl Assembly {
             self.post_land_checks(),
             self.lease,
         )
+        .with_collection_marks(Arc::clone(&self.marks))
         .with_max_file_size(self.max_file_size)
     }
 
@@ -231,7 +246,7 @@ impl Assembly {
                 log: Arc::clone(&self.log),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
-                objects: Arc::clone(&self.objects),
+                objects: self.kept_objects(),
                 derived: Arc::clone(&self.derived),
                 definitions: Arc::clone(&self.definitions),
                 drafts: Arc::clone(&self.drafts),
@@ -248,7 +263,7 @@ impl Assembly {
             authorisation: Arc::clone(&self.authorisation),
             drafts: Arc::clone(&self.drafts),
             derived: Arc::clone(&self.derived),
-            objects: Arc::clone(&self.objects),
+            objects: self.kept_objects(),
             log: Arc::clone(&self.log),
             cache_refs: Arc::clone(&self.cache_refs),
             definitions: Arc::clone(&self.definitions),

@@ -41,6 +41,15 @@ struct LosingLog {
 
 #[async_trait::async_trait]
 impl ChangesetLog for LosingLog {
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        self.inner.changesets(repository, after, limit).await
+    }
+
     async fn append(
         &self,
         repository: RepositoryId,

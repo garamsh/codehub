@@ -1,6 +1,9 @@
 //! A file as the object store holds it, whole or as chunks (ADR 0082): whether it may enter a
 //! tree, how long it is, and what a client downloads beside it. No chunk's bytes are read; a
 //! symbolic link's target is (ADR 0107).
+//!
+//! A request that references objects keeps them from collection first (ADR 0083): their unclaimed
+//! marks are removed, and an object whose mark a sweep has claimed is answered as missing.
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
 use link_target::{MAX_TARGET, TargetError};
@@ -9,6 +12,7 @@ use crate::domain::source::address::Address;
 use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::source::collection_marks::{CollectionMarks, CollectionMarksError};
 use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::source::chunk_download::ChunkDownload;
 use crate::port::driving::source::file_refusal::FileRefusal;
@@ -22,10 +26,63 @@ pub(crate) enum Defect {
     Refused(FileRefusal),
 }
 
-/// What keeps `file`, at `path` and of at most `max_file_size` bytes, out of a tree, if anything
-/// does.
-pub(crate) async fn defect(
+/// The store's failure for a failure of the marks, which a request meets as one of the store's.
+fn unmarked(error: CollectionMarksError) -> ObjectStoreError {
+    ObjectStoreError::Backend(error.to_string())
+}
+
+/// Keeps `addresses` from collection, which a request is about to reference, and returns one whose
+/// mark a sweep claimed, if any: the request answers it as missing.
+pub(crate) async fn keep(
+    marks: &dyn CollectionMarks,
+    repository: RepositoryId,
+    addresses: &[Address],
+) -> Result<Option<Address>, ObjectStoreError> {
+    if addresses.is_empty() {
+        return Ok(None);
+    }
+    Ok(marks
+        .keep(repository, addresses)
+        .await
+        .map_err(unmarked)?
+        .into_iter()
+        .next())
+}
+
+/// The first of `files` kept out of a tree, with what keeps it out; each file at its path and of at
+/// most `max_file_size` bytes. The files' objects are kept from collection first.
+pub(crate) async fn first_defect<'a, I>(
     objects: &dyn ObjectStore,
+    marks: &dyn CollectionMarks,
+    repository: RepositoryId,
+    files: I,
+    max_file_size: u64,
+) -> Result<Option<(File, Defect)>, ObjectStoreError>
+where
+    I: IntoIterator<Item = (&'a Path, File)>,
+{
+    let files: Vec<(&Path, File)> = files.into_iter().collect();
+    let contents: Vec<Address> = files.iter().map(|(_, file)| file.content).collect();
+    if let Some(claimed) = keep(marks, repository, &contents).await? {
+        let file = files
+            .iter()
+            .map(|(_, file)| *file)
+            .find(|file| file.content == claimed);
+        return Ok(file.map(|file| (file, Defect::Missing(claimed))));
+    }
+    for (path, file) in files {
+        if let Some(defect) = defect(objects, marks, repository, path, file, max_file_size).await? {
+            return Ok(Some((file, defect)));
+        }
+    }
+    Ok(None)
+}
+
+/// What keeps `file`, at `path` and of at most `max_file_size` bytes, out of a tree, if anything
+/// does. Its chunks are kept from collection; its own object is kept by the caller.
+async fn defect(
+    objects: &dyn ObjectStore,
+    marks: &dyn CollectionMarks,
     repository: RepositoryId,
     path: &Path,
     file: File,
@@ -62,6 +119,14 @@ pub(crate) async fn defect(
     };
     if list.size() > max_file_size {
         return refused(FileRefusal::TooLarge);
+    }
+    let chunks: Vec<Address> = list
+        .chunks()
+        .iter()
+        .map(|chunk| Address::from_digest(chunk.digest))
+        .collect();
+    if let Some(claimed) = keep(marks, repository, &chunks).await? {
+        return Ok(Some(Defect::Missing(claimed)));
     }
     for chunk in list.chunks() {
         let address = Address::from_digest(chunk.digest);

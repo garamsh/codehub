@@ -1,0 +1,26 @@
+# The runner on the kubernetes driver (ADR 0096): its job namespace, Role, NetworkPolicy and
+# ResourceQuota (templates/runner-jobs.yaml).
+postgres:
+  urlSecret: {name: pg, key: url}
+s3:
+  endpoint: http://rustfs:9000
+  region: us-east-1
+  bucket: codehub
+  accessKey: access
+  secretKeySecret: {name: s3, key: secret-key}
+runner:
+  enabled: true
+  tokenEndpoint: https://idp.example.com/token
+  clientId: runner
+  clientSecretSecret: {name: runner, key: client-secret}
+  executor: kubernetes
+  kubernetes:
+    namespace: {name: codehub-jobs, create: true}
+    pool: main
+    runtimeClass: gvisor
+    objectStore:
+      - to: [{ipBlock: {cidr: 10.20.0.5/32}}]
+        ports: [{protocol: TCP, port: 9000}]
+    destinations:
+      - to: [{ipBlock: {cidr: 192.0.2.0/24}}]
+        ports: [{protocol: TCP, port: 443}]

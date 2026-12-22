@@ -2,6 +2,20 @@
 {{- if not .Values.runner.enabled }}
 {{- fail "keda.enabled scales the runner Deployment, so runner.enabled must be true" }}
 {{- end }}
+{{- $k := .Values.keda }}
+{{- $query := $k.prometheus.query }}
+{{- $default := not $query }}
+{{- if $default }}
+{{- $organisation := required "keda.pool.organisation is required where keda.prometheus.query is empty" $k.pool.organisation }}
+{{- $pool := required "keda.pool.name is required where keda.prometheus.query is empty" $k.pool.name }}
+{{- range (list $organisation $pool) }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]*$" .) }}
+{{- fail (printf "keda.pool: %s is not an organisation or pool name" .) }}
+{{- end }}
+{{- end }}
+{{- $series := printf "{organisation=\"%s\",pool=\"%s\"}" $organisation $pool }}
+{{- $query = printf "max(codehub_runner_pool_jobs_queued%s) + max(codehub_runner_pool_jobs_held%s)" $series $series }}
+{{- end }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -12,14 +26,17 @@ metadata:
 spec:
   scaleTargetRef:
     name: {{ include "codehub.fullname" . }}-runner
-  minReplicaCount: {{ .Values.keda.minReplicaCount }}
-  maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
-  pollingInterval: {{ .Values.keda.pollingInterval }}
-  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ $k.minReplicaCount }}
+  maxReplicaCount: {{ $k.maxReplicaCount }}
+  pollingInterval: {{ $k.pollingInterval }}
+  cooldownPeriod: {{ $k.cooldownPeriod }}
   triggers:
     - type: prometheus
       metadata:
-        serverAddress: {{ required "keda.prometheus.serverAddress is required" .Values.keda.prometheus.serverAddress | quote }}
-        query: {{ .Values.keda.prometheus.query | quote }}
-        threshold: {{ .Values.keda.prometheus.threshold | quote }}
+        serverAddress: {{ required "keda.prometheus.serverAddress is required" $k.prometheus.serverAddress | quote }}
+        query: {{ $query | quote }}
+        threshold: {{ default .Values.runner.maxJobs $k.prometheus.threshold | quote }}
+        {{- if $default }}
+        ignoreNullValues: "false"
+        {{- end }}
 {{- end }}

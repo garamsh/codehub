@@ -5,6 +5,6 @@
 mod bundle_store;
 mod object_store;
 
-pub use bundle_store::S3BundleStore;
+pub use bundle_store::{S3BundleDestination, S3BundleStore};
 
 pub use object_store::{DEFAULT_EXPIRY, S3ObjectStore, SINGLE_PUT_LIMIT, Timeouts};

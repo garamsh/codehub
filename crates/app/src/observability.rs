@@ -21,8 +21,8 @@ use crate::port::driven::access::authorisation_decision::{
 use crate::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
-use crate::port::driven::checks::backlog::{Backlog, BacklogError, QueueBacklog};
-use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use crate::port::driven::checks::backlog::{Backlog, BacklogError, PoolBacklog, QueueBacklog};
+use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
 use crate::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
@@ -35,6 +35,12 @@ pub const LANDING_GATE_HOLD: &str = "codehub_landing_gate_hold_seconds";
 pub const LANDING_ATTEMPTS: &str = "codehub_landing_attempts";
 /// Compare-and-swaps lost to a `main` that moved first.
 pub const LANDING_SWAPS_LOST: &str = "codehub_landing_swaps_lost_total";
+/// Passes of the backup sweep over one layout, by outcome.
+pub const BUNDLE_BACKUPS: &str = "codehub_bundle_backups_total";
+/// Passes of the collection sweep over one repository, by outcome.
+pub const COLLECTION_SWEEPS: &str = "codehub_collection_sweeps_total";
+/// Objects the collection sweep marked, deleted or found referenced again, by what it did.
+pub const COLLECTION_OBJECTS: &str = "codehub_collection_objects_total";
 /// Seconds an outbound call took, by dependency.
 pub const OUTBOUND_DURATION: &str = "codehub_outbound_call_duration_seconds";
 /// Outbound calls that failed, by dependency.
@@ -43,6 +49,10 @@ pub const OUTBOUND_ERRORS: &str = "codehub_outbound_call_errors_total";
 pub const QUEUE_DEPTH: &str = "codehub_queue_depth";
 /// Seconds the oldest queued job or run has waited, by kind and labels.
 pub const QUEUE_OLDEST_AGE: &str = "codehub_queue_oldest_age_seconds";
+/// Queued jobs and runs a runner of the pool may claim, by organisation and pool.
+pub const POOL_QUEUED: &str = "codehub_runner_pool_jobs_queued";
+/// Jobs and runs the runners of the pool hold, by organisation and pool.
+pub const POOL_HELD: &str = "codehub_runner_pool_jobs_held";
 /// Directory outbox entries not yet delivered.
 pub const OUTBOX_PENDING: &str = "codehub_outbox_pending";
 /// Connections the database pool has open.
@@ -252,6 +262,35 @@ impl<T: ObjectStore> ObjectStore for Observed<T> {
         )
         .await
     }
+
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        outbound(
+            self.dependency,
+            "written",
+            store_failed,
+            self.inner.written(repository, after, limit),
+        )
+        .await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        outbound(
+            self.dependency,
+            "remove",
+            store_failed,
+            self.inner.remove(repository, addresses),
+        )
+        .await
+    }
 }
 
 /// Whether a store's answer is a failure of the store: a missing object is an answer.
@@ -290,12 +329,14 @@ pub const MAX_LABEL_SETS: usize = 16;
 /// The label set the label sets beyond [`MAX_LABEL_SETS`] are folded into.
 pub const OTHER_LABELS: &str = "other";
 
-/// Sets the backlog gauges from the backlog. A label set that no longer has anything waiting is set
-/// to zero once and then left alone, so a scrape never shows a depth the queue has left behind and
-/// the recorder, which drops a gauge nothing sets for a while, can forget it.
+/// Sets the backlog gauges from the backlog. A label set that no longer has anything waiting, and a
+/// pool that is no longer read, is set to zero once and then left alone, so a scrape never shows a
+/// depth the queue has left behind and the recorder, which drops a gauge nothing sets for a while,
+/// can forget it.
 #[derive(Debug, Default)]
 pub struct BacklogGauges {
     seen: Mutex<BTreeSet<(&'static str, String)>>,
+    pools: Mutex<BTreeSet<(String, String)>>,
 }
 
 /// `queues` with, per kind, the [`MAX_LABEL_SETS`] deepest label sets kept and the rest folded
@@ -371,6 +412,51 @@ impl BacklogGauges {
         let pending = reading.outbox_pending as f64;
         metrics::gauge!(OUTBOX_PENDING).set(pending);
         *seen = current;
+        self.set_pools(&reading.pools);
         Ok(())
+    }
+
+    /// Sets each pool's queued and held gauges, and zeroes once those of a pool no longer read.
+    /// Pools are made by organisation admins, one series pair each, so they are not folded.
+    fn set_pools(&self, pools: &[PoolBacklog]) {
+        let mut seen = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let current: BTreeSet<(String, String)> = pools
+            .iter()
+            .map(|pool| {
+                (
+                    pool.organisation.as_str().to_owned(),
+                    pool.pool.as_str().to_owned(),
+                )
+            })
+            .collect();
+        for (organisation, pool) in seen.difference(&current) {
+            for name in [POOL_QUEUED, POOL_HELD] {
+                metrics::gauge!(
+                    name,
+                    "organisation" => organisation.clone(),
+                    "pool" => pool.clone()
+                )
+                .set(0.0);
+            }
+        }
+        for pool in pools {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "2^53 jobs of one pool are out of reach, and a gauge is a float"
+            )]
+            let counts = [
+                (POOL_QUEUED, pool.queued as f64),
+                (POOL_HELD, pool.held as f64),
+            ];
+            for (name, count) in counts {
+                metrics::gauge!(
+                    name,
+                    "organisation" => pool.organisation.as_str().to_owned(),
+                    "pool" => pool.pool.as_str().to_owned()
+                )
+                .set(count);
+            }
+        }
+        *seen = current;
     }
 }

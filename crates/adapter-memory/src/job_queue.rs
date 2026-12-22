@@ -11,12 +11,13 @@ use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use app::domain::checks::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
 use app::domain::checks::runner::RegistrationId;
 use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
 use app::domain::source::draft::Instance;
 use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::job_queue::{
-    JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
+    JobKind, JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
 };
 
 use crate::lock;
@@ -808,5 +809,44 @@ impl JobQueue for MemoryJobQueue {
             }
         }
         Ok(timed_out)
+    }
+
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
+        let jobs = lock(&self.jobs);
+        let mut referenced = Referenced {
+            trees: jobs
+                .held
+                .values()
+                .filter(|job| job.repository == repository)
+                .filter_map(|job| job.output_tree)
+                .collect(),
+            ..Referenced::default()
+        };
+        for run in jobs.runs.values() {
+            if run.request.repository != repository {
+                continue;
+            }
+            referenced.files.extend(run.request.files.values().copied());
+            referenced
+                .trees
+                .extend(run.request.caches.values().copied());
+            if let Some(result) = &run.result {
+                referenced.objects.extend(
+                    result
+                        .stdout
+                        .iter()
+                        .chain(&result.stderr)
+                        .map(|stream| stream.address),
+                );
+                referenced.trees.extend(result.output_tree);
+                referenced.files.extend(result.changes.values().filter_map(
+                    |change| match change {
+                        Change::File(file) => Some(*file),
+                        Change::Deletion => None,
+                    },
+                ));
+            }
+        }
+        Ok(referenced)
     }
 }

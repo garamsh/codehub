@@ -22,11 +22,12 @@ use adapter_garam::{GaramDirectoryChanges, GrnAuthorisationDecision};
 use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
 use adapter_postgres::{
-    Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog, PostgresCacheRefs,
-    PostgresChangesetLog, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
-    PostgresDraftStore, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
+    PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
+    PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
+    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPrincipalDirectory,
+    PostgresRateAllowance, PostgresReleaseRefs, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
 use app::domain::source::path::PathError;
@@ -46,8 +47,10 @@ use app::use_case::assembly::Assembly;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::source::collection::{CollectionPorts, Collections};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::tenancy::backups::Backups;
 use app::use_case::tenancy::export_bundle::ExportError;
 use app::use_case::tenancy::import_bundle::ImportError;
 use app::use_case::tenancy::purge::Purger;
@@ -72,12 +75,12 @@ use readiness::Probe;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, BundleCommand, BundleDeploymentOptions,
-    BundleDestination, BundleDestinationOptions, BundleExportOptions, BundleImportOptions,
-    BundleOptions, Cli, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
-    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
-    SignerKind, TransitOptions, WorkerOptions,
+    AuthzenClientOptions, AuthzenProfile, BackupOptions, BundleBackupOptions, BundleCommand,
+    BundleDeploymentOptions, BundleDestination, BundleDestinationOptions, BundleExportOptions,
+    BundleImportOptions, BundleOptions, Cli, CollectionOptions, DatabaseOptions, DeliveryOptions,
+    DirectoryChangesMode, DirectoryOptions, ExpiryOptions, Identity, IdentityOptions,
+    LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, OwedChecksOptions, PurgeOptions,
+    Role, RunnerApiOptions, RunnerOptions, SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
@@ -144,6 +147,10 @@ pub enum Error {
     Export(ExportError),
     /// The bundle could not be imported.
     Import(ImportError),
+    /// `bundle backup` was given no backup destination.
+    NoBackupDestination,
+    /// The repository could not be backed up; carries a description.
+    Backup(String),
 }
 
 impl fmt::Display for Error {
@@ -214,6 +221,12 @@ impl fmt::Display for Error {
             }
             Self::Export(error) => write!(f, "the export failed: {error}"),
             Self::Import(error) => write!(f, "the import failed: {error}"),
+            Self::NoBackupDestination => write!(
+                f,
+                "no backup destination is given: set --backup-destination or \
+                 CODEHUB_BACKUP_DESTINATION"
+            ),
+            Self::Backup(error) => write!(f, "the backup failed: {error}"),
         }
     }
 }
@@ -517,6 +530,10 @@ struct Http<'a> {
     registry: Option<&'a RegistryOptions>,
     /// The purge's options, for the role that runs the background work.
     purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions)>,
+    /// The backups' options, for the role that runs the background work.
+    backup: Option<&'a BackupOptions>,
+    /// The collection's options, for the role that runs the background work.
+    collection: Option<&'a CollectionOptions>,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -558,6 +575,8 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: None,
                 registry: Some(&options.registry),
                 purge: None,
+                backup: None,
+                collection: None,
             })
             .await
         }
@@ -581,6 +600,8 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: None,
                 registry: None,
                 purge: None,
+                backup: None,
+                collection: None,
             })
             .await
         }
@@ -604,6 +625,8 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backlog: Some(options.backlog.backlog_interval),
                 registry: Some(&options.registry),
                 purge: Some((&options.purge, &options.image_removal)),
+                backup: Some(options.backup.as_ref()),
+                collection: Some(&options.collection),
             })
             .await
         }
@@ -716,14 +739,47 @@ fn purging(
     Box::pin(async move { purger.run().await })
 }
 
+/// The scheduled backups, as a background task.
+fn backing_up(backups: Backups<ServerEnvironment>) -> Background {
+    Box::pin(async move { backups.run().await })
+}
+
+/// The collection of the objects nothing references (ADR 0083), as a background task.
+fn collecting(
+    database: &Database,
+    objects: Arc<dyn ObjectStore>,
+    options: &CollectionOptions,
+) -> Background {
+    let collections = Collections {
+        schedule: Arc::new(PostgresBackupSchedule::collections(database)),
+        ports: CollectionPorts {
+            objects,
+            marks: Arc::new(PostgresCollectionMarks::new(database)),
+            log: Arc::new(PostgresChangesetLog::new(database)),
+            drafts: Arc::new(PostgresDraftStore::new(database)),
+            cache_refs: Arc::new(PostgresCacheRefs::new(database)),
+            queue: Arc::new(PostgresJobQueue::new(database)),
+        },
+        settings: options.settings(),
+        environment: Arc::new(ServerEnvironment::new("collection")),
+    };
+    Box::pin(async move { collections.run().await })
+}
+
 /// Delivers the directory outbox, queues owed checks, expires idle workspaces, purges what is
-/// past its retention, and answers the probes on the listening address.
+/// past its retention, backs the repositories up where a destination is given, and answers the
+/// probes on the listening address.
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
     let timeouts = options.object_timeouts.object_timeouts();
     let images = options
         .image_removal
-        .configure(&options.registry, timeouts.connect, timeouts.read)
+        .configure(
+            &options.registry,
+            &options.objects,
+            timeouts.connect,
+            timeouts.read,
+        )
         .map_err(Error::Registry)?;
     let database = connect(&options.database).await?;
     let changes: Arc<dyn DirectoryChanges> = match delivery {
@@ -779,6 +835,19 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         );
     }
     let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    background.extend(
+        bundle::backups(
+            &database,
+            objects.clone(),
+            &options.backup,
+            &options.objects,
+            &options.object_timeouts,
+        )?
+        .map(backing_up),
+    );
+    if options.collection.collection_enabled {
+        background.push(collecting(&database, objects.clone(), &options.collection));
+    }
     background.push(purging(
         &database,
         objects,
@@ -824,13 +893,15 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         backlog,
         registry,
         purge,
+        backup,
+        collection,
     } = http;
     let purge = purge
         .zip(registry)
         .map(|((purge, removal), tokens)| {
             let timeouts = overload.objects.object_timeouts();
             removal
-                .configure(tokens, timeouts.connect, timeouts.read)
+                .configure(tokens, object_options, timeouts.connect, timeouts.read)
                 .map(|images| (purge, images))
         })
         .transpose()
@@ -891,6 +962,20 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let purge = purge
         .map(|(options, images)| purging(&database, objects.clone(), images, retention, options));
+    let backups = match backup {
+        Some(backup) => bundle::backups(
+            &database,
+            objects.clone(),
+            backup,
+            object_options,
+            &overload.objects,
+        )?,
+        None => None,
+    }
+    .map(backing_up);
+    let collection = collection
+        .filter(|options| options.collection_enabled)
+        .map(|options| collecting(&database, objects.clone(), options));
     let assembly = Assembly {
         objects: objects.clone(),
         log: Arc::new(PostgresChangesetLog::new(&database)),
@@ -909,6 +994,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         delivery: relay.clone(),
         identity,
         principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
+        marks: Arc::new(PostgresCollectionMarks::new(&database)),
         administration,
         retention,
         max_upload_size: object_options.max_object_size,
@@ -961,6 +1047,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);
+            background.extend(backups);
+            background.extend(collection);
             (adapter_http::router(state), background)
         }
     };

@@ -95,6 +95,7 @@ async fn removing_a_claimed_import_frees_its_name() {
 /// refs are `main` and a proposal's.
 const ROWS: &str = "
     insert into changesets (repository, id, encoding) values ($r, $h, '');
+    insert into collection_marks (repository, address, marked_at) values ($r, $h, 0);
     insert into changeset_skips (repository, changeset, depth) values ($r, $h, 0);
     insert into refs (repository, name, target)
         values ($r, 'main', $h), ($r, 'proposals/1', $h);

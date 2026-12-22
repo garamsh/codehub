@@ -61,6 +61,19 @@ pub struct Metadata {
     pub created_at: i64,
     /// The version of codehub that made it.
     pub codehub_version: String,
+    /// The installation whose backup it is: the value its database keeps for itself, so that a
+    /// new installation writing to the same destination never takes an old one's layouts for its
+    /// own. `None` for an export, which no installation prunes.
+    pub installation: Option<String>,
+}
+
+/// What a bundle was made by, which its name in the layout says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BundleKind {
+    /// An operator's export.
+    Export,
+    /// A backup, scheduled or on demand.
+    Backup,
 }
 
 /// A blob of a bundle's layout: its digest and size.

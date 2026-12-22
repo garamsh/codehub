@@ -8,10 +8,13 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Images
 - Server roles
 - Exporting and importing a repository
+- Backing up the repositories
+- Collecting unreferenced objects
 - Kubernetes
 - Secret contract
 - Server settings
 - Runner options
+- Kubernetes executor
 - Checking an executor
 - The job agent
 - What the server needs
@@ -55,10 +58,10 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 |---|---|
 | `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
 | `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
-| `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
+| `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), and backing the repositories up where a destination is set (ADR 0071). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
-| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
+| `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
@@ -78,7 +81,39 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
-- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+- Memory: an export, an import and a backup hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+
+## Backing up the repositories
+
+With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or `s3://bucket/prefix`, the `worker` and `all` roles back every visible repository up into its own layout, `<destination>/<repository id>/` (ADR 0071). Without it they take no backup.
+
+- A repository is backed up every `--backup-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one that fails is tried again within an hour.
+- A backup is an increment onto the newest bundle while that bundle's `main` is on the current `main`'s first-parent chain, and full otherwise or after `--backup-increments` increments, 30 by default. A backup with nothing new writes nothing.
+- Bundles older than `--backup-retention-days`, 30 by default, are removed, with the blobs no bundle left names once they were written more than a day before: a backup still writing its blobs keeps them. A repository's newest bundle stays while it exists, deleted or not; once it is purged its layout empties as its bundles age out. An export an operator wrote into a layout is never removed.
+- A worker that loses its lease, as one stalled past it does, stops before its next write or removal. The index is written only over the one the worker read: a directory destination holds a lock beside it while it compares and writes, and an `s3` destination sends `If-Match` (or `If-None-Match` for a first index) with the tag it read. A store that ignores those headers leaves the moment between the read and the write open to another worker, and so does a directory on a network file system whose locks do not reach every host.
+- Each backup records the installation that took it, a value its database keeps from its first migration. A layout holding another installation's backups is neither written nor pruned, and each pass over it fails with that reason.
+- An `s3` destination is reached with the object store's settings unless `--bundle-s3-*` name another store, as for an export.
+- `codehub bundle backup --organisation acme --repository widgets --backup-destination s3://backups/codehub` backs one repository up now under the same lease; it refuses while a worker is backing it up. It prunes the layout only where `--backup-retention-days` (or its variable) is given, so that a deployment keeping backups longer than 30 days loses none to it.
+- To restore, import the layout: `codehub bundle import --from s3://backups/codehub/<repository id> --organisation acme --repository widgets-restored`. An increment holds every layer of its base, so the newest bundle imports alone. A newest bundle missing a layer, or whose manifest or metadata does not decode, is backed up over in full at the next pass. The prune keeps the newest bundle that imports, one whose manifest and metadata decode and whose every layer is there, and prunes nothing from a layout where none does, which it logs. It takes a bundle whose manifest the layout lacks out of the index, since nothing can restore it, and logs it; it keeps one whose manifest or metadata does not decode, as one a later codehub wrote may not, and removes no blob from that layout while it is there, which it also logs.
+- An installation rebuilt with a new database, as after the database is lost, is a new installation: give it a new `--backup-destination` and import from the old one. Its repository ids start again, so pointed at the old destination it would find the old layouts under its own ids; it refuses them, and backs those repositories up nowhere until it has a destination of its own. A database restored from its own backup to an earlier point keeps its installation, but give it a new `--backup-destination` too and import from the old one where needed: a repository created after that point is created again under an id the old destination already holds, and the restored installation, which cannot tell the two apart, would add to and prune the other repository's layout.
+- `codehub_bundle_backups_total` counts the passes by `outcome`: `full`, `increment`, `unchanged`, `pruned` or `failed`.
+
+## Collecting unreferenced objects
+
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), where `--collection-enabled` is given. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+
+- The collection is off by default. An installation cannot yet tell that its object store is its own, so two installations given one bucket, as a staging copy pointed at production's, would each delete the objects only the other references. Turn it on only where the bucket holds this installation's objects alone; it will be on by default once an installation checks that (issue #468).
+
+- A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
+- A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
+- What is referenced is what any changeset the log holds names, on a ref or not, what an open workspace stages, the trees of the cache refs and the outputs of the jobs and runs, followed to their files and chunks. Cache refs and outputs are kept however old for now; their removal after the output retention is not built.
+- An upload or a request that references a marked object removes the mark first, so the object stays. One that meets an object a sweep has claimed for deletion is answered as missing it, as an object never uploaded is.
+- A sweep that cannot read a tree or a chunk list a reference reaches deletes nothing and fails.
+- A sweep that stopped between claiming objects and deleting them leaves them claimed, and the next sweep of the repository deletes them. Turning `--collection-enabled` off leaves such objects claimed, and answered as missing, until it is on again; each was unreferenced for at least two graces when it was claimed. To turn the collection off with no claim left, wait until `codehub_collection_sweeps_total` counts no `stopped` or `failed` pass since each repository's last `swept` one.
+- A database restored to a point older than the grace may name objects a sweep has deleted since. Keep `--collection-grace-days` longer than the database's backups are kept, so that every point a restore can reach is younger than the grace.
+- A sweep renews its lease as it reads and checks it anew before each batch of deletions, so a sweep that stalled past its lease deletes nothing more once another worker holds the repository.
+- Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
+- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
 
 ## Kubernetes
 
@@ -93,15 +128,18 @@ The chart renders an `Ingress` (`ingress.enabled`), a Gateway API `HTTPRoute` (`
 - **The registry** has its own host, so its route has its own switch: `registry.httpRoute.{enabled,hostnames}` renders an `HTTPRoute` that sends `/v2/` to the registry, on the same `httpRoute.parentRefs`. The registry has no `Ingress`.
 - **The 64 MiB body limit** (ADR 0055) is the cluster's to set on whichever route is used, and the chart sets it on neither: for ingress-nginx an annotation (`nginx.ingress.kubernetes.io/proxy-body-size: 64m`, set in `ingress.annotations`); for Envoy Gateway a `ClientTrafficPolicy` or `BackendTrafficPolicy` on the Gateway or the route. Where it is lower, a runner's result or an upload list is refused before the server sees it.
 
-### Registry garbage collection
+### The registry
 
-Where the registry is enabled the chart renders the CronJob `<release>-registry-gc` (`registry.gc`, ADR 0073), weekly by default (`registry.gc.schedule`). It makes the registry Deployment read-only, waits for the rollout, runs `registry garbage-collect --delete-untagged`, and makes the registry writable again whether the collection succeeded or not.
+Where `registry.enabled` the chart runs zot (ADR 0097) in the bucket of `s3`, under `oci/`, with the credentials given there; it keeps nothing of its own. It takes OCI and Docker schema2 manifests and manifest lists.
 
-- **Pushes are refused while it runs**; pulls go on. Choose a quiet hour.
-- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest, and deleting a tag removes the tag only. The next collection reclaims the bytes.
-- **An image to keep carries a tag**: a manifest no tag reaches, such as one pushed by digest only, is removed. A multi-platform image pushed by tag keeps every platform.
-- **A run killed without warning** (its node is lost) can leave the registry read-only until the next run. Make it writable by hand: `kubectl set env deployment/<release>-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-`.
-- **The kubectl image** (`registry.gc.kubectlImage`) needs `kubectl` and `sh`.
+- **An upgrade from the registry before zot starts empty.** The old registry's images are not moved: push again the images still needed. The old values `registry.storage`, `registry.httpSecret` and `registry.replicas` make the chart refuse to render, so that none is passed over in silence; remove them.
+
+- **One pod.** zot rewrites a name's index whole on each push and deletion, so the Deployment runs one pod and replaces it whole (`Recreate`): pushes and pulls wait while it restarts.
+- **Collection runs online** every `registry.gc.interval` and takes what no manifest holds of what is older than `registry.gc.delay`, an hour each by default. Nothing is made read-only.
+- **A manifest with no tag is collected**, unless an index lists it. An image pulled by its digest alone must keep a tag, or it goes at a collection.
+- **Deleting an image** takes `image_push`: `crane delete <registry>/<org>/<repo>/<name>@<digest>` removes the manifest. The next collection reclaims the bytes.
+- **A purged repository's blobs** stay readable by digest under its names until the next collection, about two hours at the default `gc` values; its manifests, by tag or by digest, are gone at once.
+- **A key rotation is one switch.** zot trusts one key, so replace `registry.keySecret`'s PEM and JWKS together and restart the registry and the roles that sign (`api`, `worker`); a token signed with the old key fails until its client asks for another.
 
 ## Secret contract
 
@@ -112,9 +150,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `postgres.urlSecret` | `url` | The URL of the writable primary the roles connect to, a transaction-mode pooler's where one is used (ADR 0054). | PostgreSQL URL | `api`, `runner-api`, `worker`; `migrate` where `postgres.migrateUrlSecret` names none | yes |
 | `postgres.migrateUrlSecret` | `url` | A direct URL of the primary, which holds the advisory lock the migrations take. | PostgreSQL URL | `migrate` | no; `postgres.urlSecret` where it names none |
 | `postgres.readUrlSecret` | `url` | The URL of a read replica. | PostgreSQL URL | `api`, `runner-api` | no; reads go to the primary where it names none |
-| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker` | yes |
-| `registry.storage.secretKeySecret` | `secret-key` | The secret key the registry stores images with. | string | registry | where `registry.enabled` |
-| `registry.httpSecret` | `http-secret` | The `http.secret` the registry's replicas share. | random string | registry | where `registry.enabled` |
+| `s3.secretKeySecret` | `secret-key` | The object store's secret key. | string | `api`, `runner-api`, `worker`; the registry | yes |
 | `registry.keySecret` (`pemKey`) | `signing.pem` | The key the registry's tokens are signed with. | PEM PKCS#8, ES256 (P-256) | `api`, `worker` | where `registry.enabled` |
 | `registry.keySecret` (`jwksKey`) | `jwks.json` | The JWKS of that key's public half, whose `kid` is `registry.keyId`. | JSON (RFC 7517) | registry | where `registry.enabled`; the same Secret as `pemKey` |
 | `authzen.keySecret` | `key.pem` | The private key that signs the `private-key-jwt` assertions (ADR 0042); mounted at `/etc/codehub/authzen/key.pem`, named by `CODEHUB_AUTHZEN_KEY_FILE`. | PEM PKCS#8, RSA or P-256 | `api`, `runner-api`, `worker` | where `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` is `private-key-jwt`; nothing is mounted where it names none |
@@ -127,8 +163,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 
 - **Names on the cluster that runs codehub for garam** (garamsh/discussions#6, discussioncomment-19779859, agreed 2026-11-21): namespace `codehub`, release `codehub`.
   - `codehub-db-runtime`, `codehub-db-migrate` and `codehub-db-read`, key `url`, for the three PostgreSQL values: the pooler, `-rw` directly, and `-ro`.
-  - `codehub-s3`, key `secret-key`, for both `s3.secretKeySecret` and `registry.storage.secretKeySecret`; its identity is scoped to the buckets `codehub` and `codehub-registry`.
-  - `codehub-registry-http`, key `secret`, so `registry.httpSecret.key` is `secret`.
+  - `codehub-s3`, key `secret-key`, for `s3.secretKeySecret`, which the registry stores with too; its identity is scoped to the bucket `codehub`.
   - `codehub-registry-signing`, keys `key.pem` and `jwks.json`, so `registry.keySecret.pemKey` is `key.pem`.
   - `codehub-authzen-key`, key `key.pem`: RSA PKCS#8, which garam accepts (garamsh/discussions#6, discussioncomment-19779853 says RSA only, at most two keys per service, `kid` the RFC 7638 thumbprint; from garam#2085 the keys are the deployment's, under the `codehub` app). Its public JWK goes to garam; set `CODEHUB_AUTHZEN_KEY_ID` to the thumbprint. With `authzen.signer: transit` this Secret is not used: the key is aurora's Transit key `codehub-authzen` (mount `transit`, Kubernetes auth role `codehub-transit` bound to the ServiceAccount `codehub-api`), and garam reads its public keys from `/.well-known/jwks.json` (ADR 0068).
   - `garam-policy-ca`, key `ca.crt`, for `authzen.caSecret`: the CA of garam's policy service, which serves the decision point and the directory changes. `garam-server-root`, key `ca.crt`, for `authzen.tokenCaSecret`: the root CA of garam's token endpoint. Both are in namespace `codehub`, and each holds one or several certificates (discussioncomment-19779859, 2026-11-21).
@@ -160,7 +195,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--deletion-retention-seconds` | `CODEHUB_DELETION_RETENTION_SECONDS` | no | api, worker, all | Seconds a deleted organisation or repository can be undeleted before its purge is due, default 604800 (7 days); a purge is never due sooner than 300 seconds after the deletion (ADR 0072). |
 | `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
 | `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
-| `--backlog-interval` | `CODEHUB_BACKLOG_INTERVAL` | no | worker, all | Seconds, 1 to 120, between reads of the queue depth and age and the directory outbox size, 15 by default (ADR 0056). |
+| `--backlog-interval` | `CODEHUB_BACKLOG_INTERVAL` | no | worker, all | Seconds, 1 to 120, between reads of the queue depth and age, each runner pool's queued and held jobs (ADR 0080) and the directory outbox size, 15 by default (ADR 0056). |
 | `--rate-limit-per-second` | `CODEHUB_RATE_LIMIT_PER_SECOND` | no | api, runner-api, all | Requests a second each caller of the user API may make (default 100), counted over what `--rate-limit-scope` names; runner routes are not limited (ADR 0055). |
 | `--rate-limit-burst` | `CODEHUB_RATE_LIMIT_BURST` | no | api, runner-api, all | Requests a caller may make at once before the rate applies (default 200). |
 | `--rate-limit-scope` | `CODEHUB_RATE_LIMIT_SCOPE` | no | api, runner-api, all | `process` (default): each process keeps its own limit. `replicas`: every process sharing the database keeps one limit between them, and limits by itself while the database does not answer (ADR 0063). |
@@ -218,16 +253,29 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--directory-garam-url` | `CODEHUB_DIRECTORY_GARAM_URL` | no | api, worker, all | The base URL of garam's policy service, which the entity changes are sent to; required with `garam`. |
 | `--workspace-idle-days` | `CODEHUB_WORKSPACE_IDLE_DAYS` | no | api, worker, all | Days, at most 36500, a workspace may go with nothing recorded into it before it is closed without landing, 30 by default; `0` never closes one. `worker` and `all` close them; `api` answers when a workspace expires, so give `api` and `worker` the same value (ADR 0075). |
 | `--directory-delivery-wait` | `CODEHUB_DIRECTORY_DELIVERY_WAIT` | no | api, all | Seconds, at most 3600, creating a repository waits for its change to reach the receiver, 2 by default; the creation is answered either way, and an undelivered change is retried. |
-| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, worker, all | The `iss` of the tokens the registry's token endpoint issues, which the registry's `auth.token.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
-| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |
+| `--registry-issuer` | `CODEHUB_REGISTRY_ISSUER` | no | api, worker, all | The `iss` of the tokens the registry's token endpoint issues, which zot's `http.auth.bearer.issuer` names. The endpoint is on where all four `registry` settings are given and answers 404 where none is; some but not all stops the server. |
+| `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, zot's `http.auth.bearer.service`; a request for another service is a 400. |
 | `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, worker, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
 | `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
-| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of the registry's HTTP API, which the purge deletes a repository's manifests through (ADR 0097). It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
+| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of zot's HTTP API, which the purge deletes a repository's manifests through (ADR 0097); the purge reads which manifests there are from zot's layouts under `oci/` of the bucket of `CODEHUB_S3_BUCKET`, so zot stores in that bucket. It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
+| `--backup-destination` | `CODEHUB_BACKUP_DESTINATION` | no | worker, all | Where the repositories are backed up: a directory or `s3://bucket/prefix`, kept under `bundles/<prefix>`; no backup where unset (ADR 0071). |
+| `--backup-interval-hours` | `CODEHUB_BACKUP_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one backup of a repository to its next. |
+| `--backup-increments` | `CODEHUB_BACKUP_INCREMENTS` | no | worker, all | Increments, 0 to 1000, default 30, after a full backup before the next is full again. |
+| `--backup-retention-days` | `CODEHUB_BACKUP_RETENTION_DAYS` | no | worker, all | Days, 1 to 36500, default 30, a backup is kept; a repository's newest is kept until it is purged. `bundle backup` prunes only where it is given. |
+| `--bundle-s3-endpoint` | `CODEHUB_BUNDLE_S3_ENDPOINT` | no | worker, all | The endpoint of an `s3` backup destination's store; the object store's where unset. |
+| `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
+| `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
+| `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
+| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083); off by default. |
+| `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
+| `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
 ## Runner options
 
-A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
+A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`, and the kubernetes executor `container`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
+
+Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
 The runner is configured by options, and by the variables where the table gives one. It needs one source of tokens: either `--token-file`, or `--token-endpoint` with `--client-id` and `--client-secret-env`, not both. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
@@ -240,18 +288,38 @@ The runner is configured by options, and by the variables where the table gives 
 | `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
 | `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's environment directory is made, and the host driver's object cache, `objects/`, that its jobs' agents share; the system's temporary directory where absent. Each environment directory is readable by the runner's user only, and the runner holds a lock (`flock`) on it while it lives; at start a runner removes those there that no living runner holds, so runners may share a work directory, the default included, on a file system that supports `flock`. |
 | `--object-cache-size` | `CODEHUB_RUNNER_OBJECT_CACHE_SIZE` | no | The most bytes of files the host driver's object cache keeps between jobs, 10737418240 (10 GiB) by default, which the job agent is given (see The job agent below). |
-| `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the host driver starts in each job's directory; `job-agent` on the `PATH` by default. |
+| `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the driver starts in each job's environment: in the job's directory on host, as the container's command under kubernetes; `job-agent` on the `PATH` by default. |
+| `--job-agent-image` | `CODEHUB_RUNNER_JOB_AGENT_IMAGE` | no | The image holding the job agent, which the kubernetes executor makes each job's Pod from, by digest; required by it, unused by `host`. The runner's own image holds `job-agent` and runs it as user 10001. |
 | `--job-server-url` | `CODEHUB_RUNNER_JOB_SERVER_URL` | no | The server's base URL as a job's environment reaches it, given to the job agent; `--server` where absent. |
-| `--job-token-file` | `CODEHUB_RUNNER_JOB_TOKEN_FILE` | no | Where a job's environment holds its job token, `/run/codehub/job-token` by default; the host driver puts it under the job's directory at that path. Empty, the token goes in a variable of the environment instead. |
+| `--job-token-file` | `CODEHUB_RUNNER_JOB_TOKEN_FILE` | no | Where a job's environment holds its job token, `/run/codehub/job-token` by default; the host driver puts it under the job's directory at that path. Empty, the token goes in a variable of the environment instead, which the kubernetes executor refuses, since the variable would be written into the Pod's spec. |
 | `--name` | `CODEHUB_RUNNER_NAME` | no | The instance name sent with each claim, unique among the runners of one pool: 1 to 253 printable ASCII characters with no space; the host name where absent, and none is sent where the host name does not have that form. |
 | `--once` | - | no | Claim once, run the job, and exit. |
 | `--max-jobs` | `CODEHUB_RUNNER_MAX_JOBS` | no | The most jobs run at once, 1 by default; the runner keeps one claim outstanding while it holds fewer. |
 | `--drain-timeout` | `CODEHUB_RUNNER_DRAIN_TIMEOUT` | no | Seconds running jobs have to end after `SIGTERM`, 600 by default; the runner then stops those left, releases them to the queue and exits. Give the process manager longer than this before it kills the runner. |
-| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine. |
+| `--start-timeout` | `CODEHUB_RUNNER_START_TIMEOUT` | no | Seconds a job's environment has to start, 600 by default; one that has not started by then is removed and its job released to the queue for another runner. The host executor starts at once. |
+| `--executor` | `CODEHUB_RUNNER_EXECUTOR` | no | Where a job's command runs: `host` (default), a process of the runner's machine; or `kubernetes`, an agent-sandbox `Sandbox` in the pool's job namespace, which states the isolation `container` (see Kubernetes executor below). |
+| `--kubernetes-namespace` | `CODEHUB_RUNNER_KUBERNETES_NAMESPACE` | no | The pool's job namespace, where the kubernetes executor makes each job's Sandbox and Secret; required by it. |
+| `--kubernetes-pool` | `CODEHUB_RUNNER_KUBERNETES_POOL` | no | The pool's name as a label value, set on everything the kubernetes executor makes, so that the sweep of one pool's runners removes only that pool's leftovers; required by it. |
+| `--kubernetes-runtime-class` | `CODEHUB_RUNNER_KUBERNETES_RUNTIME_CLASS` | no | The RuntimeClass each job's Pod runs under; the cluster's default where absent. |
+| `--kubernetes-user` | `CODEHUB_RUNNER_KUBERNETES_USER` | no | The user and group a job's program runs as, and which owns its files, 10001 by default; never 0. |
+| `--kubernetes-cpu` | `CODEHUB_RUNNER_KUBERNETES_CPU` | no | The CPU each job's Pod asks for and is limited to, a Kubernetes quantity, `1` by default: requests equal limits, so the Pod is in the Guaranteed class. |
+| `--kubernetes-memory` | `CODEHUB_RUNNER_KUBERNETES_MEMORY` | no | The memory each job's Pod asks for and is limited to, `2Gi` by default; a job past it ends with `OOMKilled`. |
+| `--kubernetes-ephemeral-storage` | `CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE` | no | The ephemeral storage each job's Pod asks for and is limited to, its working directory and object cache included, `10Gi` by default. |
+| `--kubernetes-api-server` | `CODEHUB_RUNNER_KUBERNETES_API_SERVER` | no | The Kubernetes API server's base URL; inside a cluster, the address its Pods are given in `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` where absent. |
+| `--kubernetes-token-file` | `CODEHUB_RUNNER_KUBERNETES_TOKEN_FILE` | no | A file holding the bearer token for the API server, read again before each call; the Pod's service-account token by default, `/var/run/secrets/kubernetes.io/serviceaccount/token`. The file's content is a secret. |
+| `--kubernetes-ca-file` | `CODEHUB_RUNNER_KUBERNETES_CA_FILE` | no | The PEM bundle the API server's certificate is checked against, alone; the Pod's, `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`, by default. |
+
+## Kubernetes executor
+
+With `--executor kubernetes` the runner makes, for each job, an agent-sandbox `Sandbox` (`agents.x-k8s.io/v1beta1`, agent-sandbox v1.0.14) in the pool's job namespace, so the cluster needs agent-sandbox's controller and its resources. The Sandbox's Pod has one container from the job agent image, started with the job agent's command, given the job's variables and `CODEHUB_CACHE_DIR` on a volume of its own, and working in an empty directory. Its files, the job token among them, are a `Secret` of the Sandbox's name that the Sandbox owns, so that the cluster deletes it with the Sandbox where no runner does, mounted read-only at their directories. The Pod runs as the non-root user configured, with no service-account token, every capability dropped and the `RuntimeDefault` seccomp profile, asks for the configured resources as its limits, and is ended by the cluster a minute past the job's timeout (`activeDeadlineSeconds`), whether or not a runner still watches it. The runner waits for the Pod's program to run, up to the start timeout: a Pod that finds no place, or whose image cannot be pulled for now, keeps waiting, and its job is released at the timeout, while one whose image name is not valid or whose container cannot be made ends the job as failed with the kubelet's reason. It watches the Pod to its end, takes the container's exit code, its termination reason (such as `OOMKilled`) and its termination message as the end of its output, since it reads no logs, and deletes the Sandbox and the Secret. A list or watch of the Pod that fails for a reason that passes, such as a cut stream, an answer of 429 or 5xx while the API server restarts, or 410 for a version too old to watch from, is made again after a pause that doubles from half a second up to 30 seconds, up to the start timeout while the Pod starts and up to the job's deadline, which stops it, while it runs; a refusal, such as 403, fails the job at once. A Pod of another UID than the first one seen means agent-sandbox made the Pod again after it was deleted, which would run the job a second time: the runner then deletes the Sandbox and ends the job. Everything it makes carries the labels `codehub.garam.sh/pool` and `codehub.garam.sh/environment`, by which a runner of the pool sweeps what another left. Give each pool a job namespace of its own: the pool's label is its name alone, so the runners of a same-named pool of another organisation or another installation in the same namespace would sweep each other's environments.
+
+The runner's service account needs, in the job namespace only: `create`, `list` and `delete` on `sandboxes` of `agents.x-k8s.io`; `list` and `watch` on `pods`; `create`, `list` and `delete` on `secrets`.
+
+The chart's example runner renders all of it with `runner.executor: kubernetes` (`templates/runner-jobs.yaml`): the runner's `ServiceAccount` with that `Role` and its binding in the job namespace `runner.kubernetes.namespace.name`, and the namespace itself where `create` is true, at the `restricted` Pod Security level, with a `ResourceQuota` (`runner.kubernetes.quota`) and a `NetworkPolicy` that admits no ingress and lets the job's Pods reach only the cluster's DNS, the runner-api Pods of the release and the egress rules `runner.kubernetes.objectStore` (required) and `runner.kubernetes.destinations` list. The chart refuses a rule with no destination, an `ipBlock` of every address (a CIDR ending in `/0`), a peer with an `ipBlock` and a selector together, a peer that is neither an `ipBlock` nor a `podSelector` with its `namespaceSelector`, and a selector with no label or expression (`matchLabels: {}`), since each would let a job reach the runner, the API server or another job. It does not add ranges up: every address written as several, such as `0.0.0.0/1` and `128.0.0.0/1`, renders, and keeping the listed ranges clear of the runner, the API server and the nodes is the operator's. It refuses a job namespace that is the release's own, where the runner's Role would read every Secret of the server. With `create: false` the operator makes the namespace and labels it `pod-security.kubernetes.io/enforce: restricted` itself, since the chart renders the label only on a namespace it makes. Where `runner.server` or `runner.jobServerUrl` is a URL outside the cluster, the jobs reach the server there, so list its address in `runner.kubernetes.destinations`; the policy admits only the runner-api Pods of the release. The job agent image is the runner image unless `runner.kubernetes.jobAgentImage` names another, and jobs reach the server at the runner-api Service's cluster address unless `runner.jobServerUrl` or `runner.server` gives one.
 
 ## Checking an executor
 
-`codehub-runner check-executor --command <command> [--timeout <seconds>]` runs one job with no files and that command through the driver that `--executor` and its settings configure (`--work-dir` and `--job-agent-command` for `host`), and exits with the command's code. An operator runs it to check an executor's setup before registering a runner (ADR 0047). It contacts no codehub server, so it needs neither `--server` nor a token setting: it places the job's description at `/run/codehub/job.json` in the environment and starts the job agent on it. It stops the job as timed out after `--timeout` seconds, 600 by default, prints one line naming how the job ended and then the end of the agent's output, and exits 1 for an end that is not a code from 0 to 255 and 125 where the driver could not make the environment or start the agent.
+`codehub-runner check-executor --command <command> [--timeout <seconds>]` runs one job with no files and that command through the driver that `--executor` and its settings configure (`--work-dir` and `--job-agent-command` for `host`), and exits with the command's code. An operator runs it to check an executor's setup before registering a runner (ADR 0047). It contacts no codehub server, so it needs neither `--server` nor a token setting: it places the job's description at `/run/codehub/job.json` in the environment and starts the job agent on it. It stops the job as timed out after `--timeout` seconds, 600 by default, prints one line naming how the job ended and then the end of the agent's output, and exits 1 for an end that is not a code from 0 to 255 and 125 where the driver could not make the environment or start the agent. Its environment is named `check-executor-` and the second, from the Unix epoch, ten minutes after its timeout; a check that ends without removing it leaves it to the sweep of a runner of the pool, which removes it once that second has passed.
 
 ## The job agent
 
@@ -264,7 +332,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
-  Give each its own image registry too. Images are named `<org>/<repo>/<name>`, so where two deployments share a registry the purge of `acme/app` in one removes the images of `acme/app` in the other.
+  Its image registry stores under `oci/` of the same bucket, so each deployment has its own registry too. Images are named `<org>/<repo>/<name>`, so where two deployments shared a registry the purge of `acme/app` in one would remove the images of `acme/app` in the other.
   The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.
 
@@ -302,6 +370,8 @@ These are tested or reference implementations, not requirements; any service mee
 ## PostgreSQL
 
 List every host of a cluster in `CODEHUB_POSTGRES_URL` with `target_session_attrs=read-write`, or front the cluster with a proxy and list one; after a failover `/readyz` is 503 until a primary answers, and requests wait up to about 20 seconds. Zero loss of an acknowledged landing needs synchronous replication (`synchronous_standby_names`) on the primary. Failover tooling must clear or reconfigure `synchronous_standby_names` on the promoted node before it takes writes: left as it was, with no standby to acknowledge, every commit waits for ever and every landing hangs. The role codehub connects as needs `pg_signal_backend` for the swap settle to stop a statement still running after a connection failure. The sum of pool sizes now includes the replica pool, the same size as the primary's and opened lazily, against the replica's own `max_connections`; each process also holds one connection for the supervisor.
+
+The login module's tables go in a schema `login` of the same database, used by its `login` role (ADR 0108), which is not built yet. Where it runs, give it a database user of its own and set the privileges so that neither side reads the other's tables: the user the core's roles connect as has no privilege on schema `login`, and the login role's user has privileges on schema `login` alone and none on the core's tables. The user migrations run as owns the tables of both schemas, and an owner reads its own tables, so the serving roles, `all` included, connect with `--postgres-url` as a user other than the one in `--postgres-migrate-url` (issue #470, lead decision of 2026-12-22).
 
 ## Health
 

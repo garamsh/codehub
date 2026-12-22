@@ -5,7 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::access::actor::Actor;
 use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
 use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
+use app::domain::source::file::File;
 use app::domain::source::path::Path;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
@@ -141,6 +143,18 @@ impl DraftStore for MemoryDraftStore {
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,
+            })
+            .collect())
+    }
+
+    async fn staged(&self, repository: RepositoryId) -> Result<Vec<File>, DraftStoreError> {
+        Ok(lock(&self.drafts)
+            .iter()
+            .filter(|((of, _), _)| *of == repository)
+            .flat_map(|(_, held)| held.changes.values())
+            .filter_map(|change| match change {
+                Change::File(file) => Some(*file),
+                Change::Deletion => None,
             })
             .collect())
     }

@@ -1,6 +1,7 @@
 //! The Helm chart (`deploy/helm/codehub`) rendered by `helm template` for its `ci/garam.yaml`
 //! values, and what the render must hold: where each public path goes, which pods mount the
-//! AuthZEN key, and what the chart refuses to render. `make helm-check` runs them.
+//! AuthZEN key, how the registry runs, and what the chart refuses to render. `make helm-check` runs
+//! them.
 
 use std::process::Command;
 
@@ -332,6 +333,90 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
     }
 }
 
+/// The values that render the runner Deployment and its KEDA scaler for the pool `builders` of
+/// `acme`, with runners of four jobs each.
+#[cfg(test)]
+const KEDA: [&str; 18] = [
+    "--set",
+    "runner.enabled=true",
+    "--set",
+    "runner.tokenEndpoint=https://idp.example.com/token",
+    "--set",
+    "runner.clientId=runner",
+    "--set",
+    "runner.clientSecretSecret.name=runner",
+    "--set",
+    "runner.maxJobs=4",
+    "--set",
+    "keda.enabled=true",
+    "--set",
+    "keda.prometheus.serverAddress=http://prometheus:9090",
+    "--set",
+    "keda.pool.organisation=acme",
+    "--set",
+    "keda.pool.name=builders",
+];
+
+#[test]
+fn scales_the_runner_deployment_on_its_pools_queued_and_held_jobs() {
+    let objects = render(&KEDA);
+
+    let scaler = &object(&objects, "ScaledObject", "codehub-runner")["spec"];
+    // It scales the runner Deployment the chart renders.
+    assert_eq!(scaler["scaleTargetRef"]["name"], "codehub-runner");
+    object(&objects, "Deployment", "codehub-runner");
+    let trigger = &scaler["triggers"][0]["metadata"];
+    assert_eq!(
+        trigger["query"],
+        "max(codehub_runner_pool_jobs_queued{organisation=\"acme\",pool=\"builders\"}) \
+         + max(codehub_runner_pool_jobs_held{organisation=\"acme\",pool=\"builders\"})"
+    );
+    // A replica is meant to have as many jobs as it runs at once.
+    assert_eq!(trigger["threshold"], "4");
+    // An empty result is an error, not 0: the default query has a value for every pool, so an
+    // empty one says the reading is missing, and taking it as 0 would scale away runners that
+    // hold jobs.
+    assert_eq!(trigger["ignoreNullValues"], "false");
+
+    // A query and a threshold given are taken as they are.
+    let mut args = KEDA.to_vec();
+    args.extend([
+        "--set",
+        "keda.prometheus.query=sum(up)",
+        "--set",
+        "keda.prometheus.threshold=7",
+    ]);
+    let objects = render(&args);
+    let trigger =
+        &object(&objects, "ScaledObject", "codehub-runner")["spec"]["triggers"][0]["metadata"];
+    assert_eq!(trigger["query"], "sum(up)");
+    assert_eq!(trigger["threshold"], "7");
+    // A query given keeps KEDA's own handling of an empty result.
+    assert!(trigger.get("ignoreNullValues").is_none(), "{trigger:?}");
+}
+
+#[test]
+fn refuses_a_scaler_without_its_pool_or_with_a_pool_that_is_not_a_name() {
+    // The control: the values render.
+    assert!(helm(&KEDA).is_ok());
+    for (set, what) in [
+        (
+            "keda.pool.organisation=",
+            "keda.pool.organisation is required",
+        ),
+        ("keda.pool.name=", "keda.pool.name is required"),
+        (
+            "keda.pool.name=x\"} or vector(100)",
+            "is not an organisation or pool name",
+        ),
+    ] {
+        let mut args = KEDA.to_vec();
+        args.extend(["--set", set]);
+        let refusal = helm(&args).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
 /// The values that sign the AuthZEN assertions in OpenBao Transit rather than with a key file.
 #[cfg(test)]
 const TRANSIT: [&str; 12] = [
@@ -428,73 +513,355 @@ fn refuses_a_transit_signer_beside_a_key_or_without_its_settings() {
 }
 
 #[test]
-fn renders_the_garbage_collection_allowed_to_patch_the_registry_deployment_only() {
-    let objects = render(&[]);
-
-    let rules = &object(&objects, "Role", "codehub-registry-gc")["rules"];
-    assert_eq!(rules.as_sequence().unwrap().len(), 1, "{rules:?}");
-    assert_eq!(
-        rules[0]["resourceNames"],
-        serde_norway::from_str::<Value>("[codehub-registry]").unwrap()
-    );
-    assert_eq!(
-        rules[0]["resources"],
-        serde_norway::from_str::<Value>("[deployments]").unwrap()
-    );
-    let job = &object(&objects, "CronJob", "codehub-registry-gc")["spec"];
-    assert_eq!(job["schedule"], "0 3 * * 0");
-    assert_eq!(job["concurrencyPolicy"], "Forbid");
-    assert_eq!(
-        job["jobTemplate"]["spec"]["template"]["spec"]["serviceAccountName"],
-        "codehub-registry-gc"
-    );
-    // Control: it can be turned off.
-    let without = render(&["--set", "registry.gc.enabled=false"]);
-    assert!(!without.iter().any(|o| o["kind"] == "CronJob"));
-}
-
-/// The garbage collection's script run with a `kubectl` that records its arguments and with
-/// `registry` as the registry binary: its exit status and the recorded calls.
-#[cfg(test)]
-fn collect(registry: &str) -> (bool, Vec<String>) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let directory =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("registry-gc-{registry}"));
-    std::fs::create_dir_all(&directory).unwrap();
-    let log = directory.join("calls");
-    let _ = std::fs::remove_file(&log);
-    let kubectl = directory.join("kubectl");
-    std::fs::write(&kubectl, "#!/bin/sh\necho \"$*\" >>\"$CALLS\"\n").unwrap();
-    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let status = Command::new("sh")
-        .arg(format!("{CHART}/files/registry-gc.sh"))
-        .env(
-            "PATH",
-            format!("{}:{}", directory.display(), std::env::var("PATH").unwrap()),
-        )
-        .env("CALLS", &log)
-        .env("DEPLOYMENT", "codehub-registry")
-        .env("REGISTRY_BINARY", registry)
-        .env("REGISTRY_CONFIG", "config.yml")
-        .env("ROLLOUT_TIMEOUT", "1m")
-        .status()
-        .unwrap();
-    let calls = std::fs::read_to_string(&log).unwrap();
-    (status.success(), calls.lines().map(str::to_owned).collect())
+fn refuses_the_values_of_the_registry_before_zot() {
+    // The control: the values render without them.
+    assert!(helm(&[]).is_ok());
+    for (set, what) in [
+        (
+            "registry.storage.s3.bucket=images",
+            "registry.storage is no longer a value",
+        ),
+        (
+            "registry.httpSecret.name=codehub-registry-http",
+            "registry.httpSecret is no longer a value",
+        ),
+        (
+            "registry.replicas=2",
+            "registry.replicas is no longer a value",
+        ),
+    ] {
+        let refusal = helm(&["--set", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
 }
 
 #[test]
-fn leaves_the_registry_writable_whether_the_collection_succeeds_or_fails() {
-    let expected = [
-        "set env deployment/codehub-registry REGISTRY_STORAGE_MAINTENANCE_READONLY={enabled: true}",
-        "rollout status deployment/codehub-registry --timeout=1m",
-        "set env deployment/codehub-registry REGISTRY_STORAGE_MAINTENANCE_READONLY-",
-        "rollout status deployment/codehub-registry --timeout=1m",
-    ];
-    for (registry, succeeds) in [("true", true), ("false", false)] {
-        let (succeeded, calls) = collect(registry);
-        assert_eq!(succeeded, succeeds, "{registry}");
-        assert_eq!(calls, expected, "{registry}");
+fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_collection_job() {
+    let objects = render(&[]);
+
+    let config = object(&objects, "ConfigMap", "codehub-registry")["data"]["config.json"]
+        .as_str()
+        .unwrap();
+    let config: Value = serde_norway::from_str(config).unwrap();
+    let storage = &config["storage"];
+    assert_eq!(storage["dedupe"], Value::Bool(false));
+    assert_eq!(storage["remoteCache"], Value::Bool(false));
+    assert_eq!(storage["gc"], Value::Bool(true));
+    assert!(storage.get("cacheDriver").is_none(), "{storage:?}");
+    let driver = &storage["storageDriver"];
+    assert_eq!(driver["name"], "s3");
+    assert_eq!(driver["rootdirectory"], "/oci");
+    assert_eq!(driver["bucket"], "codehub");
+    assert_eq!(driver["regionendpoint"], "https://s3.example.com");
+    assert_eq!(driver["secure"], Value::Bool(true));
+    assert_eq!(
+        config["http"]["compat"],
+        serde_norway::from_str::<Value>("[docker2s2]").unwrap()
+    );
+    let bearer = &config["http"]["auth"]["bearer"];
+    assert_eq!(
+        bearer["realm"],
+        "https://codehub.garam.sh/v1/registry/token"
+    );
+    assert_eq!(bearer["service"], "codehub-registry");
+    assert_eq!(bearer["issuer"], "codehub");
+    assert_eq!(bearer["cert"], "/etc/registry/key/jwks.json");
+
+    let deployment = &object(&objects, "Deployment", "codehub-registry")["spec"];
+    assert_eq!(deployment["replicas"].as_u64(), Some(1));
+    assert_eq!(deployment["strategy"]["type"], "Recreate");
+    let container = &pod(&objects, "Deployment", "codehub-registry")["containers"][0];
+    let secret = container["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|variable| variable["name"] == "AWS_SECRET_ACCESS_KEY")
+        .unwrap();
+    assert_eq!(secret["valueFrom"]["secretKeyRef"]["name"], "codehub-s3");
+    assert!(!objects.iter().any(|o| o["kind"] == "CronJob"));
+}
+
+/// The values of a runner on the kubernetes driver, rendered after `GARAM`.
+#[cfg(test)]
+const RUNNER_KUBERNETES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/runner-kubernetes.yaml"
+);
+
+/// The strings of the sequence `value`.
+#[cfg(test)]
+fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_runners_role_is_in_the_job_namespace_alone_with_no_exec_attach_or_log() {
+    let objects = render(&["-f", RUNNER_KUBERNETES]);
+    for kind in ["ClusterRole", "ClusterRoleBinding"] {
+        assert!(
+            !objects.iter().any(|o| o["kind"] == kind),
+            "nothing cluster-wide: {kind}"
+        );
     }
+    let role = object(&objects, "Role", "codehub-runner");
+    assert_eq!(role["metadata"]["namespace"], "codehub-jobs");
+    let mut granted = Vec::new();
+    for rule in role["rules"].as_sequence().unwrap() {
+        let verbs = strings(&rule["verbs"]);
+        assert!(!verbs.contains(&"*"), "{rule:?}");
+        for resource in strings(&rule["resources"]) {
+            // A subresource (pods/exec, pods/attach, pods/log) or every resource is never granted.
+            assert!(
+                !resource.contains('/') && resource != "*",
+                "{resource} is granted"
+            );
+            for verb in &verbs {
+                granted.push(format!("{resource}:{verb}"));
+            }
+        }
+        assert!(!strings(&rule["apiGroups"]).contains(&"*"), "{rule:?}");
+    }
+    // The control: what the driver needs is granted, and nothing more.
+    granted.sort();
+    assert_eq!(
+        granted,
+        [
+            "pods:list",
+            "pods:watch",
+            "sandboxes:create",
+            "sandboxes:delete",
+            "sandboxes:list",
+            "secrets:create",
+            "secrets:delete",
+            "secrets:list",
+        ]
+    );
+    let binding = object(&objects, "RoleBinding", "codehub-runner");
+    assert_eq!(binding["metadata"]["namespace"], "codehub-jobs");
+    assert_eq!(binding["roleRef"]["kind"], "Role");
+    assert_eq!(binding["subjects"][0]["name"], "codehub-runner");
+    let runner = pod(&objects, "Deployment", "codehub-runner");
+    assert_eq!(runner["serviceAccountName"], "codehub-runner");
+    assert_eq!(runner["automountServiceAccountToken"], true);
+}
+
+#[test]
+fn the_job_namespace_enforces_the_restricted_level_and_a_quota() {
+    let objects = render(&["-f", RUNNER_KUBERNETES]);
+    let namespace = object(&objects, "Namespace", "codehub-jobs");
+    assert_eq!(
+        namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"],
+        "restricted"
+    );
+    let quota = object(&objects, "ResourceQuota", "codehub-runner-jobs");
+    assert_eq!(quota["metadata"]["namespace"], "codehub-jobs");
+    let hard = &quota["spec"]["hard"];
+    for key in [
+        "pods",
+        "requests.cpu",
+        "limits.cpu",
+        "requests.memory",
+        "limits.memory",
+        "requests.ephemeral-storage",
+        "limits.ephemeral-storage",
+    ] {
+        assert!(hard[key].is_string(), "{key}: {hard:?}");
+    }
+}
+
+#[test]
+fn the_runner_gives_each_job_its_pool_image_resources_and_the_servers_cluster_address() {
+    let objects = render(&["-f", RUNNER_KUBERNETES]);
+    let runner = pod(&objects, "Deployment", "codehub-runner");
+    let env: Vec<(String, String)> = runner["containers"][0]["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|var| {
+            Some((
+                var["name"].as_str()?.to_owned(),
+                var["value"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let value = |name: &str| {
+        env.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{name} is not set"))
+    };
+    assert_eq!(value("CODEHUB_RUNNER_EXECUTOR"), "kubernetes");
+    assert_eq!(value("CODEHUB_RUNNER_KUBERNETES_NAMESPACE"), "codehub-jobs");
+    assert_eq!(value("CODEHUB_RUNNER_KUBERNETES_POOL"), "main");
+    assert_eq!(value("CODEHUB_RUNNER_KUBERNETES_RUNTIME_CLASS"), "gvisor");
+    assert_eq!(value("CODEHUB_RUNNER_KUBERNETES_MEMORY"), "2Gi");
+    assert_eq!(
+        value("CODEHUB_RUNNER_JOB_AGENT_IMAGE"),
+        runner["containers"][0]["image"].as_str().unwrap(),
+        "the runner image holds the job agent"
+    );
+    assert_eq!(
+        value("CODEHUB_RUNNER_JOB_SERVER_URL"),
+        "http://codehub-runner-api.default.svc:8080"
+    );
+}
+
+#[test]
+fn the_job_network_policy_admits_no_ingress_and_no_egress_to_the_runner_or_the_api_server() {
+    let objects = render(&["-f", RUNNER_KUBERNETES]);
+    let policy = object(&objects, "NetworkPolicy", "codehub-runner-jobs");
+    assert_eq!(policy["metadata"]["namespace"], "codehub-jobs");
+    let spec = &policy["spec"];
+    assert_eq!(
+        spec["podSelector"]
+            .as_mapping()
+            .map(serde_norway::Mapping::len),
+        Some(0),
+        "every Pod of the namespace"
+    );
+    assert_eq!(strings(&spec["policyTypes"]), ["Ingress", "Egress"]);
+    assert_eq!(spec["ingress"].as_sequence().map(Vec::len), Some(0));
+    let runner_labels =
+        &object(&objects, "Deployment", "codehub-runner")["spec"]["template"]["metadata"]["labels"];
+    let mut destinations = Vec::new();
+    for rule in spec["egress"].as_sequence().unwrap() {
+        let peers = rule["to"].as_sequence().unwrap();
+        assert!(!peers.is_empty(), "a rule with no peer admits everything");
+        for peer in peers {
+            if let Some(cidr) = peer["ipBlock"]["cidr"].as_str() {
+                assert!(!cidr.ends_with("/0"), "{cidr} is every address");
+                destinations.push(cidr.to_owned());
+                continue;
+            }
+            let selected = peer["podSelector"]["matchLabels"].as_mapping().unwrap();
+            assert!(!selected.is_empty(), "{peer:?} selects every Pod");
+            // The runner's Pod carries every label a peer selecting it would name.
+            let selects_runner = selected
+                .iter()
+                .all(|(key, value)| runner_labels[key.as_str().unwrap()] == *value);
+            assert!(!selects_runner, "{peer:?} selects the runner");
+            destinations.push(
+                selected
+                    .get("app.kubernetes.io/component")
+                    .or_else(|| selected.get("k8s-app"))
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+    }
+    // DNS, the server's runner API, and the object store and the destination listed: no address
+    // range beyond those, so the API server and the runner are not reached.
+    destinations.sort();
+    assert_eq!(
+        destinations,
+        ["10.20.0.5/32", "192.0.2.0/24", "kube-dns", "runnerApi"]
+    );
+}
+
+#[test]
+fn refuses_job_egress_to_every_address_or_to_whole_namespaces() {
+    // The control: the values render.
+    assert!(helm(&["-f", RUNNER_KUBERNETES]).is_ok());
+    for (set, what) in [
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]"#,
+            "every address",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"1.2.3.4/0"}}]}]"#,
+            "every address",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"0:0::/0"}}]}]"#,
+            "every address",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"ipBlock":{"cidr":"192.0.2.0/24"},"podSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "an ipBlock and a selector",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{}},"namespaceSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "selector is empty",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{"a":"b"}},"namespaceSelector":{"matchLabels":{}}}]}]"#,
+            "selector is empty",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"ports":[{"port":443}]}]"#,
+            "names no destination",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"namespaceSelector":{}}]}]"#,
+            "whole namespaces",
+        ),
+        (
+            r#"runner.kubernetes.destinations=[{"to":[{"podSelector":{"matchLabels":{"a":"b"}}}]}]"#,
+            "other jobs",
+        ),
+        (
+            "runner.kubernetes.objectStore=[]",
+            "runner.kubernetes.objectStore is required",
+        ),
+    ] {
+        let refusal = helm(&["-f", RUNNER_KUBERNETES, "--set-json", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+#[test]
+fn refuses_the_releases_namespace_as_the_job_namespace() {
+    // `helm template` renders into the namespace `default`.
+    for create in ["true", "false"] {
+        let set = format!(r#"runner.kubernetes.namespace={{"name":"default","create":{create}}}"#);
+        let refusal = helm(&["-f", RUNNER_KUBERNETES, "--set-json", &set]).unwrap_err();
+        assert!(
+            refusal.contains("the release's namespace"),
+            "{set}: {refusal}"
+        );
+    }
+    // The control: another namespace that the operator made renders.
+    assert!(
+        helm(&[
+            "-f",
+            RUNNER_KUBERNETES,
+            "--set-json",
+            r#"runner.kubernetes.namespace={"name":"jobs","create":false}"#,
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own() {
+    let objects = render(&["-f", RUNNER_KUBERNETES, "--set", "runner.executor=host"]);
+    for kind in [
+        "Role",
+        "RoleBinding",
+        "NetworkPolicy",
+        "ResourceQuota",
+        "ServiceAccount",
+        "Namespace",
+    ] {
+        let runners = objects.iter().any(|o| {
+            o["kind"] == kind
+                && o["metadata"]["name"].as_str().is_some_and(|name| {
+                    name.starts_with("codehub-runner") || name == "codehub-jobs"
+                })
+        });
+        assert!(!runners, "{kind}");
+    }
+    // The control: the runner itself is rendered.
+    assert_eq!(
+        pod(&objects, "Deployment", "codehub-runner")["containers"][0]["name"],
+        "runner"
+    );
+    let runner = pod(&objects, "Deployment", "codehub-runner");
+    assert!(runner["serviceAccountName"].is_null());
 }

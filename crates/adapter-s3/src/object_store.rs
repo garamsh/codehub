@@ -3,7 +3,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::port::driven::source::object_store::{
+    Grant, GrantMethod, ObjectStore, ObjectStoreError, Written,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::CONTENT_LENGTH;
@@ -68,6 +70,52 @@ async fn body(response: Response) -> Result<String, ObjectStoreError> {
 fn hex(address: Address) -> String {
     let text = address.to_string();
     text.strip_prefix("sha256:").unwrap_or(&text).to_owned()
+}
+
+/// The address of the object at `key`, which a listing of `prefix` returned; `None` where the key
+/// holds anything but 64 lowercase hex digits after the prefix, which no object of this store's
+/// is written under.
+fn listed_address(prefix: &str, key: &str) -> Option<Address> {
+    let digits = key.strip_prefix(prefix)?;
+    if digits.contains('/') {
+        return None;
+    }
+    format!("sha256:{digits}").parse().ok()
+}
+
+/// The seconds since 1970-01-01T00:00:00Z of `text`, a time as S3 lists one:
+/// `YYYY-MM-DDTHH:MM:SS`, any fraction of a second, then `Z`.
+fn listed_time(text: &str) -> Option<i64> {
+    let number = |range: std::ops::Range<usize>| -> Option<i64> {
+        let digits = text.get(range)?;
+        if digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            digits.parse().ok()
+        } else {
+            None
+        }
+    };
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if !separators
+        .iter()
+        .all(|(at, expected)| text.as_bytes().get(*at) == Some(expected))
+        || !text.ends_with('Z')
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    // Days from the civil date, after Howard Hinnant's `days_from_civil`.
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 /// The base64 of the address's digest, the form `x-amz-checksum-sha256` takes.
@@ -281,6 +329,76 @@ impl ObjectStore for S3ObjectStore {
         }
     }
 
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        let prefix = Self::prefix(repository);
+        let mut list = self.bucket.list_objects_v2(Some(&self.credentials));
+        list.with_prefix(prefix.as_str());
+        if let Some(after) = after {
+            list.with_start_after(Self::key(repository, after));
+        }
+        list.with_max_keys(limit.min(1000));
+        let url = list.sign(self.expiry);
+        let listed = self.client.get(url).send().await.map_err(transport)?;
+        let listed = ListObjectsV2::parse_response(&body(listed).await?).map_err(backend)?;
+        let mut written = Vec::new();
+        for object in listed.contents {
+            // Only a key of this store's own form is listed; anything else is never deleted.
+            let Some(address) = listed_address(&prefix, &object.key) else {
+                continue;
+            };
+            let written_at = object
+                .last_modified
+                .as_deref()
+                .and_then(listed_time)
+                .ok_or_else(|| backend(format!("the store lists {} without a time", object.key)))?;
+            written.push(Written {
+                address,
+                written_at,
+            });
+        }
+        Ok(written)
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        for batch in addresses.chunks(1000) {
+            let objects: Vec<ObjectIdentifier> = batch
+                .iter()
+                .map(|address| ObjectIdentifier::new(Self::key(repository, *address)))
+                .collect();
+            let mut delete = self
+                .bucket
+                .delete_objects(Some(&self.credentials), objects.iter());
+            delete.set_quiet(true);
+            let url = delete.sign(self.expiry);
+            let (request, md5) = delete.body_with_md5();
+            let removed = self
+                .client
+                .post(url)
+                .header("content-md5", md5)
+                .body(request)
+                .send()
+                .await
+                .map_err(transport)?;
+            let removed = DeleteObjectsResponse::parse(&body(removed).await?).map_err(backend)?;
+            if let Some(error) = removed.errors.first() {
+                return Err(backend(format!(
+                    "the store did not remove {}: {}",
+                    error.key, error.code
+                )));
+            }
+        }
+        Ok(())
+    }
+
     async fn exists(
         &self,
         repository: RepositoryId,
@@ -364,6 +482,30 @@ mod tests {
             S3ObjectStore::key(RepositoryId::new(7), Address::of(b"hello world")),
             "objects/7/b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
         );
+    }
+
+    #[test]
+    fn lists_only_the_keys_of_the_repositorys_objects() {
+        let prefix = S3ObjectStore::prefix(RepositoryId::new(7));
+        let address = Address::of(b"hello world");
+        let key = S3ObjectStore::key(RepositoryId::new(7), address);
+        assert_eq!(listed_address(&prefix, &key), Some(address));
+        assert_eq!(listed_address(&prefix, "objects/7/notes.txt"), None);
+        assert_eq!(listed_address(&prefix, &format!("{key}/x")), None);
+        assert_eq!(listed_address(&prefix, "oci/7/blobs/sha256/ab"), None);
+        assert_eq!(
+            listed_address(&prefix, &format!("objects/70/{}", hex(address))),
+            None
+        );
+    }
+
+    #[test]
+    fn reads_a_listed_time_as_seconds() {
+        assert_eq!(listed_time("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(listed_time("2026-12-22T10:20:29.000Z"), Some(1_797_934_829));
+        assert_eq!(listed_time("2024-02-29T23:59:59Z"), Some(1_709_251_199));
+        assert_eq!(listed_time("2026-12-22 10:20:29Z"), None);
+        assert_eq!(listed_time("2026-13-22T10:20:29Z"), None);
     }
 
     #[test]

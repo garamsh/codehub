@@ -87,7 +87,7 @@ spec:
                 curl -sf -o /dev/null --aws-sigv4 aws:amz:us-east-1:s3 \
                   --variable %ACCESS --variable %SECRET --expand-user '{{ACCESS}}:{{SECRET}}' "$@"
               }
-              for bucket in codehub codehub-backup codehub-restored registry cnpg-backups; do
+              for bucket in codehub codehub-backup codehub-restored cnpg-backups; do
                 s3 -I "http://rustfs:9000/$bucket" || s3 -X PUT "http://rustfs:9000/$bucket"
               done
           env:

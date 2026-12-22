@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
-    MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore,
-    MemoryIdentityVerification, MemoryJobQueue, MemoryMembership, MemoryObjectStore,
-    MemoryOwedChecks, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
-    MemoryRunnerRegistry,
+    MemoryCollectionMarks, MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox,
+    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryMembership,
+    MemoryObjectStore, MemoryOwedChecks, MemoryPrincipalDirectory, MemoryReleaseRefs,
+    MemoryRepositoryDirectory, MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
@@ -116,6 +116,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub definitions: Arc<K::Adapter>,
     /// The principal directory.
     pub principals: Arc<MemoryPrincipalDirectory>,
+    /// The collection marks.
+    pub marks: Arc<MemoryCollectionMarks>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -136,6 +138,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             directory: Arc::new(directory),
             identity: Arc::default(),
             principals: Arc::default(),
+            marks: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
             registry: Arc::new(registry),
@@ -165,6 +168,7 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Releases = MemoryReleaseRefs;
     type Definitions = K::Adapter;
     type Principals = MemoryPrincipalDirectory;
+    type Marks = MemoryCollectionMarks;
 
     async fn start() -> Self {
         Self::default()
@@ -200,6 +204,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn principals(&self) -> &Arc<MemoryPrincipalDirectory> {
         &self.principals
+    }
+
+    fn marks(&self) -> &Arc<MemoryCollectionMarks> {
+        &self.marks
     }
 
     fn membership(&self) -> &Arc<MemoryMembership> {

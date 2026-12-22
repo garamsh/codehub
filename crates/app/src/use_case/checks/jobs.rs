@@ -28,6 +28,7 @@ use crate::port::driven::checks::job_queue::{
 };
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
 use crate::port::driven::source::changeset_log::ChangesetLog;
+use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
@@ -41,7 +42,8 @@ use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
-use crate::use_case::source::stored_file::{self, chunk_downloads, defect};
+use crate::use_case::source::kept_objects::KeptObjects;
+use crate::use_case::source::stored_file::{self, chunk_downloads, first_defect};
 
 /// The driven ports the jobs are built over.
 pub struct JobsAdapters {
@@ -79,11 +81,31 @@ pub struct JobsService {
     log: Arc<dyn ChangesetLog>,
     checks: Arc<PostLandChecks>,
     runs: RunJobs,
+    marks: Arc<dyn CollectionMarks>,
     lease: i64,
     max_file_size: u64,
 }
 
 impl JobsService {
+    /// These jobs keeping from collection, by `marks`, the files a runner reports and the trees
+    /// they are stored in (ADR 0083). Until this is called nothing is kept, which is right only
+    /// where nothing collects.
+    #[must_use]
+    pub fn with_collection_marks(self, marks: Arc<dyn CollectionMarks>) -> Self {
+        let objects: Arc<dyn ObjectStore> = Arc::new(KeptObjects {
+            objects: self.objects,
+            marks: Arc::clone(&marks),
+        });
+        Self {
+            runs: self
+                .runs
+                .with_collection_marks(Arc::clone(&objects), Arc::clone(&marks)),
+            objects,
+            marks,
+            ..self
+        }
+    }
+
     /// These jobs taking files of at most `max_file_size` bytes from a runner.
     #[must_use]
     pub fn with_max_file_size(self, max_file_size: u64) -> Self {
@@ -128,6 +150,7 @@ impl JobsService {
             log,
             checks,
             runs,
+            marks: Arc::new(Unmarked),
             lease,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
         }
@@ -378,21 +401,20 @@ impl JobsService {
         repository: RepositoryId,
         produced: &Produced,
     ) -> Result<bool, JobsError> {
-        for file in produced.outputs.iter().chain(&produced.caches) {
-            if defect(
-                &*self.objects,
-                repository,
-                &file.path,
-                file.file,
-                self.max_file_size,
-            )
-            .await?
-            .is_some()
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let files = produced
+            .outputs
+            .iter()
+            .chain(&produced.caches)
+            .map(|file| (&file.path, file.file));
+        Ok(first_defect(
+            &*self.objects,
+            &*self.marks,
+            repository,
+            files,
+            self.max_file_size,
+        )
+        .await?
+        .is_none())
     }
 
     /// Points each cache ref of `job` at the tree `job` left in its cache path, where `job`'s

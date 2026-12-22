@@ -51,5 +51,8 @@ fn a_driver_error_exits_125_with_the_error_on_standard_error() {
     assert_eq!(output.status.code(), Some(125));
     assert_eq!(stdout(&output), "");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("making the environment failed"), "{stderr}");
+    assert!(
+        stderr.contains("making or removing the environment failed"),
+        "{stderr}"
+    );
 }

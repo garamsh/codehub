@@ -137,6 +137,28 @@ worker:
   tolerations: []
   podAnnotations: {}
 
+# The worker's scheduled backup of every repository (ADR 0071), taken only where a destination is
+# given: `s3://bucket/prefix`, kept under `bundles/<prefix>` of that bucket, one layout per
+# repository. It is reached with the object store's settings unless CODEHUB_BUNDLE_S3_ENDPOINT,
+# CODEHUB_BUNDLE_S3_REGION, CODEHUB_BUNDLE_S3_ACCESS_KEY (in `config`) and
+# CODEHUB_BUNDLE_S3_SECRET_KEY (in `secretEnv`) name another store.
+backup:
+  destination: ""
+  intervalHours: 24
+  # Increments after a full backup before the next is full again.
+  increments: 30
+  retentionDays: 30
+
+# The worker's collection of the objects nothing references (ADR 0083): a sweep of each repository
+# every `intervalHours` marks what was written more than `graceDays` ago and is not referenced, and
+# deletes it at the first sweep a grace later. `graceDays` is at least 2, and longer than the
+# database's backups are kept. Off unless `enabled`: two installations sharing one bucket would
+# delete each other's objects.
+collection:
+  enabled: false
+  intervalHours: 24
+  graceDays: 7
+
 # `codehub migrate`, a Job that runs before an install and before an upgrade, so a new version's
 # pods find the schema they need.
 migrate:
@@ -218,42 +240,22 @@ serviceAccount:
 metrics:
   annotations: true
 
-# CNCF Distribution, the image registry (ADR 0053). Its replicas share one http.secret, so an
-# upload begun on one finishes on another, and keep no state besides the bucket.
+# zot, the image registry (ADR 0097). It stores in the bucket of `s3` above, under `oci/` (ADR 0088),
+# with the credentials given there, and keeps nothing of its own: no deduplication, so no cache
+# database. It runs as one pod (see the template), and its garbage collection runs online, within
+# `oci/`.
 registry:
   enabled: false
   image:
-    repository: distribution/distribution
-    tag: "3.1.2"
-    digest: sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9
-  replicas: 2
+    repository: ghcr.io/project-zot/zot
+    tag: "v2.1.24"
+    digest: sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
-  autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 10
-    targetCPUUtilizationPercentage: 70
-  podDisruptionBudget:
-    enabled: true
-    minAvailable: 1
-    maxUnavailable: null
-  antiAffinity: soft
   service: {type: ClusterIP, port: 5000, nodePort: null}
-  # The bucket of images, a bucket of its own, and the credentials the registry stores with.
-  storage:
-    endpoint: ""
-    region: ""
-    bucket: ""
-    accessKey: ""
-    secretKeySecret: {name: "", key: secret-key}
-    # RustFS and most other S3-compatible stores address a bucket by path.
-    pathStyle: true
-  # The Secret holding the shared http.secret.
-  httpSecret: {name: "", key: http-secret}
   # The Secret holding the signing key and the JWKS made from it: the PEM codehub signs with, and
-  # the JWKS the registry trusts. The key's id is the `kid` of the JWKS entry.
+  # the JWKS of that one key the registry trusts. The key's id is the `kid` of the JWKS entry.
   keySecret: {name: "", pemKey: signing.pem, jwksKey: jwks.json}
   keyId: ""
   # The token service: the realm a client is sent to, which a client reaches (it is codehub's
@@ -268,29 +270,16 @@ registry:
     hostnames: []
   nodeSelector: {}
   tolerations: []
-  # The garbage collection of the registry (ADR 0073), a CronJob that renders where the registry
-  # is enabled: it makes the registry read-only, runs `registry garbage-collect --delete-untagged`
-  # and makes it writable again. Pushes are refused meanwhile, pulls go on, and a manifest with no
-  # tag is removed.
+  # zot's garbage collection: every `interval` it removes what no manifest holds any more, of what
+  # is older than `delay`, which keeps a push in progress safe. A purged repository's blobs go at
+  # the first run after it.
   gc:
-    enabled: true
-    # Cron syntax, in the cluster's time zone: weekly by default.
-    schedule: "0 3 * * 0"
-    # How long the rollout to read-only may take.
-    rolloutTimeout: 5m
-    # How long the whole run may take; at the deadline the registry is made writable again.
-    activeDeadlineSeconds: 3600
-    # An image holding `kubectl` and a shell; the registry's own binary is copied beside it.
-    kubectlImage:
-      repository: alpine/kubectl
-      tag: "1.34.2"
-      digest: sha256:96a7d245a74d461925a56e3024d2f027c2a7a822b3e9e0117ec558db42de9c35
-    resources:
-      requests: {cpu: 100m, memory: 256Mi}
-      limits: {memory: 1Gi}
+    delay: 1h
+    interval: 1h
 
 # An example of a runner as a Deployment (ADR 0034): it polls the server's runner API and runs
-# jobs with the host driver. Its principal must be registered as a runner of the organisation.
+# jobs with the host driver, or with the kubernetes driver as agent-sandbox Sandboxes in a job
+# namespace (ADR 0096). Its principal must be registered as a runner of the organisation.
 runner:
   enabled: false
   image:
@@ -314,22 +303,66 @@ runner:
   extraEnv: []
   nodeSelector: {}
   tolerations: []
+  # host runs each job as a process of the runner's pod; kubernetes runs it as an agent-sandbox
+  # Sandbox in the job namespace below, which needs agent-sandbox's controller in the cluster.
+  executor: host
+  # The server's base URL as a job's Pod reaches it; the runner-api Service's name in the
+  # release's namespace, or runner.server where that is set, when empty.
+  jobServerUrl: ""
+  kubernetes:
+    # The pool's job namespace: it enforces the restricted Pod Security level, a NetworkPolicy
+    # admitting no ingress and egress only to DNS, the server, the object store and the
+    # destinations below, and a ResourceQuota. The runner's Role is in it alone.
+    namespace: {name: codehub-jobs, create: true}
+    # The pool's name as a label value, on everything the runner makes, so that the pool's
+    # runners sweep only its leftovers. Required.
+    pool: ""
+    # The image each job's Pod runs; the runner image, which holds job-agent, when empty.
+    jobAgentImage: ""
+    runtimeClass: ""
+    # The non-root user a job runs as; the runner image's job-agent runs as 10001.
+    user: 10001
+    # What each job's Pod asks for, which is also its limit.
+    resources: {cpu: "1", memory: 2Gi, ephemeralStorage: 10Gi}
+    # The most the namespace's Pods take together.
+    quota: {pods: 10, cpu: "10", memory: 20Gi, ephemeralStorage: 100Gi}
+    # The cluster's DNS, which every job reaches on port 53.
+    dns:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    # The object store, as NetworkPolicy egress rules (to and ports). Required: a job fetches and
+    # uploads its files there. A peer is an ipBlock narrower than every address, or a podSelector
+    # with its namespaceSelector.
+    objectStore: []
+    # Further destinations a job may reach, such as a package registry, in the same form.
+    destinations: []
 
-# An example of a KEDA ScaledObject that scales the runner Deployment on the queue depth, the
-# number of jobs waiting for a runner, which the worker role reports. It needs KEDA and a
-# Prometheus that scrapes the pods.
+# An example of a KEDA ScaledObject that scales the runner Deployment on its pool's jobs (ADR
+# 0080), which the worker role reports. It needs KEDA and a Prometheus that scrapes the pods.
 keda:
   enabled: false
   minReplicaCount: 0
   maxReplicaCount: 10
   pollingInterval: 15
   cooldownPeriod: 300
+  # The pool the runner's principal is registered in, by its organisation and name. Scale one
+  # Deployment per pool, its runners registering the same labels and stating at least the pool's
+  # isolation: the pool counts every job one of its registrations may take, so jobs this
+  # Deployment's runners cannot claim would scale it up for nothing.
+  pool: {organisation: "", name: ""}
   prometheus:
     serverAddress: ""
-    # Jobs queued (ADR 0056's codehub_queue_depth, kind "job"). Every worker pod reports the whole
-    # backlog, not a share of it, so the query takes the depth of the one pod that reports the most
-    # (summed over its label sets) and does not add the pods up. It assumes the scrape labels each
-    # series with the pod it came from, as a scrape by pod annotation does.
-    query: max(sum by (pod) (codehub_queue_depth{kind="job"}))
-    # Jobs one runner replica is meant to have waiting.
-    threshold: "2"
+    # Where empty, the pool's queued jobs and runs plus those its runners hold
+    # (codehub_runner_pool_jobs_queued and codehub_runner_pool_jobs_held, ADR 0056). The held count
+    # keeps as many replicas as run jobs: on the queued count alone, a pool whose runners keep up
+    # reads 0 and is scaled down while its jobs run. Which pod a scale-down stops is still the
+    # Deployment's choice, so a job longer than the runner's drain timeout is released and starts
+    # over. Every worker pod reports every pool, so each count is the greatest any pod reports, not
+    # their sum. Every pool is reported, at 0 too, so the scaler takes an empty result (no worker
+    # scraped, the backlog read failing, a pool name that matches nothing) as an error and keeps the
+    # replicas it has (ignoreNullValues "false"), rather than as 0, which would scale the runners
+    # that hold jobs down. A query given here is taken as it is, with KEDA's own handling of an
+    # empty result.
+    query: ""
+    # Jobs one runner replica is meant to have; runner.maxJobs where empty.
+    threshold: ""

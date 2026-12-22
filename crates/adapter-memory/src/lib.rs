@@ -2,10 +2,12 @@
 //! substitute them for the real technologies.
 
 mod authorisation_decision;
+mod backup_schedule;
 mod bundle_store;
 mod cache_refs;
 mod changeset_log;
 mod check_definitions;
+mod collection_marks;
 mod derived_data;
 mod directory_changes;
 mod directory_outbox;
@@ -26,10 +28,12 @@ mod runner_registry;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use authorisation_decision::MemoryAuthorisationDecision;
-pub use bundle_store::MemoryBundleStore;
+pub use backup_schedule::MemoryBackupSchedule;
+pub use bundle_store::{MemoryBundleDestination, MemoryBundleStore};
 pub use cache_refs::MemoryCacheRefs;
 pub use changeset_log::MemoryChangesetLog;
 pub use check_definitions::MemoryCheckDefinitions;
+pub use collection_marks::MemoryCollectionMarks;
 pub use derived_data::MemoryDerivedData;
 pub use directory_changes::{MemoryDirectoryChanges, ReceivedChange};
 pub use directory_outbox::MemoryDirectoryOutbox;

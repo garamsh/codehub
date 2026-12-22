@@ -5,8 +5,10 @@
 
 mod authorisation_decision;
 mod backlog;
+mod backup_schedule;
 mod cache_refs;
 mod changeset_log;
+mod collection_marks;
 mod conversion;
 mod database;
 mod derived_data;
@@ -28,8 +30,10 @@ mod statements;
 
 pub use authorisation_decision::PostgresAuthorisationDecision;
 pub use backlog::PostgresBacklog;
+pub use backup_schedule::PostgresBackupSchedule;
 pub use cache_refs::PostgresCacheRefs;
 pub use changeset_log::PostgresChangesetLog;
+pub use collection_marks::PostgresCollectionMarks;
 pub use database::{Database, DatabaseError, PoolState, PostgresOptions};
 pub use derived_data::PostgresDerivedData;
 pub use directory_outbox::PostgresDirectoryOutbox;

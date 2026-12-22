@@ -18,7 +18,8 @@ How the server is run in production: what bounds a process under load, what it r
 
 ### What the server reports
 
-- **Metrics** are served at `/metrics` on every role's own port, Prometheus text format, no token (ADR 0056): request duration by method, route template and status; the landing gate's wait and hold, attempts and lost swaps; each outbound call's duration and errors by dependency; the database pool's connections and a probed acquire time; each statement's duration by its text and each connection acquire's duration (ADR 0063); and the backlog (`codehub_queue_depth`, `codehub_queue_oldest_age_seconds`, `codehub_outbox_pending`).
+- **Metrics** are served at `/metrics` on every role's own port, Prometheus text format, no token (ADR 0056): request duration by method, route template and status; the landing gate's wait and hold, attempts and lost swaps; each outbound call's duration and errors by dependency; the database pool's connections and a probed acquire time; each statement's duration by its text and each connection acquire's duration (ADR 0063); and the backlog (`codehub_queue_depth`, `codehub_queue_oldest_age_seconds`, `codehub_outbox_pending`), with each runner pool's queued and held jobs and runs by organisation and pool (`codehub_runner_pool_jobs_queued`, `codehub_runner_pool_jobs_held`, ADR 0080).
+- **`/metrics` is not exposed outside the cluster.** It names organisations and runner pools, and tenant-chosen label strings, to whoever reaches a pod's port, so it is scraped from inside the cluster only; the chart's routes do not carry it (Routing, below). That the scrape names a tenant's organisation and pools departs from ADR 0056's "names no tenant data", recorded in that ADR's errata.
 - **The backlog gauges come from the `worker` and `all` roles only**, and every worker reports the whole backlog, not a share. Whatever sums them over pods multiplies the depth by the worker count.
 - **Label sets of the queue gauges are bounded**: the 16 deepest per kind keep a series, the rest are folded into `other`, and the recorder forgets a series nothing has set for 5 minutes. The label string is a tenant's and is readable on the unauthenticated scrape.
 - **Traces** are exported over OTLP, HTTP only, where the environment names an endpoint; a request continues an incoming `traceparent` and holds its statements' and acquires' timings as span events. The runner sends a `traceparent` with each call and, where the environment names an endpoint, exports a span per job, its execution and each call (ADR 0063). **Logs** are one JSON line a request on standard output, naming the trace; no header, query or body is logged.
@@ -33,8 +34,10 @@ How the server is run in production: what bounds a process under load, what it r
 - **`authzen.keySecret`** mounts the `private-key-jwt` key read-only into `api`, `runner-api` and `worker` and sets `CODEHUB_AUTHZEN_KEY_FILE`; a rotated key takes a rollout (ADR 0058). The Secret contract is in `docs/guide/deployment.md`.
 - **`authzen.signer: transit`** signs in OpenBao Transit instead: no key is mounted, the `transit` values set `CODEHUB_TRANSIT_*`, and the same roles run as the ServiceAccount `serviceAccount.name` (`codehub-api`), whose token is mounted only in this mode; a rotated key version takes no rollout (ADR 0068).
 - **`authzen.caSecret` and `authzen.tokenCaSecret`** mount the CA each endpoint is pinned to (the policy service, and the token endpoint) read-only into the same roles and set `CODEHUB_AUTHZEN_CA_FILE` and `CODEHUB_AUTHZEN_TOKEN_CA_FILE`; a rotated CA takes a rollout, with the new CA added beside the old one first (ADR 0059).
-- **The `worker` runs backups and purges:** a repository bundle daily where a backup destination is set, and the purge of each deletion past its retention (`tenancy.md`, ADR 0071, ADR 0072).
-- **Examples, off by default:** a runner Deployment, and a KEDA `ScaledObject` scaling it on `max(sum by (pod) (codehub_queue_depth{kind="job"}))`, which takes the deepest worker's reading.
+- **The `worker` runs backups, collection and purges:** a repository bundle daily where a backup destination is set, a daily sweep of each repository's unreferenced objects where it is turned on (`collection.enabled`, `collection.intervalHours` and `collection.graceDays` in the chart, `source-control.md`, ADR 0083), and the purge of each deletion past its retention (`tenancy.md`, ADR 0071, ADR 0072).
+- **Examples, off by default:** a runner Deployment, and a KEDA `ScaledObject` scaling it on its pool (`keda.pool`): by default the pool's queued plus held jobs, each the greatest any worker reports, against `runner.maxJobs` per replica (ADR 0080). An empty result is the scaler's error, not 0 (`ignoreNullValues: "false"`), so a worker that is down, a scrape gap, a failed backlog read or a misspelt `keda.pool` keeps the replicas there are instead of scaling them to 0.
+  - **The held count keeps the replica count, not the replicas that hold jobs.** A pool whose runners keep up still has as many replicas as its running jobs need, but which pod a scale-down stops is the Deployment's choice, not the scaler's: a stopped runner drains, and a job longer than its `--drain-timeout` is released and starts over on another runner.
+  - **One runner Deployment per pool.** A job more than one pool admits is counted in each of them, and a pool whose registrations offer different labels, or whose least isolation is above what that Deployment's runner states, counts jobs the Deployment's runners cannot claim, which scales it up for nothing. A pool scaled by one Deployment whose runners all register the same labels and state at least the pool's isolation counts only what they take.
 - **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in ECR, a tag-immutable repository, where aurora pins it by digest (ADR 0061).
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
@@ -51,19 +54,21 @@ How the server is run in production: what bounds a process under load, what it r
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to ECR.
-- **The registry** is a Deployment of Distribution (`templates/registry.yaml`) with replicas sharing one `http.secret` and the bucket (`registry.md`), with a weekly garbage-collection CronJob that holds it read-only for the collection (ADR 0073).
+- **The registry** is a Deployment of zot (`templates/registry.yaml`), one pod replaced whole, storing under `oci/` of the object store's bucket and collecting online (`registry.md`, ADR 0097).
+- **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
+- **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
 
 ## Decided, not built
 
-- **The `worker`'s backups** (ADR 0071): the worker delivers the directory outbox, queues owed checks, closes idle workspaces and purges, and runs no backup.
-- **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
+- **The `login` role** (ADR 0108): the login module as a role of the `codehub` binary with its own listening address, database connection and schema `login`, migrated by `migrate`; its database user reads only that schema and the core's roles' user cannot read it (issue #470, lead decision of 2026-12-22; `docs/guide/deployment.md` §PostgreSQL); not ready while that schema is older than the binary, and a chart Deployment of its own, off by default.
 
 ## Rationale
 
 - Limits are per process and refuse quickly with a status the caller can act on, instead of queueing (ADR 0055); a shared limit uses the PostgreSQL the replicas already share, in batches, so most requests cost no statement (ADR 0063).
 - Metrics are scraped and traces pushed, because a scrape needs no collector and a span lives in the process that holds it; `app` records through facades so it holds no registry (ADR 0056).
 - A Deployment per role is what ADR 0052's split is for; the chart installs no database so the operator's choice of PostgreSQL mode stays theirs (ADR 0054, ADR 0057).
+- The login module is one more role rather than a binary of its own, so one image, release and chart carry it, and its schema is its own so the core's migrations and an install without it are unchanged (ADR 0108).
 - A fault run is real PostgreSQL promotion, a real pooler and real pod termination, since a mock of the cluster tests only the harness's idea of a failure (ADR 0057).
 
 ## Open questions

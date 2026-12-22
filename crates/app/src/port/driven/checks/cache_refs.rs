@@ -95,6 +95,14 @@ pub trait CacheRefs: Send + Sync {
         repository: RepositoryId,
         instance: Instance,
     ) -> Result<(), CacheRefsError>;
+
+    /// The tree of every cache ref and workspace cache ref of `repository`, which a collection
+    /// sweep keeps (ADR 0083).
+    ///
+    /// # Errors
+    ///
+    /// [`CacheRefsError::Backend`] where the store fails.
+    async fn trees(&self, repository: RepositoryId) -> Result<Vec<Address>, CacheRefsError>;
 }
 
 /// Why the cache refs did not answer.

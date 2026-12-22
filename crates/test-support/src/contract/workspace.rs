@@ -1221,6 +1221,10 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterFirstGet<D> {
     async fn idle(&self, before: i64) -> Result<Vec<IdleDraft>, DraftStoreError> {
         self.inner.idle(before).await
     }
+
+    async fn staged(&self, repository: RepositoryId) -> Result<Vec<File>, DraftStoreError> {
+        self.inner.staged(repository).await
+    }
 }
 
 /// A draft store that records `edits` into `draft` right after listing the idle drafts, as a
@@ -1301,6 +1305,10 @@ impl<D: DraftStore + 'static> DraftStore for RecordsAfterIdle<D> {
             }
         }
         Ok(found)
+    }
+
+    async fn staged(&self, repository: RepositoryId) -> Result<Vec<File>, DraftStoreError> {
+        self.inner.staged(repository).await
     }
 }
 

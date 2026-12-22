@@ -1,0 +1,18 @@
+[package]
+name = "driver-host"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+runner = { path = "../runner" }
+rustix = { workspace = true, features = ["process", "rand", "std"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

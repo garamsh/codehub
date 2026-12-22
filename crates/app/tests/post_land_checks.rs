@@ -24,7 +24,9 @@ use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter, TokenClaim};
+use app::port::driven::checks::job_queue::{
+    JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
+};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::draft_store::DraftStore;
@@ -53,6 +55,10 @@ struct RefusingQueue(Arc<MemoryJobQueue>);
 impl JobQueue for RefusingQueue {
     async fn queue(&self, _jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError> {
         Err(JobQueueError::Backend(QUEUE_DOWN.to_owned()))
+    }
+
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
+        self.0.referenced(repository).await
     }
 
     async fn open_runs(

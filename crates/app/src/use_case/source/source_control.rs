@@ -27,6 +27,7 @@ use crate::port::driven::access::membership::Access;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::source::object_store::{Grant, ObjectStore};
@@ -47,6 +48,7 @@ use crate::use_case::access::{
 use crate::use_case::source::blame::file_blame;
 use crate::use_case::source::close::{CloseError, close};
 use crate::use_case::source::history::history;
+use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::land::land;
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::landing_gates::LandingGates;
@@ -164,6 +166,8 @@ pub struct SourceControlService<P = NoAfterLanding> {
     releases: Arc<dyn ReleaseRefs>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
+    /// The collection marks a snapshot's files are kept from collection by (ADR 0083).
+    marks: Arc<dyn CollectionMarks>,
     max_upload_size: u64,
     max_file_size: u64,
     attempts: LandingAttempts,
@@ -203,6 +207,7 @@ impl SourceControlService {
             releases,
             directory,
             authorisation,
+            marks: Arc::new(Unmarked),
             max_upload_size,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
@@ -220,6 +225,21 @@ impl<P> SourceControlService<P> {
     #[must_use]
     pub fn with_landing_attempts(self, attempts: LandingAttempts) -> Self {
         Self { attempts, ..self }
+    }
+
+    /// This source control keeping from collection, by `marks`, the files a snapshot records and
+    /// the objects a landing writes (ADR 0083). Until this is called nothing is kept, which is
+    /// right only where nothing collects.
+    #[must_use]
+    pub fn with_collection_marks(self, marks: Arc<dyn CollectionMarks>) -> Self {
+        Self {
+            objects: Arc::new(KeptObjects {
+                objects: self.objects,
+                marks: Arc::clone(&marks),
+            }),
+            marks,
+            ..self
+        }
     }
 
     /// This source control recording files of at most `max_file_size` bytes.
@@ -266,6 +286,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            marks,
             max_upload_size,
             max_file_size,
             attempts,
@@ -284,6 +305,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            marks,
             max_upload_size,
             max_file_size,
             attempts,
@@ -519,7 +541,14 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         self.require_readable(caller, repository, &preconditions)
             .await?;
         let edits = BTreeMap::from([(path, Edit::Record(change))]);
-        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
+        require_uploaded(
+            &*self.objects,
+            &*self.marks,
+            repository,
+            &edits,
+            self.max_file_size,
+        )
+        .await?;
         let draft = draft_id(caller, draft);
         let base = self
             .log
@@ -688,7 +717,14 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
-        require_uploaded(&*self.objects, repository, &edits, self.max_file_size).await?;
+        require_uploaded(
+            &*self.objects,
+            &*self.marks,
+            repository,
+            &edits,
+            self.max_file_size,
+        )
+        .await?;
         record_if(
             &*self.drafts,
             &*self.derived,

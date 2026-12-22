@@ -9,6 +9,7 @@ use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange
 use app::port::driven::tenancy::directory_purge::ClaimToken;
 use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 
+use crate::backup_schedule::{Kept, MemoryBackupSchedule};
 use crate::directory_outbox::MemoryDirectoryOutbox;
 use crate::directory_purge::MemoryDirectoryPurge;
 use crate::job_queue::{Cancellation, MemoryJobQueue};
@@ -41,6 +42,33 @@ pub(crate) struct Directory {
     pub(crate) organisation_leases: BTreeMap<OrganisationName, PurgeLease>,
     /// The token of the latest purge claim.
     pub(crate) purge_claims: u64,
+    /// When each layout backed up so far is next due, and its claim; kept past a purge.
+    pub(crate) backups: BTreeMap<RepositoryId, BackupRow>,
+    /// When each repository is next collected, and its claim (ADR 0083).
+    pub(crate) collections: BTreeMap<RepositoryId, BackupRow>,
+    /// The token of the latest backup claim.
+    pub(crate) backup_claims: u64,
+    /// This directory's installation, unlike every other directory's in the process.
+    pub(crate) installation: Installation,
+}
+
+/// The value an installation keeps for itself; each directory made gets its own.
+pub(crate) struct Installation(pub(crate) String);
+
+impl Default for Installation {
+    fn default() -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(format!("memory-{made}"))
+    }
+}
+
+/// When a repository's layout is next due, and the claim on it.
+#[derive(Clone, Copy)]
+pub(crate) struct BackupRow {
+    pub(crate) due_at: i64,
+    /// Its token and when it lapses.
+    pub(crate) claim: Option<(ClaimToken, i64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +98,10 @@ impl Directory {
     }
 
     /// The organisation and name of `repository`, deleted or not.
-    fn place_of(&self, repository: RepositoryId) -> Option<(OrganisationName, RepositoryName)> {
+    pub(crate) fn place_of(
+        &self,
+        repository: RepositoryId,
+    ) -> Option<(OrganisationName, RepositoryName)> {
         self.organisations
             .iter()
             .find_map(|(organisation, repositories)| {
@@ -160,6 +191,18 @@ impl MemoryRepositoryDirectory {
     #[must_use]
     pub fn purge(&self) -> MemoryDirectoryPurge {
         MemoryDirectoryPurge::new(Arc::clone(&self.directory))
+    }
+
+    /// The backup schedule of this directory's repositories.
+    #[must_use]
+    pub fn backups(&self) -> MemoryBackupSchedule {
+        MemoryBackupSchedule::new(Arc::clone(&self.directory), Kept::Backups)
+    }
+
+    /// The collection schedule of this directory's repositories (ADR 0083).
+    #[must_use]
+    pub fn collections(&self) -> MemoryBackupSchedule {
+        MemoryBackupSchedule::new(Arc::clone(&self.directory), Kept::Collections)
     }
 
     /// Writes the entry of a further change to `repository`, with a sequence one above its last,
