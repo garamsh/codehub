@@ -12,6 +12,11 @@ fn template() -> Template {
         pool: "main".into(),
         runtime_class: None,
         user: 10001,
+        resources: Resources {
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+            ephemeral_storage: "20Gi".into(),
+        },
     }
 }
 
@@ -26,6 +31,7 @@ fn environment() -> Environment {
             bytes: b"secret".to_vec(),
             mode: 0o600,
         }],
+        deadline: Some(std::time::Duration::from_secs(660)),
     }
 }
 
@@ -142,6 +148,64 @@ fn the_sandboxs_pod_runs_the_program_with_its_variables_files_and_cache_volume()
         .find(|volume| volume["name"] == "cache")
         .unwrap();
     assert_eq!(cache["emptyDir"], json!({}));
+}
+
+#[test]
+fn the_pod_asks_for_its_limits_and_ends_at_the_deadline() {
+    let bounded = sandbox(&template(), "o", &environment()).unwrap();
+    let spec = &bounded["spec"]["podTemplate"]["spec"];
+    let resources = &spec["containers"][0]["resources"];
+    let expected = json!({"cpu": "2", "memory": "4Gi", "ephemeral-storage": "20Gi"});
+    assert_eq!(resources["requests"], expected);
+    assert_eq!(resources["limits"], expected);
+    assert_eq!(spec["activeDeadlineSeconds"], 660);
+    // An environment with no deadline gets none.
+    let unbounded = Environment {
+        deadline: None,
+        ..environment()
+    };
+    let unbounded = sandbox(&template(), "o", &unbounded).unwrap();
+    assert!(
+        unbounded["spec"]["podTemplate"]["spec"]
+            .get("activeDeadlineSeconds")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_pod_runs_as_the_user_with_no_token_no_capability_and_the_default_seccomp_profile() {
+    let sandbox = sandbox(&template(), "o", &environment()).unwrap();
+    let spec = &sandbox["spec"]["podTemplate"]["spec"];
+    assert_eq!(spec["automountServiceAccountToken"], false);
+    assert_eq!(spec["enableServiceLinks"], false);
+    assert_eq!(
+        spec["securityContext"],
+        json!({
+            "runAsNonRoot": true,
+            "runAsUser": 10001,
+            "runAsGroup": 10001,
+            "fsGroup": 10001,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        })
+    );
+    assert_eq!(
+        spec["containers"][0]["securityContext"],
+        json!({
+            "runAsNonRoot": true,
+            "allowPrivilegeEscalation": false,
+            "capabilities": {"drop": ["ALL"]},
+        })
+    );
+}
+
+#[test]
+fn a_quantity_is_a_number_with_an_optional_suffix() {
+    for quantity in ["1", "500m", "2Gi", "0.5", "10G", "1.5Ki"] {
+        assert!(valid_quantity(quantity), "{quantity}");
+    }
+    for quantity in ["", "Gi", "2 Gi", "2GB", "-1", "1.", ".5", "1e3"] {
+        assert!(!valid_quantity(quantity), "{quantity}");
+    }
 }
 
 #[test]

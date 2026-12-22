@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -45,6 +46,10 @@ pub struct Environment {
     pub variables: Vec<(String, String)>,
     /// The files the environment starts with.
     pub files: Vec<EnvironmentFile>,
+    /// How long the environment may run before its backend ends it, where the backend can end
+    /// one by itself: a bound for an environment no runner watches any more, beyond the stop the
+    /// runner asks.
+    pub deadline: Option<Duration>,
 }
 
 /// How an environment's program ended.

@@ -65,6 +65,36 @@ pub fn valid_label_value(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+/// Whether `quantity` is a Kubernetes quantity of a resource: a decimal number with an optional
+/// fraction and an optional decimal (`m`, `k`, `M`, `G`, `T`, `P`, `E`) or binary (`Ki` to `Ei`)
+/// suffix.
+#[must_use]
+pub fn valid_quantity(quantity: &str) -> bool {
+    let number = [
+        "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "m", "k", "M", "G", "T", "P", "E",
+    ]
+    .iter()
+    .find_map(|suffix| quantity.strip_suffix(suffix))
+    .unwrap_or(quantity);
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    !whole.is_empty()
+        && !fraction.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The resources each environment's Pod asks for, which are also its limits, so that the Pod is
+/// in the Guaranteed class: never squeezed by its neighbours and not the first evicted.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Resources {
+    /// CPU, as a quantity such as `1` or `500m`.
+    pub cpu: String,
+    /// Memory, as a quantity such as `2Gi`.
+    pub memory: String,
+    /// Ephemeral storage, the working directory and the object cache included, as a quantity.
+    pub ephemeral_storage: String,
+}
+
 /// What every environment of a driver shares.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Template {
@@ -76,6 +106,8 @@ pub struct Template {
     pub runtime_class: Option<String>,
     /// The non-root user and group the program runs as, which also owns its files.
     pub user: u32,
+    /// The resources of each Pod.
+    pub resources: Resources,
 }
 
 /// The labels of `environment`'s objects.
@@ -206,6 +238,11 @@ pub fn sandbox(
         }));
     }
     let labels = labels(template, &environment.name);
+    let resources = json!({
+        "cpu": template.resources.cpu,
+        "memory": template.resources.memory,
+        "ephemeral-storage": template.resources.ephemeral_storage,
+    });
     let mut pod = json!({
         "restartPolicy": "Never",
         "automountServiceAccountToken": false,
@@ -225,6 +262,7 @@ pub fn sandbox(
             "env": variables,
             "workingDir": WORK_DIR,
             "terminationMessagePolicy": "FallbackToLogsOnError",
+            "resources": {"requests": resources, "limits": resources},
             "volumeMounts": mounts,
             "securityContext": {
                 "runAsNonRoot": true,
@@ -234,8 +272,17 @@ pub fn sandbox(
         }],
         "volumes": volumes,
     });
-    if let (Some(class), Some(spec)) = (&template.runtime_class, pod.as_object_mut()) {
-        spec.insert("runtimeClassName".to_owned(), json!(class));
+    if let Some(spec) = pod.as_object_mut() {
+        if let Some(class) = &template.runtime_class {
+            spec.insert("runtimeClassName".to_owned(), json!(class));
+        }
+        // The cluster ends a Pod past its deadline, whether or not a runner still watches it.
+        if let Some(deadline) = environment.deadline {
+            spec.insert(
+                "activeDeadlineSeconds".to_owned(),
+                json!(deadline.as_secs().max(1)),
+            );
+        }
     }
     Ok(json!({
         "apiVersion": SANDBOX_API_VERSION,

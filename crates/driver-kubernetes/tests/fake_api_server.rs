@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use driver_kubernetes::KubernetesDriver;
 use driver_kubernetes::api::ApiClient;
-use driver_kubernetes::objects::{ENVIRONMENT_LABEL, POOL_LABEL, Template};
+use driver_kubernetes::objects::{ENVIRONMENT_LABEL, POOL_LABEL, Resources, Template};
 use runner::core::{Agent, Mode, Options};
 use runner::driver::{Driver, End, Environment, EnvironmentFile};
 use runner::job_source::{Heartbeat, Job, JobId, JobSource, Report, SourceError};
@@ -515,6 +515,11 @@ async fn setup_pool(pool: &str) -> (Shared, KubernetesDriver) {
             pool: pool.into(),
             runtime_class: Some("gvisor".into()),
             user: 10001,
+            resources: Resources {
+                cpu: "1".into(),
+                memory: "2Gi".into(),
+                ephemeral_storage: "10Gi".into(),
+            },
         },
     )
     .unwrap();
@@ -541,6 +546,7 @@ fn environment(image: &str) -> Environment {
             bytes: b"job-token-bytes".to_vec(),
             mode: 0o600,
         }],
+        deadline: Some(Duration::from_secs(660)),
     }
 }
 
@@ -593,9 +599,25 @@ async fn the_sandbox_and_the_secret_carry_the_environment_and_the_pools_labels()
     assert_eq!(secret["data"]["file-0"], "am9iLXRva2VuLWJ5dGVz");
     let pod = &sandbox["spec"]["podTemplate"]["spec"];
     assert_eq!(pod["runtimeClassName"], "gvisor");
+    assert_eq!(pod["activeDeadlineSeconds"], 660);
+    assert_eq!(pod["automountServiceAccountToken"], false);
+    assert_eq!(pod["securityContext"]["runAsNonRoot"], true);
+    assert_eq!(
+        pod["securityContext"]["seccompProfile"]["type"],
+        "RuntimeDefault"
+    );
     let container = &pod["containers"][0];
     assert_eq!(container["image"], "registry.example/agent@sha256:01");
     assert_eq!(container["command"], json!(["job-agent"]));
+    assert_eq!(
+        container["securityContext"]["capabilities"]["drop"],
+        json!(["ALL"])
+    );
+    assert_eq!(
+        container["resources"]["requests"],
+        container["resources"]["limits"]
+    );
+    assert_eq!(container["resources"]["limits"]["memory"], "2Gi");
     let env = container["env"].as_array().unwrap();
     assert!(env.contains(&json!({"name": "CODEHUB_JOB", "value": "7"})));
     assert!(env.contains(&json!({"name": "CODEHUB_CACHE_DIR", "value": "/codehub/cache"})));
@@ -934,6 +956,7 @@ impl JobSource for Cancelling {
             id: JobId::new(7),
             token: "job-token".into(),
             heartbeat_interval: Duration::from_secs(1),
+            timeout: Duration::from_secs(600),
             organisation: "acme".into(),
             repository: 3,
             kind: runner::job_source::JobKind::Check {

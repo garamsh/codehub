@@ -36,6 +36,7 @@ struct WireJob {
 #[derive(Deserialize)]
 struct WireCheck {
     id: String,
+    timeout: u64,
 }
 
 /// A run's job, as far as the runner reads it.
@@ -45,6 +46,7 @@ struct WireRunJob {
     organisation: String,
     repository_id: u64,
     draft: String,
+    timeout: u64,
     heartbeat_interval: u64,
     token: String,
 }
@@ -256,6 +258,7 @@ impl JobSource for HttpJobSource {
                 id: JobId::new(run.id),
                 token: run.token,
                 heartbeat_interval: Duration::from_secs(run.heartbeat_interval),
+                timeout: Duration::from_secs(run.timeout),
                 organisation: run.organisation,
                 repository: run.repository_id,
                 kind: JobKind::Run { draft: run.draft },
@@ -264,6 +267,7 @@ impl JobSource for HttpJobSource {
                 id: JobId::new(check.id),
                 token: check.token,
                 heartbeat_interval: Duration::from_secs(check.heartbeat_interval),
+                timeout: Duration::from_secs(check.check.timeout),
                 organisation: check.organisation,
                 repository: check.repository_id,
                 kind: JobKind::Check {

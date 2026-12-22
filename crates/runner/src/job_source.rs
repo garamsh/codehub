@@ -56,6 +56,8 @@ pub struct Job {
     pub token: String,
     /// How often the runner heartbeats.
     pub heartbeat_interval: Duration,
+    /// How long the job may run before the server ends it as timed out.
+    pub timeout: Duration,
     /// The organisation the job belongs to.
     pub organisation: String,
     /// The repository's number.
@@ -70,6 +72,7 @@ impl fmt::Debug for Job {
             .field("id", &self.id)
             .field("token", &"<hidden>")
             .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("timeout", &self.timeout)
             .field("organisation", &self.organisation)
             .field("repository", &self.repository)
             .field("kind", &self.kind)

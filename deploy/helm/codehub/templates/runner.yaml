@@ -2,6 +2,12 @@
 {{- $r := .Values.runner }}
 {{- $name := printf "%s-runner" (include "codehub.fullname" .) }}
 {{- $selector := dict "root" . "component" "runner" }}
+{{- $kubernetes := eq $r.executor "kubernetes" }}
+{{- if not (has $r.executor (list "host" "kubernetes")) }}
+{{- fail (printf "runner.executor is host or kubernetes, not %v" $r.executor) }}
+{{- end }}
+{{- $image := printf "%s:%s" $r.image.repository (default .Chart.AppVersion $r.image.tag) }}
+{{- $server := default (printf "http://%s-runner-api:%v" (include "codehub.fullname" .) .Values.runnerApi.service.port) $r.server }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +27,11 @@ spec:
         app.kubernetes.io/component: runner
     spec:
       terminationGracePeriodSeconds: {{ add $r.drainTimeoutSeconds 60 }}
+      {{- if $kubernetes }}
+      # The token calls the API server under the runner's Role in the job namespace alone.
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -40,11 +51,11 @@ spec:
       {{- end }}
       containers:
         - name: runner
-          image: {{ printf "%s:%s" $r.image.repository (default .Chart.AppVersion $r.image.tag) }}
+          image: {{ $image }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
             - name: CODEHUB_RUNNER_SERVER
-              value: {{ default (printf "http://%s-runner-api:%v" (include "codehub.fullname" .) .Values.runnerApi.service.port) $r.server | quote }}
+              value: {{ $server | quote }}
             - name: CODEHUB_RUNNER_TOKEN_ENDPOINT
               value: {{ required "runner.tokenEndpoint is required" $r.tokenEndpoint | quote }}
             - name: CODEHUB_RUNNER_CLIENT_ID
@@ -57,6 +68,31 @@ spec:
               value: {{ $r.maxJobs | quote }}
             - name: CODEHUB_RUNNER_DRAIN_TIMEOUT
               value: {{ $r.drainTimeoutSeconds | quote }}
+            {{- if $kubernetes }}
+            {{- $k := $r.kubernetes }}
+            - name: CODEHUB_RUNNER_EXECUTOR
+              value: kubernetes
+            - name: CODEHUB_RUNNER_JOB_AGENT_IMAGE
+              value: {{ default $image $k.jobAgentImage | quote }}
+            - name: CODEHUB_RUNNER_JOB_SERVER_URL
+              value: {{ default (default (printf "http://%s-runner-api.%s.svc:%v" (include "codehub.fullname" .) .Release.Namespace .Values.runnerApi.service.port) $r.server) $r.jobServerUrl | quote }}
+            - name: CODEHUB_RUNNER_KUBERNETES_NAMESPACE
+              value: {{ required "runner.kubernetes.namespace.name is required" $k.namespace.name | quote }}
+            - name: CODEHUB_RUNNER_KUBERNETES_POOL
+              value: {{ required "runner.kubernetes.pool is required" $k.pool | quote }}
+            {{- with $k.runtimeClass }}
+            - name: CODEHUB_RUNNER_KUBERNETES_RUNTIME_CLASS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CODEHUB_RUNNER_KUBERNETES_USER
+              value: {{ $k.user | quote }}
+            - name: CODEHUB_RUNNER_KUBERNETES_CPU
+              value: {{ $k.resources.cpu | quote }}
+            - name: CODEHUB_RUNNER_KUBERNETES_MEMORY
+              value: {{ $k.resources.memory | quote }}
+            - name: CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE
+              value: {{ $k.resources.ephemeralStorage | quote }}
+            {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_RUNNER_CLIENT_SECRET" "secret" $r.clientSecretSecret "what" "runner.clientSecretSecret") | nindent 12 }}
             {{- with $r.extraEnv }}
             {{- toYaml . | nindent 12 }}

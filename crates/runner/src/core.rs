@@ -36,6 +36,10 @@ const ENVIRONMENT_PREFIX: &str = "job-";
 /// The shortest time between two heartbeats, whatever the server asks.
 const MIN_HEARTBEAT: Duration = Duration::from_secs(1);
 
+/// How long past its job's timeout an environment may run before its backend ends it, where the
+/// backend can: the server has ended the job by then, and the runner, if it lives, stopped it.
+pub const DEADLINE_GRACE: Duration = Duration::from_secs(60);
+
 /// How many times the runner asks whether the agent reported, once its environment ended.
 const SETTLE_ATTEMPTS: u32 = 5;
 
@@ -112,6 +116,7 @@ impl Agent {
             command: vec![self.command.clone()],
             variables,
             files,
+            deadline: Some(job.timeout + DEADLINE_GRACE),
         }
     }
 }

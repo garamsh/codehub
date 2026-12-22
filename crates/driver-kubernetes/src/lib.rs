@@ -138,6 +138,18 @@ impl KubernetesDriver {
         if template.user == 0 {
             return Err("the job's user is root; give a user other than 0".to_owned());
         }
+        let resources = &template.resources;
+        for (what, quantity) in [
+            ("CPU", &resources.cpu),
+            ("memory", &resources.memory),
+            ("ephemeral storage", &resources.ephemeral_storage),
+        ] {
+            if !objects::valid_quantity(quantity) {
+                return Err(format!(
+                    "the {what} {quantity:?} is not a Kubernetes quantity such as 500m or 2Gi"
+                ));
+            }
+        }
         Ok(Self {
             api,
             template,

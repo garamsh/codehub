@@ -21,6 +21,15 @@ pub const DEFAULT_START_TIMEOUT_SECONDS: u64 = 10 * 60;
 /// The user a kubernetes job runs as where no other is given: the job agent image's user.
 pub const DEFAULT_KUBERNETES_USER: u32 = 10001;
 
+/// The CPU a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_CPU: &str = "1";
+
+/// The memory a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_MEMORY: &str = "2Gi";
+
+/// The ephemeral storage a kubernetes job asks for and is limited to where no other is given.
+pub const DEFAULT_KUBERNETES_EPHEMERAL_STORAGE: &str = "10Gi";
+
 /// Where a Pod holds its service account's token, which the kubernetes driver calls the API
 /// server with where no other file is given.
 pub const DEFAULT_KUBERNETES_TOKEN_FILE: &str =
@@ -65,6 +74,31 @@ pub struct Kubernetes {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub kubernetes_user: u32,
+
+    /// The CPU each job's Pod asks for and is limited to, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_CPU",
+        default_value = DEFAULT_KUBERNETES_CPU
+    )]
+    pub kubernetes_cpu: String,
+
+    /// The memory each job's Pod asks for and is limited to, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_MEMORY",
+        default_value = DEFAULT_KUBERNETES_MEMORY
+    )]
+    pub kubernetes_memory: String,
+
+    /// The ephemeral storage each job's Pod asks for and is limited to, its working directory and
+    /// object cache included, as a Kubernetes quantity.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE",
+        default_value = DEFAULT_KUBERNETES_EPHEMERAL_STORAGE
+    )]
+    pub kubernetes_ephemeral_storage: String,
 
     /// The API server's base URL; where absent, the one `KUBERNETES_SERVICE_HOST` and
     /// `KUBERNETES_SERVICE_PORT` give inside a cluster.
@@ -469,6 +503,14 @@ mod tests {
         assert_eq!(kubernetes.kubernetes_pool.as_deref(), Some("main"));
         assert_eq!(kubernetes.kubernetes_runtime_class, None);
         assert_eq!(kubernetes.kubernetes_user, 10001);
+        assert_eq!(
+            (
+                kubernetes.kubernetes_cpu.as_str(),
+                kubernetes.kubernetes_memory.as_str(),
+                kubernetes.kubernetes_ephemeral_storage.as_str()
+            ),
+            ("1", "2Gi", "10Gi")
+        );
         assert_eq!(kubernetes.kubernetes_api_server, None);
         assert_eq!(
             kubernetes.kubernetes_token_file,

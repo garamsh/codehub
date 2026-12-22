@@ -16,6 +16,9 @@ pub const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 /// Where the environment holds the job's description, which `CODEHUB_JOB` names.
 pub const DESCRIPTION: &str = "/run/codehub/job.json";
 
+/// How long past its timeout the check's environment may run before its backend ends it.
+const DEADLINE_GRACE: Duration = Duration::from_secs(60);
+
 /// What the name of the check's environment starts with. The rest is the second, counted from the
 /// Unix epoch, after which an environment of that name still there is one a check that ended
 /// without removing it left, and is the sweep's (ADR 0080).
@@ -114,6 +117,7 @@ pub fn environment(
             bytes: serde_json::to_vec(&description).unwrap_or_default(),
             mode: 0o644,
         }],
+        deadline: Some(timeout + DEADLINE_GRACE),
     }
 }
 

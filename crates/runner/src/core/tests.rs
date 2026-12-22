@@ -17,6 +17,7 @@ fn job_numbered(id: u64) -> Job {
         id: JobId::new(id),
         token: "job-token".into(),
         heartbeat_interval: Duration::from_secs(5),
+        timeout: Duration::from_secs(600),
         organisation: "acme".into(),
         repository: 3,
         kind: JobKind::Check {
@@ -294,6 +295,11 @@ async fn the_agents_environment_carries_the_contract_and_the_token_in_its_file()
     assert_eq!(
         environment.image.as_deref(),
         Some("registry.example/agent@sha256:01")
+    );
+    assert_eq!(
+        environment.deadline,
+        Some(Duration::from_secs(660)),
+        "the job's timeout and a minute"
     );
     assert_eq!(
         environment.variables,
