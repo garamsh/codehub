@@ -99,7 +99,8 @@ impl Harness {
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
-            queue: Arc::new(PostgresJobQueue::new(&database)),
+            // One run a page, so a test with more than one run reads more than one page.
+            queue: Arc::new(PostgresJobQueue::new(&database).reading_runs_by(1)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
             releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),

@@ -129,13 +129,20 @@ impl CollectionMarks for PostgresCollectionMarks {
         repository_id: RepositoryId,
         addresses: &[Address],
     ) -> Result<(), CollectionMarksError> {
+        // Locked in the order of their addresses first, as `keep` and `claim` lock them, so that
+        // a removal of many rows never waits on either while it holds a row they wait on.
+        let id = repository(repository_id)?;
+        let digests = digests(addresses);
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        lock(self.statements, &mut transaction, id, &digests).await?;
         self.statements
             .query("delete from collection_marks where repository = $1 and address = any($2)")
-            .bind(repository(repository_id)?)
-            .bind(digests(addresses))
-            .execute(&self.pool)
+            .bind(id)
+            .bind(&digests)
+            .execute(&mut *transaction)
             .await
             .map_err(backend)?;
+        transaction.commit().await.map_err(backend)?;
         Ok(())
     }
 

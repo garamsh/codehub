@@ -57,6 +57,12 @@ async fn a_workspace_cache_ref_is_kept() {
 }
 
 #[tokio::test]
+async fn a_chunk_list_that_cannot_be_read_fails_the_sweep_and_deletes_nothing() {
+    collection::a_chunk_list_that_cannot_be_read_fails_the_sweep_and_deletes_nothing::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_tree_that_cannot_be_read_fails_the_sweep_and_deletes_nothing() {
     collection::a_tree_that_cannot_be_read_fails_the_sweep_and_deletes_nothing::<Harness>().await;
 }
@@ -74,6 +80,11 @@ async fn a_sweep_renews_its_claim_while_it_reads_the_trees() {
 #[tokio::test]
 async fn a_sweep_that_lost_its_claim_deletes_nothing() {
     collection::a_sweep_that_lost_its_claim_deletes_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn what_every_run_was_sent_is_kept() {
+    collection::what_every_run_was_sent_is_kept::<Harness>().await;
 }
 
 #[tokio::test]

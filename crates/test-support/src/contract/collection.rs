@@ -558,6 +558,35 @@ pub async fn a_tree_that_cannot_be_read_fails_the_sweep_and_deletes_nothing<D: D
     assert!(!marks(&deployment, repo.id).await[0].claimed);
 }
 
+/// A sweep that cannot read a chunk list a root reaches fails before it deletes anything: the
+/// chunks it names are not known, and a due one among them would go.
+pub async fn a_chunk_list_that_cannot_be_read_fails_the_sweep_and_deletes_nothing<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let due = repo.upload("due").await;
+    deployment.marks().mark(repo.id, &[due], 0).await.unwrap();
+    let file = File {
+        chunked: true,
+        kind: FileKind::Regular,
+        content: Address::of(b"a chunk list never put"),
+    };
+    let tree = put_tree(&deployment, repo.id, vec![("big", Entry::File(file))]).await;
+    cache_ref(&deployment, repo.id, None, tree).await;
+
+    let swept = Collect {
+        ports: &ports(&deployment),
+        grace: GRACE,
+        progress: &Unstopped,
+    }
+    .run(repo.id, start())
+    .await;
+
+    assert!(matches!(swept, Err(CollectError::Failed(_))), "{swept:?}");
+    assert!(held(&deployment, repo.id, "due").await);
+    assert!(!marks(&deployment, repo.id).await[0].claimed);
+}
+
 /// A mark whose object is live again when its grace is over, as where something referenced it
 /// without removing the mark, is removed and its object kept.
 pub async fn a_due_mark_on_a_live_object_is_removed_and_the_object_kept<D: Deployment>() {
@@ -807,6 +836,44 @@ pub async fn what_a_run_was_sent_and_reported_is_kept<H: RunnerDeployment>() {
     )
     .await;
     assert!(harness.objects().exists(repo.id, tree).await.unwrap());
+}
+
+/// What each run was sent is kept, however many runs the repository has: a store that reads the
+/// runs a page at a time reads every page.
+pub async fn what_every_run_was_sent_is_kept<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let settings = "caches = []";
+    harness.teach_run(
+        settings,
+        Ok(RunSettings {
+            caches: BTreeSet::new(),
+            labels: BTreeSet::new(),
+            timeout: Timeout::new(600).unwrap(),
+        }),
+    );
+    runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let sent = ["first", "second", "third"];
+    for content in sent {
+        repo.stage(
+            &ada,
+            &draft("work"),
+            &[("src/a", content), (".codehub/run.toml", settings)],
+        )
+        .await;
+        harness
+            .assembly()
+            .runs()
+            .start(&ada, repo.id, &draft("work"), run_request())
+            .await
+            .unwrap();
+    }
+    // The workspace moves on, so only the runs name what they were sent.
+    repo.stage(&ada, &draft("work"), &[("src/a", "moved on")])
+        .await;
+
+    kept_by_two_sweeps(&harness, repo.id, &[b"first", b"second", b"third"]).await;
 }
 
 /// The output tree a check's job reported, and the files under it, are kept.

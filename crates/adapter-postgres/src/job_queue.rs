@@ -25,7 +25,7 @@ use crate::retry;
 use crate::runs;
 use crate::statements::Statements;
 
-/// The runs `referenced` reads at a time.
+/// The runs `referenced` reads at a time, unless [`PostgresJobQueue::reading_runs_by`] says.
 const RUN_PAGE: i64 = 1000;
 
 /// The columns of a job, in the order [`JobRow`] reads them.
@@ -47,6 +47,7 @@ macro_rules! job_columns {
 pub struct PostgresJobQueue {
     pool: PgPool,
     statements: Statements,
+    run_page: i64,
 }
 
 impl PostgresJobQueue {
@@ -56,6 +57,17 @@ impl PostgresJobQueue {
         Self {
             pool: database.pool.clone(),
             statements: database.statements,
+            run_page: RUN_PAGE,
+        }
+    }
+
+    /// The queue reading `page` runs at a time in [`JobQueue::referenced`]; the tests make it small
+    /// so that a few runs fill more than one page. A page of no runs reads one.
+    #[must_use]
+    pub fn reading_runs_by(self, page: u16) -> Self {
+        Self {
+            run_page: i64::from(page.max(1)),
+            ..self
         }
     }
 }
@@ -962,7 +974,7 @@ impl JobQueue for PostgresJobQueue {
                 )
                 .bind(repository)
                 .bind(after)
-                .bind(RUN_PAGE)
+                .bind(self.run_page)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(backend)?;
