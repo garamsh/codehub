@@ -1,6 +1,6 @@
 # ADR 0061: the release tag versions the chart, which is published to ECR and pinned by digest
 
-> Status: accepted
+> Status: accepted; ECR as the registry of the images and the chart superseded by ADR-0110
 > Date: 2026-11-24
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

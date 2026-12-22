@@ -38,7 +38,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **Examples, off by default:** a runner Deployment, and a KEDA `ScaledObject` scaling it on its pool (`keda.pool`): by default the pool's queued plus held jobs, each the greatest any worker reports, against `runner.maxJobs` per replica (ADR 0080). An empty result is the scaler's error, not 0 (`ignoreNullValues: "false"`), so a worker that is down, a scrape gap, a failed backlog read or a misspelt `keda.pool` keeps the replicas there are instead of scaling them to 0.
   - **The held count keeps the replica count, not the replicas that hold jobs.** A pool whose runners keep up still has as many replicas as its running jobs need, but which pod a scale-down stops is the Deployment's choice, not the scaler's: a stopped runner drains, and a job longer than its `--drain-timeout` is released and starts over on another runner.
   - **One runner Deployment per pool.** A job more than one pool admits is counted in each of them, and a pool whose registrations offer different labels, or whose least isolation is above what that Deployment's runner states, counts jobs the Deployment's runners cannot claim, which scales it up for nothing. A pool scaled by one Deployment whose runners all register the same labels and state at least the pool's isolation counts only what they take.
-- **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in ECR, a tag-immutable repository, where aurora pins it by digest (ADR 0061).
+- **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in `registry.garam.sh`, which refuses to overwrite a tag, where aurora pins it by digest (ADR 0061, ADR 0110).
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
 ### Fault runs
@@ -53,7 +53,7 @@ How the server is run in production: what bounds a process under load, what it r
 
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
-- **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to ECR.
+- **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to `registry.garam.sh`.
 - **The registry** is a Deployment of zot (`templates/registry.yaml`), one pod replaced whole, storing under `oci/` of the object store's bucket and collecting online (`registry.md`, ADR 0097).
 - **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
 - **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).

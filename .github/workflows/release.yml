@@ -2,10 +2,16 @@ name: release
 
 # A `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` tag publishes codehub/server, codehub/runner,
 # codehub/ch (holding `ch` and `actions-to-checks`, ADR 0086 and 0104) and the Helm chart
-# codehub/charts/codehub, each tagged with the version without its `v`, and no other tag does. A tag with a suffix makes a
-# pre-release that is not marked latest. The
-# push role's trust policy admits only the subject refs/tags/v* of this repository, so no other
-# trigger gets a credential. Action pins take the form ci.yml states.
+# codehub/charts/codehub to registry.garam.sh, each tagged with the version without its `v`, and no
+# other tag does. A tag with a suffix makes a pre-release that is not marked latest. The push
+# account is in the secrets OCI_REGISTRY_USERNAME and OCI_REGISTRY_PASSWORD of the environment
+# `releases`, which only `v*` tags may use, so a job on any other trigger receives no credential.
+# The account may read and create under `codehub/` and nothing else: the registry refuses to
+# overwrite or delete a tag. Action pins take the form ci.yml states.
+#
+# The secrets reach only the login steps. No job output holds a repository name, which may contain
+# the account's name and so be masked and dropped from the output: the outputs are the version and
+# the digests, and the names are spelt from REGISTRY where they are written.
 on:
   push:
     tags: ["v*"]
@@ -16,23 +22,27 @@ permissions: read-all
 # release tag could publish nothing.
 
 env:
-  # The role that pushes codehub/server, codehub/runner, codehub/ch and codehub/charts/codehub to
-  # ECR: trusts refs/tags/v* of this repository, audience sts.amazonaws.com.
-  AWS_ROLE: arn:aws:iam::486152169996:role/github-actions-codehub-push
-  AWS_REGION: ap-northeast-2
+  REGISTRY: registry.garam.sh
 
 jobs:
   images:
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
+    environment: releases
     permissions:
-      # A job's block replaces the workflow's, so the checkout's read is written beside the
-      # federated push credential.
       contents: read
-      id-token: write
+    # A registry on the runner that each image is staged in. `docker push` sends a layer in one
+    # request, and the proxy in front of registry.garam.sh refuses a request body over 100 MB, so
+    # the images are pushed here first, which keeps the manifest and digest `docker push` makes,
+    # and regctl copies them on in chunks below that limit. Mover: the .github/ owner in CODEOWNERS
+    # (@sauce-git), when the registry image publishes a new version.
+    services:
+      stage:
+        image: mirror.gcr.io/library/registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 5000:5000
     outputs:
       version: ${{ steps.version.outputs.version }}
-      registry: ${{ steps.ecr.outputs.registry }}
       server-digest: ${{ steps.push.outputs.server-digest }}
       runner-digest: ${{ steps.push.outputs.runner-digest }}
       ch-digest: ${{ steps.push.outputs.ch-digest }}
@@ -43,8 +53,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # The repositories are tag-immutable, so a tag that is not a release form is refused before
-      # anything is built or pushed. The tag name reaches the shell through the environment.
+      # The registry refuses to overwrite a tag, so a tag that is not a release form is refused
+      # before anything is built or pushed. The tag name reaches the shell through the environment.
       - id: version
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -60,20 +70,12 @@ jobs:
       - id: revision
         run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ env.AWS_ROLE }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
-
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Every image is built into the runner's image store before any is pushed, so a failed
-      # build publishes nothing. A push that fails partway leaves the images pushed before it
-      # published; the repositories are tag-immutable, so a re-run cannot repair it and the
-      # repair is the next version.
+      # Every image is built into the runner's image store, under its name in the stage registry,
+      # before any is pushed, so a failed build publishes nothing. A push that fails partway
+      # leaves the images pushed before it published; the registry refuses to overwrite a tag, so
+      # a re-run cannot repair it and the repair is the next version.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -86,7 +88,7 @@ jobs:
           build-args: |
             IMAGE_REVISION=${{ steps.revision.outputs.revision }}
             IMAGE_VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.ecr.outputs.registry }}/codehub/server:${{ steps.version.outputs.version }}
+          tags: localhost:5000/codehub/server:${{ steps.version.outputs.version }}
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -100,7 +102,7 @@ jobs:
           build-args: |
             IMAGE_REVISION=${{ steps.revision.outputs.revision }}
             IMAGE_VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.ecr.outputs.registry }}/codehub/runner:${{ steps.version.outputs.version }}
+          tags: localhost:5000/codehub/runner:${{ steps.version.outputs.version }}
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -114,37 +116,81 @@ jobs:
           build-args: |
             IMAGE_REVISION=${{ steps.revision.outputs.revision }}
             IMAGE_VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.ecr.outputs.registry }}/codehub/ch:${{ steps.version.outputs.version }}
+          tags: localhost:5000/codehub/ch:${{ steps.version.outputs.version }}
 
-      # The digest is the one the registry stores, read back after the push.
+      # The credential is obtained after every build, so a failed build has had none. The action
+      # hands the password to `docker login --password-stdin`, so it is on no command line, and
+      # regctl reads the login from Docker's configuration. Mover: Dependabot's github-actions
+      # updates (.github/dependabot.yml), merged by the PM.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.OCI_REGISTRY_USERNAME }}
+          password: ${{ secrets.OCI_REGISTRY_PASSWORD }}
+
+      # regctl, pinned by its release and the SHA-256 of that release's linux/amd64 binary, which
+      # the download is checked against before it runs. Mover: the .github/ owner in CODEOWNERS
+      # (@sauce-git) moves REGCTL_VERSION and REGCTL_SHA256 together when regclient publishes a
+      # release, both read from that release.
+      - name: Install regctl
+        env:
+          REGCTL_VERSION: v0.12.0
+          REGCTL_SHA256: 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/regctl" "https://github.com/regclient/regclient/releases/download/$REGCTL_VERSION/regctl-linux-amd64"
+          echo "$REGCTL_SHA256  $bin/regctl" | sha256sum --check --strict
+          chmod +x "$bin/regctl"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/regctl" version >> "$GITHUB_STEP_SUMMARY"
+
+      # The only irreversible step. Each image is pushed to the stage registry, and regctl copies
+      # it unchanged to registry.garam.sh, sending a blob over 50 MiB as PATCH requests of 50 MiB,
+      # under the proxy's 100 MB limit. The digest is the one the registry stores, read back after
+      # the copy, and the job fails where it differs from the one the stage registry holds.
       - id: push
         env:
-          SERVER: ${{ steps.ecr.outputs.registry }}/codehub/server:${{ steps.version.outputs.version }}
-          RUNNER: ${{ steps.ecr.outputs.registry }}/codehub/runner:${{ steps.version.outputs.version }}
-          CH: ${{ steps.ecr.outputs.registry }}/codehub/ch:${{ steps.version.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          docker image inspect "$SERVER" "$RUNNER" "$CH" > /dev/null
-          docker push "$SERVER"
-          docker push "$RUNNER"
-          docker push "$CH"
-          for pair in "server=$SERVER" "runner=$RUNNER" "ch=$CH"; do
-            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${pair#*=}")
-            echo "${pair%%=*}-digest=$digest" >> "$GITHUB_OUTPUT"
-            echo "${pair#*=}@$digest" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          stage=localhost:5000
+          images=(server runner ch)
+          for image in "${images[@]}"; do
+            docker image inspect "$stage/codehub/$image:$VERSION" > /dev/null
+          done
+          for image in "${images[@]}"; do
+            docker push "$stage/codehub/$image:$VERSION"
+          done
+          regctl registry set "$stage" --tls disabled
+          regctl registry set "$REGISTRY" --blob-max 52428800 --blob-chunk 52428800
+          for image in "${images[@]}"; do
+            regctl image copy "$stage/codehub/$image:$VERSION" "$REGISTRY/codehub/$image:$VERSION"
+          done
+          for image in "${images[@]}"; do
+            ref="$REGISTRY/codehub/$image:$VERSION"
+            staged=$(regctl image digest "$stage/codehub/$image:$VERSION")
+            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+            if [[ $digest != "$staged" ]]; then
+              echo "$ref: the registry holds $digest, not the staged $staged" >&2
+              exit 1
+            fi
+            echo "$image-digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "$ref@$digest" >> "$GITHUB_STEP_SUMMARY"
           done
 
   # The chart is packaged at the release version, as the image tags are, and pushed as an OCI
-  # artifact to a repository that is tag-immutable: a tag is pushed once, and the chart's own
+  # artifact to a registry that refuses to overwrite a tag: a tag is pushed once, and the chart's own
   # `version` in Chart.yaml is replaced here. The version is validated by the images job.
   chart:
     needs: images
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
+    environment: releases
     permissions:
       contents: read
-      id-token: write
     outputs:
-      chart: ${{ steps.push.outputs.chart }}
       digest: ${{ steps.push.outputs.digest }}
     steps:
       - name: Record runner image
@@ -153,20 +199,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      # Docker's login serves the read-back below. Mover: Dependabot's github-actions updates
+      # (.github/dependabot.yml), merged by the PM. Helm keeps logins of its own, so the step
+      # after it logs Helm in with the password on standard input. The chart is one request well
+      # under the proxy's 100 MB limit, so `helm push` sends it.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          role-to-assume: ${{ env.AWS_ROLE }}
-          aws-region: ${{ env.AWS_REGION }}
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.OCI_REGISTRY_USERNAME }}
+          password: ${{ secrets.OCI_REGISTRY_PASSWORD }}
 
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Log Helm in
+        env:
+          OCI_REGISTRY_USERNAME: ${{ secrets.OCI_REGISTRY_USERNAME }}
+          OCI_REGISTRY_PASSWORD: ${{ secrets.OCI_REGISTRY_PASSWORD }}
+        run: printf '%s' "$OCI_REGISTRY_PASSWORD" | helm registry login "$REGISTRY" --username "$OCI_REGISTRY_USERNAME" --password-stdin
 
       # The digest is the one the registry stores, read back after the push as the images job does;
       # the job fails where it differs from the digest `helm push` printed.
       - id: push
         env:
           VERSION: ${{ needs.images.outputs.version }}
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           helm version >> "$GITHUB_STEP_SUMMARY"
           helm package deploy/helm/codehub --version "$VERSION" --app-version "$VERSION"
@@ -180,7 +233,6 @@ jobs:
             echo "chart digest read back ($digest) differs from the one helm push printed ($printed)" >&2
             exit 1
           fi
-          echo "chart=$chart" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "$chart@$digest" >> "$GITHUB_STEP_SUMMARY"
 
@@ -199,14 +251,14 @@ jobs:
           prerelease: ${{ contains(needs.images.outputs.version, '-') }}
           make_latest: ${{ !contains(needs.images.outputs.version, '-') }}
           body: |
-            ${{ needs.images.outputs.registry }}/codehub/server:${{ needs.images.outputs.version }}
+            ${{ env.REGISTRY }}/codehub/server:${{ needs.images.outputs.version }}
             ${{ needs.images.outputs.server-digest }}
 
-            ${{ needs.images.outputs.registry }}/codehub/runner:${{ needs.images.outputs.version }}
+            ${{ env.REGISTRY }}/codehub/runner:${{ needs.images.outputs.version }}
             ${{ needs.images.outputs.runner-digest }}
 
-            ${{ needs.images.outputs.registry }}/codehub/ch:${{ needs.images.outputs.version }}
+            ${{ env.REGISTRY }}/codehub/ch:${{ needs.images.outputs.version }}
             ${{ needs.images.outputs.ch-digest }}
 
-            ${{ needs.chart.outputs.chart }}
+            ${{ env.REGISTRY }}/codehub/charts/codehub:${{ needs.images.outputs.version }}
             ${{ needs.chart.outputs.digest }}
