@@ -70,9 +70,7 @@ realm="http://${node//./-}.nip.io:30080/v1/registry/token"
 say "secrets"
 openssl rand -hex 16 | tr -d '\n' >"$work/rustfs-password"
 openssl rand -hex 16 | tr -d '\n' >"$work/pg-password"
-openssl rand -hex 32 | tr -d '\n' >"$work/registry-http"
 k create secret generic rustfs-credentials --from-literal=RUSTFS_ACCESS_KEY=codehub --from-file=RUSTFS_SECRET_KEY="$work/rustfs-password"
-k create secret generic registry-http --from-file=http-secret="$work/registry-http"
 k create secret generic pg-app-user --type=kubernetes.io/basic-auth --from-literal=username=codehub --from-file=password="$work/pg-password"
 pg_password=$(cat "$work/pg-password")
 printf 'postgres://codehub:%s@pg-rw:5432/codehub' "$pg_password" >"$work/url-direct"
@@ -104,7 +102,7 @@ k wait --for=condition=Available deployment/pg-pooler --timeout=120s
 
 install() { # the chart, with the extra --set arguments given
 	h upgrade --install codehub "$root/deploy/helm/codehub" -f "$here/codehub-values.yaml" \
-		--set "s3.endpoint=$s3_endpoint" --set "registry.storage.endpoint=$s3_endpoint" \
+		--set "s3.endpoint=$s3_endpoint" \
 		--set "registry.realm=$realm" --set "registry.keyId=$registry_kid" \
 		--set "config.CODEHUB_OIDC_ISSUER=$issuer" "$@" --wait --timeout 10m
 }
@@ -159,8 +157,8 @@ if has pooler; then
 fi
 
 if has registry; then
-	say "scenario 4: the registry at 3 replicas, pushes and pulls spread across them"
-	install --set "postgres.urlSecret.name=pg-url-direct" --set registry.replicas=3
+	say "scenario 4: the registry's pod replaced, its images still pulled from the bucket"
+	install --set "postgres.urlSecret.name=pg-url-direct"
 	k rollout status deployment/codehub-registry --timeout=120s
 	token=$(LOADTEST_CLIENT_SECRET=$CODEHUB_TEST_OIDC_TEST_CLIENT_SECRET LOADTEST_PASSWORD=$CODEHUB_TEST_OIDC_PASSWORD_ALICE \
 		"$loadtest" --server "$server" --token-url "$issuer/token" --client-id "$CODEHUB_TEST_OIDC_TEST_CLIENT_ID" \
@@ -169,26 +167,23 @@ if has registry; then
 	mkdir -p "$DOCKER_CONFIG"
 	printf '%s' "$token" | crane auth login "$node:30500" -u alice --password-stdin --insecure
 	base=gcr.io/distroless/static:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
-	# Each image has a layer of its own, so each push uploads a blob no other has and a pull reads
-	# it back from the bucket through whichever replica the connection reaches.
-	for n in $(seq 1 30); do
+	# Each image has a layer of its own, which only the bucket holds once the pod that took the
+	# push is gone.
+	for n in $(seq 1 10); do
 		mkdir "$work/layer-$n"
 		head -c 65536 /dev/urandom >"$work/layer-$n/blob"
 		tar -cf "$work/layer-$n.tar" -C "$work/layer-$n" blob
-		crane append --insecure -b "$base" -f "$work/layer-$n.tar" -t "$node:30500/acme/app/spread-$n:latest" >/dev/null
+		crane append --insecure -b "$base" -f "$work/layer-$n.tar" -t "$node:30500/acme/app/kept-$n:latest" >/dev/null
 	done
-	for n in $(seq 1 30); do
-		crane pull --insecure "$node:30500/acme/app/spread-$n:latest" "$work/pulled-$n.tar"
-	done
-	# Requests are counted from the access log by what they are and that they succeeded: a blob
-	# upload that completed (a PUT answered 201) and a blob read (a GET answered 307, the redirect to the bucket that serves the bytes). The probes,
-	# the challenges (401) and the manifests are not counted.
-	for pod in $(k get pods -l app.kubernetes.io/component=registry -o name); do
-		uploads=$(k logs "$pod" | grep -cE '"PUT /v2/[^ ]*/blobs/uploads/[^ ]* HTTP/1.1" 201' || true)
-		reads=$(k logs "$pod" | grep -cE '"GET /v2/[^ ]*/blobs/sha256:[^ ]* HTTP/1.1" 307' || true)
-		echo "$pod completed $uploads blob uploads and redirected $reads blob reads to the bucket"
-		test "$uploads" -gt 0
-		test "$reads" -gt 0
+	before=$(k get pods -l app.kubernetes.io/component=registry -o name)
+	k delete pods -l app.kubernetes.io/component=registry --wait=true
+	k rollout status deployment/codehub-registry --timeout=120s
+	after=$(k get pods -l app.kubernetes.io/component=registry -o name)
+	echo "registry pod: $before -> $after"
+	test "$before" != "$after"
+	for n in $(seq 1 10); do
+		crane pull --insecure "$node:30500/acme/app/kept-$n:latest" "$work/pulled-$n.tar"
+		tar -xOf "$work/pulled-$n.tar" >/dev/null
 	done
 fi
 

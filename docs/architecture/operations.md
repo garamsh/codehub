@@ -51,13 +51,12 @@ How the server is run in production: what bounds a process under load, what it r
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to ECR.
-- **The registry** is a Deployment of Distribution (`templates/registry.yaml`) with replicas sharing one `http.secret` and the bucket (`registry.md`), with a weekly garbage-collection CronJob that holds it read-only for the collection (ADR 0073).
+- **The registry** is a Deployment of zot (`templates/registry.yaml`), one pod replaced whole, storing under `oci/` of the object store's bucket and collecting online (`registry.md`, ADR 0097).
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
 
 ## Decided, not built
 
 - **The `worker`'s backups** (ADR 0071): the worker delivers the directory outbox, queues owed checks, closes idle workspaces and purges, and runs no backup.
-- **The chart's registry as zot under `oci/`** in place of Distribution and its collection CronJob (ADR 0097, issue #447 item 6).
 
 ## Rationale
 

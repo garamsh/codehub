@@ -35,7 +35,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 - **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`, each holding one directory per concern; `src/use_case/assembly.rs` and `src/use_case/environment.rs` serve every concern and stay at its root.
 - **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/source/object_store.rs`.
-- **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, CNCF Distribution (until zot replaces it, `registry.md`), a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's JWT, S3 and TOML.
+- **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's token, S3, TOML and zot.
 - **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 
 ## Decided, not built

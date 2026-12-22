@@ -19,12 +19,12 @@ name: codehub
 #   pg-standby  15441
 #   pgbouncer   15442   (transaction mode, in front of pg-primary)
 #
-# The services registry-bucket and registry are the profile `registry`: Distribution v3, the image
-# registry of ADR 0053, in the same project as the services above and starting after them, for the
-# e2e test e2e/tests/registry.rs (`make e2e`). None starts without the profile, and
-# `docker compose --profile registry up --detach --wait --no-recreate registry` adds the two
-# without recreating any other service. The registry stores in the object store above under the
-# bucket CODEHUB_TEST_REGISTRY_BUCKET and trusts the tokens whose public key is in
+# The service registry is the profile `registry`: zot, the image registry of ADR 0097, in the same
+# project as the services above and starting after them, for the e2e test e2e/tests/registry.rs
+# (`make e2e`). It does not start without the profile, and
+# `docker compose --profile registry up --detach --wait --no-recreate registry` adds it without
+# recreating any other service. It stores in the object store above under `oci/` of the bucket
+# CODEHUB_TEST_S3_BUCKET, the source's (ADR 0088), and trusts the tokens whose public key is in
 # registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (written by the e2e harness e2e-stack;
 # set by `make e2e`, defaulting to `.` so the file validates without it). Its token realm
 # is the codehub the test starts on CODEHUB_TEST_REGISTRY_REALM_PORT.
@@ -238,50 +238,73 @@ services:
       timeout: 3s
       retries: 60
 
-  # One-shot: creates the registry's bucket, a bucket of its own, in the running store, then exits
-  # 0. The registry waits for it, which also satisfies the compose rule noted at s3-ready.
-  registry-bucket:
-    image: *curl
-    entrypoint: ["sh", "-c"]
-    command:
-      - >-
-        curl -sf -o /dev/null -I $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
-        || curl -sf -o /dev/null -X PUT $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
-    environment:
-      <<: *s3-environment
-      BUCKET_URL: http://s3:9000/${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}
-    depends_on:
-      s3:
-        condition: service_started
-    restart: "no"
-    profiles: [registry]
-
-  # Distribution v3.1.2 (released 2026-09-24, the latest stable; GHSA-685w-q87j-wqw3, the newest
-  # advisory of the project, is patched in it). The configuration is dev/registry/config.yml with
-  # the settings of this environment as REGISTRY_* variables, which override it.
+  # zot v2.1.24 (the latest release), its configuration the `registry` config below. It runs
+  # as root here, as the store does, because the harness writes the key files readable by their
+  # owner alone. It keeps nothing of its own: the bucket holds every image, and what it builds at
+  # start from the bucket goes with the container.
   registry:
-    image: ghcr.io/distribution/distribution:3.1.4@sha256:94008c394651b45f139c049c66cb4cdeb419b58bbc209af22d89165896a3813f
+    image: ghcr.io/project-zot/zot:v2.1.24@sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030
+    command: ["serve", "/etc/zot/config.json"]
+    user: "0:0"
     environment:
-      REGISTRY_STORAGE_S3_BUCKET: ${CODEHUB_TEST_REGISTRY_BUCKET:?set from dev/test.env}
-      REGISTRY_STORAGE_S3_REGION: ${CODEHUB_TEST_S3_REGION:?set from dev/test.env}
-      REGISTRY_STORAGE_S3_REGIONENDPOINT: http://s3:9000
-      REGISTRY_STORAGE_S3_ACCESSKEY: ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}
-      REGISTRY_STORAGE_S3_SECRETKEY: ${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
-      REGISTRY_AUTH_TOKEN_REALM: http://127.0.0.1:${CODEHUB_TEST_REGISTRY_REALM_PORT:?set from dev/test.env}/v1/registry/token
-      REGISTRY_AUTH_TOKEN_SERVICE: ${CODEHUB_TEST_REGISTRY_SERVICE:?set from dev/test.env}
-      REGISTRY_AUTH_TOKEN_ISSUER: ${CODEHUB_TEST_REGISTRY_ISSUER:?set from dev/test.env}
-      REGISTRY_AUTH_TOKEN_JWKS: /keys/registry-jwks.json
+      AWS_ACCESS_KEY_ID: ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}
+      AWS_SECRET_ACCESS_KEY: ${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
+    configs:
+      - source: registry
+        target: /etc/zot/config.json
     volumes:
-      - ./dev/registry/config.yml:/etc/distribution/config.yml:ro
       - ${CODEHUB_REGISTRY_E2E_DIR:-.}/registry-jwks.json:/keys/registry-jwks.json:ro
     ports:
       - "127.0.0.1:18083:5000"
     depends_on:
-      registry-bucket:
-        condition: service_completed_successfully
+      s3-ready:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5001/debug/health"]
+      test: ["CMD", "/usr/bin/zot", "healthcheck", "/etc/zot/config.json"]
       interval: 1s
       timeout: 3s
       retries: 60
     profiles: [registry]
+
+configs:
+  # zot's configuration in the profile `registry`. Without state: no deduplication, so no cache
+  # database, local or remote (garamsh/codehub#447, item 6), and the images under `oci/` of the
+  # bucket, its storage root (ADR 0088). The store's credentials are the AWS_* variables above,
+  # which its S3 driver reads where the configuration names none. It takes the bearer tokens codehub
+  # signs, by the JWKS of their one key, for the service and from the issuer codehub names
+  # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays.
+  registry:
+    content: |
+      {
+        "distSpecVersion": "1.1.1",
+        "storage": {
+          "rootDirectory": "/var/lib/registry",
+          "dedupe": false,
+          "remoteCache": false,
+          "gc": true,
+          "storageDriver": {
+            "name": "s3",
+            "rootdirectory": "/oci",
+            "region": "${CODEHUB_TEST_S3_REGION:?set from dev/test.env}",
+            "regionendpoint": "http://s3:9000",
+            "bucket": "${CODEHUB_TEST_S3_BUCKET:?set from dev/test.env}",
+            "forcepathstyle": true,
+            "secure": false
+          }
+        },
+        "http": {
+          "address": "0.0.0.0",
+          "port": "5000",
+          "auth": {
+            "bearer": {
+              "realm": "http://127.0.0.1:${CODEHUB_TEST_REGISTRY_REALM_PORT:?set from dev/test.env}/v1/registry/token",
+              "service": "${CODEHUB_TEST_REGISTRY_SERVICE:?set from dev/test.env}",
+              "issuer": "${CODEHUB_TEST_REGISTRY_ISSUER:?set from dev/test.env}",
+              "cert": "/keys/registry-jwks.json"
+            }
+          }
+        },
+        "log": {
+          "level": "info"
+        }
+      }
