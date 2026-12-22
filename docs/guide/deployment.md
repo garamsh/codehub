@@ -255,7 +255,10 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--backup-interval-hours` | `CODEHUB_BACKUP_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one backup of a repository to its next. |
 | `--backup-increments` | `CODEHUB_BACKUP_INCREMENTS` | no | worker, all | Increments, 0 to 1000, default 30, after a full backup before the next is full again. |
 | `--backup-retention-days` | `CODEHUB_BACKUP_RETENTION_DAYS` | no | worker, all | Days, 1 to 36500, default 30, a backup is kept; a repository's newest is kept until it is purged. |
-| `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key`, `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_*` | no | worker, all | The store of an `s3` backup destination; the object store's settings where unset. |
+| `--bundle-s3-endpoint` | `CODEHUB_BUNDLE_S3_ENDPOINT` | no | worker, all | The endpoint of an `s3` backup destination's store; the object store's where unset. |
+| `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
+| `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
+| `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
 | `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
 | `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
