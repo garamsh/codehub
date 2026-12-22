@@ -276,7 +276,7 @@ impl Garam {
         let org_grn = org["grn"].as_str().unwrap().to_owned();
         let name = org_grn.rsplit('/').next().unwrap().to_owned();
         self.wait_for_delivery();
-        let _ = &org_grn;
+        self.remove_platform_owner_link(&org_grn);
 
         let device: Value = self
             .http
@@ -330,7 +330,6 @@ impl Garam {
     /// # Panics
     ///
     /// Panics if the policy service holds no such link, or does not answer with gRPC status 0.
-    #[allow(dead_code)]
     fn remove_platform_owner_link(&self, org_grn: &str) {
         let link = self.psql(
             "policy",
