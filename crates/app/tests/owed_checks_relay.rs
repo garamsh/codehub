@@ -35,6 +35,10 @@ impl BackgroundEnvironment for Ahead {
         i64::try_from(since.as_secs()).unwrap() + self.0
     }
 
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
         tokio::time::sleep(duration)
     }

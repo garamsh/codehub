@@ -57,6 +57,10 @@ impl BackgroundEnvironment for Manual {
         self.now.load(Ordering::SeqCst)
     }
 
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+
     async fn sleep(&self, _duration: Duration) {
         if !self.sleeps_end.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;

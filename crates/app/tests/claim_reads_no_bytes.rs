@@ -78,6 +78,10 @@ impl ObjectStore for CountingObjects {
     ) -> Result<Grant, ObjectStoreError> {
         self.inner.download_grant(repository, address).await
     }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        self.inner.remove_batch(repository).await
+    }
 }
 
 #[tokio::test]

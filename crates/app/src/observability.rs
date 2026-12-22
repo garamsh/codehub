@@ -240,6 +240,16 @@ impl<T: ObjectStore> ObjectStore for Observed<T> {
     ) -> Result<Grant, ObjectStoreError> {
         self.inner.download_grant(repository, address).await
     }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        outbound(
+            self.dependency,
+            "remove_batch",
+            store_failed,
+            self.inner.remove_batch(repository),
+        )
+        .await
+    }
 }
 
 /// Whether a store's answer is a failure of the store: a missing object is an answer.
