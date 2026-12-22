@@ -10,13 +10,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use app::domain::image::ImageAction;
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::port::driven::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
-use app::port::driven::repository_images::{RepositoryImages, RepositoryImagesError};
+use app::port::driven::repository_images::{NameHeld, RepositoryImages, RepositoryImagesError};
 use reqwest::header::{ACCEPT, LINK};
-use reqwest::{Client, Method, Response, StatusCode};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 
 /// Whom the tokens name.
 const SUBJECT: &str = "codehub-purge";
+/// The longest a deletion may take, from its connection to the end of its answer.
+const DELETION_LIMIT: Duration = Duration::from_secs(60);
 /// How long a token lasts, in seconds. Each request carries one of its own.
 const TOKEN_LIFETIME: i64 = 300;
 /// The manifest types a tag may point at; without them the registry answers with a conversion,
@@ -157,6 +159,17 @@ impl DistributionImages {
         path: &str,
         granted: &GrantedEntry,
     ) -> Result<Response, RepositoryImagesError> {
+        let request = self.authorised(method, path, granted).await?;
+        request.send().await.map_err(transport)
+    }
+
+    /// A request carrying a token for `granted`, not sent yet.
+    async fn authorised(
+        &self,
+        method: Method,
+        path: &str,
+        granted: &GrantedEntry,
+    ) -> Result<RequestBuilder, RepositoryImagesError> {
         let issued_at = now();
         let issued = self
             .issuance
@@ -169,13 +182,11 @@ impl DistributionImages {
             )
             .await
             .map_err(backend)?;
-        self.client
+        Ok(self
+            .client
             .request(method, format!("{}{path}", self.url))
             .bearer_auth(issued.token)
-            .header(ACCEPT, MANIFEST_TYPES)
-            .send()
-            .await
-            .map_err(transport)
+            .header(ACCEPT, MANIFEST_TYPES))
     }
 
     /// The names the registry's catalogue lists under `prefix`.
@@ -226,7 +237,12 @@ impl DistributionImages {
     }
 
     /// Deletes the manifest `tag` of `name` points at.
-    async fn delete(&self, name: &str, tag: &str) -> Result<(), RepositoryImagesError> {
+    async fn delete(
+        &self,
+        name: &str,
+        tag: &str,
+        held: &NameHeld<'_>,
+    ) -> Result<(), RepositoryImagesError> {
         let path = format!("/v2/{name}/manifests/{tag}");
         let found = self.request(Method::HEAD, &path, &removal(name)).await?;
         // Two tags of one manifest: deleting it through the first removed both.
@@ -242,7 +258,14 @@ impl DistributionImages {
             .and_then(|digest| digest.to_str().ok())
             .ok_or_else(|| backend("the registry named no digest for a manifest"))?;
         let path = format!("/v2/{name}/manifests/{digest}");
-        let deleted = self.request(Method::DELETE, &path, &removal(name)).await?;
+        let deletion = self
+            .authorised(Method::DELETE, &path, &removal(name))
+            .await?
+            .timeout(DELETION_LIMIT);
+        if held() <= DELETION_LIMIT {
+            return Err(RepositoryImagesError::NotHeld);
+        }
+        let deleted = deletion.send().await.map_err(transport)?;
         if deleted.status().is_success() || deleted.status() == StatusCode::NOT_FOUND {
             return Ok(());
         }
@@ -258,10 +281,11 @@ impl RepositoryImages for DistributionImages {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        held: &NameHeld<'_>,
     ) -> Result<(), RepositoryImagesError> {
         for name in self.names(&format!("{organisation}/{repository}/")).await? {
             for tag in self.tags(&name).await? {
-                self.delete(&name, &tag).await?;
+                self.delete(&name, &tag, held).await?;
             }
         }
         Ok(())

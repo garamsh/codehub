@@ -1,20 +1,23 @@
 //! What a purge may claim, what a claim ends and what a pass removes, through the in-memory
 //! adapters.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use adapter_memory::{MemoryObjectStore, MemoryRepositoryDirectory};
+use adapter_memory::{MemoryDirectoryPurge, MemoryObjectStore, MemoryRepositoryDirectory};
 use app::domain::address::Address;
 use app::domain::deletion::{Deletion, Retention};
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::principal::PrincipalId;
 use app::domain::repository::RepositoryId;
-use app::port::driven::directory_purge::{Condemned, DirectoryPurge, DueBefore};
+use app::port::driven::directory_purge::{
+    Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+};
 use app::port::driven::object_store::ObjectStore;
 use app::port::driven::repository_directory::RepositoryDirectory;
-use app::port::driven::repository_images::{RepositoryImages, RepositoryImagesError};
+use app::port::driven::repository_images::{NameHeld, RepositoryImages, RepositoryImagesError};
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::purge::{Purged, Purger};
 
@@ -65,7 +68,7 @@ async fn claiming_an_abandoned_import_ends_it() {
     let claimed = directory.purge().claim(due, NOW, LEASE).await.unwrap();
 
     assert_eq!(
-        claimed,
+        claimed.map(|claim| claim.condemned),
         Some(Condemned::Repository {
             repository: id,
             organisation,
@@ -108,17 +111,20 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
     );
 }
 
-/// A clock the test sets, whose waits last a millisecond.
-#[derive(Default)]
-struct Clock(AtomicI64);
+/// Tokio's clock, which a test with a paused one moves: `NOW` where the test starts.
+struct Clock(tokio::time::Instant);
 
 impl BackgroundEnvironment for Clock {
     fn now(&self) -> i64 {
-        self.0.load(Ordering::Relaxed)
+        NOW + i64::try_from(self.0.elapsed().as_secs()).unwrap_or(i64::MAX)
     }
 
-    async fn sleep(&self, _: Duration) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    fn monotonic(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(duration)
     }
 
     fn log(&self, _: &str) {}
@@ -129,148 +135,316 @@ impl BackgroundEnvironment for Clock {
 enum Answer {
     Removes,
     Fails,
-    /// Answers after another purge of the same repository has finished.
-    Outlasted,
+    /// Removes whatever is there every [`STEP`], and never finishes.
+    Endless,
 }
 
+/// The longest a removal of the test's registry takes.
+const REMOVAL: Duration = Duration::from_secs(60);
+const STEP: Duration = Duration::from_secs(10);
+
+/// A registry holding images of `acme/api`, as one purger reaches it.
 struct Registry {
     answer: Mutex<Answer>,
-    purged: Mutex<Vec<String>>,
-    directory: Arc<MemoryRepositoryDirectory>,
-    repository: RepositoryId,
+    images: Arc<Mutex<Vec<&'static str>>>,
+    clock: Arc<Clock>,
+    /// When a removal asked how long the name is held, and the answer.
+    held: Mutex<Vec<(Duration, Duration)>>,
+}
+
+impl Registry {
+    fn remove(&self, held: &NameHeld<'_>) -> Result<(), RepositoryImagesError> {
+        let left = held();
+        let mut asked = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push((self.clock.monotonic(), left));
+        if left <= REMOVAL {
+            return Err(RepositoryImagesError::NotHeld);
+        }
+        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
+        images.clear();
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
 impl RepositoryImages for Registry {
     async fn purge_repository(
         &self,
-        organisation: &OrganisationName,
-        repository: &RepositoryName,
+        _: &OrganisationName,
+        _: &RepositoryName,
+        held: &NameHeld<'_>,
     ) -> Result<(), RepositoryImagesError> {
         let answer = *self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         match answer {
-            Answer::Removes => {}
-            Answer::Fails => return Err(RepositoryImagesError::Backend("down".to_owned())),
-            Answer::Outlasted => {
-                let other = self.directory.purge();
-                other
-                    .remove_repository(self.repository)
-                    .await
-                    .map_err(|error| RepositoryImagesError::Backend(error.to_string()))?;
-                std::future::pending::<()>().await;
-            }
+            Answer::Removes => self.remove(held),
+            Answer::Fails => Err(RepositoryImagesError::Backend("down".to_owned())),
+            Answer::Endless => loop {
+                self.remove(held)?;
+                tokio::time::sleep(STEP).await;
+            },
         }
-        let mut purged = self.purged.lock().unwrap_or_else(PoisonError::into_inner);
-        purged.push(format!("{organisation}/{repository}"));
-        Ok(())
     }
 }
 
-/// A deleted `acme/api` past its retention, its objects, and the purger over them.
+/// The directory over a connection that can fall silent: a renewal then never answers.
+struct Connection {
+    directory: MemoryDirectoryPurge,
+    silent: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DirectoryPurge for Connection {
+    async fn claim(
+        &self,
+        due: DueBefore,
+        now: i64,
+        lease: i64,
+    ) -> Result<Option<Claim>, DirectoryPurgeError> {
+        self.directory.claim(due, now, lease).await
+    }
+
+    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+        if self.silent.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
+        self.directory.renew(claim, until).await
+    }
+
+    async fn remove_rows(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<u64, DirectoryPurgeError> {
+        self.directory.remove_rows(repository, token).await
+    }
+
+    async fn remove_repository(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<(), DirectoryPurgeError> {
+        self.directory.remove_repository(repository, token).await
+    }
+
+    async fn remove_organisation(
+        &self,
+        organisation: &OrganisationName,
+        token: ClaimToken,
+    ) -> Result<(), DirectoryPurgeError> {
+        self.directory
+            .remove_organisation(organisation, token)
+            .await
+    }
+}
+
+/// One process that purges.
 #[cfg(test)]
-struct Purge {
-    directory: Arc<MemoryRepositoryDirectory>,
-    objects: Arc<MemoryObjectStore>,
+struct Worker {
     registry: Arc<Registry>,
-    clock: Arc<Clock>,
+    connection: Arc<Connection>,
     purger: Purger<Clock>,
+}
+
+/// A deleted `acme/api` past its retention, its objects and its image `old`.
+#[cfg(test)]
+struct Deployment {
+    directory: MemoryRepositoryDirectory,
+    objects: Arc<MemoryObjectStore>,
+    images: Arc<Mutex<Vec<&'static str>>>,
+    clock: Arc<Clock>,
     repository: RepositoryId,
 }
 
 #[cfg(test)]
-async fn deleted_repository(answer: Answer) -> Purge {
-    let directory = Arc::new(MemoryRepositoryDirectory::default());
-    let (organisation, name) = names();
-    directory.create_organisation(&organisation).await.unwrap();
-    let repository = directory
-        .create_repository(&organisation, &name)
-        .await
-        .unwrap();
-    let deletion = Deletion {
-        at: 0,
-        by: PrincipalId::new_v7(1, [1; 10]),
-    };
-    directory
-        .delete_repository(&organisation, &name, &deletion)
-        .await
-        .unwrap();
-    let objects = Arc::new(MemoryObjectStore::default());
-    let registry = Arc::new(Registry {
-        answer: Mutex::new(answer),
-        purged: Mutex::default(),
-        directory: directory.clone(),
-        repository,
-    });
-    let clock = Arc::new(Clock::default());
-    clock.0.store(NOW, Ordering::Relaxed);
-    let purger = Purger {
-        directory: Arc::new(directory.purge()),
-        objects: objects.clone(),
-        images: Some(registry.clone()),
-        retention: Retention::new(0),
-        abandoned_import: Duration::from_secs(1),
-        environment: clock.clone(),
-    };
-    Purge {
-        directory,
-        objects,
-        registry,
-        clock,
-        purger,
-        repository,
-    }
-}
-
-#[tokio::test]
-async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_another() {
-    let purge = deleted_repository(Answer::Removes).await;
-    let other = RepositoryId::new(purge.repository.value() + 1);
-    // A chunk, and the list naming it, stored by two repositories under the same addresses.
-    let chunk = b"a chunk".to_vec();
-    let list = Address::of(&chunk).to_string().into_bytes();
-    for repository in [purge.repository, other] {
-        for bytes in [&chunk, &list] {
-            purge.objects.put(repository, bytes.clone()).await.unwrap();
+impl Deployment {
+    async fn new() -> Self {
+        let directory = MemoryRepositoryDirectory::default();
+        let (organisation, name) = names();
+        directory.create_organisation(&organisation).await.unwrap();
+        let created = directory.create_repository(&organisation, &name);
+        let repository = created.await.unwrap();
+        let deletion = Deletion {
+            at: 0,
+            by: PrincipalId::new_v7(1, [1; 10]),
+        };
+        directory
+            .delete_repository(&organisation, &name, &deletion)
+            .await
+            .unwrap();
+        Self {
+            directory,
+            objects: Arc::new(MemoryObjectStore::default()),
+            images: Arc::new(Mutex::new(vec!["old"])),
+            clock: Arc::new(Clock(tokio::time::Instant::now())),
+            repository,
         }
     }
 
-    assert_eq!(purge.purger.pass().await, Purged::Removed);
+    fn worker(&self, answer: Answer) -> Worker {
+        let registry = Arc::new(Registry {
+            answer: Mutex::new(answer),
+            images: self.images.clone(),
+            clock: self.clock.clone(),
+            held: Mutex::default(),
+        });
+        let connection = Arc::new(Connection {
+            directory: self.directory.purge(),
+            silent: AtomicBool::new(false),
+        });
+        Worker {
+            purger: Purger {
+                directory: connection.clone(),
+                objects: self.objects.clone(),
+                images: Some(registry.clone()),
+                retention: Retention::new(0),
+                abandoned_import: Duration::from_secs(1),
+                environment: self.clock.clone(),
+            },
+            registry,
+            connection,
+        }
+    }
+
+    /// Creates a repository under the purged one's name and pushes the image `live` to it.
+    async fn reuse_the_name(&self) {
+        let (organisation, name) = names();
+        let created = self.directory.create_repository(&organisation, &name);
+        created.await.unwrap();
+        self.images.lock().unwrap().push("live");
+    }
+
+    fn images(&self) -> Vec<&'static str> {
+        self.images.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_another() {
+    let deployment = Deployment::new().await;
+    let purged = deployment.repository;
+    let other = RepositoryId::new(purged.value() + 1);
+    // A chunk, and the list naming it, stored by two repositories under the same addresses.
+    let chunk = b"a chunk".to_vec();
+    let list = Address::of(&chunk).to_string().into_bytes();
+    let objects = &deployment.objects;
+    for repository in [purged, other] {
+        for bytes in [&chunk, &list] {
+            objects.put(repository, bytes.clone()).await.unwrap();
+        }
+    }
+    let worker = deployment.worker(Answer::Removes);
+
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
 
     for bytes in [&chunk, &list] {
         let address = Address::of(bytes);
-        let held = |repository| purge.objects.exists(repository, address);
-        assert!(!held(purge.repository).await.unwrap());
-        assert!(held(other).await.unwrap());
+        assert!(!objects.exists(purged, address).await.unwrap());
+        assert!(objects.exists(other, address).await.unwrap());
     }
-    assert_eq!(*purge.registry.purged.lock().unwrap(), ["acme/api"]);
-    assert_eq!(purge.purger.pass().await, Purged::Idle);
+    assert!(deployment.images().is_empty());
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_registry_that_fails_keeps_the_name_held_and_the_next_turn_frees_it() {
-    let purge = deleted_repository(Answer::Fails).await;
+    let deployment = Deployment::new().await;
+    let worker = deployment.worker(Answer::Fails);
     let (organisation, name) = names();
     let bytes = b"kept until the images are gone".to_vec();
-    let address = purge.objects.put(purge.repository, bytes).await.unwrap();
+    let objects = &deployment.objects;
+    let address = objects.put(deployment.repository, bytes).await.unwrap();
 
-    assert_eq!(purge.purger.pass().await, Purged::Failed);
-    let create = || purge.directory.create_repository(&organisation, &name);
-    assert!(create().await.is_err());
-    let held = purge.objects.exists(purge.repository, address).await;
-    assert!(held.unwrap());
+    assert_eq!(worker.purger.pass().await, Purged::Failed);
+    let created = deployment.directory.create_repository(&organisation, &name);
+    assert!(created.await.is_err());
+    let kept = objects.exists(deployment.repository, address).await;
+    assert!(kept.unwrap());
 
-    *purge.registry.answer.lock().unwrap() = Answer::Removes;
-    assert_eq!(purge.purger.pass().await, Purged::Idle);
-    purge.clock.0.store(NOW + LEASE, Ordering::Relaxed);
-    assert_eq!(purge.purger.pass().await, Purged::Removed);
-    create().await.unwrap();
+    *worker.registry.answer.lock().unwrap() = Answer::Removes;
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    deployment.reuse_the_name().await;
 }
 
-#[tokio::test]
-async fn an_image_removal_stops_once_another_purge_has_freed_the_name() {
-    let purge = deleted_repository(Answer::Outlasted).await;
+#[tokio::test(start_paused = true)]
+async fn a_worker_stopped_past_its_lease_removes_no_image_of_the_names_next_repository() {
+    let deployment = Deployment::new().await;
+    let stopped = deployment.worker(Answer::Endless);
+    let mut pass = pin!(stopped.purger.pass());
+    // It is in the middle of the images, and then not run at all.
+    let running = tokio::time::timeout(Duration::from_secs(15), pass.as_mut());
+    assert!(running.await.is_err());
+    tokio::time::advance(Duration::from_secs(300)).await;
+    let next = deployment.worker(Answer::Removes);
+    assert_eq!(next.purger.pass().await, Purged::Removed);
+    deployment.reuse_the_name().await;
 
-    assert_eq!(purge.purger.pass().await, Purged::Failed);
+    assert_eq!(pass.await, Purged::Failed);
 
-    assert!(purge.registry.purged.lock().unwrap().is_empty());
+    assert_eq!(deployment.images(), ["live"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
+    let deployment = Deployment::new().await;
+    let stopped = deployment.worker(Answer::Removes);
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let claim = |now| stopped.connection.claim(due, now, LEASE);
+    let earlier = claim(NOW).await.unwrap().unwrap();
+    // The control: until it is taken again the claim is its holder's.
+    let renewed = stopped.connection.renew(&earlier, NOW + LEASE).await;
+    renewed.unwrap();
+    let later = claim(NOW + LEASE).await.unwrap().unwrap();
+
+    let renewed = stopped.connection.renew(&earlier, LATER).await;
+
+    assert_eq!(renewed, Err(DirectoryPurgeError::Lost));
+    let removed = |token| {
+        let connection = stopped.connection.clone();
+        let repository = deployment.repository;
+        async move { connection.remove_repository(repository, token).await }
+    };
+    assert_eq!(removed(earlier.token).await, Err(DirectoryPurgeError::Lost));
+    assert_eq!(removed(later.token).await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_whose_renewals_go_unanswered_stops_before_its_lease_lapses() {
+    let deployment = Deployment::new().await;
+    let silent = deployment.worker(Answer::Endless);
+    let mut pass = pin!(silent.purger.pass());
+    let running = tokio::time::timeout(Duration::from_secs(5), pass.as_mut());
+    assert!(running.await.is_err());
+    silent.connection.silent.store(true, Ordering::Relaxed);
+    let next = deployment.worker(Answer::Removes);
+    let reuse = async {
+        while next.purger.pass().await != Purged::Removed {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        deployment.reuse_the_name().await;
+        // Longer than any claim of the silent worker could last.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    };
+
+    let (ended, ()) = tokio::join!(
+        async {
+            let ended = pass.await;
+            (ended, deployment.clock.monotonic())
+        },
+        reuse
+    );
+
+    assert_eq!(ended.0, Purged::Failed);
+    assert!(ended.1 < Duration::from_secs(300), "{:?}", ended.1);
+    assert_eq!(deployment.images(), ["live"]);
+    // What it took to be left of its lease fell with the time since the last renewal, at 0.
+    let asked = silent.registry.held.lock().unwrap().clone();
+    assert!(asked.len() > 10, "{asked:?}");
+    for (at, left) in asked {
+        assert!(at + left < Duration::from_secs(300), "{left:?} at {at:?}");
+    }
 }

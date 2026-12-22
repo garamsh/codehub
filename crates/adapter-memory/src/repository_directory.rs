@@ -6,6 +6,7 @@ use app::domain::deletion::Deletion;
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::directory_purge::ClaimToken;
 use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::directory_outbox::MemoryDirectoryOutbox;
@@ -34,10 +35,19 @@ pub(crate) struct Directory {
     /// When each deleted organisation was deleted.
     pub(crate) deleted_organisations: BTreeMap<OrganisationName, i64>,
     pub(crate) deleted_repositories: BTreeMap<RepositoryId, Tombstone>,
-    /// When each purge claim lapses. An entry says the purge has started, and none is cleared
+    /// When each purge claim lapses, and its token. An entry says the purge has started, and none is cleared
     /// while what it covers is left.
-    pub(crate) repository_leases: BTreeMap<RepositoryId, i64>,
-    pub(crate) organisation_leases: BTreeMap<OrganisationName, i64>,
+    pub(crate) repository_leases: BTreeMap<RepositoryId, PurgeLease>,
+    pub(crate) organisation_leases: BTreeMap<OrganisationName, PurgeLease>,
+    /// The token of the latest purge claim.
+    pub(crate) purge_claims: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PurgeLease {
+    pub(crate) until: i64,
+    /// None where only the claim of one of the organisation's repositories ended its undeletion.
+    pub(crate) token: Option<ClaimToken>,
 }
 
 #[derive(Clone, Copy)]

@@ -8,6 +8,9 @@ pub trait BackgroundEnvironment {
     /// Seconds since 1970-01-01T00:00:00Z.
     fn now(&self) -> i64;
 
+    /// The time since a fixed moment, which no change of the clock moves back or forward.
+    fn monotonic(&self) -> Duration;
+
     /// Completes after `duration`.
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
 

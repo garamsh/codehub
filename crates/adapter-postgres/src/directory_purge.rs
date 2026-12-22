@@ -1,7 +1,7 @@
 use app::domain::name::OrganisationName;
 use app::domain::repository::RepositoryId;
 use app::port::driven::directory_purge::{
-    Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+    Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
 use sqlx::PgPool;
 
@@ -51,7 +51,8 @@ const REMOVALS: [&str; 22] = [
 ];
 
 /// The purge in PostgreSQL. A claim is the `purge_lease_expires_at` of a repository or an
-/// organisation, which the directory's undeletion refuses once it is set.
+/// organisation, which the directory's undeletion refuses once it is set, and its token the
+/// `purge_claim` beside it, a value the sequence `purge_claims` gives out once.
 pub struct PostgresDirectoryPurge {
     pool: PgPool,
     statements: Statements,
@@ -74,7 +75,7 @@ impl PostgresDirectoryPurge {
         due: DueBefore,
         now: i64,
         lease: i64,
-    ) -> Result<Option<Condemned>, DirectoryPurgeError> {
+    ) -> Result<Option<Claim>, DirectoryPurgeError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         let found = self
             .statements
@@ -116,30 +117,34 @@ impl PostgresDirectoryPurge {
         // since the select.
         let claimed = self
             .statements
-            .query(
-                "update repositories r set purge_lease_expires_at = $3 \
+            .query_scalar::<i64>(
+                "update repositories r set purge_lease_expires_at = $3, \
+                     purge_claim = nextval('purge_claims') \
                  where r.id = $4 and coalesce(r.purge_lease_expires_at, $2) <= $2 \
                      and (r.deleted_at <= $1 or (r.hidden and (r.import_progressed_at <= $5 \
                          or exists (select 1 from organisations o \
-                             where o.name = r.organisation and o.deleted_at <= $1))))",
+                             where o.name = r.organisation and o.deleted_at <= $1)))) \
+                 returning purge_claim",
             )
             .bind(due.deletion)
             .bind(now)
             .bind(now.saturating_add(lease))
             .bind(id)
             .bind(due.import_progress)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
-            .map_err(backend)?
-            .rows_affected();
-        if claimed == 0 {
+            .map_err(backend)?;
+        let Some(claimed) = claimed else {
             return Ok(None);
-        }
+        };
         transaction.commit().await.map_err(backend)?;
-        Ok(Some(Condemned::Repository {
-            repository: conversion::repository(id).map_err(backend)?,
-            organisation: organisation.parse().map_err(backend)?,
-            name: name.parse().map_err(backend)?,
+        Ok(Some(Claim {
+            condemned: Condemned::Repository {
+                repository: conversion::repository(id).map_err(backend)?,
+                organisation: organisation.parse().map_err(backend)?,
+                name: name.parse().map_err(backend)?,
+            },
+            token: token(claimed)?,
         }))
     }
 
@@ -149,18 +154,19 @@ impl PostgresDirectoryPurge {
         deleted_before: i64,
         now: i64,
         lease: i64,
-    ) -> Result<Option<Condemned>, DirectoryPurgeError> {
+    ) -> Result<Option<Claim>, DirectoryPurgeError> {
         let claimed = self
             .statements
-            .query_scalar::<String>(
-                "update organisations set purge_lease_expires_at = $3 \
+            .query_as::<(String, i64)>(
+                "update organisations set purge_lease_expires_at = $3, \
+                     purge_claim = nextval('purge_claims') \
                  where name = (select o.name from organisations o \
                      where o.deleted_at <= $1 and coalesce(o.purge_lease_expires_at, $2) <= $2 \
                          and not exists (select 1 from repositories r \
                              where r.organisation = o.name) \
                      order by o.purge_lease_expires_at asc nulls first, o.deleted_at, o.name \
                      limit 1 for update skip locked) \
-                 returning name",
+                 returning name, purge_claim",
             )
             .bind(deleted_before)
             .bind(now)
@@ -169,10 +175,30 @@ impl PostgresDirectoryPurge {
             .await
             .map_err(backend)?;
         claimed
-            .map(|name| Ok(Condemned::Organisation(name.parse().map_err(backend)?)))
+            .map(|(name, claimed)| {
+                Ok(Claim {
+                    condemned: Condemned::Organisation(name.parse().map_err(backend)?),
+                    token: token(claimed)?,
+                })
+            })
             .transpose()
     }
 }
+
+fn token(stored: i64) -> Result<ClaimToken, DirectoryPurgeError> {
+    u64::try_from(stored)
+        .map(ClaimToken::new)
+        .map_err(|_| backend(format!("a stored purge claim {stored} is negative")))
+}
+
+fn token_column(token: ClaimToken) -> Result<i64, DirectoryPurgeError> {
+    conversion::number_column(token.value(), "purge claim").map_err(backend)
+}
+
+/// Holds the claimed repository's row as it is until the transaction ends, so that neither another
+/// claim nor an undeletion comes between the check and what it allows.
+const HOLD_REPOSITORY: &str = "select id from repositories \
+     where id = $1 and purge_claim = $2 and (deleted_at is not null or hidden) for update";
 
 fn backend(error: impl ToString) -> DirectoryPurgeError {
     DirectoryPurgeError::Backend(error.to_string())
@@ -185,86 +211,121 @@ impl DirectoryPurge for PostgresDirectoryPurge {
         due: DueBefore,
         now: i64,
         lease: i64,
-    ) -> Result<Option<Condemned>, DirectoryPurgeError> {
+    ) -> Result<Option<Claim>, DirectoryPurgeError> {
         match self.claim_repository(due, now, lease).await? {
             Some(condemned) => Ok(Some(condemned)),
             None => self.claim_organisation(due.deletion, now, lease).await,
         }
     }
 
-    async fn renew(&self, condemned: &Condemned, until: i64) -> Result<(), DirectoryPurgeError> {
-        let renewal = match condemned {
+    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+        let renewal = match &claim.condemned {
             Condemned::Repository { repository, .. } => self
                 .statements
                 .query(
-                    "update repositories set purge_lease_expires_at = $2 \
-                     where id = $1 and purge_lease_expires_at is not null",
+                    "update repositories set purge_lease_expires_at = $3 \
+                     where id = $1 and purge_claim = $2 and (deleted_at is not null or hidden)",
                 )
                 .bind(conversion::repository_column(*repository).map_err(backend)?),
             Condemned::Organisation(organisation) => self
                 .statements
                 .query(
-                    "update organisations set purge_lease_expires_at = $2 \
-                     where name = $1 and purge_lease_expires_at is not null",
+                    "update organisations set purge_lease_expires_at = $3 \
+                     where name = $1 and purge_claim = $2 and deleted_at is not null",
                 )
                 .bind(organisation.as_str()),
         };
         let renewed = renewal
+            .bind(token_column(claim.token)?)
             .bind(until)
             .execute(&self.pool)
             .await
             .map_err(backend)?
             .rows_affected();
         if renewed == 0 {
-            return Err(DirectoryPurgeError::Gone);
+            return Err(DirectoryPurgeError::Lost);
         }
         Ok(())
     }
 
-    async fn remove_rows(&self, repository: RepositoryId) -> Result<u64, DirectoryPurgeError> {
+    async fn remove_rows(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<u64, DirectoryPurgeError> {
         let id = conversion::repository_column(repository).map_err(backend)?;
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        self.statements
+            .query_scalar::<i64>(HOLD_REPOSITORY)
+            .bind(id)
+            .bind(token_column(token)?)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(backend)?
+            .ok_or(DirectoryPurgeError::Lost)?;
         for removal in REMOVALS {
             let removed = self
                 .statements
                 .query(removal)
                 .bind(id)
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await
                 .map_err(backend)?
                 .rows_affected();
             if removed > 0 {
+                transaction.commit().await.map_err(backend)?;
                 return Ok(removed);
             }
         }
         Ok(0)
     }
 
-    async fn remove_repository(&self, repository: RepositoryId) -> Result<(), DirectoryPurgeError> {
-        self.statements
+    async fn remove_repository(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<(), DirectoryPurgeError> {
+        let removed = self
+            .statements
             .query(
-                "delete from repositories where id = $1 and (deleted_at is not null \
-                     or (hidden and purge_lease_expires_at is not null))",
+                "delete from repositories \
+                 where id = $1 and purge_claim = $2 and (deleted_at is not null or hidden)",
             )
             .bind(conversion::repository_column(repository).map_err(backend)?)
+            .bind(token_column(token)?)
             .execute(&self.pool)
             .await
-            .map_err(backend)?;
+            .map_err(backend)?
+            .rows_affected();
+        if removed == 0 {
+            return Err(DirectoryPurgeError::Lost);
+        }
         Ok(())
     }
 
     async fn remove_organisation(
         &self,
         organisation: &OrganisationName,
+        token: ClaimToken,
     ) -> Result<(), DirectoryPurgeError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        // Grants go with their members, and teams with the organisation; its own row, last, refuses while a
-        // repository refers to it.
+        self.statements
+            .query_scalar::<String>(
+                "select name from organisations \
+                 where name = $1 and purge_claim = $2 and deleted_at is not null for update",
+            )
+            .bind(organisation.as_str())
+            .bind(token_column(token)?)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(backend)?
+            .ok_or(DirectoryPurgeError::Lost)?;
+        // Grants go with their members, and teams with the organisation; its own row, last,
+        // refuses while a repository refers to it.
         for removal in [
-            "delete from members where organisation = $1 and exists \
-                 (select 1 from organisations where name = $1 and deleted_at is not null)",
-            "delete from runner_registrations where organisation = $1 and exists \
-                 (select 1 from organisations where name = $1 and deleted_at is not null)",
-            "delete from organisations where name = $1 and deleted_at is not null",
+            "delete from members where organisation = $1",
+            "delete from runner_registrations where organisation = $1",
+            "delete from organisations where name = $1",
         ] {
             self.statements
                 .query(removal)

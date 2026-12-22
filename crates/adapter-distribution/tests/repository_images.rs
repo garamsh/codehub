@@ -3,6 +3,7 @@
 //! scope.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use adapter_distribution::{DistributionImages, Settings};
 use app::port::driven::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
-use app::port::driven::repository_images::RepositoryImages;
+use app::port::driven::repository_images::{RepositoryImages, RepositoryImagesError};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
@@ -166,9 +167,15 @@ async fn removes_every_tagged_image_of_the_repository_and_no_other_and_repeats_s
     .await;
     let (organisation, name) = ("acme".parse().unwrap(), "app".parse().unwrap());
 
-    images.purge_repository(&organisation, &name).await.unwrap();
+    images
+        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .await
+        .unwrap();
     let after_one = left(&registry);
-    images.purge_repository(&organisation, &name).await.unwrap();
+    images
+        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .await
+        .unwrap();
 
     let kept = [
         "acme/app2/api",
@@ -187,10 +194,39 @@ async fn a_deletion_the_registry_refuses_fails_the_purge_and_the_next_one_finish
     let (organisation, name) = ("acme".parse().unwrap(), "app".parse().unwrap());
     *registry.broken.lock().unwrap() = true;
 
-    assert!(images.purge_repository(&organisation, &name).await.is_err());
+    assert!(
+        images
+            .purge_repository(&organisation, &name, &|| Duration::MAX)
+            .await
+            .is_err()
+    );
     assert_eq!(left(&registry).len(), 1);
     *registry.broken.lock().unwrap() = false;
-    images.purge_repository(&organisation, &name).await.unwrap();
+    images
+        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .await
+        .unwrap();
 
     assert_eq!(left(&registry), []);
+}
+
+#[tokio::test]
+async fn sends_no_deletion_that_could_outlast_the_hold_on_the_name() {
+    let (registry, images) = registry(&[
+        ("acme/app/api", "1", "sha256:a"),
+        ("acme/app/api", "2", "sha256:b"),
+    ])
+    .await;
+    let (organisation, name) = ("acme".parse().unwrap(), "app".parse().unwrap());
+    // Asked before each deletion, which may take a minute: long enough the first time only.
+    let asked = AtomicU64::new(0);
+    let held = || Duration::from_secs(61 - asked.fetch_add(1, Ordering::Relaxed));
+
+    let purged = images.purge_repository(&organisation, &name, &held).await;
+
+    assert_eq!(purged, Err(RepositoryImagesError::NotHeld));
+    assert_eq!(
+        left(&registry),
+        [("acme/app/api".to_owned(), "2".to_owned())]
+    );
 }

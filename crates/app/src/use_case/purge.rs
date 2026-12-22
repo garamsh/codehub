@@ -4,14 +4,19 @@
 //! One repository at a time, under a lease: its images, its objects, its rows, and last the row
 //! that holds its name. An organisation's own rows go after its last repository. Each step is safe
 //! to repeat, so a purge that fails or is stopped is claimed again once its lease lapses.
+//!
+//! The images are the one step that goes by name in a store that knows no claim. So the holder also
+//! keeps its own deadline, counted from its last successful renewal, and removes no image past it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::domain::deletion::Retention;
 use crate::domain::name::{OrganisationName, RepositoryName};
 use crate::domain::repository::RepositoryId;
-use crate::port::driven::directory_purge::{Condemned, DirectoryPurge, DueBefore};
+use crate::port::driven::directory_purge::{
+    Claim, ClaimToken, Condemned, DirectoryPurge, DueBefore,
+};
 use crate::port::driven::object_store::ObjectStore;
 use crate::port::driven::repository_images::RepositoryImages;
 use crate::use_case::environment::BackgroundEnvironment;
@@ -24,6 +29,11 @@ pub const LEASE: Duration = Duration::from_secs(300);
 pub const IDLE_WAIT: Duration = Duration::from_secs(10);
 /// How often a claim is renewed during a step that has no bound of its own.
 const RENEWAL: Duration = Duration::from_secs(100);
+/// The longest one renewal may take; one that does not answer by then has failed.
+const RENEWAL_LIMIT: Duration = Duration::from_secs(30);
+/// How much sooner than the directory a holder takes its claim to lapse, for the difference between
+/// its clock and that of the process that claims next.
+const CLOCK_MARGIN: Duration = Duration::from_secs(30);
 
 /// How one pass ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,6 +73,20 @@ fn seconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
+/// A claim as its holder keeps it.
+struct Held {
+    claim: Claim,
+    deadline: Mutex<Deadline>,
+}
+
+/// When a holder takes its claim to lapse: the earlier of the two, since a monotonic clock may stand
+/// still while the machine is suspended, and the other may be set back.
+#[derive(Clone, Copy)]
+struct Deadline {
+    monotonic: Duration,
+    wall: i64,
+}
+
 impl<E> Purger<E>
 where
     E: BackgroundEnvironment + Send + Sync,
@@ -77,34 +101,59 @@ where
         }
     }
 
+    /// The deadline of a claim or renewal asked for now, which is before it is granted.
+    fn deadline(&self) -> Deadline {
+        let kept = LEASE.saturating_sub(CLOCK_MARGIN);
+        Deadline {
+            monotonic: self.environment.monotonic().saturating_add(kept),
+            wall: self.environment.now().saturating_add(seconds(kept)),
+        }
+    }
+
+    /// How much longer the claim is known to hold.
+    fn remaining(&self, held: &Held) -> Duration {
+        let deadline = *held.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        let wall = deadline.wall.saturating_sub(self.environment.now());
+        let monotonic = deadline
+            .monotonic
+            .saturating_sub(self.environment.monotonic());
+        monotonic.min(Duration::from_secs(u64::try_from(wall).unwrap_or(0)))
+    }
+
     /// Claims one due deletion and removes it.
     pub async fn pass(&self) -> Purged {
+        let deadline = self.deadline();
         let now = self.environment.now();
         let due = DueBefore {
             deletion: self.retention.due_before(now),
             import_progress: now.saturating_sub(seconds(self.abandoned_import)),
         };
         let claimed = self.directory.claim(due, now, seconds(LEASE)).await;
-        let condemned = match claimed {
-            Ok(Some(condemned)) => condemned,
+        let claim = match claimed {
+            Ok(Some(claim)) => claim,
             Ok(None) => return Purged::Idle,
             Err(error) => {
                 self.environment.log(&format!("{error}"));
                 return Purged::Unavailable;
             }
         };
-        let removed = match &condemned {
+        let held = Held {
+            claim,
+            deadline: Mutex::new(deadline),
+        };
+        let token = held.claim.token;
+        let removed = match &held.claim.condemned {
             Condemned::Repository {
                 repository,
                 organisation,
                 name,
             } => {
-                self.repository(&condemned, *repository, organisation, name)
+                self.repository(&held, *repository, token, organisation, name)
                     .await
             }
             Condemned::Organisation(organisation) => self
                 .directory
-                .remove_organisation(organisation)
+                .remove_organisation(organisation, token)
                 .await
                 .map_err(described),
         };
@@ -112,72 +161,78 @@ where
             Ok(()) => Purged::Removed,
             Err(error) => {
                 self.environment
-                    .log(&format!("{condemned} was not purged: {error}"));
+                    .log(&format!("{} was not purged: {error}", held.claim.condemned));
                 Purged::Failed
             }
         }
     }
 
-    async fn renew(&self, condemned: &Condemned) -> Result<(), String> {
+    async fn renew(&self, held: &Held) -> Result<(), String> {
+        let deadline = self.deadline();
         let until = self.environment.now().saturating_add(seconds(LEASE));
-        self.directory
-            .renew(condemned, until)
+        let renewal = self.directory.renew(&held.claim, until);
+        within(renewal, self.environment.sleep(RENEWAL_LIMIT))
             .await
-            .map_err(described)
+            .ok_or("the renewal of its claim did not answer in time")?
+            .map_err(described)?;
+        *held.deadline.lock().unwrap_or_else(PoisonError::into_inner) = deadline;
+        Ok(())
     }
 
     /// Images, objects, rows, then the repository's row: what finds the others goes last.
     async fn repository(
         &self,
-        condemned: &Condemned,
+        held: &Held,
         repository: RepositoryId,
+        token: ClaimToken,
         organisation: &OrganisationName,
         name: &RepositoryName,
     ) -> Result<(), String> {
         if let Some(images) = &self.images {
-            self.images(images.as_ref(), condemned, organisation, name)
+            self.images(images.as_ref(), held, organisation, name)
                 .await?;
         }
         loop {
-            self.renew(condemned).await?;
+            self.renew(held).await?;
             let removed = self.objects.remove_batch(repository).await;
             if removed.map_err(described)? == 0 {
                 break;
             }
         }
         loop {
-            self.renew(condemned).await?;
-            let removed = self.directory.remove_rows(repository).await;
+            self.renew(held).await?;
+            let removed = self.directory.remove_rows(repository, token).await;
             if removed.map_err(described)? == 0 {
                 break;
             }
         }
         self.directory
-            .remove_repository(repository)
+            .remove_repository(repository, token)
             .await
             .map_err(described)
     }
 
-    /// Removes the repository's images while its claim is kept. The images go by name, so the
-    /// removal stops once the claim is gone: the name may then be another repository's.
+    /// Removes the repository's images while its claim is renewed, and stops where it cannot be.
     async fn images(
         &self,
         images: &dyn RepositoryImages,
-        condemned: &Condemned,
+        held: &Held,
         organisation: &OrganisationName,
         repository: &RepositoryName,
     ) -> Result<(), String> {
-        self.renew(condemned).await?;
+        self.renew(held).await?;
         let lost = async {
             loop {
                 self.environment.sleep(RENEWAL).await;
-                if let Err(error) = self.renew(condemned).await {
+                if let Err(error) = self.renew(held).await {
                     self.environment.log(&error);
                     return;
                 }
             }
         };
-        match within(images.purge_repository(organisation, repository), lost).await {
+        let remaining = || self.remaining(held);
+        let removal = images.purge_repository(organisation, repository, &remaining);
+        match within(removal, lost).await {
             Some(removed) => removed.map_err(described),
             None => Err("its claim could not be renewed".to_owned()),
         }

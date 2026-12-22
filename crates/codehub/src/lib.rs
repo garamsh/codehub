@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::response::IntoResponse;
 
@@ -240,11 +240,26 @@ fn unix_now() -> i64 {
 struct ServerEnvironment {
     /// Starts each line the task logs.
     task: &'static str,
+    /// The moment its monotonic time counts from.
+    started: Instant,
+}
+
+impl ServerEnvironment {
+    fn new(task: &'static str) -> Self {
+        Self {
+            task,
+            started: Instant::now(),
+        }
+    }
 }
 
 impl BackgroundEnvironment for ServerEnvironment {
     fn now(&self) -> i64 {
         unix_now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.started.elapsed()
     }
 
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
@@ -616,9 +631,7 @@ fn relay(
     Arc::new(DirectoryRelay::new(
         Arc::new(PostgresDirectoryOutbox::new(database)),
         changes,
-        Arc::new(ServerEnvironment {
-            task: "directory relay",
-        }),
+        Arc::new(ServerEnvironment::new("directory relay")),
         Duration::from_secs(delivery_wait),
     ))
 }
@@ -650,9 +663,7 @@ fn owed_checks_relay(
     OwedChecksRelay::new(
         adapters,
         attempts,
-        Arc::new(ServerEnvironment {
-            task: "owed-checks relay",
-        }),
+        Arc::new(ServerEnvironment::new("owed-checks relay")),
         Duration::from_secs(owed.owed_checks_grace_seconds),
     )
 }
@@ -673,9 +684,7 @@ fn expiring(database: &Database, idle: Duration) -> Background {
             queue: Arc::new(PostgresJobQueue::new(database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(database)),
         },
-        Arc::new(ServerEnvironment {
-            task: "workspace expiry",
-        }),
+        Arc::new(ServerEnvironment::new("workspace expiry")),
         idle,
     );
     Box::pin(async move { expiry.run().await })
@@ -700,7 +709,7 @@ fn purging(
         images,
         retention,
         abandoned_import: purge.abandoned_import(),
-        environment: Arc::new(ServerEnvironment { task: "purge" }),
+        environment: Arc::new(ServerEnvironment::new("purge")),
     };
     Box::pin(async move { purger.run().await })
 }
@@ -760,6 +769,13 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             Duration::from_secs(u64::from(options.backlog.backlog_interval.get())),
         )),
     );
+    if images.is_none() {
+        tracing::warn!(
+            "no image registry is configured, so the purge removes no images: where a registry \
+             does take codehub's tokens, a repository created under a purged one's name sees the \
+             old images; give this role the registry settings of the api"
+        );
+    }
     let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
     background.push(purging(
         &database,

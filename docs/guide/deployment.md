@@ -222,7 +222,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--registry-service` | `CODEHUB_REGISTRY_SERVICE` | no | api, worker, all | The `aud` of the tokens, the registry's `auth.token.service`; a request for another service is a 400. |
 | `--registry-key-file` | `CODEHUB_REGISTRY_KEY_FILE` | no | api, worker, all | The file holding the PEM PKCS#8 ES256 (P-256) private key the tokens are signed with; the registry trusts a JWKS made from its public half. The path is not a secret, the file's content is. |
 | `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
-| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of the registry's HTTP API, which the purge deletes a repository's manifests through (ADR 0097). It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings. |
+| `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of the registry's HTTP API, which the purge deletes a repository's manifests through (ADR 0097). It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
 
 ## Runner options
@@ -262,6 +262,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 - **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
+  Give each its own image registry too. Images are named `<org>/<repo>/<name>`, so where two deployments share a registry the purge of `acme/app` in one removes the images of `acme/app` in the other.
   The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.
 

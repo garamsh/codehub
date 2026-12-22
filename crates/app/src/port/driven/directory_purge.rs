@@ -1,6 +1,9 @@
 //! The directory's purge: which deletions are past their retention, the claim that lets one
 //! holder remove each, and the removal of what the metadata database holds for it (ADR 0072).
 //!
+//! A claim carries a token of its own, and only its holder renews it and removes under it: once
+//! another has claimed the same thing, the earlier token is refused.
+//!
 //! Every removal is safe to repeat: a purge stopped between two of them is claimed again once its
 //! lease lapses and finishes then.
 
@@ -38,6 +41,34 @@ impl fmt::Display for Condemned {
     }
 }
 
+/// Tells one claim from every other, on the same thing or on another. A claim taken after this one
+/// lapsed carries another token.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClaimToken(u64);
+
+impl ClaimToken {
+    /// The token the directory stores as `value`.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// What the directory stores it as.
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+/// What was claimed, and the token its holder shows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Claim {
+    /// What the claim covers.
+    pub condemned: Condemned,
+    /// The token of this claim.
+    pub token: ClaimToken,
+}
+
 /// What a claim may take: what was done long enough ago, as of the claim.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DueBefore {
@@ -70,45 +101,54 @@ pub trait DirectoryPurge: Send + Sync {
         due: DueBefore,
         now: i64,
         lease: i64,
-    ) -> Result<Option<Condemned>, DirectoryPurgeError>;
+    ) -> Result<Option<Claim>, DirectoryPurgeError>;
 
-    /// Holds the claim on `condemned` until `until`.
+    /// Holds `claim` until `until`.
     ///
     /// # Errors
     ///
     /// [`DirectoryPurgeError::Backend`] where the directory did not answer, and
-    /// [`DirectoryPurgeError::Gone`] where another holder of a lapsed claim has removed
-    /// `condemned` since, so that its name may be in use again.
-    async fn renew(&self, condemned: &Condemned, until: i64) -> Result<(), DirectoryPurgeError>;
+    /// [`DirectoryPurgeError::Lost`] where `claim` is no longer the one that holds what it covers.
+    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError>;
 
     /// Removes a bounded number of the rows `repository` holds, its own row in the directory
-    /// excepted, and returns how many; 0 once none is left.
+    /// excepted, and returns how many; 0 once none is left. `token` is the claim's on it.
     ///
     /// # Errors
     ///
-    /// [`DirectoryPurgeError::Backend`] where the rows could not be removed.
-    async fn remove_rows(&self, repository: RepositoryId) -> Result<u64, DirectoryPurgeError>;
+    /// [`DirectoryPurgeError::Backend`] where the rows could not be removed, and
+    /// [`DirectoryPurgeError::Lost`] where `token` does not hold the repository, or it is no
+    /// longer deleted or hidden.
+    async fn remove_rows(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<u64, DirectoryPurgeError>;
 
-    /// Removes the own row of a deleted repository, or of a hidden one that was claimed, which
-    /// frees its name. Any other repository, and one already removed, are left as they are.
+    /// Removes the repository's own row, which frees its name. `token` is the claim's on it.
     ///
     /// # Errors
     ///
     /// [`DirectoryPurgeError::Backend`] where the row could not be removed, as where rows of the
-    /// repository are left.
-    async fn remove_repository(&self, repository: RepositoryId) -> Result<(), DirectoryPurgeError>;
+    /// repository are left, and [`DirectoryPurgeError::Lost`] as [`Self::remove_rows`] answers it.
+    async fn remove_repository(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+    ) -> Result<(), DirectoryPurgeError>;
 
     /// Removes the deleted organisation's members, grants and runner registrations, and then its
-    /// row, which frees its name. A live organisation, and one already removed, are left as they
-    /// are.
+    /// row, which frees its name. `token` is the claim's on it.
     ///
     /// # Errors
     ///
     /// [`DirectoryPurgeError::Backend`] where the rows could not be removed, as where the
-    /// organisation still holds a repository.
+    /// organisation still holds a repository, and [`DirectoryPurgeError::Lost`] where `token` does
+    /// not hold the organisation, or it is no longer deleted.
     async fn remove_organisation(
         &self,
         organisation: &OrganisationName,
+        token: ClaimToken,
     ) -> Result<(), DirectoryPurgeError>;
 }
 
@@ -117,15 +157,16 @@ pub trait DirectoryPurge: Send + Sync {
 pub enum DirectoryPurgeError {
     /// The backend failed; carries a description.
     Backend(String),
-    /// What the claim was on is already removed.
-    Gone,
+    /// The claim no longer holds what it covered: another was taken since, or it is removed or
+    /// undeleted.
+    Lost,
 }
 
 impl fmt::Display for DirectoryPurgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Backend(description) => write!(f, "the directory's purge failed: {description}"),
-            Self::Gone => f.write_str("what the claim was on is already removed"),
+            Self::Lost => f.write_str("the claim no longer holds what it covered"),
         }
     }
 }

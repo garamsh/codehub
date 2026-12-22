@@ -8,7 +8,7 @@ use adapter_postgres::{Database, PostgresDirectoryPurge};
 use app::domain::name::{OrganisationName, RepositoryName};
 use app::domain::repository::RepositoryId;
 use app::port::driven::directory_purge::{
-    Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+    Claim, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
 use app::port::driven::repository_directory::RepositoryDirectory;
 use common::Harness;
@@ -58,7 +58,7 @@ async fn only_an_abandoned_import_is_claimed_and_the_claim_ends_it() {
     let claimed = purge.claim(abandoned, NOW, LEASE).await.unwrap();
 
     assert_eq!(
-        claimed,
+        claimed.map(|claim| claim.condemned),
         Some(Condemned::Repository {
             repository: id,
             organisation,
@@ -78,10 +78,11 @@ async fn removing_a_claimed_import_frees_its_name() {
         deletion: 0,
         import_progress: LATER,
     };
-    purge.claim(abandoned, NOW, LEASE).await.unwrap();
+    let claimed = purge.claim(abandoned, NOW, LEASE).await.unwrap();
+    let token = claimed.unwrap().token;
 
-    while purge.remove_rows(id).await.unwrap() > 0 {}
-    purge.remove_repository(id).await.unwrap();
+    while purge.remove_rows(id, token).await.unwrap() > 0 {}
+    purge.remove_repository(id, token).await.unwrap();
 
     harness
         .directory
@@ -211,13 +212,16 @@ async fn removes_every_row_of_the_purged_repository_and_none_of_another() {
     let unseeded: Vec<_> = before.iter().filter(|(_, held)| *held == 0).collect();
     assert_eq!(unseeded, Vec::<&(String, i64)>::new());
 
-    let claimed = purge.claim(due, NOW, LEASE).await.unwrap();
+    let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
     assert!(
-        matches!(claimed, Some(Condemned::Repository { repository, .. }) if repository == purged)
+        matches!(claimed.condemned, Condemned::Repository { repository, .. } if repository == purged)
     );
-    while purge.remove_rows(purged).await.unwrap() > 0 {}
+    while purge.remove_rows(purged, claimed.token).await.unwrap() > 0 {}
     let after = rows_of(&mut connection, purged).await;
-    purge.remove_repository(purged).await.unwrap();
+    purge
+        .remove_repository(purged, claimed.token)
+        .await
+        .unwrap();
 
     // The outbox keeps the deletion until it is delivered.
     let left: Vec<_> = after.iter().filter(|(_, held)| *held > 0).collect();
@@ -251,17 +255,24 @@ async fn an_organisation_goes_after_its_last_repository_and_leaves_its_principal
     };
 
     for id in ids {
-        assert!(purge.remove_organisation(&organisation).await.is_err());
-        let claimed = purge.claim(due, NOW, LEASE).await.unwrap();
+        let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
         assert!(
-            matches!(claimed, Some(Condemned::Repository { repository, .. }) if repository == id)
+            matches!(claimed.condemned, Condemned::Repository { repository, .. } if repository == id)
         );
-        while purge.remove_rows(id).await.unwrap() > 0 {}
-        purge.remove_repository(id).await.unwrap();
+        let removed = purge.remove_organisation(&organisation, claimed.token);
+        assert_eq!(removed.await, Err(DirectoryPurgeError::Lost));
+        while purge.remove_rows(id, claimed.token).await.unwrap() > 0 {}
+        purge.remove_repository(id, claimed.token).await.unwrap();
     }
-    let last = purge.claim(due, NOW, LEASE).await.unwrap();
-    assert_eq!(last, Some(Condemned::Organisation(organisation.clone())));
-    purge.remove_organisation(&organisation).await.unwrap();
+    let last = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    assert_eq!(
+        last.condemned,
+        Condemned::Organisation(organisation.clone())
+    );
+    purge
+        .remove_organisation(&organisation, last.token)
+        .await
+        .unwrap();
 
     let held: Vec<i64> = sqlx::query_scalar(
         "select count(*) from organisations union all select count(*) from members \
@@ -280,24 +291,209 @@ async fn an_organisation_goes_after_its_last_repository_and_leaves_its_principal
     assert_eq!(principals, 1);
 }
 
+/// Every use of `claim` in turn, each of which must be refused as lost.
+#[cfg(test)]
+async fn assert_lost(purge: &PostgresDirectoryPurge, claim: &Claim) {
+    let lost = Err(DirectoryPurgeError::Lost);
+    assert_eq!(purge.renew(claim, LATER).await, lost);
+    match &claim.condemned {
+        Condemned::Repository { repository, .. } => {
+            let rows = purge.remove_rows(*repository, claim.token).await;
+            assert_eq!(rows, Err(DirectoryPurgeError::Lost));
+            let removed = purge.remove_repository(*repository, claim.token).await;
+            assert_eq!(removed, lost);
+        }
+        Condemned::Organisation(organisation) => {
+            let removed = purge.remove_organisation(organisation, claim.token).await;
+            assert_eq!(removed, lost);
+        }
+    }
+}
+
 #[tokio::test]
-async fn a_claim_on_a_repository_removed_since_is_not_renewed() {
+async fn a_lapsed_claim_taken_again_is_the_later_holders_alone() {
     let harness = Harness::new().await;
-    hidden_import(&harness).await;
+    let (mut connection, [purged, _]) = two_full_repositories(&harness).await;
     let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let rows = rows_of(&mut connection, purged).await;
+    let earlier = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    // The control: until it is taken again the claim is its holder's.
+    purge.renew(&earlier, NOW + LEASE).await.unwrap();
+    let later = purge.claim(due, NOW + LEASE, LEASE).await.unwrap().unwrap();
+    assert_eq!(later.condemned, earlier.condemned);
+
+    assert_lost(&purge, &earlier).await;
+
+    assert_eq!(rows_of(&mut connection, purged).await, rows);
+    let until: i64 = sqlx::query_scalar(
+        "select purge_lease_expires_at from repositories where deleted_at is not null",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(until, NOW + 2 * LEASE);
+    while purge.remove_rows(purged, later.token).await.unwrap() > 0 {}
+    purge.remove_repository(purged, later.token).await.unwrap();
+    assert_lost(&purge, &later).await;
+}
+
+#[tokio::test]
+async fn an_earlier_claim_on_an_organisation_does_not_reach_a_later_one_of_its_name() {
+    let harness = Harness::new().await;
+    let purge = purge(&harness).await;
+    let organisation: OrganisationName = "acme".parse().unwrap();
+    let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let delete = "update organisations set deleted_at = 0";
+    let directory = &harness.directory;
+    directory.create_organisation(&organisation).await.unwrap();
+    connection.execute(delete).await.unwrap();
+    let earlier = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    let later = purge.claim(due, NOW + LEASE, LEASE).await.unwrap().unwrap();
+    assert_lost(&purge, &earlier).await;
+    purge
+        .remove_organisation(&organisation, later.token)
+        .await
+        .unwrap();
+
+    directory.create_organisation(&organisation).await.unwrap();
+    assert_lost(&purge, &later).await;
+    connection.execute(delete).await.unwrap();
+    let again = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+
+    assert_lost(&purge, &later).await;
+    purge
+        .remove_organisation(&organisation, again.token)
+        .await
+        .unwrap();
+}
+
+/// The previous version's statements that bring something back, each as it sends it: they know no
+/// claim. `$1` and `$2` are the names of an organisation and a repository.
+const UNDELETE_REPOSITORY: &str = "with back as ( \
+         update repositories set deleted_at = null, deleted_by = null, \
+             deleted_with_organisation = false, \
+             change_sequence = change_sequence + 1 \
+         where organisation = $1 and name = $2 and deleted_at is not null \
+         returning id, organisation, name, change_sequence) \
+     insert into directory_outbox (repository, organisation, name, kind, sequence) \
+     select id, organisation, name, 'created', change_sequence from back \
+     returning repository";
+const UNDELETE_ORGANISATION: &str = "update organisations set deleted_at = null, deleted_by = null \
+     where name = $1 and deleted_at is not null";
+const UNDELETE_ITS_REPOSITORIES: &str = "with back as ( \
+         update repositories set deleted_at = null, deleted_by = null, \
+             deleted_with_organisation = false, \
+             change_sequence = change_sequence + 1 \
+         where organisation = $1 and deleted_with_organisation \
+         returning id, organisation, name, change_sequence) \
+     insert into directory_outbox (repository, organisation, name, kind, sequence) \
+     select id, organisation, name, 'created', change_sequence from back order by id \
+     returning repository";
+const REVEAL: &str = "update repositories set hidden = false where id = $1 and hidden \
+     returning organisation, name, change_sequence";
+
+/// How many rows `sent` changed, or the constraint that refused it.
+#[cfg(test)]
+fn refusal(sent: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Result<u64, String> {
+    match sent {
+        Ok(done) => Ok(done.rows_affected()),
+        Err(sqlx::Error::Database(error)) => Err(error.constraint().unwrap().to_owned()),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test]
+async fn the_previous_versions_undeletion_of_a_repository_is_refused_once_it_is_claimed() {
+    let harness = Harness::new().await;
+    let (mut connection, [id, _]) = two_full_repositories(&harness).await;
+    let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    // The control: without a claim the same statement restores it.
+    let undelete = || sqlx::query(UNDELETE_REPOSITORY).bind("acme").bind("api");
+    assert_eq!(refusal(undelete().execute(&mut connection).await), Ok(1));
+    connection
+        .execute("update repositories set deleted_at = 0 where name = 'api'")
+        .await
+        .unwrap();
+    let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+
+    let refused = refusal(undelete().execute(&mut connection).await);
+
+    assert_eq!(refused, Err("repositories_purged_is_gone".to_owned()));
+    // Nor does a lapsed lease let it back: part of it may be removed.
+    assert!(purge.remove_rows(id, claimed.token).await.unwrap() > 0);
+}
+
+#[tokio::test]
+async fn the_previous_versions_undeletion_of_an_organisation_is_refused_once_a_claim_covers_it() {
+    let harness = Harness::new().await;
+    let (mut connection, ids) = two_full_repositories(&harness).await;
+    let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let delete = "update organisations set deleted_at = 0; \
+         update repositories set deleted_at = 0, deleted_with_organisation = true";
+    connection.execute(delete).await.unwrap();
+    // The control: without a claim the same statements restore both.
+    let undelete = || sqlx::query(UNDELETE_ORGANISATION).bind("acme");
+    let restore = || sqlx::query(UNDELETE_ITS_REPOSITORIES).bind("acme");
+    assert_eq!(refusal(undelete().execute(&mut connection).await), Ok(1));
+    assert_eq!(refusal(restore().execute(&mut connection).await), Ok(2));
+    connection.execute(delete).await.unwrap();
+
+    let held = Err("organisations_purged_is_gone".to_owned());
+    for id in ids {
+        let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+        assert_eq!(refusal(undelete().execute(&mut connection).await), held);
+        let restored = refusal(restore().execute(&mut connection).await);
+        assert_eq!(restored, Err("repositories_purged_is_gone".to_owned()));
+        while purge.remove_rows(id, claimed.token).await.unwrap() > 0 {}
+        purge.remove_repository(id, claimed.token).await.unwrap();
+    }
+    purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    assert_eq!(refusal(undelete().execute(&mut connection).await), held);
+}
+
+#[tokio::test]
+async fn the_previous_version_reveals_an_import_unless_it_is_claimed() {
+    let harness = Harness::new().await;
+    let (organisation, name, id) = hidden_import(&harness).await;
+    let purge = purge(&harness).await;
+    let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
     let abandoned = DueBefore {
         deletion: 0,
         import_progress: LATER,
     };
-    let claimed = purge.claim(abandoned, NOW, LEASE).await.unwrap().unwrap();
-    // The control: the claim is renewed while its repository is there.
-    purge.renew(&claimed, NOW + LEASE).await.unwrap();
-    let Condemned::Repository { repository, .. } = &claimed else {
-        panic!("{claimed} is no repository");
-    };
-    purge.remove_repository(*repository).await.unwrap();
+    let reveal = |id: RepositoryId| sqlx::query(REVEAL).bind(i64::try_from(id.value()).unwrap());
+    assert_eq!(refusal(reveal(id).execute(&mut connection).await), Ok(1));
+    let undelete = sqlx::query(UNDELETE_REPOSITORY)
+        .bind(organisation.as_str())
+        .bind(name.as_str());
+    connection
+        .execute("update repositories set deleted_at = 0")
+        .await
+        .unwrap();
+    assert_eq!(refusal(undelete.execute(&mut connection).await), Ok(1));
+    let other = "other".parse().unwrap();
+    let directory = &harness.directory;
+    let hidden = directory.create_hidden_repository(&organisation, &other);
+    let hidden = hidden.await.unwrap();
+    purge.claim(abandoned, NOW, LEASE).await.unwrap().unwrap();
 
-    let renewed = purge.renew(&claimed, NOW + LEASE).await;
+    let refused = refusal(reveal(hidden).execute(&mut connection).await);
 
-    assert_eq!(renewed, Err(DirectoryPurgeError::Gone));
+    assert_eq!(refused, Err("repositories_purged_is_gone".to_owned()));
 }
