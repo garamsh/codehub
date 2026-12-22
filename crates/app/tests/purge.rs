@@ -413,7 +413,7 @@ async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_worker_whose_renewals_go_unanswered_stops_before_its_lease_lapses() {
+async fn a_worker_whose_renewal_goes_unanswered_stops_before_its_lease_lapses() {
     let deployment = Deployment::new().await;
     let silent = deployment.worker(Answer::Endless);
     let mut pass = pin!(silent.purger.pass());
@@ -439,7 +439,8 @@ async fn a_worker_whose_renewals_go_unanswered_stops_before_its_lease_lapses() {
     );
 
     assert_eq!(ended.0, Purged::Failed);
-    assert!(ended.1 < Duration::from_secs(300), "{:?}", ended.1);
+    // The renewal due at 100 s is given up after 30 s, not left to the lease.
+    assert!(ended.1 < Duration::from_secs(135), "{:?}", ended.1);
     assert_eq!(deployment.images(), ["live"]);
     // What it took to be left of its lease fell with the time since the last renewal, at 0.
     let asked = silent.registry.held.lock().unwrap().clone();
