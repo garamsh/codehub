@@ -3,19 +3,15 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::{Change, Changeset};
 use crate::domain::source::encoding::EncodeError;
-use crate::domain::source::file::File;
-use crate::domain::tenancy::bundle::{Blob, Entry, EntryKind, Manifest, Metadata, Refs};
+use crate::domain::tenancy::bundle::{Blob, BundleKind, Manifest, Metadata, Refs};
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
-use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::bundle_format::{BundleFormat, BundleFormatError};
 use crate::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
 use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
-use crate::use_case::source::stored_file;
+use crate::use_case::tenancy::bundle_writing::{Unstopped, WriteError, Writer};
 
 /// What an export reads from and writes with.
 pub struct Export<'a> {
@@ -44,6 +40,7 @@ impl Export<'_> {
     /// # Errors
     ///
     /// [`ExportError::OtherRepository`] where the layout holds bundles of another repository,
+    /// [`ExportError::Changed`] where its index changed meanwhile,
     /// and otherwise the failure of a port; an object a changeset names that is missing fails it.
     pub async fn run(
         &self,
@@ -66,24 +63,47 @@ impl Export<'_> {
             base: None,
             created_at: now,
             codehub_version: self.codehub_version.to_owned(),
+            installation: None,
+        };
+        let writer = Writer {
+            log: self.log,
+            objects: self.objects,
+            store: self.store,
+            format: self.format,
+            layer_limit: self.layer_limit,
+            progress: &Unstopped,
         };
         let index = self.store.read(BundleFile::Index).await?;
         if let Some(index) = &index {
-            self.refuse_another_repository(index, &metadata).await?;
+            self.refuse_another_repository(&writer, index, &metadata)
+                .await?;
         }
 
-        let changesets = self.reachable(id, metadata.refs).await?;
-        let layers = self.write_layers(id, &changesets).await?;
+        let changesets = writer
+            .reachable(id, metadata.refs, &BTreeSet::new())
+            .await?;
+        // An empty repository still gets one layer: an image manifest should not list none.
+        let layers = writer.write_layers(id, &changesets, true).await?;
         let manifest = Manifest {
-            metadata: self.write_blob(self.format.metadata(&metadata)?).await?,
+            metadata: writer.write_blob(self.format.metadata(&metadata)?).await?,
             layers,
         };
-        let manifest = self.write_blob(self.format.manifest(&manifest)?).await?;
+        let manifest = writer.write_blob(self.format.manifest(&manifest)?).await?;
         self.store
             .write(BundleFile::Marker, self.format.marker())
             .await?;
-        let index = self.format.add_export(index.as_deref(), manifest, now)?;
-        self.store.write(BundleFile::Index, index).await?;
+        let added = self
+            .format
+            .add(index.as_deref(), manifest, BundleKind::Export, now)?;
+        // Written only over the index read, so that what a worker's backup or prune wrote
+        // meanwhile is never lost.
+        if !self
+            .store
+            .replace(BundleFile::Index, index.as_deref(), added)
+            .await?
+        {
+            return Err(ExportError::Changed);
+        }
         Ok(())
     }
 
@@ -91,18 +111,14 @@ impl Export<'_> {
     /// layout holds the bundles of one.
     async fn refuse_another_repository(
         &self,
+        writer: &Writer<'_>,
         index: &[u8],
         metadata: &Metadata,
     ) -> Result<(), ExportError> {
         let Some(newest) = self.format.bundle(index, None)? else {
             return Ok(());
         };
-        let manifest = self
-            .format
-            .read_manifest(&self.read_blob(newest.digest).await?)?;
-        let held = self
-            .format
-            .read_metadata(&self.read_blob(manifest.metadata.digest).await?)?;
+        let held = held_metadata(writer, newest).await?;
         if held.repository_id == metadata.repository_id
             && held.organisation == metadata.organisation
             && held.repository == metadata.repository
@@ -115,129 +131,24 @@ impl Export<'_> {
             })
         }
     }
-
-    async fn read_blob(&self, digest: Address) -> Result<Vec<u8>, ExportError> {
-        self.store
-            .read(BundleFile::Blob(digest))
-            .await?
-            .ok_or_else(|| {
-                ExportError::Store(BundleStoreError(format!("the layout lacks blob {digest}")))
-            })
-    }
-
-    async fn write_blob(&self, bytes: Vec<u8>) -> Result<Blob, ExportError> {
-        let blob = Blob::of(&bytes);
-        self.store
-            .write(BundleFile::Blob(blob.digest), bytes)
-            .await?;
-        Ok(blob)
-    }
-
-    /// The changesets reachable from `refs` through every parent, each after its parents.
-    async fn reachable(
-        &self,
-        repository: RepositoryId,
-        refs: Refs,
-    ) -> Result<Vec<(Address, Changeset)>, ExportError> {
-        enum Step {
-            Visit(Address),
-            Emit(Address, Changeset),
-        }
-        let mut pending: Vec<Step> = [refs.main, refs.last_green]
-            .into_iter()
-            .flatten()
-            .map(Step::Visit)
-            .collect();
-        let mut seen = BTreeSet::new();
-        let mut ordered = Vec::new();
-        // Depth first with an explicit stack: a history is deeper than a call stack.
-        while let Some(step) = pending.pop() {
-            match step {
-                Step::Visit(id) => {
-                    if !seen.insert(id) {
-                        continue;
-                    }
-                    let changeset = self.log.get(repository, id).await?;
-                    let parents = changeset.parents.clone();
-                    pending.push(Step::Emit(id, changeset));
-                    pending.extend(parents.into_iter().map(Step::Visit));
-                }
-                Step::Emit(id, changeset) => ordered.push((id, changeset)),
-            }
-        }
-        Ok(ordered)
-    }
-
-    /// Writes the objects `changesets` name, then the changesets, as layers within the limit.
-    async fn write_layers(
-        &self,
-        repository: RepositoryId,
-        changesets: &[(Address, Changeset)],
-    ) -> Result<Vec<Blob>, ExportError> {
-        let files: Vec<File> = changesets
-            .iter()
-            .flat_map(|(_, changeset)| changeset.changes.values())
-            .filter_map(|change| match change {
-                Change::File(file) => Some(*file),
-                Change::Deletion => None,
-            })
-            .collect();
-        let mut objects = BTreeSet::new();
-        for file in files {
-            objects.insert(file.content);
-            objects.extend(stored_file::chunk_addresses(self.objects, repository, file).await?);
-        }
-
-        let mut layers = Layers::default();
-        for address in objects {
-            let entry = Entry {
-                kind: EntryKind::Object,
-                address,
-                bytes: self.objects.get(repository, address).await?,
-            };
-            self.add(&mut layers, entry).await?;
-        }
-        for (address, changeset) in changesets {
-            let entry = Entry {
-                kind: EntryKind::Changeset,
-                address: *address,
-                bytes: changeset.encode()?,
-            };
-            self.add(&mut layers, entry).await?;
-        }
-        // An empty repository still gets one layer: an image manifest should not list none.
-        if !layers.open.is_empty() || layers.written.is_empty() {
-            self.close(&mut layers).await?;
-        }
-        Ok(layers.written)
-    }
-
-    async fn add(&self, layers: &mut Layers, entry: Entry) -> Result<(), ExportError> {
-        let size = Blob::of(&entry.bytes).size;
-        if !layers.open.is_empty() && layers.size.saturating_add(size) > self.layer_limit {
-            self.close(layers).await?;
-        }
-        layers.size = layers.size.saturating_add(size);
-        layers.open.push(entry);
-        Ok(())
-    }
-
-    async fn close(&self, layers: &mut Layers) -> Result<(), ExportError> {
-        let layer = self.format.layer(&layers.open)?;
-        layers.open.clear();
-        layers.size = 0;
-        let blob = self.write_blob(layer).await?;
-        layers.written.push(blob);
-        Ok(())
-    }
 }
 
-/// The layers written so far and the one being filled.
-#[derive(Default)]
-struct Layers {
-    written: Vec<Blob>,
-    open: Vec<Entry>,
-    size: u64,
+/// The metadata of the bundle whose manifest is `manifest`, its blobs checked against their
+/// digests.
+///
+/// # Errors
+///
+/// The layout's or the format's.
+pub(crate) async fn held_metadata(
+    writer: &Writer<'_>,
+    manifest: Blob,
+) -> Result<Metadata, WriteError> {
+    let manifest = writer
+        .format
+        .read_manifest(&writer.read_blob(manifest.digest).await?)?;
+    Ok(writer
+        .format
+        .read_metadata(&writer.read_blob(manifest.metadata.digest).await?)?)
 }
 
 /// Why a repository was not exported.
@@ -250,6 +161,9 @@ pub enum ExportError {
         /// Its name.
         repository: String,
     },
+    /// The layout's index changed while the export was written, as a worker's backup or prune
+    /// changes it: nothing was added to the index, and the export can be run again.
+    Changed,
     /// The repository could not be looked up.
     Directory(DirectoryError),
     /// The changeset log failed.
@@ -274,6 +188,10 @@ impl fmt::Display for ExportError {
                 f,
                 "the layout holds bundles of {organisation}/{repository}; name another"
             ),
+            Self::Changed => write!(
+                f,
+                "the layout's index changed while the export was written; run it again"
+            ),
             Self::Directory(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
@@ -285,6 +203,21 @@ impl fmt::Display for ExportError {
 }
 
 impl std::error::Error for ExportError {}
+
+impl From<WriteError> for ExportError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Log(error) => Self::Log(error),
+            WriteError::Objects(error) => Self::Objects(error),
+            WriteError::Encode(error) => Self::Encode(error),
+            WriteError::Store(error) => Self::Store(error),
+            WriteError::Format(error) => Self::Format(error),
+            WriteError::Stopped => {
+                Self::Store(BundleStoreError("the export was stopped".to_owned()))
+            }
+        }
+    }
+}
 
 impl From<DirectoryError> for ExportError {
     fn from(error: DirectoryError) -> Self {

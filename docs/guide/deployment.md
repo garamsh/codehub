@@ -56,10 +56,10 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 |---|---|
 | `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
 | `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
-| `worker` | The background work: delivering the directory outbox (ADR 0044), and queuing the checks a landing left unqueued (ADR 0076). |
+| `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), and backing the repositories up where a destination is set (ADR 0071). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
-| `bundle` | `export` or `import` of one repository, then exits (below); it is run by an operator, not deployed. |
+| `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
@@ -79,7 +79,22 @@ codehub bundle import --from /var/backups/widgets --organisation acme --reposito
 - A layout holds one repository's bundles; exporting another repository into it is refused. `import --bundle <name>` picks one by its name in `index.json`; the newest is the default.
 - The organisation must exist and the repository's name must be free. The imported repository has a new id and no grants. An import that fails after creating the repository leaves it hidden, holding its name.
 - A bundle is not encrypted; encrypt the destination at rest.
-- Memory: an export and an import hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+- Memory: an export, an import and a backup hold one layer whole, its entries (under 1 GiB unpacked) together with its compressed blob, so allow 2 GiB beyond the process's own use. An object larger than 1 GiB is a layer of its own and is held whole as well.
+
+## Backing up the repositories
+
+With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or `s3://bucket/prefix`, the `worker` and `all` roles back every visible repository up into its own layout, `<destination>/<repository id>/` (ADR 0071). Without it they take no backup.
+
+- A repository is backed up every `--backup-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one that fails is tried again within an hour.
+- A backup is an increment onto the newest bundle while that bundle's `main` is on the current `main`'s first-parent chain, and full otherwise or after `--backup-increments` increments, 30 by default. A backup with nothing new writes nothing.
+- Bundles older than `--backup-retention-days`, 30 by default, are removed, with the blobs no bundle left names once they were written more than a day before: a backup still writing its blobs keeps them. A repository's newest bundle stays while it exists, deleted or not; once it is purged its layout empties as its bundles age out. An export an operator wrote into a layout is never removed.
+- A worker that loses its lease, as one stalled past it does, stops before its next write or removal. The index is written only over the one the worker read: a directory destination holds a lock beside it while it compares and writes, and an `s3` destination sends `If-Match` (or `If-None-Match` for a first index) with the tag it read. A store that ignores those headers leaves the moment between the read and the write open to another worker, and so does a directory on a network file system whose locks do not reach every host.
+- Each backup records the installation that took it, a value its database keeps from its first migration. A layout holding another installation's backups is neither written nor pruned, and each pass over it fails with that reason.
+- An `s3` destination is reached with the object store's settings unless `--bundle-s3-*` name another store, as for an export.
+- `codehub bundle backup --organisation acme --repository widgets --backup-destination s3://backups/codehub` backs one repository up now under the same lease; it refuses while a worker is backing it up. It prunes the layout only where `--backup-retention-days` (or its variable) is given, so that a deployment keeping backups longer than 30 days loses none to it.
+- To restore, import the layout: `codehub bundle import --from s3://backups/codehub/<repository id> --organisation acme --repository widgets-restored`. An increment holds every layer of its base, so the newest bundle imports alone. A newest bundle missing a layer, or whose manifest or metadata does not decode, is backed up over in full at the next pass. The prune keeps the newest bundle that imports, one whose manifest and metadata decode and whose every layer is there, and prunes nothing from a layout where none does, which it logs. It takes a bundle whose manifest the layout lacks out of the index, since nothing can restore it, and logs it; it keeps one whose manifest or metadata does not decode, as one a later codehub wrote may not, and removes no blob from that layout while it is there, which it also logs.
+- An installation rebuilt with a new database, as after the database is lost, is a new installation: give it a new `--backup-destination` and import from the old one. Its repository ids start again, so pointed at the old destination it would find the old layouts under its own ids; it refuses them, and backs those repositories up nowhere until it has a destination of its own. A database restored from its own backup to an earlier point keeps its installation, but give it a new `--backup-destination` too and import from the old one where needed: a repository created after that point is created again under an id the old destination already holds, and the restored installation, which cannot tell the two apart, would add to and prune the other repository's layout.
+- `codehub_bundle_backups_total` counts the passes by `outcome`: `full`, `increment`, `unchanged`, `pruned` or `failed`.
 
 ## Kubernetes
 
@@ -225,6 +240,14 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--registry-key-id` | `CODEHUB_REGISTRY_KEY_ID` | no | api, worker, all | The `kid` of the key, which the registry's JWKS names it by. |
 | `--registry-url` | `CODEHUB_REGISTRY_URL` | no | worker, all | The URL of zot's HTTP API, which the purge deletes a repository's manifests through (ADR 0097); the purge reads which manifests there are from zot's layouts under `oci/` of the bucket of `CODEHUB_S3_BUCKET`, so zot stores in that bucket. It and the four token settings above are given together or not at all; one without the other stops the server. A `worker` given none of them while `api` issues registry tokens frees a purged repository's name with its images left, so give both the same token settings; a `worker` without them logs a warning at start. |
 | `--abandoned-import-days` | `CODEHUB_ABANDONED_IMPORT_DAYS` | no | worker, all | Days, 1 to 36500, default 7, an import may record no progress before the repository it left hidden is purged (ADR 0071). |
+| `--backup-destination` | `CODEHUB_BACKUP_DESTINATION` | no | worker, all | Where the repositories are backed up: a directory or `s3://bucket/prefix`, kept under `bundles/<prefix>`; no backup where unset (ADR 0071). |
+| `--backup-interval-hours` | `CODEHUB_BACKUP_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one backup of a repository to its next. |
+| `--backup-increments` | `CODEHUB_BACKUP_INCREMENTS` | no | worker, all | Increments, 0 to 1000, default 30, after a full backup before the next is full again. |
+| `--backup-retention-days` | `CODEHUB_BACKUP_RETENTION_DAYS` | no | worker, all | Days, 1 to 36500, default 30, a backup is kept; a repository's newest is kept until it is purged. `bundle backup` prunes only where it is given. |
+| `--bundle-s3-endpoint` | `CODEHUB_BUNDLE_S3_ENDPOINT` | no | worker, all | The endpoint of an `s3` backup destination's store; the object store's where unset. |
+| `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
+| `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
+| `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
 
 ## Runner options
 

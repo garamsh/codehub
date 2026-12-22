@@ -2,4 +2,4 @@
 
 mod bundle_store;
 
-pub use bundle_store::FilesystemBundleStore;
+pub use bundle_store::{FilesystemBundleDestination, FilesystemBundleStore};

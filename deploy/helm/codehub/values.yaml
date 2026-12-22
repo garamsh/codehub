@@ -137,6 +137,18 @@ worker:
   tolerations: []
   podAnnotations: {}
 
+# The worker's scheduled backup of every repository (ADR 0071), taken only where a destination is
+# given: `s3://bucket/prefix`, kept under `bundles/<prefix>` of that bucket, one layout per
+# repository. It is reached with the object store's settings unless CODEHUB_BUNDLE_S3_ENDPOINT,
+# CODEHUB_BUNDLE_S3_REGION, CODEHUB_BUNDLE_S3_ACCESS_KEY (in `config`) and
+# CODEHUB_BUNDLE_S3_SECRET_KEY (in `secretEnv`) name another store.
+backup:
+  destination: ""
+  intervalHours: 24
+  # Increments after a full backup before the next is full again.
+  increments: 30
+  retentionDays: 30
+
 # `codehub migrate`, a Job that runs before an install and before an upgrade, so a new version's
 # pods find the schema they need.
 migrate:

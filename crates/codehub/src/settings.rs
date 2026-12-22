@@ -12,11 +12,14 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::access::administration::Administration;
 use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::tenancy::backup_bundle::INCREMENTS;
+use app::use_case::tenancy::backups::BackupSettings;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;
@@ -304,6 +307,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) purge: PurgeOptions,
     #[command(flatten)]
+    pub(crate) backup: Box<BackupOptions>,
+    #[command(flatten)]
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
@@ -362,6 +367,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) purge: PurgeOptions,
     #[command(flatten)]
+    pub(crate) backup: Box<BackupOptions>,
+    #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
@@ -385,6 +392,7 @@ impl BundleOptions {
         match &self.command {
             BundleCommand::Export(options) => &options.deployment.telemetry,
             BundleCommand::Import(options) => &options.deployment.telemetry,
+            BundleCommand::Backup(options) => &options.deployment.telemetry,
         }
     }
 }
@@ -396,6 +404,24 @@ pub enum BundleCommand {
     Export(BundleExportOptions),
     /// Create a new repository from a bundle in an OCI image layout, in an existing organisation.
     Import(BundleImportOptions),
+    /// Back a repository up now into the backup destination, as the worker's schedule does, and
+    /// prune its layout.
+    Backup(BundleBackupOptions),
+}
+
+/// The options of `bundle backup`.
+#[derive(Args, Debug)]
+pub struct BundleBackupOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// The organisation of the repository to back up.
+    #[arg(long)]
+    pub organisation: OrganisationName,
+    /// The repository to back up.
+    #[arg(long)]
+    pub repository: RepositoryName,
+    #[command(flatten)]
+    pub(crate) backup: Box<BackupOptions>,
 }
 
 /// The options of `bundle export`.
@@ -741,6 +767,67 @@ impl PurgeOptions {
     /// How long an import can record no progress before it is abandoned.
     pub(crate) fn abandoned_import(&self) -> Duration {
         Duration::from_secs(u64::from(self.abandoned_import_days) * SECONDS_PER_DAY)
+    }
+}
+
+/// The days a backup is kept where no retention is given.
+const BACKUP_RETENTION_DAYS: u32 = 30;
+
+/// The scheduled backups of every repository (ADR 0071, point 10), taken only where a destination
+/// is given.
+#[derive(Args, Debug)]
+pub struct BackupOptions {
+    /// Where the backups are written: a directory, or `s3://bucket/prefix`, kept under
+    /// `bundles/<prefix>`; each repository's layout is `<repository id>/` there. No backup is
+    /// taken where none is given.
+    #[arg(long, env = "CODEHUB_BACKUP_DESTINATION")]
+    pub backup_destination: Option<BundleDestination>,
+    /// The hours from one backup of a repository to its next.
+    #[arg(
+        long,
+        env = "CODEHUB_BACKUP_INTERVAL_HOURS",
+        default_value_t = 24,
+        value_parser = clap::value_parser!(u32).range(1..=8760)
+    )]
+    pub backup_interval_hours: u32,
+    /// How many increments may follow a full backup before the next is full again.
+    #[arg(
+        long,
+        env = "CODEHUB_BACKUP_INCREMENTS",
+        default_value_t = INCREMENTS,
+        value_parser = clap::value_parser!(u32).range(0..=1000)
+    )]
+    pub backup_increments: u32,
+    /// The days a backup is kept, 30 where none is given; a repository's newest backup is kept
+    /// until it is purged. `bundle backup` prunes only where it is given.
+    #[arg(
+        long,
+        env = "CODEHUB_BACKUP_RETENTION_DAYS",
+        value_parser = clap::value_parser!(u32).range(1..=36500)
+    )]
+    pub backup_retention_days: Option<u32>,
+    #[command(flatten)]
+    pub(crate) destination: BundleDestinationOptions,
+}
+
+impl BackupOptions {
+    /// The retention given, where one is.
+    pub(crate) fn given_retention(&self) -> Option<Duration> {
+        self.backup_retention_days
+            .map(|days| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY))
+    }
+
+    /// What the scheduled backups keep to, written by `codehub_version`: they prune at 30 days
+    /// where no retention is given.
+    pub(crate) fn settings(&self, codehub_version: &str) -> BackupSettings {
+        let days = self.backup_retention_days.unwrap_or(BACKUP_RETENTION_DAYS);
+        BackupSettings {
+            interval: Duration::from_secs(u64::from(self.backup_interval_hours) * 60 * 60),
+            increments: self.backup_increments,
+            retention: Some(Duration::from_secs(u64::from(days) * SECONDS_PER_DAY)),
+            layer_limit: LAYER_LIMIT,
+            codehub_version: codehub_version.to_owned(),
+        }
     }
 }
 
@@ -1544,6 +1631,18 @@ mod tests {
             purge: PurgeOptions {
                 abandoned_import_days: 7,
             },
+            backup: Box::new(BackupOptions {
+                backup_destination: Some("s3://backups/codehub".parse().unwrap()),
+                backup_interval_hours: 24,
+                backup_increments: 30,
+                backup_retention_days: Some(30),
+                destination: BundleDestinationOptions {
+                    bundle_s3_endpoint: None,
+                    bundle_s3_region: None,
+                    bundle_s3_access_key: Some("bundle-access-visible".to_owned()),
+                    bundle_s3_secret_key: Some("bundle-secret-value".to_owned()),
+                },
+            }),
             image_removal: ImageRemovalOptions::default(),
             overload: OverloadOptions {
                 rate_limit_per_second: NonZeroU32::MIN,
@@ -1652,7 +1751,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 77, "{all:?}");
+        assert_eq!(all.len(), 85, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1703,12 +1802,29 @@ mod tests {
             "identity-timeout-seconds",
         ];
         let owed_checks = ["owed-checks-grace-seconds"];
+        let backup = [
+            "backup-destination",
+            "backup-interval-hours",
+            "backup-increments",
+            "backup-retention-days",
+            "bundle-s3-endpoint",
+            "bundle-s3-region",
+            "bundle-s3-access-key",
+            "bundle-s3-secret-key",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
         without(
             "api",
-            &concat(&[&runner_settings, &backlog, &migration, &owed_checks, &purge]),
+            &concat(&[
+                &runner_settings,
+                &backlog,
+                &migration,
+                &owed_checks,
+                &purge,
+                &backup,
+            ]),
         );
         without(
             "runner-api",
@@ -1722,6 +1838,7 @@ mod tests {
                 &backlog,
                 &migration,
                 &owed_checks,
+                &backup,
             ]),
         );
         without(
@@ -1893,6 +2010,7 @@ mod tests {
         assert!(!shown.contains("authzen-secret-value"), "{shown}");
         assert!(!shown.contains("replica-secret-value"), "{shown}");
         assert!(!shown.contains("migrate-secret-value"), "{shown}");
+        assert!(!shown.contains("bundle-secret-value"), "{shown}");
         assert!(shown.contains("introspection-client-visible"), "{shown}");
         assert!(shown.contains("authzen-client-visible"), "{shown}");
         assert!(shown.contains("bucket-visible"), "{shown}");
