@@ -167,9 +167,34 @@ impl Stack {
             let _ = self
                 .compose(&words(&["logs", "--no-color", "--tail", "200"]))
                 .await;
+            self.print_health().await;
             return Err(error);
         }
         run(command, signals).await
+    }
+
+    /// Prints each container's last health probes, whose output its log does not hold. Best effort:
+    /// it only adds to an error already on its way.
+    async fn print_health(&self) {
+        let Ok(listed) = Command::new("docker")
+            .arg("compose")
+            .args(&self.compose)
+            .args(["ps", "--all", "--quiet"])
+            .output()
+            .await
+        else {
+            return;
+        };
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        let containers: Vec<&str> = listed.split_whitespace().collect();
+        if containers.is_empty() {
+            return;
+        }
+        let _ = Command::new("docker")
+            .args(["inspect", "--format", "{{.Name}} {{json .State.Health}}"])
+            .args(containers)
+            .status()
+            .await;
     }
 
     /// Takes the stack down and removes its keys.
