@@ -69,7 +69,7 @@ Ways to build and run it that were considered:
 
 - **Every owner is a principal of the login module**, a person, an organisation or a team, named by an opaque UUIDv7 subject. A token the login module issues for a person carries that person's subject in `sub`, and a bot token carries its owner's subject, the same value (spec §7.2).
   - The login module keeps its own organisations and teams, and the people it allows to act for each. It reads nothing of the core's.
-  - An organisation's slug follows codehub's organisation name grammar (`crates/app/src/domain/name.rs`). The operator gives it the name of the codehub organisation it stands for (ADR 0028), though nothing reads one from the other.
+  - An organisation's slug follows codehub's organisation name grammar (`crates/app/src/domain/tenancy/name.rs`). The operator gives it the name of the codehub organisation it stands for (ADR 0028), though nothing reads one from the other.
   - The slug `root` is reserved: no organisation is given it, since it is the scope of a person's ids.
   - A slug is never given to a second organisation, even after the first is deleted, since the ids under it are kept (spec §5.3).
   - Alternative: GRN subjects, `grn:<scope>/iam/<kind>/<UUIDv7>`, in the form garam uses. They would carry the owner's kind into every token, where the core keeps one kind of principal (ADR 0027).

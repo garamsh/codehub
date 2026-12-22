@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use app::domain::check::{CheckDefinition, Pattern, Timeout};
+use app::domain::checks::check::{CheckDefinition, Pattern, Timeout};
 
 use super::VERSION;
 

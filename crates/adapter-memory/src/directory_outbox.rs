@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_changes::RepositoryChange;
-use app::port::driven::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::directory_changes::RepositoryChange;
+use app::port::driven::tenancy::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
 
 use crate::lock;
 use crate::repository_directory::Directory;

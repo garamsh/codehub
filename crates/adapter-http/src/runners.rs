@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use app::domain::job::JobId;
-use app::domain::name::{Label, RepositoryName};
-use app::domain::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
-use app::domain::runner::{Registration, RegistrationId};
-use app::port::driving::runners::{PoolRequest, PoolRunner, Scope};
+use app::domain::checks::job::JobId;
+use app::domain::checks::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
+use app::domain::checks::runner::{Registration, RegistrationId};
+use app::domain::tenancy::name::{Label, RepositoryName};
+use app::port::driving::checks::runners::{PoolRequest, PoolRunner, Scope};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

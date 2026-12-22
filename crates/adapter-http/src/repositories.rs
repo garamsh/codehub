@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use app::domain::timestamp::rfc3339;
+use app::domain::tenancy::timestamp::rfc3339;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

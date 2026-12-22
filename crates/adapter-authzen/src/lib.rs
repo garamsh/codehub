@@ -20,7 +20,7 @@
 //! repository". The numeric repository id is not sent in this profile: the decision point knows
 //! repositories by name. A path that is not valid UTF-8 is denied without asking.
 //!
-//! Every failure is [`app::port::driven::authorisation_decision::AuthorisationError::Backend`],
+//! Every failure is [`app::port::driven::access::authorisation_decision::AuthorisationError::Backend`],
 //! with the client's description, except that an organisation whose client the token endpoint
 //! refuses as `unauthorized_client` is denied. Decisions are never cached.
 

@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use app::domain::name::OrganisationName;
-use app::domain::principal::{Principal, PrincipalId};
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Principal, PrincipalId};
+use app::domain::tenancy::name::OrganisationName;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::membership::{Access, Grant, Role};
+use app::port::driven::access::membership::{Access, Grant, Role};
 
 use crate::lock;
 use crate::membership::Members;

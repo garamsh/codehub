@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use app::port::driven::registry_token_issuance::{
+use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -128,7 +128,7 @@ impl RegistryTokenIssuance for Es256RegistryTokenIssuance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app::domain::image::ImageAction;
+    use app::domain::registry::image::ImageAction;
     use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
     use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
     use serde_json::{Value, json};

@@ -5,11 +5,11 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use app::domain::credential::Credential;
-use app::domain::job_token::JobToken;
-use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, PrincipalId};
-use app::domain::repository::RepositoryId;
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::{Caller, PrincipalId};
+use app::domain::checks::job_token::JobToken;
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::repository::RepositoryId;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::request::Parts;

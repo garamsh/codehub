@@ -29,27 +29,29 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::S3ObjectStore;
-use app::domain::deletion::Retention;
-use app::domain::path::PathError;
+use app::domain::source::path::PathError;
+use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
-use app::port::driven::authorisation_decision::{AuthorisationDecision, AuthorisationError};
-use app::port::driven::backlog::Backlog;
-use app::port::driven::bundle_store::BundleStoreError;
-use app::port::driven::directory_changes::DirectoryChanges;
-use app::port::driven::identity_verification::{IdentityError, IdentityVerification};
-use app::port::driven::object_store::{ObjectStore, ObjectStoreError};
-use app::port::driven::repository_images::RepositoryImages;
-use app::port::driving::registry_token::RegistryToken;
+use app::port::driven::access::authorisation_decision::{
+    AuthorisationDecision, AuthorisationError,
+};
+use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::checks::backlog::Backlog;
+use app::port::driven::registry::repository_images::RepositoryImages;
+use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use app::port::driven::tenancy::bundle_store::BundleStoreError;
+use app::port::driven::tenancy::directory_changes::DirectoryChanges;
+use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
+use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
-use app::use_case::export_bundle::ExportError;
-use app::use_case::import_bundle::ImportError;
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::owed_checks_relay::OwedChecksRelay;
-use app::use_case::post_land_checks::PostLandChecksAdapters;
-use app::use_case::purge::Purger;
-use app::use_case::relay::DirectoryRelay;
+use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
+use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::tenancy::export_bundle::ExportError;
+use app::use_case::tenancy::import_bundle::ImportError;
+use app::use_case::tenancy::purge::Purger;
+use app::use_case::tenancy::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;

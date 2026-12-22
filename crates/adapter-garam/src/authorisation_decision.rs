@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::path::Path;
-use app::domain::principal::Principal;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::Principal;
+use app::domain::source::path::Path;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
 use authzen_client::{Asked, AuthzenClient, Evaluation};

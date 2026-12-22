@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::address::Address;
-use app::domain::ancestry::Skip;
-use app::domain::blame::Blame;
-use app::domain::file_version::FileVersionNode;
-use app::domain::path::Path;
-use app::domain::repository::RepositoryId;
-use app::domain::tree::Tree;
-use app::port::driven::derived_data::{DerivedData, DerivedDataError};
+use app::domain::source::address::Address;
+use app::domain::source::ancestry::Skip;
+use app::domain::source::blame::Blame;
+use app::domain::source::file_version::FileVersionNode;
+use app::domain::source::path::Path;
+use app::domain::source::tree::Tree;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 
 use crate::lock;
 

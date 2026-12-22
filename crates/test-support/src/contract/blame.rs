@@ -5,9 +5,9 @@ use std::sync::Arc;
 use crate::contract::merged::{append, merged};
 use crate::contract::recorded_derived::RecordedDerived;
 use crate::contract::{Deployment, draft};
-use app::domain::address::Address;
-use app::port::driving::source_control::{FileBlame, SourceControl};
-use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use app::domain::source::address::Address;
+use app::port::driving::source::source_control::{FileBlame, SourceControl};
+use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
 
 /// The changeset of each line of a text file's blame.
 fn changesets(blame: &FileBlame) -> Vec<Address> {

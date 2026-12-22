@@ -7,7 +7,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::time::Duration;
 
-use app::domain::address::Address;
+use app::domain::source::address::Address;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 

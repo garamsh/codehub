@@ -2,19 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::address::Address;
-use app::domain::check::{CheckDefinition, Command, Need, Pattern, Timeout};
-use app::domain::name::{Label, OrganisationName};
-use app::domain::principal::Caller;
-use app::domain::run::RunSettings;
-use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
-use app::port::driving::runners::Runners;
-use app::port::driving::runners::Scope;
-use app::port::driving::source_control::{SourceControl, SourceControlError};
+use app::domain::access::principal::Caller;
+use app::domain::checks::check::{CheckDefinition, Command, Need, Pattern, Timeout};
+use app::domain::checks::run::RunSettings;
+use app::domain::source::address::Address;
+use app::domain::tenancy::name::{Label, OrganisationName};
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
+use app::port::driving::checks::runners::Runners;
+use app::port::driving::checks::runners::Scope;
+use app::port::driving::source::source_control::{SourceControl, SourceControlError};
 use app::use_case::assembly::ShippedSourceControl;
 use app::use_case::checks::ChecksService;
-use app::use_case::jobs::JobsService;
-use app::use_case::runners::RunnersService;
+use app::use_case::checks::jobs::JobsService;
+use app::use_case::checks::runners::RunnersService;
 
 use super::{Deployment, Repo, draft};
 
@@ -279,7 +279,7 @@ pub async fn land<H: RunnerDeployment>(
 ) -> Result<Address, SourceControlError> {
     let draft = draft(name);
     repo.stage(caller, &draft, files).await;
-    let landing = app::port::driving::source_control::Landing {
+    let landing = app::port::driving::source::source_control::Landing {
         message: name.to_owned(),
         timestamp: 0,
     };

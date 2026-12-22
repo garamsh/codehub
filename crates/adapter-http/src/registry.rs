@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use app::domain::credential::Credential;
-use app::domain::principal::Caller;
-use app::port::driven::identity_verification::IdentityError;
-use app::port::driving::authentication::AuthenticationError;
-use app::port::driving::registry_token::{RegistryToken, RegistryTokenRequest};
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Caller;
+use app::port::driven::access::identity_verification::IdentityError;
+use app::port::driving::access::authentication::AuthenticationError;
+use app::port::driving::registry::registry_token::{RegistryToken, RegistryTokenRequest};
 use axum::Json;
 use axum::extract::{FromRequestParts, State};
 use axum::http::request::Parts;
