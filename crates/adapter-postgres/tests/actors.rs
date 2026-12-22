@@ -81,10 +81,7 @@ async fn a_deletion_a_bot_makes_stores_the_bot_beside_the_principal() {
         .delete_repository(&bot, &acme, &app, 1_000)
         .await
         .unwrap();
-    assert_eq!(
-        repository_tombstone(&mut connection, repo.id).await,
-        by_bot
-    );
+    assert_eq!(repository_tombstone(&mut connection, repo.id).await, by_bot);
     repositories
         .undelete_repository(&ada, &acme, &app)
         .await
@@ -117,10 +114,7 @@ async fn a_deletion_a_bot_makes_stores_the_bot_beside_the_principal() {
         organisation_tombstone(&mut connection, "acme").await,
         by_bot
     );
-    assert_eq!(
-        repository_tombstone(&mut connection, repo.id).await,
-        by_bot
-    );
+    assert_eq!(repository_tombstone(&mut connection, repo.id).await, by_bot);
 }
 
 #[tokio::test]

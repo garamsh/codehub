@@ -49,29 +49,6 @@ impl fmt::Display for Actor {
     }
 }
 
-/// Why a token's `act` was refused.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InvalidAct {
-    /// An `act` object's issuer or subject breaks the rules of an [`Identity`].
-    Actor(InvalidIdentity),
-}
-
-impl fmt::Display for InvalidAct {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Actor(error) => write!(f, "an actor of `act`: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for InvalidAct {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Actor(error) => Some(error),
-        }
-    }
-}
-
 /// One `act` object as a verifier read it from a token: its `iss` where present, and its `sub`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ActEntry<'a> {
@@ -101,18 +78,17 @@ impl Act {
     ///
     /// # Errors
     ///
-    /// [`InvalidAct::Actor`] where an entry's issuer or subject breaks the rules of an
+    /// The [`InvalidIdentity`] of the first entry whose issuer or subject breaks the rules of an
     /// [`Identity`].
     pub fn from_entries<'a>(
         token_issuer: &str,
         entries: impl IntoIterator<Item = ActEntry<'a>>,
         device: Option<String>,
         run: Option<String>,
-    ) -> Result<Option<Self>, InvalidAct> {
-        let mut actors = entries.into_iter().map(|entry| {
-            Actor::new(entry.issuer.unwrap_or(token_issuer), entry.subject)
-                .map_err(InvalidAct::Actor)
-        });
+    ) -> Result<Option<Self>, InvalidIdentity> {
+        let mut actors = entries
+            .into_iter()
+            .map(|entry| Actor::new(entry.issuer.unwrap_or(token_issuer), entry.subject));
         let Some(actor) = actors.next().transpose()? else {
             return Ok(None);
         };
@@ -135,6 +111,17 @@ impl Act {
     #[must_use]
     pub fn chain(&self) -> &[Actor] {
         &self.chain
+    }
+
+    /// The chain as the audit record writes it: each earlier actor as an [`Identity`] is written,
+    /// outermost first, separated by `, `; empty where there is none.
+    #[must_use]
+    pub fn chain_text(&self) -> String {
+        self.chain
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// The device the token was obtained for, its `client_id` (ADR 0100). Recorded only.
@@ -208,6 +195,10 @@ mod tests {
         );
         assert_eq!(act.device(), Some("grn:acme/iam/device/d"));
         assert_eq!(act.run(), Some("run-1"));
+        assert_eq!(
+            act.chain_text(),
+            "https://other.test grn:acme/iam/bot/a, https://login.test grn:acme/iam/bot/first"
+        );
     }
 
     #[test]
@@ -222,6 +213,7 @@ mod tests {
         assert_eq!(named.actor().issuer(), "https://bots.test");
         assert_eq!(unnamed.actor().issuer(), ISSUER);
         assert!(named.chain().is_empty());
+        assert_eq!(named.chain_text(), "");
     }
 
     #[test]
@@ -231,18 +223,20 @@ mod tests {
 
     #[test]
     fn refuses_an_empty_subject_or_a_spaced_issuer_at_any_depth() {
-        assert!(Act::from_entries(ISSUER, [entry(None, "b"), entry(None, "a")], None, None).is_ok());
+        assert!(
+            Act::from_entries(ISSUER, [entry(None, "b"), entry(None, "a")], None, None).is_ok()
+        );
         assert_eq!(
             Act::from_entries(ISSUER, [entry(None, "")], None, None),
-            Err(InvalidAct::Actor(InvalidIdentity::Subject))
+            Err(InvalidIdentity::Subject)
         );
         assert_eq!(
             Act::from_entries(ISSUER, [entry(Some("a b"), "b")], None, None),
-            Err(InvalidAct::Actor(InvalidIdentity::Issuer))
+            Err(InvalidIdentity::Issuer)
         );
         assert_eq!(
             Act::from_entries(ISSUER, [entry(None, "b"), entry(None, "")], None, None),
-            Err(InvalidAct::Actor(InvalidIdentity::Subject))
+            Err(InvalidIdentity::Subject)
         );
     }
 

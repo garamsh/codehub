@@ -21,10 +21,7 @@ pub struct MemoryIdentityVerification {
 impl MemoryIdentityVerification {
     /// Makes `credential` identify `identity`, with no party acting for it.
     pub fn register(&self, credential: &Credential, identity: Identity) {
-        lock(&self.identities).insert(
-            credential.as_str().to_owned(),
-            Verified::identity(identity),
-        );
+        lock(&self.identities).insert(credential.as_str().to_owned(), Verified::identity(identity));
     }
 
     /// Makes `credential` identify `identity`, with `act` naming the party acting for it: a bot's

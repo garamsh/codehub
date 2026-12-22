@@ -244,7 +244,8 @@ impl IdentityVerification for OidcIdentityVerification {
         let claims = decode::<Claims>(token, &key, &validation)
             .map_err(|_| IdentityError::Rejected)?
             .claims;
-        let identity = Identity::new(&claims.iss, &claims.sub).map_err(|_| IdentityError::Rejected)?;
+        let identity =
+            Identity::new(&claims.iss, &claims.sub).map_err(|_| IdentityError::Rejected)?;
         let act = match &claims.act {
             None => None,
             Some(act) => Act::from_entries(

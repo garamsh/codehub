@@ -659,6 +659,9 @@ pub struct Workspace {
     pub expires_at: Option<i64>,
     /// The changed paths, in path order.
     pub changes: Vec<ChangedPath>,
+    /// The bot that opened the workspace for its principal; absent where the principal opened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Actor>,
 }
 
 /// A workspace's description.
@@ -963,6 +966,9 @@ pub struct Run {
     pub deadline: Option<i64>,
     /// How it ended; null until it has.
     pub result: Option<RunResult>,
+    /// The bot that started the run for its principal; absent where the principal started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Actor>,
 }
 
 /// A file of a run's output tree.

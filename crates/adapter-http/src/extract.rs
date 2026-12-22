@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ApiState;
+use crate::observe;
 use crate::problem::Problem;
 
 /// The caller the request's bearer token identifies, once the caller's rate limit admits the
@@ -83,7 +84,9 @@ async fn authenticate(parts: &Parts, ports: &ApiState) -> Result<Caller, Problem
     let credential: Credential = bearer(parts)?
         .parse()
         .map_err(|_| Problem::unauthorised("the bearer token is empty"))?;
-    Ok(ports.authentication.authenticate(&credential).await?)
+    let caller = ports.authentication.authenticate(&credential).await?;
+    observe::record_act(caller.act());
+    Ok(caller)
 }
 
 /// The path parameters, deserialised.

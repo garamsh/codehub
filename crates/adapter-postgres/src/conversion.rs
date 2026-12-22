@@ -54,7 +54,10 @@ pub(crate) fn actor_columns(actor: Option<&Actor>) -> (Option<&str>, Option<&str
 
 /// The actor stored in the issuer and subject columns `issuer` and `subject`; none where both
 /// are null.
-pub(crate) fn actor(issuer: Option<String>, subject: Option<String>) -> Result<Option<Actor>, String> {
+pub(crate) fn actor(
+    issuer: Option<String>,
+    subject: Option<String>,
+) -> Result<Option<Actor>, String> {
     match (issuer, subject) {
         (None, None) => Ok(None),
         (Some(issuer), Some(subject)) => Actor::new(&issuer, &subject)

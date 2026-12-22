@@ -446,7 +446,10 @@ async fn rejects_a_token_whose_act_is_malformed_and_accepts_it_without_act() {
         ("iss null", json!({"sub": "b", "iss": null})),
         ("iss with whitespace", json!({"sub": "b", "iss": "a b"})),
         ("nested null", json!({"sub": "b", "act": null})),
-        ("nested without sub", json!({"sub": "b", "act": {"iss": stub.issuer}})),
+        (
+            "nested without sub",
+            json!({"sub": "b", "act": {"iss": stub.issuer}}),
+        ),
     ] {
         let mut claims = good.clone();
         claims["act"] = act;

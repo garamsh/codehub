@@ -464,7 +464,12 @@ async fn rejects_a_malformed_act_and_accepts_the_same_answer_without_one() {
     // unrecorded, as before `act` was read.
     let without = Stub::answering(answer.clone()).await;
     assert_eq!(
-        without.verifier().verify(&credential("t")).await.unwrap().act,
+        without
+            .verifier()
+            .verify(&credential("t"))
+            .await
+            .unwrap()
+            .act,
         None
     );
     for (name, act) in [

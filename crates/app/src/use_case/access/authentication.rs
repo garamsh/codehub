@@ -50,12 +50,7 @@ fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
 /// span of the call, naming the principal, the actor, the earlier actors outermost first, and the
 /// device and the run the token was obtained for. A call without an actor is recorded as before.
 fn audit_act(id: PrincipalId, act: &Act) {
-    let chain = act
-        .chain()
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let chain = act.chain_text();
     tracing::info!(
         target: "codehub::audit",
         principal = %id,
