@@ -33,6 +33,8 @@ pub const LANDING_GATE_HOLD: &str = "codehub_landing_gate_hold_seconds";
 pub const LANDING_ATTEMPTS: &str = "codehub_landing_attempts";
 /// Compare-and-swaps lost to a `main` that moved first.
 pub const LANDING_SWAPS_LOST: &str = "codehub_landing_swaps_lost_total";
+/// Passes of the backup sweep over one layout, by outcome.
+pub const BUNDLE_BACKUPS: &str = "codehub_bundle_backups_total";
 /// Seconds an outbound call took, by dependency.
 pub const OUTBOUND_DURATION: &str = "codehub_outbound_call_duration_seconds";
 /// Outbound calls that failed, by dependency.

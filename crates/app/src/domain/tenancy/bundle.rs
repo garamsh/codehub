@@ -63,6 +63,15 @@ pub struct Metadata {
     pub codehub_version: String,
 }
 
+/// What a bundle was made by, which its name in the layout says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BundleKind {
+    /// An operator's export.
+    Export,
+    /// A backup, scheduled or on demand.
+    Backup,
+}
+
 /// A blob of a bundle's layout: its digest and size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Blob {

@@ -155,6 +155,10 @@ fn describe() {
         observability::LANDING_SWAPS_LOST,
         "Compare-and-swaps of main lost to a main that moved first"
     );
+    metrics::describe_counter!(
+        observability::BUNDLE_BACKUPS,
+        "Passes of the backup sweep over one repository's layout, by outcome: full, increment, unchanged, pruned or failed"
+    );
     metrics::describe_histogram!(
         observability::OUTBOUND_DURATION,
         metrics::Unit::Seconds,

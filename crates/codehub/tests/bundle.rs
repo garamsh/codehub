@@ -291,7 +291,14 @@ async fn refuses_an_entry_that_does_not_match_its_name_and_leaves_the_repository
     ] {
         store.write(BundleFile::Blob(digest), bytes).await.unwrap();
     }
-    let index = format.add_export(None, described, 0).unwrap();
+    let index = format
+        .add(
+            None,
+            described,
+            app::domain::tenancy::bundle::BundleKind::Export,
+            0,
+        )
+        .unwrap();
     store.write(BundleFile::Index, index).await.unwrap();
 
     assert!(matches!(

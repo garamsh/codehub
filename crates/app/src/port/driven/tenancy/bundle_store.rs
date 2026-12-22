@@ -2,8 +2,10 @@
 //! (ADR 0071).
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::domain::source::address::Address;
+use crate::domain::tenancy::repository::RepositoryId;
 
 /// A file of a layout.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -33,6 +35,27 @@ pub trait BundleStore: Send + Sync {
     ///
     /// The store's [`BundleStoreError`].
     async fn write(&self, file: BundleFile, bytes: Vec<u8>) -> Result<(), BundleStoreError>;
+
+    /// The digests of the blobs the layout holds, in no set order.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`BundleStoreError`].
+    async fn blobs(&self) -> Result<Vec<Address>, BundleStoreError>;
+
+    /// Removes `file`; removing one the layout does not hold succeeds.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`BundleStoreError`].
+    async fn remove(&self, file: BundleFile) -> Result<(), BundleStoreError>;
+}
+
+/// Where the layouts of the backups are: one per repository, under a destination the operator
+/// configures (ADR 0071).
+pub trait BundleDestination: Send + Sync {
+    /// The layout of `repository`'s backups.
+    fn layout(&self, repository: RepositoryId) -> Arc<dyn BundleStore>;
 }
 
 /// Why the bundle store did not answer; carries a description.

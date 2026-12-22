@@ -1,9 +1,11 @@
 //! The bundle format: how a bundle's layers, metadata, manifest and index are written as bytes
 //! and read back (ADR 0071). The format itself is the adapter's.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::domain::tenancy::bundle::{Blob, Entry, Manifest, Metadata};
+use crate::domain::source::address::Address;
+use crate::domain::tenancy::bundle::{Blob, BundleKind, Entry, Manifest, Metadata};
 
 /// Encodes and decodes the files of a bundle layout.
 #[async_trait::async_trait]
@@ -55,17 +57,36 @@ pub trait BundleFormat: Send + Sync {
     /// not a manifest.
     fn read_manifest(&self, blob: &[u8]) -> Result<Manifest, BundleFormatError>;
 
-    /// `index`, or an empty one, with `manifest` added as the newest bundle under the name of an
-    /// export made at `created_at`.
+    /// `index`, or an empty one, with `manifest` added as the newest bundle under the name of a
+    /// bundle of `kind` made at `created_at`.
     ///
     /// # Errors
     ///
     /// [`BundleFormatError::Invalid`] where `index` is not an index.
-    fn add_export(
+    fn add(
         &self,
         index: Option<&[u8]>,
         manifest: Blob,
+        kind: BundleKind,
         created_at: i64,
+    ) -> Result<Vec<u8>, BundleFormatError>;
+
+    /// The manifests of the bundles `index` names, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`BundleFormatError::Invalid`] where `index` is not an index.
+    fn bundles(&self, index: &[u8]) -> Result<Vec<Blob>, BundleFormatError>;
+
+    /// `index` without the bundles whose manifest is one of `removed`.
+    ///
+    /// # Errors
+    ///
+    /// [`BundleFormatError::Invalid`] where `index` is not an index.
+    fn without(
+        &self,
+        index: &[u8],
+        removed: &BTreeSet<Address>,
     ) -> Result<Vec<u8>, BundleFormatError>;
 
     /// The manifest of the bundle `index` names `name`, or of its newest bundle where `name` is

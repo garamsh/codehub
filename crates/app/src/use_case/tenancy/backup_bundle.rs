@@ -1,0 +1,276 @@
+//! Backup: a snapshot of a repository's refs added to its layout, as an increment onto the newest
+//! bundle where it can be (ADR 0071, points 5 and 6).
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::domain::source::address::Address;
+use crate::domain::tenancy::bundle::{BundleKind, Manifest, Metadata, Refs};
+use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::tenancy::bundle_format::{BundleFormat, BundleFormatError};
+use crate::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
+use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
+use crate::use_case::tenancy::bundle_writing::{Progress, WriteError, Writer};
+use crate::use_case::tenancy::export_bundle::held_metadata;
+
+/// How many increments follow a full bundle before the next backup is full again, by default.
+pub const INCREMENTS: u32 = 30;
+
+/// What a backup reads from and writes with.
+pub struct Backup<'a> {
+    /// Where the repository's names are looked up.
+    pub directory: &'a dyn RepositoryDirectory,
+    /// Where its changesets and refs are read.
+    pub log: &'a dyn ChangesetLog,
+    /// Where its objects are read.
+    pub objects: &'a dyn ObjectStore,
+    /// The repository's layout.
+    pub store: &'a dyn BundleStore,
+    /// How the layout is written.
+    pub format: &'a dyn BundleFormat,
+    /// The most a layer's entries hold before compression
+    /// ([`LAYER_LIMIT`](crate::domain::tenancy::bundle::LAYER_LIMIT) outside tests).
+    pub layer_limit: u64,
+    /// How many increments may follow a full bundle.
+    pub increments: u32,
+    /// The version of codehub writing the bundle.
+    pub codehub_version: &'a str,
+    /// Told between steps; it may stop the backup.
+    pub progress: &'a dyn Progress,
+}
+
+/// What a backup wrote.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BackedUp {
+    /// A full bundle.
+    Full,
+    /// An increment onto the newest bundle.
+    Increment,
+    /// Nothing: the refs are where the newest bundle has them.
+    Unchanged,
+}
+
+/// The newest bundle of a layout, as a backup builds on it.
+struct Base {
+    manifest: Manifest,
+    metadata: Metadata,
+    /// How many increments precede it since the last full bundle, itself included.
+    increments: u32,
+}
+
+impl Backup<'_> {
+    fn writer(&self) -> Writer<'_> {
+        Writer {
+            log: self.log,
+            objects: self.objects,
+            store: self.store,
+            format: self.format,
+            layer_limit: self.layer_limit,
+            progress: self.progress,
+        }
+    }
+
+    /// Adds a backup of `repository` as it is at `now` to the layout. The refs are read once,
+    /// then only immutable changesets and objects, so landing goes on meanwhile. The index is
+    /// written last, so the bundle appears whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// [`BackupError::Gone`] where no repository has this identifier or it is deleted,
+    /// [`BackupError::OtherRepository`] where the layout holds another repository's bundles, and
+    /// otherwise the failure of a port; an object a changeset names that is missing fails it, as
+    /// does a base whose blobs do not have their digests.
+    pub async fn run(&self, repository: RepositoryId, now: i64) -> Result<BackedUp, BackupError> {
+        let (organisation, name) = self
+            .directory
+            .names_of(repository)
+            .await?
+            .ok_or(BackupError::Gone)?;
+        let refs = Refs {
+            main: self.log.read_ref(repository, Ref::Main).await?,
+            last_green: self.log.read_ref(repository, Ref::LastGreen).await?,
+        };
+        let writer = self.writer();
+        let index = self.store.read(BundleFile::Index).await?;
+        let base = match &index {
+            Some(index) => self.base(&writer, index).await?,
+            None => None,
+        };
+        if let Some(base) = &base
+            && base.metadata.repository_id != repository
+        {
+            return Err(BackupError::OtherRepository(base.metadata.repository_id));
+        }
+        if base.as_ref().is_some_and(|base| base.metadata.refs == refs) {
+            return Ok(BackedUp::Unchanged);
+        }
+
+        let onto = match base {
+            Some(base) if self.extends(repository, &base, refs).await? => Some(base),
+            Some(_) | None => None,
+        };
+        let (layers, from, backed_up) = match onto {
+            Some(base) => {
+                let excluded: BTreeSet<Address> = writer
+                    .reachable(repository, base.metadata.refs, &BTreeSet::new())
+                    .await?
+                    .into_iter()
+                    .map(|(address, _)| address)
+                    .collect();
+                let added = writer.reachable(repository, refs, &excluded).await?;
+                let mut layers = base.manifest.layers;
+                layers.extend(writer.write_layers(repository, &added, false).await?);
+                (layers, Some(base.metadata.refs), BackedUp::Increment)
+            }
+            None => {
+                let changesets = writer.reachable(repository, refs, &BTreeSet::new()).await?;
+                // An empty repository still gets one layer: an image manifest should not list
+                // none.
+                let layers = writer.write_layers(repository, &changesets, true).await?;
+                (layers, None, BackedUp::Full)
+            }
+        };
+        let metadata = Metadata {
+            organisation: organisation.as_str().to_owned(),
+            repository: name.as_str().to_owned(),
+            repository_id: repository,
+            refs,
+            base: from,
+            created_at: now,
+            codehub_version: self.codehub_version.to_owned(),
+        };
+        let manifest = Manifest {
+            metadata: writer.write_blob(self.format.metadata(&metadata)?).await?,
+            layers,
+        };
+        let manifest = writer.write_blob(self.format.manifest(&manifest)?).await?;
+        self.store
+            .write(BundleFile::Marker, self.format.marker())
+            .await?;
+        let index = self
+            .format
+            .add(index.as_deref(), manifest, BundleKind::Backup, now)?;
+        self.store.write(BundleFile::Index, index).await?;
+        Ok(backed_up)
+    }
+
+    /// The newest bundle of `index`, with the number of increments since the last full bundle.
+    async fn base(&self, writer: &Writer<'_>, index: &[u8]) -> Result<Option<Base>, BackupError> {
+        let bundles = self.format.bundles(index)?;
+        let Some(newest) = bundles.last() else {
+            return Ok(None);
+        };
+        let manifest = self
+            .format
+            .read_manifest(&writer.read_blob(newest.digest).await?)?;
+        let metadata = self
+            .format
+            .read_metadata(&writer.read_blob(manifest.metadata.digest).await?)?;
+        // The chain is counted back through the index: a bundle pruned from under it is gone, and
+        // so is what it would have added to the count.
+        let mut increments = 0_u32;
+        let mut older = bundles.iter().rev().skip(1);
+        let mut increment = metadata.base.is_some();
+        while increment {
+            increments = increments.saturating_add(1);
+            increment = match older.next() {
+                Some(older) => held_metadata(writer, *older).await?.base.is_some(),
+                None => false,
+            };
+        }
+        Ok(Some(Base {
+            manifest,
+            metadata,
+            increments,
+        }))
+    }
+
+    /// Whether a backup of `refs` can be an increment onto `base`: the base's `main` is on the
+    /// current `main`'s first-parent chain, and fewer increments than the limit precede it.
+    async fn extends(
+        &self,
+        repository: RepositoryId,
+        base: &Base,
+        refs: Refs,
+    ) -> Result<bool, BackupError> {
+        if base.increments >= self.increments {
+            return Ok(false);
+        }
+        let Some(from) = base.metadata.refs.main else {
+            return Ok(true);
+        };
+        let mut at = refs.main;
+        while let Some(id) = at {
+            if id == from {
+                return Ok(true);
+            }
+            at = self.log.get(repository, id).await?.parents.first().copied();
+        }
+        Ok(false)
+    }
+}
+
+/// Why a backup was not written.
+#[derive(Debug)]
+pub enum BackupError {
+    /// No repository has this identifier, or it is deleted.
+    Gone,
+    /// The layout holds the bundles of the repository with this identifier.
+    OtherRepository(RepositoryId),
+    /// The repository's names could not be looked up.
+    Directory(DirectoryError),
+    /// The layers, or the layout, could not be read or written.
+    Write(WriteError),
+}
+
+impl fmt::Display for BackupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gone => write!(f, "the repository is deleted or does not exist"),
+            Self::OtherRepository(id) => {
+                write!(f, "the layout holds bundles of repository {}", id.value())
+            }
+            Self::Directory(error) => write!(f, "{error}"),
+            Self::Write(WriteError::Log(error)) => write!(f, "{error}"),
+            Self::Write(WriteError::Objects(error)) => write!(f, "{error}"),
+            Self::Write(WriteError::Encode(error)) => write!(f, "{error}"),
+            Self::Write(WriteError::Store(error)) => write!(f, "{error}"),
+            Self::Write(WriteError::Format(error)) => write!(f, "{error}"),
+            Self::Write(WriteError::Stopped) => write!(f, "the backup lost its claim"),
+        }
+    }
+}
+
+impl std::error::Error for BackupError {}
+
+impl From<DirectoryError> for BackupError {
+    fn from(error: DirectoryError) -> Self {
+        Self::Directory(error)
+    }
+}
+
+impl From<WriteError> for BackupError {
+    fn from(error: WriteError) -> Self {
+        Self::Write(error)
+    }
+}
+
+impl From<ChangesetLogError> for BackupError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Write(WriteError::Log(error))
+    }
+}
+
+impl From<BundleStoreError> for BackupError {
+    fn from(error: BundleStoreError) -> Self {
+        Self::Write(WriteError::Store(error))
+    }
+}
+
+impl From<BundleFormatError> for BackupError {
+    fn from(error: BundleFormatError) -> Self {
+        Self::Write(WriteError::Format(error))
+    }
+}

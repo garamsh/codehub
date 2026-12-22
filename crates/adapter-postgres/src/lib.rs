@@ -5,6 +5,7 @@
 
 mod authorisation_decision;
 mod backlog;
+mod backup_schedule;
 mod cache_refs;
 mod changeset_log;
 mod conversion;
@@ -28,6 +29,7 @@ mod statements;
 
 pub use authorisation_decision::PostgresAuthorisationDecision;
 pub use backlog::PostgresBacklog;
+pub use backup_schedule::PostgresBackupSchedule;
 pub use cache_refs::PostgresCacheRefs;
 pub use changeset_log::PostgresChangesetLog;
 pub use database::{Database, DatabaseError, PoolState, PostgresOptions};

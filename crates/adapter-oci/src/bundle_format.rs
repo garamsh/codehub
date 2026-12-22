@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::io::Read;
 use std::str::FromStr;
 
 use app::domain::source::address::Address;
-use app::domain::tenancy::bundle::{Blob, Entry, EntryKind, Manifest, Metadata, Refs};
+use app::domain::tenancy::bundle::{Blob, BundleKind, Entry, EntryKind, Manifest, Metadata, Refs};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::bundle_format::{BundleFormat, BundleFormatError};
 use oci_spec::image::{
@@ -106,6 +106,16 @@ fn known(media_type: &str, expected: &str) -> Result<(), BundleFormatError> {
 
 fn read_index(index: &[u8]) -> Result<ImageIndex, BundleFormatError> {
     ImageIndex::from_reader(index).map_err(invalid)
+}
+
+fn write_index(manifests: Vec<Descriptor>) -> Result<Vec<u8>, BundleFormatError> {
+    let index = ImageIndexBuilder::default()
+        .schema_version(2_u32)
+        .media_type(MediaType::ImageIndex)
+        .manifests(manifests)
+        .build()
+        .map_err(invalid)?;
+    serde_json::to_vec(&index).map_err(invalid)
 }
 
 fn ref_name(descriptor: &Descriptor) -> Option<&str> {
@@ -241,10 +251,11 @@ impl BundleFormat for OciBundleFormat {
         })
     }
 
-    fn add_export(
+    fn add(
         &self,
         index: Option<&[u8]>,
         manifest: Blob,
+        kind: BundleKind,
         created_at: i64,
     ) -> Result<Vec<u8>, BundleFormatError> {
         let stamp = OffsetDateTime::from_unix_timestamp(created_at)
@@ -253,24 +264,46 @@ impl BundleFormat for OciBundleFormat {
                 "[year][month][day]T[hour][minute][second]Z"
             ))
             .map_err(invalid)?;
-        let name = format!("export-{stamp}");
+        let name = match kind {
+            BundleKind::Export => format!("export-{stamp}"),
+            BundleKind::Backup => format!("backup-{stamp}"),
+        };
         let mut manifests = match index {
             Some(index) => read_index(index)?.manifests().clone(),
             None => Vec::new(),
         };
-        // A name names one manifest: a second export within the second replaces the first.
+        // A name names one manifest: a second bundle of a kind within the second replaces the
+        // first.
         manifests.retain(|held| ref_name(held) != Some(&name));
         let mut added = descriptor(MediaType::ImageManifest.as_ref(), manifest)?;
         added.set_artifact_type(Some(MediaType::from(ARTIFACT_TYPE)));
         added.set_annotations(Some(HashMap::from([(REF_NAME.to_owned(), name)])));
         manifests.push(added);
-        let index = ImageIndexBuilder::default()
-            .schema_version(2_u32)
-            .media_type(MediaType::ImageIndex)
-            .manifests(manifests)
-            .build()
-            .map_err(invalid)?;
-        serde_json::to_vec(&index).map_err(invalid)
+        write_index(manifests)
+    }
+
+    fn bundles(&self, index: &[u8]) -> Result<Vec<Blob>, BundleFormatError> {
+        read_index(index)?
+            .manifests()
+            .iter()
+            .map(|held| blob(held, MediaType::ImageManifest.as_ref()))
+            .collect()
+    }
+
+    fn without(
+        &self,
+        index: &[u8],
+        removed: &BTreeSet<Address>,
+    ) -> Result<Vec<u8>, BundleFormatError> {
+        let mut manifests = read_index(index)?.manifests().clone();
+        let mut kept = Vec::with_capacity(manifests.len());
+        for held in manifests.drain(..) {
+            let digest = blob(&held, MediaType::ImageManifest.as_ref())?.digest;
+            if !removed.contains(&digest) {
+                kept.push(held);
+            }
+        }
+        write_index(kept)
     }
 
     fn bundle(&self, index: &[u8], name: Option<&str>) -> Result<Option<Blob>, BundleFormatError> {
@@ -356,14 +389,44 @@ mod tests {
     }
 
     #[test]
-    fn names_an_export_by_its_time_and_finds_it_as_the_newest() {
+    fn names_a_bundle_by_its_kind_and_time_and_finds_it_as_the_newest() {
         let first = Blob::of(b"first");
         let second = Blob::of(b"second");
-        let index = OciBundleFormat.add_export(None, first, 0).unwrap();
-        let index = OciBundleFormat.add_export(Some(&index), second, 1).unwrap();
+        let index = OciBundleFormat
+            .add(None, first, BundleKind::Export, 0)
+            .unwrap();
+        let index = OciBundleFormat
+            .add(Some(&index), second, BundleKind::Backup, 1)
+            .unwrap();
         let named = |name| OciBundleFormat.bundle(&index, name).unwrap();
         assert_eq!(named(None), Some(second));
         assert_eq!(named(Some("export-19700101T000000Z")), Some(first));
-        assert_eq!(named(Some("export-19700101T000009Z")), None);
+        assert_eq!(named(Some("backup-19700101T000001Z")), Some(second));
+        assert_eq!(named(Some("export-19700101T000001Z")), None);
+    }
+
+    #[test]
+    fn lists_the_bundles_oldest_first_and_removes_the_ones_named() {
+        let blobs = [Blob::of(b"a"), Blob::of(b"b"), Blob::of(b"c")];
+        let mut index = None;
+        for (at, blob) in (0_i64..).zip(blobs) {
+            index = Some(
+                OciBundleFormat
+                    .add(index.as_deref(), blob, BundleKind::Backup, at)
+                    .unwrap(),
+            );
+        }
+        let index = index.unwrap();
+        assert_eq!(OciBundleFormat.bundles(&index).unwrap(), blobs.to_vec());
+
+        let removed = BTreeSet::from([blobs[0].digest, blobs[2].digest]);
+        let left = OciBundleFormat.without(&index, &removed).unwrap();
+        assert_eq!(OciBundleFormat.bundles(&left).unwrap(), vec![blobs[1]]);
+        assert_eq!(
+            OciBundleFormat
+                .bundle(&left, Some("backup-19700101T000001Z"))
+                .unwrap(),
+            Some(blobs[1])
+        );
     }
 }
