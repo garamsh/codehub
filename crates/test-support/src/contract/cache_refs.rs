@@ -2,13 +2,13 @@
 //! removed with the instance (ADR 0051).
 
 use crate::contract::Deployment;
-use app::domain::address::Address;
-use app::domain::draft::Instance;
-use app::domain::job::{CacheRef, empty_output_tree};
-use app::domain::path::{Path, Prefix};
-use app::domain::repository::RepositoryId;
-use app::port::driven::cache_refs::CacheRefs;
-use app::use_case::cache_refs::{
+use app::domain::checks::job::{CacheRef, empty_output_tree};
+use app::domain::source::address::Address;
+use app::domain::source::draft::Instance;
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::cache_refs::CacheRefs;
+use app::use_case::checks::cache_refs::{
     CacheOutcome, move_workspace_cache_refs, remove_workspace_cache_refs, seed_workspace_cache_ref,
 };
 

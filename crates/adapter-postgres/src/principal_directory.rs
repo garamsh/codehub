@@ -1,5 +1,5 @@
-use app::domain::principal::{Identity, PrincipalId};
-use app::port::driven::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
+use app::domain::access::principal::{Identity, PrincipalId};
+use app::port::driven::access::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
 use sqlx::PgPool;
 
 use crate::conversion;

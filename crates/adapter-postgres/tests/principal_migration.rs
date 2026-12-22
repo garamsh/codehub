@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::principal::PrincipalId;
+use app::domain::access::principal::PrincipalId;
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 

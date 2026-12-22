@@ -2,15 +2,15 @@
 
 use crate::contract::merged::merged;
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::address::Address;
-use app::domain::ancestry::Skip;
-use app::domain::changeset::Changeset;
-use app::domain::principal::Caller;
-use app::port::driven::changeset_log::ChangesetLog;
-use app::port::driven::derived_data::DerivedData;
-use app::port::driving::source_control::LandError;
-use app::port::driving::source_control::{SourceControl, Walk};
-use app::use_case::ancestry::is_first_parent_ancestor;
+use app::domain::access::principal::Caller;
+use app::domain::source::address::Address;
+use app::domain::source::ancestry::Skip;
+use app::domain::source::changeset::Changeset;
+use app::port::driven::source::changeset_log::ChangesetLog;
+use app::port::driven::source::derived_data::DerivedData;
+use app::port::driving::source::source_control::LandError;
+use app::port::driving::source::source_control::{SourceControl, Walk};
+use app::use_case::source::ancestry::is_first_parent_ancestor;
 use std::collections::BTreeMap;
 
 /// A path history query returns its version chain newest first.

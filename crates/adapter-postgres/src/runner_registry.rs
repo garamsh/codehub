@@ -1,8 +1,8 @@
-use app::domain::name::OrganisationName;
-use app::domain::pool::{Pool, PoolId, PoolName, PoolRepositories, PoolRules};
-use app::domain::principal::PrincipalId;
-use app::domain::runner::{NewRegistration, Placement, Registration, RegistrationId};
-use app::port::driven::runner_registry::{RunnerRegistry, RunnerRegistryError};
+use app::domain::access::principal::PrincipalId;
+use app::domain::checks::pool::{Pool, PoolId, PoolName, PoolRepositories, PoolRules};
+use app::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
+use app::domain::tenancy::name::OrganisationName;
+use app::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use sqlx::PgPool;
 
 use crate::conversion;

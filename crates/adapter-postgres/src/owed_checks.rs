@@ -1,4 +1,4 @@
-use app::port::driven::owed_checks::{OwedCheck, OwedChecks, OwedChecksError};
+use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks, OwedChecksError};
 use sqlx::PgPool;
 
 use crate::conversion;

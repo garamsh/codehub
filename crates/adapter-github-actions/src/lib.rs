@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use app::domain::check::{CheckDefinition, Command, Need, Pattern, Timeout};
-use app::domain::name::{CheckName, Label};
+use app::domain::checks::check::{CheckDefinition, Command, Need, Pattern, Timeout};
+use app::domain::tenancy::name::{CheckName, Label};
 use serde_norway::{Mapping, Value};
 
 mod job;

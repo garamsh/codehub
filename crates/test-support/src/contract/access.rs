@@ -5,28 +5,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::file::{File, FileKind};
-use app::domain::name::OrganisationName;
-use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, Principal};
-use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Caller, Principal};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::name::OrganisationName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::identity_verification::IdentityError;
-use app::port::driven::membership::{Access, Role};
-use app::port::driven::repository_directory::DirectoryError;
+use app::port::driven::access::identity_verification::IdentityError;
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::access::AccessError;
-use app::port::driving::authentication::{Authentication, AuthenticationError};
-use app::port::driving::members::{Members, MembersError};
-use app::port::driving::repositories::{Repositories, RepositoriesError};
-use app::port::driving::source_control::{LandError, Landing};
-use app::port::driving::source_control::{SourceControl, SourceControlError, Walk};
-use app::use_case::administration::Administration;
-use app::use_case::members::{MembersAdapters, MembersService};
-use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use app::port::driving::access::authentication::{Authentication, AuthenticationError};
+use app::port::driving::access::members::{Members, MembersError};
+use app::port::driving::source::source_control::{LandError, Landing};
+use app::port::driving::source::source_control::{SourceControl, SourceControlError, Walk};
+use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
+use app::use_case::access::administration::Administration;
+use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
 
 /// A prefix over the path `path`, whole components only; empty is the whole repository.
 fn prefix(path: &str) -> Prefix {

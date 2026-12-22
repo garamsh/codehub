@@ -1,0 +1,221 @@
+//! Membership: who belongs to an organisation in which role, the teams its members are in, the
+//! grants members and teams hold (ADR 0021, ADR 0105), and which repositories are public.
+
+use std::fmt;
+
+use crate::domain::access::principal::PrincipalId;
+use crate::domain::source::path::Prefix;
+use crate::domain::tenancy::name::{OrganisationName, TeamName};
+use crate::domain::tenancy::repository::RepositoryId;
+
+/// A principal's role in an organisation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// May take every action on the organisation and its repositories.
+    Admin,
+    /// May take the actions its grants allow.
+    Member,
+}
+
+/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull`, `ImagePush`, `Release` and
+/// `Propose` include nothing else.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Access {
+    /// Read.
+    Read,
+    /// Read and write.
+    Write,
+    /// Run a command on a runner against the caller's workspace (ADR 0051); held for the whole
+    /// repository only.
+    Run,
+    /// Pull the repository's images from the registry (ADR 0053); held for the whole repository
+    /// only.
+    ImagePull,
+    /// Push the repository's images to the registry (ADR 0053); held for the whole repository
+    /// only, and not including `ImagePull`.
+    ImagePush,
+    /// Create, move and delete the repository's release refs (ADR 0074); held for the whole
+    /// repository only.
+    Release,
+    /// Create, move and delete the repository's proposal refs, and work in a draft on the paths
+    /// the holder may read (ADR 0105); held for the whole repository only.
+    Propose,
+}
+
+/// Permission for a member or a team over the paths of one repository under a prefix.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Grant {
+    /// The repository the grant is in.
+    pub repository: RepositoryId,
+    /// The paths it covers.
+    pub prefix: Prefix,
+    /// What it allows on them.
+    pub access: Access,
+}
+
+/// Holds the roles and grants of each organisation's members, its teams with their members and
+/// grants, and which of its repositories are public. A member holds its own grants and those of
+/// every team it is in.
+#[async_trait::async_trait]
+pub trait Membership: Send + Sync {
+    /// Makes `principal` a member of `organisation` in `role`, replacing the role it held.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn grant_role(
+        &self,
+        organisation: &OrganisationName,
+        principal: PrincipalId,
+        role: Role,
+    ) -> Result<(), MembershipError>;
+
+    /// Removes `principal` from `organisation`, with every grant it held there and its place in
+    /// every team there.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NotAMember`] where `principal` holds no role in `organisation`.
+    async fn revoke_role(
+        &self,
+        organisation: &OrganisationName,
+        principal: PrincipalId,
+    ) -> Result<(), MembershipError>;
+
+    /// Gives the member `principal` of `organisation` the grant `grant`.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NotAMember`] where `principal` holds no role in `organisation`.
+    async fn add_grant(
+        &self,
+        organisation: &OrganisationName,
+        principal: PrincipalId,
+        grant: Grant,
+    ) -> Result<(), MembershipError>;
+
+    /// Takes the grant `grant` from the member `principal` of `organisation`; a grant not held
+    /// is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NotAMember`] where `principal` holds no role in `organisation`.
+    async fn remove_grant(
+        &self,
+        organisation: &OrganisationName,
+        principal: PrincipalId,
+        grant: &Grant,
+    ) -> Result<(), MembershipError>;
+
+    /// Adds the team `team` to `organisation`, with no member and no grant; a team that exists
+    /// is kept as it is.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn create_team(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembershipError>;
+
+    /// Removes the team `team` from `organisation`, with its members' places in it and its
+    /// grants.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
+    async fn delete_team(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+    ) -> Result<(), MembershipError>;
+
+    /// Puts the member `principal` of `organisation` in its team `team`; a principal already in
+    /// it is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`, and
+    /// [`MembershipError::NotAMember`] where `principal` holds no role in `organisation`.
+    async fn add_team_member(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembershipError>;
+
+    /// Takes `principal` out of the team `team` of `organisation`; a principal not in it is not
+    /// an error.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
+    async fn remove_team_member(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        principal: PrincipalId,
+    ) -> Result<(), MembershipError>;
+
+    /// Gives the team `team` of `organisation` the grant `grant`, which every member in it then
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
+    async fn add_team_grant(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        grant: Grant,
+    ) -> Result<(), MembershipError>;
+
+    /// Takes the grant `grant` from the team `team` of `organisation`; a grant not held is not
+    /// an error.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
+    async fn remove_team_grant(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        grant: &Grant,
+    ) -> Result<(), MembershipError>;
+
+    /// Makes `repository` public, which lets every principal read it, where `public`, and
+    /// private again otherwise (ADR 0105).
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn set_public(
+        &self,
+        repository: RepositoryId,
+        public: bool,
+    ) -> Result<(), MembershipError>;
+}
+
+/// Why membership refused or did not answer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MembershipError {
+    /// The principal holds no role in the organisation.
+    NotAMember(PrincipalId),
+    /// The organisation has no team of that name.
+    NoSuchTeam(TeamName),
+    /// The store failed; carries a description.
+    Backend(String),
+}
+
+impl fmt::Display for MembershipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAMember(principal) => write!(f, "{principal} is not a member"),
+            Self::NoSuchTeam(team) => write!(f, "there is no team {team}"),
+            Self::Backend(description) => write!(f, "membership failed: {description}"),
+        }
+    }
+}
+
+impl std::error::Error for MembershipError {}

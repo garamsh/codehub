@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use adapter_http::{NotReady, Readiness};
 use adapter_postgres::{Database, DatabaseError};
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::object_store::ObjectStore;
-use app::port::driven::repository_directory::RepositoryDirectory;
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use tokio::time::timeout;
 
 /// How long each dependency has to answer.
@@ -91,10 +91,10 @@ impl Readiness for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app::domain::deletion::Deletion;
-    use app::domain::name::{OrganisationName, RepositoryName};
-    use app::port::driven::object_store::{Grant, ObjectStoreError};
-    use app::port::driven::repository_directory::DirectoryError;
+    use app::domain::tenancy::deletion::Deletion;
+    use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+    use app::port::driven::source::object_store::{Grant, ObjectStoreError};
+    use app::port::driven::tenancy::repository_directory::DirectoryError;
 
     /// How a stand-in answers.
     #[derive(Clone, Copy)]

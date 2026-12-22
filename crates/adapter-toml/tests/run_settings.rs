@@ -1,9 +1,9 @@
 //! The settings of a workspace's runs, read from `.codehub/run.toml` (ADR 0051).
 
 use adapter_toml::TomlCheckDefinitions;
-use app::domain::check::Timeout;
-use app::domain::path::Path;
-use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
+use app::domain::checks::check::Timeout;
+use app::domain::source::path::Path;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 
 #[cfg(test)]
 fn definitions() -> TomlCheckDefinitions {

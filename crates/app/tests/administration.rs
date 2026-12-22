@@ -7,26 +7,28 @@ pub mod common;
 use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
-use app::domain::deletion::{Deletion, Retention};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::path::{Path, Prefix};
-use app::domain::principal::{Caller, Principal, PrincipalId};
-use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Caller, Principal, PrincipalId};
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::deletion::{Deletion, Retention};
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::directory_changes::{ChangeKind, OrganisationChange, RepositoryChange};
-use app::port::driven::directory_outbox::DirectoryOutbox;
-use app::port::driven::membership::{Access, Role};
-use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::tenancy::directory_changes::{
+    ChangeKind, OrganisationChange, RepositoryChange,
+};
+use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
+use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use app::port::driving::access::AccessError;
-use app::port::driving::members::{Members, MembersError};
-use app::port::driving::repositories::{Repositories, RepositoriesError};
-use app::port::driving::source_control::SourceControl;
-use app::use_case::administration::Administration;
-use app::use_case::members::{MembersAdapters, MembersService};
-use app::use_case::repositories::{RepositoriesAdapters, RepositoriesService};
-use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use app::port::driving::access::members::{Members, MembersError};
+use app::port::driving::source::source_control::SourceControl;
+use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
+use app::use_case::access::administration::Administration;
+use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesService};
 use common::Harness;
 use test_support::contract::{Deployment, MAX_UPLOAD_SIZE};
 

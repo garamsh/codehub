@@ -1,9 +1,9 @@
 # The domain ring and the use cases of landing, write-back, merge and compare-and-swap.
 examine_globs = [
     "crates/app/src/domain/**/*.rs",
-    "crates/app/src/use_case/land.rs",
-    "crates/app/src/use_case/source_control.rs",
-    "crates/app/src/use_case/runs.rs",
+    "crates/app/src/use_case/source/land.rs",
+    "crates/app/src/use_case/source/source_control.rs",
+    "crates/app/src/use_case/checks/runs.rs",
 ]
 
 # A mutant that makes a test loop or run on is cut off after five times the unmutated suite, and

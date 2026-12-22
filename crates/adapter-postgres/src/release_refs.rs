@@ -1,7 +1,7 @@
-use app::domain::address::Address;
-use app::domain::release::{ReleaseName, ReleaseRef};
-use app::domain::repository::RepositoryId;
-use app::port::driven::release_refs::{ReleaseRefs, ReleaseRefsError};
+use app::domain::source::address::Address;
+use app::domain::source::release::{ReleaseName, ReleaseRef};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::release_refs::{ReleaseRefs, ReleaseRefsError};
 use sqlx::PgPool;
 
 use crate::conversion;

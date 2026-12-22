@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use app::domain::name::OrganisationName;
-use app::domain::principal::{Identity, PrincipalId};
-use app::port::driven::membership::Role;
-use app::port::driven::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
-use app::port::driving::authentication::Authentication;
-use app::port::driving::members::{Members, MembersError};
-use app::port::driving::repositories::Repositories;
-use app::port::driving::runners::{Runners, RunnersError, Scope};
+use app::domain::access::principal::{Identity, PrincipalId};
+use app::domain::tenancy::name::OrganisationName;
+use app::port::driven::access::membership::Role;
+use app::port::driven::access::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
+use app::port::driving::access::authentication::Authentication;
+use app::port::driving::access::members::{Members, MembersError};
+use app::port::driving::checks::runners::{Runners, RunnersError, Scope};
+use app::port::driving::tenancy::repositories::Repositories;
 
 use crate::contract::Deployment;
 

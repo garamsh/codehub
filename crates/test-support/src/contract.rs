@@ -34,46 +34,48 @@ use std::future::Future;
 use std::sync::Arc;
 
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::credential::Credential;
-use app::domain::deletion::Retention;
-use app::domain::file::{File, FileKind};
-use app::domain::name::{DraftName, OrganisationName, RepositoryName};
-use app::domain::path::Path;
-use app::domain::principal::{Caller, Identity, PrincipalId};
-use app::domain::repository::RepositoryId;
-use app::domain::tree::Entry;
-use app::port::driven::authorisation_decision::AuthorisationDecision;
-use app::port::driven::cache_refs::CacheRefs;
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::derived_data::DerivedData;
-use app::port::driven::directory_changes::{ChangeKind, DirectoryChanges, RepositoryChange};
-use app::port::driven::directory_outbox::DirectoryOutbox;
-use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::JobQueue;
-use app::port::driven::membership::Membership;
-use app::port::driven::object_store::ObjectStore;
-use app::port::driven::owed_checks::OwedChecks;
-use app::port::driven::principal_directory::PrincipalDirectory;
-use app::port::driven::release_refs::ReleaseRefs;
-use app::port::driven::repository_directory::RepositoryDirectory;
-use app::port::driven::runner_registry::RunnerRegistry;
-use app::port::driving::authentication::Authentication;
-use app::port::driving::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use app::port::driving::repositories::Repositories;
-use app::port::driving::source_control::Landing;
-use app::port::driving::source_control::{SourceControl, SourceControlError};
-use app::use_case::administration::Administration;
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::{Caller, Identity, PrincipalId};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::Path;
+use app::domain::source::tree::Entry;
+use app::domain::tenancy::deletion::Retention;
+use app::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::AuthorisationDecision;
+use app::port::driven::access::membership::Membership;
+use app::port::driven::access::principal_directory::PrincipalDirectory;
+use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::owed_checks::OwedChecks;
+use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::derived_data::DerivedData;
+use app::port::driven::source::draft_store::DraftStore;
+use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::source::release_refs::ReleaseRefs;
+use app::port::driven::tenancy::directory_changes::{
+    ChangeKind, DirectoryChanges, RepositoryChange,
+};
+use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
+use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::port::driving::access::authentication::Authentication;
+use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::port::driving::source::source_control::Landing;
+use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::port::driving::tenancy::repositories::Repositories;
+use app::use_case::access::administration::Administration;
+use app::use_case::access::authentication::AuthenticationService;
 use app::use_case::assembly::Assembly;
-use app::use_case::authentication::AuthenticationService;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::expiry::{ExpiryAdapters, WorkspaceExpiry};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::relay::{Delivery, DirectoryRelay};
-use app::use_case::repositories::RepositoriesService;
-use app::use_case::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
+use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::tenancy::relay::{Delivery, DirectoryRelay};
+use app::use_case::tenancy::repositories::RepositoriesService;
 
 use self::runner_deployment::LEASE;
 
@@ -385,7 +387,7 @@ impl DirectoryChanges for Holding {
 
     async fn organisation_changed(
         &self,
-        _change: &app::port::driven::directory_changes::OrganisationChange,
+        _change: &app::port::driven::tenancy::directory_changes::OrganisationChange,
     ) {
     }
 }

@@ -2,8 +2,10 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app::domain::principal::PrincipalId;
-use app::port::driven::rate_allowance::{BucketShape, RateAllowance, RateAllowanceError, Share};
+use app::domain::access::principal::PrincipalId;
+use app::port::driven::access::rate_allowance::{
+    BucketShape, RateAllowance, RateAllowanceError, Share,
+};
 use sqlx::PgPool;
 
 use crate::conversion;
@@ -114,8 +116,8 @@ impl RateAllowance for PostgresRateAllowance {
 
 #[cfg(test)]
 mod tests {
-    use app::domain::principal::Identity;
-    use app::port::driven::principal_directory::PrincipalDirectory;
+    use app::domain::access::principal::Identity;
+    use app::port::driven::access::principal_directory::PrincipalDirectory;
     use test_support::TestDatabase;
 
     use super::*;

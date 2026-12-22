@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use adapter_memory::MemoryObjectStore;
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driven::object_store::{Grant, ObjectStore, ObjectStoreError};
-use app::port::driving::jobs::Jobs;
-use app::use_case::jobs::{JobsAdapters, JobsService};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use app::port::driving::checks::jobs::Jobs;
+use app::use_case::checks::jobs::{JobsAdapters, JobsService};
+use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::use_case::source::landing_attempts::LandingAttempts;
 use common::Harness;
 use test_support::contract::Deployment;
 use test_support::contract::runner_deployment::{

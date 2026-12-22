@@ -1,0 +1,227 @@
+//! The runners driving port, served by the runner registry, the repository directory and the
+//! authorisation decision it is given.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
+use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
+use crate::domain::tenancy::name::{Label, OrganisationName};
+use crate::port::driven::access::authorisation_decision::{
+    Action, AuthorisationDecision, Resource,
+};
+use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::port::driven::checks::job_queue::JobQueue;
+use crate::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
+use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driving::checks::runners::{
+    PoolRequest, PoolRunner, Runners, RunnersError, Scope,
+};
+use crate::use_case::access::principals::known_principal;
+use crate::use_case::access::require;
+
+/// The driven ports the runners are built over.
+pub struct RunnersAdapters {
+    /// Keeps the registrations.
+    pub registry: Arc<dyn RunnerRegistry>,
+    /// Says which instances claim, and what they hold.
+    pub queue: Arc<dyn JobQueue>,
+    /// Looks repositories up.
+    pub directory: Arc<dyn RepositoryDirectory>,
+    /// Says what callers may do.
+    pub authorisation: Arc<dyn AuthorisationDecision>,
+    /// Keeps the principals a registration may name.
+    pub principals: Arc<dyn PrincipalDirectory>,
+}
+
+/// Runners kept in the registry the composition site passes to it, administered by the callers
+/// the authorisation decision allows.
+pub struct RunnersService {
+    registry: Arc<dyn RunnerRegistry>,
+    queue: Arc<dyn JobQueue>,
+    directory: Arc<dyn RepositoryDirectory>,
+    authorisation: Arc<dyn AuthorisationDecision>,
+    principals: Arc<dyn PrincipalDirectory>,
+}
+
+impl RunnersService {
+    /// Runners over `adapters`.
+    pub fn new(adapters: RunnersAdapters) -> Self {
+        let RunnersAdapters {
+            registry,
+            queue,
+            directory,
+            authorisation,
+            principals,
+        } = adapters;
+        Self {
+            registry,
+            queue,
+            directory,
+            authorisation,
+            principals,
+        }
+    }
+}
+
+impl RunnersService {
+    async fn require_admin(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+    ) -> Result<(), RunnersError> {
+        let resource = Resource::Organisation(organisation.clone());
+        Ok(require(
+            &*self.authorisation,
+            caller.principal(),
+            Action::AdministerRunners,
+            &resource,
+        )
+        .await?)
+    }
+
+    /// What `request` says, with its repositories looked up.
+    async fn rules(
+        &self,
+        organisation: &OrganisationName,
+        request: PoolRequest,
+    ) -> Result<PoolRules, RunnersError> {
+        let repositories = match request.repositories {
+            None => PoolRepositories::All,
+            Some(names) => {
+                let mut listed = BTreeSet::new();
+                for name in &names {
+                    listed.insert(self.directory.find_repository(organisation, name).await?);
+                }
+                PoolRepositories::Listed(listed)
+            }
+        };
+        Ok(PoolRules {
+            repositories,
+            kinds: request.kinds,
+            least_isolation: request.least_isolation,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Runners for RunnersService {
+    async fn register(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        scope: &Scope,
+        principal: PrincipalId,
+        labels: BTreeSet<Label>,
+    ) -> Result<RegistrationId, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        let placement = match scope {
+            Scope::Pool(name) => Placement::Pool(name.clone()),
+            Scope::Organisation => Placement::Organisation,
+            Scope::Repository(name) => {
+                Placement::Repository(self.directory.find_repository(organisation, name).await?)
+            }
+        };
+        known_principal(&*self.principals, principal).await?;
+        Ok(self
+            .registry
+            .register(NewRegistration {
+                organisation: organisation.clone(),
+                placement,
+                principal,
+                labels,
+            })
+            .await?)
+    }
+
+    async fn create_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+        request: PoolRequest,
+    ) -> Result<Pool, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        let rules = self.rules(organisation, request).await?;
+        Ok(self.registry.create_pool(organisation, name, rules).await?)
+    }
+
+    async fn change_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+        request: PoolRequest,
+    ) -> Result<Pool, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        let rules = self.rules(organisation, request).await?;
+        Ok(self.registry.change_pool(organisation, name, rules).await?)
+    }
+
+    async fn remove_pool(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+    ) -> Result<(), RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.registry.remove_pool(organisation, name).await?)
+    }
+
+    async fn pools(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<Pool>, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.registry.pools(organisation).await?)
+    }
+
+    async fn pool_runners(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PoolName,
+    ) -> Result<Vec<PoolRunner>, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        let pools = self.registry.pools(organisation).await?;
+        if !pools.iter().any(|pool| pool.name == *name) {
+            return Err(RunnerRegistryError::NoPool(name.clone()).into());
+        }
+        let mut registrations = self.registry.list(organisation).await?;
+        registrations.retain(|registration| registration.pool.name == *name);
+        let ids: Vec<RegistrationId> = registrations.iter().map(|found| found.id).collect();
+        let instances = self.queue.instances(&ids).await?;
+        Ok(registrations
+            .into_iter()
+            .map(|registration| PoolRunner {
+                instances: instances
+                    .iter()
+                    .filter(|instance| instance.registration == registration.id)
+                    .cloned()
+                    .collect(),
+                registration,
+            })
+            .collect())
+    }
+
+    async fn remove(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        id: RegistrationId,
+    ) -> Result<(), RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.registry.remove(organisation, id).await?)
+    }
+
+    async fn list(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<Registration>, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        Ok(self.registry.list(organisation).await?)
+    }
+}

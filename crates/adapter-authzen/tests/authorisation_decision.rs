@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::path::{Component, Path};
-use app::domain::principal::{Identity, Principal, PrincipalId};
-use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::source::path::{Component, Path};
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
 use oauth_client::{Authentication, PinnedCa, TokenClient};

@@ -11,22 +11,22 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::merge::FileConflict;
-use app::domain::name::DraftName;
-use app::domain::path::Path;
-use app::domain::principal::{Caller, Principal};
-use app::domain::proposal::ProposalName;
-use app::domain::repository::RepositoryId;
-use app::port::driven::authorisation_decision::{
+use app::domain::access::principal::{Caller, Principal};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::merge::FileConflict;
+use app::domain::source::path::Path;
+use app::domain::source::proposal::ProposalName;
+use app::domain::tenancy::name::DraftName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driving::source_control::{LandError, Landing, PathConflict};
-use app::port::driving::source_control::{SourceControl, SourceControlError};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::source_control::{
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driving::source::source_control::{LandError, Landing, PathConflict};
+use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::source::source_control::{
     AfterLanding, AfterLandingError, SourceControlAdapters, SourceControlService,
 };
 

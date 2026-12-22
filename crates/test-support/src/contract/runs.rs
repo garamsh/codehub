@@ -9,34 +9,34 @@ use crate::contract::runner_deployment::{
 };
 use crate::contract::runners::pool;
 use crate::contract::{IDLE, Repo, draft, sweep};
-use app::domain::address::Address;
-use app::domain::changeset::Change;
-use app::domain::check::{Command, Timeout};
-use app::domain::draft::Draft;
-use app::domain::draft::DraftId;
-use app::domain::file::{File, FileKind};
-use app::domain::job::{
+use app::domain::access::principal::Caller;
+use app::domain::checks::check::{Command, Timeout};
+use app::domain::checks::job::{
     CacheRef, Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, empty_output_tree,
 };
-use app::domain::path::{Path, Prefix};
-use app::domain::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
-use app::domain::principal::Caller;
-use app::domain::run::{
+use app::domain::checks::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
+use app::domain::checks::run::{
     NotWritten, ObjectCounts, Run, RunId, RunOutcome, RunReport, RunResult, RunSettings, RunState,
     RunStream, WriteBack,
 };
-use app::port::driven::cache_refs::CacheRefs;
-use app::port::driven::check_definitions::CheckFileError;
-use app::port::driven::draft_store::DraftStore;
-use app::port::driven::job_queue::{JobQueue, JobQueueError, Reporter};
-use app::port::driven::membership::{Access, Role};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
+use app::domain::source::draft::Draft;
+use app::domain::source::draft::DraftId;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Path, Prefix};
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckFileError;
+use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
+use app::port::driven::source::draft_store::DraftStore;
 use app::port::driving::access::AccessError;
-use app::port::driving::jobs::{Jobs, JobsError, Upload};
-use app::port::driving::runners::PoolRequest;
-use app::port::driving::runners::Runners;
-use app::port::driving::runners::Scope;
-use app::port::driving::runs::{Runs, RunsError, StartRun, StreamDownloads};
-use app::port::driving::source_control::SourceControl;
+use app::port::driving::checks::jobs::{Jobs, JobsError, Upload};
+use app::port::driving::checks::runners::PoolRequest;
+use app::port::driving::checks::runners::Runners;
+use app::port::driving::checks::runners::Scope;
+use app::port::driving::checks::runs::{Runs, RunsError, StartRun, StreamDownloads};
+use app::port::driving::source::source_control::SourceControl;
 
 const RUN_FILE: &str = ".codehub/run.toml";
 
@@ -51,7 +51,7 @@ fn paths(texts: &[&str]) -> BTreeSet<Path> {
 fn request(prefix: Option<&str>, add: &[&str]) -> StartRun {
     StartRun {
         command: Command::new("make").unwrap(),
-        prefix: prefix.map(|prefix| app::domain::path::Prefix::from(path(prefix))),
+        prefix: prefix.map(|prefix| app::domain::source::path::Prefix::from(path(prefix))),
         add: paths(add),
         outputs: paths(&["out"]),
     }
@@ -148,7 +148,7 @@ pub async fn starting_a_run_needs_the_run_action<H: RunnerDeployment>() {
     assert_eq!(
         refused,
         Err(RunsError::Access(AccessError::Denied(
-            app::port::driven::authorisation_decision::Action::Run
+            app::port::driven::access::authorisation_decision::Action::Run
         )))
     );
 
@@ -441,7 +441,7 @@ pub async fn another_principals_run_is_not_found<H: RunnerDeployment>() {
     repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
     let run = start(&repo, &ada, request(None, &[])).await.unwrap();
     let runs = harness.assembly().runs();
-    let whole = app::domain::path::Prefix::whole();
+    let whole = app::domain::source::path::Prefix::whole();
 
     assert_eq!(
         runs.get(&bob, repo.id, run.id).await,

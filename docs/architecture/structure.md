@@ -22,6 +22,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **The application has two rings.** The inner domain ring holds the object model, deltas, merge and derivation. The application ring around it holds the use cases and the ports.
 - **The domain ring is pure.** It performs no I/O and reaches no port; what it needs from outside is passed to it as a value by a use case, and what it produces is returned to one.
 - **Every reference points inward.** The application ring references the domain ring; a reference pointing outward from the domain ring — to a use case, a port, or anything outside the application — is a defect, even where the language permits it.
+- **Each ring is divided by concern one level down**: source, access, checks, registry and tenancy (issue #447 item 16). A module goes in the concern of its main user; a module every concern uses, with no main user, stays undivided.
 - **Ports wait; the domain ring does not.** A port's operations may suspend while the outside answers, and a use case waits on them; a domain function runs to completion on the values passed to it (ADR 0018).
 
 ### Shape rules every project carries
@@ -32,14 +33,14 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 ## Built
 
-- **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`.
-- **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/object_store.rs`.
+- **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`, each holding one directory per concern; `src/use_case/assembly.rs` and `src/use_case/environment.rs` serve every concern and stay at its root.
+- **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/source/object_store.rs`.
 - **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, CNCF Distribution (until zot replaces it, `registry.md`), a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's JWT, S3 and TOML.
 - **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 
 ## Decided, not built
 
-- **The application is divided by concern one level down**: `domain/`, `port/` and `use_case/` each split into source, access, checks, registry and tenancy, with `docs/convention/stack-rust.md` changed alongside (issue #447 item 16). Its first step is bundle J of issue #446.
+- None.
 
 ## Rationale
 

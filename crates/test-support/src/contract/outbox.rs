@@ -2,10 +2,10 @@
 //! in order per repository, and is claimed under a lease that expires.
 
 use crate::contract::{Deployment, Repo};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::port::driven::directory_changes::{ChangeKind, RepositoryChange};
-use app::port::driven::directory_outbox::DirectoryOutbox;
-use app::port::driving::repositories::Repositories;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
+use app::port::driving::tenancy::repositories::Repositories;
 
 /// The lease the scenarios claim for, in seconds.
 const LEASE: i64 = 30;
