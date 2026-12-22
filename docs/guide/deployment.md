@@ -273,7 +273,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 
 ## Runner options
 
-A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`, and the kubernetes executor `container`. During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
+A runner is registered into a pool of its organisation, which says the repositories, the job kinds and the least isolation its jobs have: an organisation admin makes the pool with `ch pool create` and registers the runner's principal id into it with `ch runner register`, as `docs/architecture/interfaces.md` lists. The host executor states the isolation `none`, and the kubernetes executor `container` under every RuntimeClass, since none is verified above it (`docs/architecture/execution.md` §Isolation levels). During an upgrade from a release without pools, a replica still on that release gives no job to a runner of a named pool or of a pool whose rules were changed; the replicas already upgraded do.
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
