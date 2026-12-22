@@ -112,8 +112,21 @@ impl Stack {
                     OsString::from("--profile"),
                     OsString::from("registry"),
                 ],
-                up: words(&["--wait-timeout", "90", "--no-recreate", "registry"]),
-                down: words(&["rm", "--stop", "--force", "--volumes", "registry"]),
+                up: words(&[
+                    "--wait-timeout",
+                    "90",
+                    "--no-recreate",
+                    "registry",
+                    "registry-ready",
+                ]),
+                down: words(&[
+                    "rm",
+                    "--stop",
+                    "--force",
+                    "--volumes",
+                    "registry",
+                    "registry-ready",
+                ]),
                 keys: Some(PathBuf::from(var("CODEHUB_REGISTRY_E2E_DIR")?)),
             }),
             "garam" => Ok(Self {

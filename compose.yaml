@@ -259,10 +259,19 @@ services:
     depends_on:
       s3-ready:
         condition: service_healthy
+    profiles: [registry]
+
+  # zot's image has no shell, and its binary's name carries the platform, so the image cannot probe
+  # itself on every host. This service does it from beside, as s3-ready does for the store, and is
+  # healthy once zot answers that it is ready.
+  registry-ready:
+    image: *curl
+    entrypoint: ["tail", "-f", "/dev/null"]
+    depends_on:
+      registry:
+        condition: service_started
     healthcheck:
-      # The probe goes to the port by URL: given the configuration file it parses it anew first,
-      # and in CI that probe never passed although zot was serving (PR #483).
-      test: ["CMD", "/usr/bin/zot", "healthcheck", "--url", "http://127.0.0.1:5000/readyz"]
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://registry:5000/readyz"]
       interval: 1s
       timeout: 3s
       retries: 60
