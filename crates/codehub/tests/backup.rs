@@ -207,6 +207,26 @@ impl Deployment {
         .await
     }
 
+    /// Imports the bundle of `store` named `bundle` as `repository`.
+    async fn import_named(
+        &self,
+        store: &dyn BundleStore,
+        repository: &str,
+        bundle: &str,
+    ) -> RepositoryId {
+        Import {
+            directory: self.directory.as_ref(),
+            log: self.log.as_ref(),
+            derived: &self.derived,
+            objects: self.objects.as_ref(),
+            store,
+            format: &OciBundleFormat,
+        }
+        .run(&organisation(), &name(repository), Some(bundle))
+        .await
+        .unwrap()
+    }
+
     async fn import(&self, store: &dyn BundleStore, repository: &str) -> RepositoryId {
         Import {
             directory: self.directory.as_ref(),
@@ -1670,4 +1690,178 @@ async fn a_purged_repository_s_layout_with_a_recent_blob_is_kept_until_it_goes()
             .await,
         Swept::Idle
     );
+}
+
+/// How the newest bundle is broken in [`the_newest_bundle_that_imports_is_kept`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum Broken {
+    MetadataMissing,
+    MetadataUndecodable,
+    LayerMissing,
+}
+
+/// The newest bundle kept is the newest that imports: where the newest is broken, the whole
+/// backup before it stays, past the retention, and imports.
+#[cfg(test)]
+async fn the_newest_bundle_that_imports_is_kept(broken: Broken) {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    let first = bundle(&store, 0).await;
+    let first_main = deployment
+        .log
+        .read_ref(deployment.id, Ref::Main)
+        .await
+        .unwrap();
+    deployment.land("two", b"two", FileKind::Regular).await;
+    deployment.backup(&store, 30, START + DAY).await;
+    let newest = bundle(&store, 1).await;
+    match broken {
+        Broken::MetadataMissing => {
+            let metadata = metadata_of(&store, newest).await;
+            store.remove(BundleFile::Blob(metadata)).await.unwrap();
+        }
+        Broken::MetadataUndecodable => {
+            let metadata = metadata_of(&store, newest).await;
+            store
+                .write(BundleFile::Blob(metadata), b"not metadata".to_vec())
+                .await
+                .unwrap();
+        }
+        Broken::LayerMissing => {
+            let layer = *newest_layers(&store).await.last().unwrap();
+            store.remove(BundleFile::Blob(layer)).await.unwrap();
+        }
+    }
+
+    let pruned = deployment
+        .prune(&store, START + 60 * DAY, true)
+        .await
+        .unwrap();
+
+    // The broken bundle goes or stays by its own age; the whole one before it stays.
+    assert_eq!(pruned.left, 2 - pruned.removed, "{broken:?}");
+    assert_eq!(bundle(&store, 0).await, first, "{broken:?}");
+    let imported = deployment
+        .import_named(&store, "copy", "backup-20260101T000000Z")
+        .await;
+    assert_eq!(
+        deployment.log.read_ref(imported, Ref::Main).await.unwrap(),
+        first_main,
+        "{broken:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_newest_bundle_missing_its_metadata_keeps_the_whole_one_before_it() {
+    the_newest_bundle_that_imports_is_kept(Broken::MetadataMissing).await;
+}
+
+#[tokio::test]
+async fn a_newest_bundle_whose_metadata_does_not_decode_keeps_the_whole_one_before_it() {
+    the_newest_bundle_that_imports_is_kept(Broken::MetadataUndecodable).await;
+}
+
+#[tokio::test]
+async fn a_newest_bundle_missing_a_layer_keeps_the_whole_one_before_it() {
+    the_newest_bundle_that_imports_is_kept(Broken::LayerMissing).await;
+}
+
+/// Where the newest is to be kept and no bundle imports, nothing is removed.
+#[tokio::test]
+async fn a_layout_where_no_bundle_imports_is_left_as_it_is() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    let only = bundle(&store, 0).await;
+    let metadata = metadata_of(&store, only).await;
+    store.remove(BundleFile::Blob(metadata)).await.unwrap();
+    let before = store.files();
+
+    let pruned = deployment
+        .prune(&store, START + 60 * DAY, true)
+        .await
+        .unwrap();
+
+    assert!(pruned.none_importable);
+    assert_eq!(store.files(), before);
+}
+
+/// A layout that fails to read one blob, as a store failing for a moment does.
+#[cfg(test)]
+struct FailsOn<'a>(&'a MemoryBundleStore, Address);
+
+#[async_trait::async_trait]
+impl BundleStore for FailsOn<'_> {
+    async fn read(
+        &self,
+        file: BundleFile,
+    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        if file == BundleFile::Blob(self.1) {
+            return Err(app::port::driven::tenancy::bundle_store::BundleStoreError(
+                "the store did not answer".to_owned(),
+            ));
+        }
+        self.0.read(file).await
+    }
+
+    async fn write(
+        &self,
+        file: BundleFile,
+        bytes: Vec<u8>,
+    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.0.write(file, bytes).await
+    }
+
+    async fn replace(
+        &self,
+        file: BundleFile,
+        expected: Option<&[u8]>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.0.replace(file, expected, bytes).await
+    }
+
+    async fn blobs(
+        &self,
+    ) -> Result<
+        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
+        app::port::driven::tenancy::bundle_store::BundleStoreError,
+    > {
+        self.0.blobs().await
+    }
+
+    async fn remove(
+        &self,
+        file: BundleFile,
+    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+        self.0.remove(file).await
+    }
+}
+
+/// A prune that fails to read a bundle's manifest or metadata fails, with the index as it was: a
+/// store failing for a moment is not a missing blob.
+#[tokio::test]
+async fn a_blob_that_fails_to_read_fails_the_prune_and_leaves_the_index() {
+    let deployment = Deployment::new().await;
+    deployment.land("one", b"one", FileKind::Regular).await;
+    let store = MemoryBundleStore::default();
+    deployment.backup(&store, 30, START).await;
+    deployment.land("two", b"two", FileKind::Regular).await;
+    deployment.backup(&store, 30, START + DAY).await;
+    let oldest = bundle(&store, 0).await;
+    let metadata = metadata_of(&store, oldest).await;
+    let before = store.files();
+
+    for failing in [oldest, metadata] {
+        let pruned = deployment
+            .prune(&FailsOn(&store, failing), START + 60 * DAY, true)
+            .await;
+
+        assert!(matches!(pruned, Err(PruneError::Store(_))), "{pruned:?}");
+        assert_eq!(store.files(), before);
+    }
 }
