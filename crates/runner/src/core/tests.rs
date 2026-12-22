@@ -883,3 +883,29 @@ async fn a_driver_that_isolates_nothing_is_not_swept() {
     assert_eq!(*source.asked.lock().unwrap(), Vec::<Vec<JobId>>::new());
     assert_eq!(*driver.removed.lock().unwrap(), Vec::<String>::new());
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_sweep_removes_the_environment_a_check_left_once_its_time_has_passed() {
+    let source = Arc::new(Source::default());
+    let future = format!("check-executor-{}", u64::MAX);
+    let driver = Arc::new(isolating(&[
+        "check-executor-1",
+        &future,
+        "check-executor-x",
+    ]));
+    let agent = agent();
+    let forever = run(
+        source.clone(),
+        driver.clone(),
+        &agent,
+        options(Mode::Forever, 1),
+        pending(),
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(1), forever).await;
+    assert_eq!(*driver.removed.lock().unwrap(), ["check-executor-1"]);
+    assert_eq!(
+        *source.asked.lock().unwrap(),
+        Vec::<Vec<JobId>>::new(),
+        "a check is no job the server holds"
+    );
+}

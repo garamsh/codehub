@@ -3,7 +3,7 @@
 //! controller, making each Sandbox's Pod of the Sandbox's name and moving it through the states
 //! its image names.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ use driver_kubernetes::KubernetesDriver;
 use driver_kubernetes::api::ApiClient;
 use driver_kubernetes::objects::{ENVIRONMENT_LABEL, POOL_LABEL, Template};
 use runner::core::{Agent, Mode, Options};
-use runner::driver::{Driver, DriverError, End, Environment, EnvironmentFile};
+use runner::driver::{Driver, End, Environment, EnvironmentFile};
 use runner::job_source::{Heartbeat, Job, JobId, JobSource, Report, SourceError};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -41,6 +41,23 @@ struct Objects {
     deleted: Vec<(String, String)>,
     /// The authorization header of each request.
     authorizations: BTreeSet<String>,
+    /// How the next calls on Pods fail, one each, before they are answered again.
+    pod_faults: VecDeque<Fault>,
+    /// How many calls on Pods were made.
+    pod_calls: usize,
+    /// How many of the next deletions of a Sandbox fail.
+    delete_faults: usize,
+    /// The UIDs given so far.
+    uids: u64,
+}
+
+/// How a call fails.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// The API server answers with this status.
+    Status(u16),
+    /// The answer breaks off within an event.
+    Cut,
 }
 
 struct Fake {
@@ -76,16 +93,46 @@ impl Fake {
             .insert(authorization);
     }
 
-    /// Sets the status of the Pod `name`, where its Sandbox is still there.
+    /// Sets the status of the Pod `name`, where its Sandbox is still there, giving a new Pod a UID.
     fn set_pod(&self, name: &str, status: Value) {
         self.change(|objects| {
             if objects.sandboxes.contains_key(name) {
+                let uid = match objects.pods.get(name) {
+                    Some(pod) => pod["metadata"]["uid"].clone(),
+                    None => json!(objects.uid()),
+                };
                 objects.pods.insert(
                     name.to_owned(),
-                    json!({"metadata": {"name": name}, "status": status}),
+                    json!({"metadata": {"name": name, "uid": uid}, "status": status}),
                 );
             }
         });
+    }
+
+    /// Makes the Pod `name` again with a new UID, as agent-sandbox does with one deleted.
+    fn remake_pod(&self, name: &str) {
+        self.change(|objects| {
+            let uid = objects.uid();
+            if let Some(pod) = objects.pods.get_mut(name) {
+                pod["metadata"]["uid"] = json!(uid);
+            }
+        });
+    }
+
+    /// Fails the next calls on Pods as `faults` say.
+    fn fail_pods(&self, faults: &[Fault]) {
+        self.objects.lock().unwrap().pod_faults.extend(faults);
+    }
+
+    fn pod_calls(&self) -> usize {
+        self.objects.lock().unwrap().pod_calls
+    }
+}
+
+impl Objects {
+    fn uid(&mut self) -> String {
+        self.uids += 1;
+        format!("uid-{}", self.uids)
     }
 }
 
@@ -222,13 +269,14 @@ async fn create_sandbox(
 ) -> Response {
     fake.seen(&headers);
     assert_eq!(namespace, NAMESPACE);
-    let sandbox: Value = serde_json::from_slice(&body).unwrap();
+    let mut sandbox: Value = serde_json::from_slice(&body).unwrap();
     let name = sandbox["metadata"]["name"].as_str().unwrap().to_owned();
     let image = sandbox["spec"]["podTemplate"]["spec"]["containers"][0]["image"]
         .as_str()
         .unwrap()
         .to_owned();
     fake.change(|objects| {
+        sandbox["metadata"]["uid"] = json!(objects.uid());
         objects.sandboxes.insert(name.clone(), sandbox.clone());
     });
     // The controller: the Pod of the Sandbox's name, through its image's script.
@@ -315,6 +363,16 @@ async fn delete_sandbox(
         query(raw).get("propagationPolicy").map(String::as_str),
         Some("Background")
     );
+    {
+        let mut objects = fake.objects.lock().unwrap();
+        if objects.delete_faults > 0 {
+            objects.delete_faults -= 1;
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"kind": "Status", "message": "etcdserver: request timed out"}),
+            );
+        }
+    }
     let mut found = false;
     fake.change(|objects| {
         found = objects.sandboxes.remove(&name).is_some();
@@ -351,6 +409,23 @@ async fn delete_sandbox(
 /// version (a second at most) and answers it as one event.
 async fn pods(State(fake): State<Shared>, headers: HeaderMap, RawQuery(raw): RawQuery) -> Response {
     fake.seen(&headers);
+    let fault = {
+        let mut objects = fake.objects.lock().unwrap();
+        objects.pod_calls += 1;
+        objects.pod_faults.pop_front()
+    };
+    match fault {
+        Some(Fault::Status(status)) => {
+            return json_response(
+                StatusCode::from_u16(status).unwrap(),
+                &json!({"kind": "Status", "message": format!("fault {status}")}),
+            );
+        }
+        Some(Fault::Cut) => {
+            return (StatusCode::OK, "{\"type\": \"MODIFIED\", \"obj").into_response();
+        }
+        None => {}
+    }
     let query = query(raw);
     let name = query["fieldSelector"]
         .strip_prefix("metadata.name=")
@@ -504,6 +579,16 @@ async fn the_sandbox_and_the_secret_carry_the_environment_and_the_pools_labels()
         assert_eq!(object["metadata"]["labels"][POOL_LABEL], "main");
         assert_eq!(object["metadata"]["labels"][ENVIRONMENT_LABEL], "job-7");
     }
+    // The Secret is the Sandbox's, so that it goes with the Sandbox where no runner deletes it.
+    assert_eq!(
+        secret["metadata"]["ownerReferences"],
+        json!([{
+            "apiVersion": "agents.x-k8s.io/v1beta1",
+            "kind": "Sandbox",
+            "name": sandbox_name,
+            "uid": sandbox["metadata"]["uid"],
+        }])
+    );
     // The token is a file of the Secret, never a variable.
     assert_eq!(secret["data"]["file-0"], "am9iLXRva2VuLWJ5dGVz");
     let pod = &sandbox["spec"]["podTemplate"]["spec"];
@@ -584,15 +669,19 @@ async fn a_program_out_of_memory_ends_with_the_reason() {
 
 #[tokio::test]
 #[cfg(test)]
-async fn an_image_that_cannot_be_pulled_fails_the_start_with_the_kubelets_reason() {
+async fn an_image_that_cannot_be_pulled_for_now_keeps_the_start_waiting() {
     let (fake, driver) = setup().await;
     let environment = environment("bad-image");
-    let error = tokio::time::timeout(BOUND, driver.start(&environment))
-        .await
-        .unwrap()
-        .unwrap_err();
-    assert!(matches!(error, DriverError::Start(_)), "{error}");
-    assert!(error.to_string().contains("ImagePullBackOff"), "{error}");
+    let waited = tokio::time::timeout(Duration::from_secs(2), driver.start(&environment)).await;
+    assert!(waited.is_err(), "the start is still waiting: {waited:?}");
+    let pod = {
+        let objects = fake.objects.lock().unwrap();
+        objects.pods.values().next().cloned().unwrap()
+    };
+    assert_eq!(
+        pod["status"]["containerStatuses"][0]["state"]["waiting"]["reason"],
+        "ImagePullBackOff"
+    );
     driver.remove(&environment.name).await.unwrap();
     assert!(fake.objects.lock().unwrap().sandboxes.is_empty());
 }
@@ -733,4 +822,184 @@ async fn the_sweep_removes_what_no_runner_holds_and_leaves_other_pools_and_live_
     );
     let secrets: Vec<&str> = objects.secrets.keys().map(String::as_str).collect();
     assert_eq!(secrets, names);
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn a_list_or_watch_that_fails_for_a_while_during_the_start_is_asked_again() {
+    let (fake, driver) = setup().await;
+    let environment = environment("runs");
+    fake.fail_pods(&[
+        Fault::Status(500),
+        Fault::Status(429),
+        Fault::Cut,
+        Fault::Status(410),
+    ]);
+    tokio::time::timeout(BOUND, driver.start(&environment))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fake.pod_calls() > 4, "asked again after each fault");
+    driver.remove(&environment.name).await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn a_list_or_watch_that_fails_for_a_while_during_the_wait_is_asked_again() {
+    let (fake, driver) = setup().await;
+    let environment = environment("succeeds");
+    driver.start(&environment).await.unwrap();
+    // The API server restarts while the program runs.
+    fake.fail_pods(&[Fault::Cut, Fault::Status(503), Fault::Status(500)]);
+    let ended = tokio::time::timeout(BOUND, driver.wait(&environment.name))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.end, End::Exited(0));
+    assert_eq!(ended.log, "agent log");
+    driver.remove(&environment.name).await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn a_refusal_fails_the_wait_at_once() {
+    let (fake, driver) = setup().await;
+    let environment = environment("runs");
+    driver.start(&environment).await.unwrap();
+    let calls = fake.pod_calls();
+    fake.fail_pods(&[Fault::Status(403)]);
+    let error = tokio::time::timeout(BOUND, driver.wait(&environment.name))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("403"), "{error}");
+    assert_eq!(fake.pod_calls(), calls + 1, "not asked again");
+    driver.remove(&environment.name).await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn a_pod_made_again_ends_the_wait_and_deletes_the_sandbox() {
+    let (fake, driver) = setup().await;
+    let environment = environment("runs");
+    driver.start(&environment).await.unwrap();
+    let object = fake
+        .objects
+        .lock()
+        .unwrap()
+        .pods
+        .keys()
+        .next()
+        .cloned()
+        .unwrap();
+    let waiting = driver.wait(&environment.name);
+    tokio::pin!(waiting);
+    tokio::select! {
+        ended = &mut waiting => panic!("it ended by itself: {ended:?}"),
+        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
+    fake.remake_pod(&object);
+    let ended = tokio::time::timeout(BOUND, waiting).await.unwrap().unwrap();
+    assert_eq!(ended.end, End::Terminated);
+    assert!(
+        ended
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("made again"),
+        "{ended:?}"
+    );
+    assert!(
+        fake.objects
+            .lock()
+            .unwrap()
+            .deleted
+            .contains(&("Sandbox".to_owned(), object)),
+        "the Sandbox is deleted, so its Pod is not made again"
+    );
+    driver.remove(&environment.name).await.unwrap();
+}
+
+/// A server that hands the runner one job and asks it to cancel the job at its first heartbeat.
+#[derive(Default)]
+struct Cancelling {
+    reports: Mutex<Vec<Report>>,
+}
+
+#[cfg(test)]
+#[async_trait]
+impl JobSource for Cancelling {
+    async fn claim(&self) -> Result<Option<Job>, SourceError> {
+        Ok(Some(Job {
+            id: JobId::new(7),
+            token: "job-token".into(),
+            heartbeat_interval: Duration::from_secs(1),
+            organisation: "acme".into(),
+            repository: 3,
+            kind: runner::job_source::JobKind::Check {
+                check: "unit".into(),
+                changeset: "sha256:01".into(),
+            },
+        }))
+    }
+
+    async fn heartbeat(&self, _: JobId) -> Result<Heartbeat, SourceError> {
+        Ok(Heartbeat::Stop(runner::job_source::StopReason::Cancelled))
+    }
+
+    async fn report(&self, _: &Job, report: &Report) -> Result<(), SourceError> {
+        self.reports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(report.clone());
+        Ok(())
+    }
+
+    async fn release(&self, _: JobId) -> Result<(), SourceError> {
+        Ok(())
+    }
+
+    async fn held(&self, jobs: &[JobId]) -> Result<Vec<JobId>, SourceError> {
+        // The runner holds its one job.
+        Ok(jobs.to_vec())
+    }
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn a_stop_whose_deletion_failed_is_asked_again_and_the_job_ends_cancelled() {
+    let (fake, driver) = setup().await;
+    fake.objects.lock().unwrap().delete_faults = 2;
+    let server = Arc::new(Cancelling::default());
+    let agent = Agent {
+        image: Some("runs".into()),
+        command: "job-agent".into(),
+        server: "http://server".into(),
+        token_file: Some(PathBuf::from("/run/codehub/job-token")),
+    };
+    let options = Options {
+        mode: Mode::Once,
+        max_jobs: std::num::NonZeroUsize::MIN,
+        drain_timeout: Duration::from_secs(1),
+        start_timeout: Duration::from_secs(60),
+    };
+    tokio::time::timeout(
+        BOUND,
+        runner::core::run(
+            server.clone(),
+            Arc::new(driver),
+            &agent,
+            options,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reports = server.reports.lock().unwrap().clone();
+    let [report] = reports.try_into().unwrap();
+    assert_eq!(report.status, runner::job_source::Status::Cancelled);
+    let objects = fake.objects.lock().unwrap();
+    assert_eq!(objects.delete_faults, 0, "both failed deletions were asked");
+    assert!(objects.sandboxes.is_empty() && objects.secrets.is_empty());
 }

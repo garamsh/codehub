@@ -7,10 +7,10 @@ use serde_json::Value;
 use crate::objects::CONTAINER;
 
 /// A container's waiting reasons that mean its program will not start without a change to the
-/// environment: its image cannot be had, or the container cannot be made. `ErrImagePull` alone is
-/// not among them, since the kubelet tries again before it backs off.
-const START_FAILURES: [&str; 5] = [
-    "ImagePullBackOff",
+/// environment: its image's name is not one, or the container cannot be made. `ErrImagePull` and
+/// `ImagePullBackOff` are not among them: a registry may fail for a while, the kubelet tries
+/// again, and the runner's start timeout decides.
+const START_FAILURES: [&str; 4] = [
     "InvalidImageName",
     "ErrImageNeverPull",
     "CreateContainerConfigError",

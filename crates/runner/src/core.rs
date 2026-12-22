@@ -10,13 +10,14 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, sleep_until};
 use tracing::Instrument;
 
+use crate::check_executor;
 use crate::driver::{Driver, DriverError, End, Ended, Environment, EnvironmentFile, Isolation};
 use crate::job_source::{
     Heartbeat, Job, JobId, JobKind, JobSource, Report, SourceError, Status, StopReason,
@@ -529,13 +530,24 @@ async fn sweep_forever(source: &dyn JobSource, driver: &dyn Driver) -> Infallibl
     }
 }
 
-/// Removes the driver's job environments whose jobs no runner holds. An environment of another
+/// Removes the driver's job environments whose jobs no runner holds, and the environments of
+/// checks whose time has passed (see [`check_executor::left_over`]). An environment of another
 /// name is not the runner's, and is left.
 async fn sweep(source: &dyn JobSource, driver: &dyn Driver) {
     let names = match driver.list().await {
         Ok(names) => names,
         Err(error) => return eprintln!("sweep: listing environments failed: {error}"),
     };
+    let now = check_executor::seconds(SystemTime::now());
+    for name in names
+        .iter()
+        .filter(|name| check_executor::left_over(name, now))
+    {
+        eprintln!("sweep: removing {name}, which its check left");
+        if let Err(error) = driver.remove(name).await {
+            eprintln!("sweep: removing {name} failed: {error}");
+        }
+    }
     let jobs: Vec<(JobId, String)> = names
         .into_iter()
         .filter_map(|name| {

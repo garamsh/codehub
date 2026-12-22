@@ -3,10 +3,14 @@
 //! mounted into it. It implements the driver port of the crate `runner`, and knows nothing of
 //! jobs, repositories or changesets: the runner turns a job into an environment.
 //!
-//! The driver creates the Secret and the Sandbox, watches the Pod that agent-sandbox makes of the
-//! Sandbox, of the Sandbox's own name, until its program runs and then until it ends, deletes the
-//! Sandbox to stop it, and deletes both to remove it. Every object carries the pool's label and
-//! the environment's, so that a runner of the pool lists and removes what another left.
+//! The driver creates the Sandbox and the Secret the Sandbox owns, watches the Pod that
+//! agent-sandbox makes of the Sandbox, of the Sandbox's own name, until its program runs and then
+//! until it ends, deletes the Sandbox to stop it, and deletes both to remove it. Every object
+//! carries the pool's label and the environment's, so that a runner of the pool lists and removes
+//! what another left. A list or watch that fails for a reason that passes, such as a cut stream,
+//! a busy or restarting API server or a version too old to watch from, is asked again after a
+//! pause that grows; the runner's start timeout bounds a start, and the job's deadline, which
+//! stops the environment, bounds a wait.
 
 pub mod api;
 pub mod objects;
@@ -15,6 +19,7 @@ pub mod pod;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use runner::driver::{Driver, DriverError, End, Ended, Environment, Isolation};
@@ -35,12 +40,77 @@ const OBJECT_PREFIX: &str = "codehub-";
 /// The characters of an object name's random suffix.
 const SUFFIX_CHARACTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
+/// The pause before a list or watch that failed for a reason that passes is asked again; each
+/// pause after is twice the one before, up to [`RETRY_MOST`].
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+
+/// The longest pause between two attempts to list or watch.
+const RETRY_MOST: Duration = Duration::from_secs(30);
+
 /// A started environment.
 struct Started {
     /// The name of its Sandbox, its Pod and its Secret.
     object: String,
     /// Set once a stop is asked.
     stopped: AtomicBool,
+    /// The UID of the first Pod seen of the Sandbox. agent-sandbox makes the Pod again where it is
+    /// deleted, and the new one would run the job a second time.
+    pod: Mutex<Option<String>>,
+}
+
+impl Started {
+    fn new(object: String) -> Self {
+        Self {
+            object,
+            stopped: AtomicBool::new(false),
+            pod: Mutex::new(None),
+        }
+    }
+
+    /// What `pod`, the Pod of the Sandbox where any, is to this environment, the first Pod seen
+    /// being its own.
+    fn found<'a>(&self, pod: Option<&'a Value>) -> Found<'a> {
+        let Some(pod) = pod else {
+            return Found::Absent;
+        };
+        let Some(uid) = pod
+            .get("metadata")
+            .and_then(|metadata| metadata.get("uid"))
+            .and_then(Value::as_str)
+        else {
+            return Found::Pod(pod);
+        };
+        let mut first = self.pod.lock().unwrap_or_else(PoisonError::into_inner);
+        match first.as_deref() {
+            None => {
+                *first = Some(uid.to_owned());
+                Found::Pod(pod)
+            }
+            Some(first) if first == uid => Found::Pod(pod),
+            Some(_) => Found::Replaced,
+        }
+    }
+}
+
+/// What the driver finds of an environment's Pod.
+#[derive(Clone, Copy)]
+enum Found<'a> {
+    /// No Pod of the Sandbox's name.
+    Absent,
+    /// The environment's own Pod.
+    Pod(&'a Value),
+    /// Another Pod than the first seen: the environment's own was deleted and made again.
+    Replaced,
+}
+
+/// How a wait for an environment's end came out.
+enum Waited {
+    /// Its program ended, so.
+    Ended(Ended),
+    /// Its Pod is gone with no stop asked.
+    Gone,
+    /// Its Pod was made again.
+    Replaced,
 }
 
 /// Starts environments as agent-sandbox `Sandbox`es of one namespace.
@@ -99,45 +169,65 @@ impl KubernetesDriver {
             .cloned()
     }
 
-    /// Follows the Pod `object` until `decide` answers for what it sees, `None` standing for no
-    /// Pod: it lists the Pod, then watches it from the list's version, and lists again whenever
-    /// a watch ends.
+    /// Follows the Pod of `started` until `decide` answers for what it finds: it lists the Pod,
+    /// then watches it from the list's version, and lists again whenever a watch ends. A list or
+    /// watch that fails for a reason that passes is asked again after a pause that grows, without
+    /// end: whoever waits bounds it. One that fails for another reason, such as a refusal, fails
+    /// at once.
     async fn follow<T>(
         &self,
-        object: &str,
-        decide: impl Fn(Option<&Value>) -> Option<T> + Send,
+        started: &Started,
+        decide: impl Fn(Found<'_>) -> Option<T> + Send,
     ) -> Result<T, DriverError> {
-        let field = format!("metadata.name={object}");
-        let query = [("fieldSelector", field.as_str())];
+        let mut pause = RETRY_FIRST;
         loop {
-            let list = self.api.list(&self.pods(), &query).await.map_err(failed)?;
-            if let Some(decided) = decide(list.get("items").and_then(|items| items.get(0))) {
-                return Ok(decided);
-            }
-            let version = list
-                .get("metadata")
-                .and_then(|metadata| metadata.get("resourceVersion"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let mut events = self
-                .api
-                .watch(&self.pods(), &query, &version)
-                .await
-                .map_err(failed)?;
-            while let Some(event) = events.next_event().await.map_err(failed)? {
-                let object = event.get("object");
-                let pod = match event.get("type").and_then(Value::as_str) {
-                    Some("ADDED" | "MODIFIED") => object,
-                    Some("DELETED") => None,
-                    // An error, such as a version too old to watch from: list again.
-                    _ => break,
-                };
-                if let Some(decided) = decide(pod) {
-                    return Ok(decided);
+            match self.follow_once(started, &decide).await {
+                Ok(Some(decided)) => return Ok(decided),
+                // The watch ended, as the API server ends every watch: list again at once.
+                Ok(None) => pause = RETRY_FIRST,
+                Err(error) if passes(&error) => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(RETRY_MOST);
                 }
+                Err(error) => return Err(failed(error)),
             }
         }
+    }
+
+    /// One list of the Pod of `started` and one watch from its version, until `decide` answers;
+    /// none where the watch ends first.
+    async fn follow_once<T>(
+        &self,
+        started: &Started,
+        decide: &(impl Fn(Found<'_>) -> Option<T> + Send),
+    ) -> Result<Option<T>, ApiError> {
+        let field = format!("metadata.name={}", started.object);
+        let query = [("fieldSelector", field.as_str())];
+        let list = self.api.list(&self.pods(), &query).await?;
+        let pod = list.get("items").and_then(|items| items.get(0));
+        if let Some(decided) = decide(started.found(pod)) {
+            return Ok(Some(decided));
+        }
+        let version = list
+            .get("metadata")
+            .and_then(|metadata| metadata.get("resourceVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut events = self.api.watch(&self.pods(), &query, &version).await?;
+        while let Some(event) = events.next_event().await? {
+            let object = event.get("object");
+            let pod = match event.get("type").and_then(Value::as_str) {
+                Some("ADDED" | "MODIFIED") => object,
+                Some("DELETED") => None,
+                // An error, such as a version too old to watch from: list again.
+                _ => return Ok(None),
+            };
+            if let Some(decided) = decide(started.found(pod)) {
+                return Ok(Some(decided));
+            }
+        }
+        Ok(None)
     }
 
     /// Deletes `object`'s Sandbox and Secret.
@@ -209,10 +299,12 @@ impl Driver for KubernetesDriver {
         Isolation::Container
     }
 
-    /// Creates the environment's Secret and Sandbox, and returns once the Pod's program runs, or
-    /// has already ended. A Pod that waits for a place keeps the start waiting, so the runner's
-    /// start timeout decides; one whose image cannot be had, or whose container cannot be made,
-    /// fails the start with the kubelet's reason.
+    /// Creates the environment's Sandbox and the Secret it owns, and returns once the Pod's
+    /// program runs, or has already ended. A Pod that waits for a place or for its image, which a
+    /// registry may fail to give for a while, keeps the start waiting, so the runner's start
+    /// timeout decides; one whose image name is not valid, or whose container cannot be made,
+    /// fails the start with the kubelet's reason, and so does a Pod made again before its program
+    /// ran.
     async fn start(&self, environment: &Environment) -> Result<(), DriverError> {
         if !objects::valid_name(&environment.name) {
             return Err(DriverError::Environment(std::io::Error::other(format!(
@@ -234,39 +326,48 @@ impl Driver for KubernetesDriver {
         let sandbox = objects::sandbox(&self.template, &object, environment)
             .map_err(|unfit| DriverError::Start(std::io::Error::other(unfit.0)))?;
         // Recorded before anything is made, so that a start abandoned halfway is removed whole.
+        let started = Arc::new(Started::new(object.clone()));
         self.started
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                environment.name.clone(),
-                Arc::new(Started {
-                    object: object.clone(),
-                    stopped: AtomicBool::new(false),
-                }),
-            );
-        if let Some(secret) = objects::secret(&self.template, &object, environment) {
+            .insert(environment.name.clone(), Arc::clone(&started));
+        let made = self
+            .api
+            .create(&self.sandboxes(), &sandbox)
+            .await
+            .map_err(failed)?;
+        // The Pod waits for the Secret it mounts, which follows the Sandbox at once.
+        let owner = made
+            .get("metadata")
+            .and_then(|metadata| metadata.get("uid"))
+            .and_then(Value::as_str);
+        if let Some(secret) = objects::secret(&self.template, &object, owner, environment) {
             self.api
                 .create(&self.secrets(), &secret)
                 .await
                 .map_err(failed)?;
         }
-        self.api
-            .create(&self.sandboxes(), &sandbox)
-            .await
-            .map_err(failed)?;
-        let started = self
-            .follow(&object, |found| match found.map(pod::seen) {
-                None | Some(Seen::Waiting) => None,
-                Some(Seen::Running | Seen::Ended(_)) => Some(Ok(())),
-                Some(Seen::Failed(reason)) => Some(Err(reason)),
+        let ran = self
+            .follow(&started, |found| match found {
+                Found::Absent => None,
+                Found::Replaced => Some(Err(format!(
+                    "the Pod {object} was made again before its program ran"
+                ))),
+                Found::Pod(pod) => match pod::seen(pod) {
+                    Seen::Waiting => None,
+                    Seen::Running | Seen::Ended(_) => Some(Ok(())),
+                    Seen::Failed(reason) => Some(Err(reason)),
+                },
             })
             .await?;
-        started.map_err(|reason| DriverError::Start(std::io::Error::other(reason)))
+        ran.map_err(|reason| DriverError::Start(std::io::Error::other(reason)))
     }
 
     /// Follows the Pod until its program ends, and returns how, with the container's termination
     /// message as the log: the end of its output where it failed. A Pod gone after a stop, or
-    /// ended after one, ended as stopped.
+    /// ended after one, ended as stopped. A Pod other than the first seen means the first was
+    /// deleted and agent-sandbox made it again, to run the job a second time: the Sandbox is
+    /// deleted, and the environment ended as terminated.
     async fn wait(&self, name: &str) -> Result<Ended, DriverError> {
         let started = self
             .get(name)
@@ -277,21 +378,45 @@ impl Driver for KubernetesDriver {
             reason: None,
             log: String::new(),
         };
-        let decided = self
-            .follow(&started.object, |found| match found.map(pod::seen) {
-                None if stopped() => Some(Ok(stopped_end())),
-                None => Some(Err(format!("the Pod {} is gone", started.object))),
-                Some(Seen::Ended(_)) if stopped() => Some(Ok(stopped_end())),
-                Some(Seen::Ended(ended)) => Some(Ok(ended)),
-                Some(Seen::Failed(reason)) => Some(Ok(Ended {
-                    end: End::Terminated,
-                    reason: Some(reason),
-                    log: String::new(),
-                })),
-                Some(Seen::Waiting | Seen::Running) => None,
+        let waited = self
+            .follow(&started, |found| match found {
+                Found::Absent | Found::Replaced if stopped() => Some(Waited::Ended(stopped_end())),
+                Found::Absent => Some(Waited::Gone),
+                Found::Replaced => Some(Waited::Replaced),
+                Found::Pod(pod) => match pod::seen(pod) {
+                    Seen::Ended(_) if stopped() => Some(Waited::Ended(stopped_end())),
+                    Seen::Ended(ended) => Some(Waited::Ended(ended)),
+                    Seen::Failed(reason) => Some(Waited::Ended(Ended {
+                        end: End::Terminated,
+                        reason: Some(reason),
+                        log: String::new(),
+                    })),
+                    Seen::Waiting | Seen::Running => None,
+                },
             })
             .await?;
-        decided.map_err(|gone| DriverError::Environment(std::io::Error::other(gone)))
+        match waited {
+            Waited::Ended(ended) => Ok(ended),
+            Waited::Gone => Err(DriverError::Environment(std::io::Error::other(format!(
+                "the Pod {} is gone",
+                started.object
+            )))),
+            Waited::Replaced => {
+                // The removal that follows deletes it again where this fails.
+                let _ = self
+                    .api
+                    .delete(&format!("{}/{}", self.sandboxes(), started.object))
+                    .await;
+                Ok(Ended {
+                    end: End::Terminated,
+                    reason: Some(format!(
+                        "the Pod {} was deleted and made again, which would run the job twice",
+                        started.object
+                    )),
+                    log: String::new(),
+                })
+            }
+        }
     }
 
     /// Deletes the Sandbox, which ends its Pod: the program is sent `SIGTERM`, and killed after
@@ -339,6 +464,16 @@ impl Driver for KubernetesDriver {
             self.delete(&object).await?;
         }
         Ok(())
+    }
+}
+
+/// Whether a call that failed so may succeed when asked again: the API server could not be reached
+/// or its answer broke off, it is busy or failing, or the version watched from is too old.
+fn passes(error: &ApiError) -> bool {
+    match error {
+        ApiError::Transport(_) | ApiError::Malformed(_) => true,
+        ApiError::Status(status, _) => *status == 410 || *status == 429 || *status >= 500,
+        ApiError::Token(_) => false,
     }
 }
 
