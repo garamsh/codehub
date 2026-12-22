@@ -1,7 +1,7 @@
-use app::domain::deletion::Deletion;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::repository::RepositoryId;
-use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::domain::tenancy::deletion::Deletion;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::conversion;

@@ -3,11 +3,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::address::Address;
-use app::domain::draft::{Draft, DraftId, Edit, Instance};
-use app::domain::path::Path;
-use app::domain::repository::RepositoryId;
-use app::port::driven::draft_store::{DraftStore, DraftStoreError, IdleDraft};
+use app::domain::source::address::Address;
+use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
+use app::domain::source::path::Path;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 
 use crate::lock;
 

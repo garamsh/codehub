@@ -7,13 +7,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::domain::address::Address;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::port::driven::repository_directory::DirectoryError;
-use app::port::driving::repositories::{Repositories, RepositoriesError};
-use app::use_case::administration::Administration;
+use app::domain::access::principal::PrincipalId;
+use app::domain::source::address::Address;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::repository_directory::DirectoryError;
+use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
+use app::use_case::access::administration::Administration;
 use axum::http::{Method, StatusCode};
 use common::{Api, HOLD, Reply, router, router_ready, router_with, send};
 use serde_json::{Value, json};
@@ -603,7 +603,7 @@ struct Failing;
 impl Repositories for Failing {
     async fn create_organisation(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _name: &OrganisationName,
     ) -> Result<(), RepositoriesError> {
         Err(failure())
@@ -611,7 +611,7 @@ impl Repositories for Failing {
 
     async fn create_repository(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -620,7 +620,7 @@ impl Repositories for Failing {
 
     async fn find_repository(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -629,7 +629,7 @@ impl Repositories for Failing {
 
     async fn delete_repository(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
         _now: i64,
@@ -639,7 +639,7 @@ impl Repositories for Failing {
 
     async fn undelete_repository(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -648,7 +648,7 @@ impl Repositories for Failing {
 
     async fn delete_organisation(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _name: &OrganisationName,
         _now: i64,
     ) -> Result<i64, RepositoriesError> {
@@ -657,7 +657,7 @@ impl Repositories for Failing {
 
     async fn undelete_organisation(
         &self,
-        _caller: &app::domain::principal::Caller,
+        _caller: &app::domain::access::principal::Caller,
         _name: &OrganisationName,
     ) -> Result<(), RepositoriesError> {
         Err(failure())

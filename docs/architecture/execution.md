@@ -55,7 +55,7 @@ Declared in the application's terms (`docs/architecture/structure.md`); the adap
 
 ## Built
 
-- **Cache refs** of a folder and of a workspace (`crates/app/src/use_case/cache_refs.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
+- **Cache refs** of a folder and of a workspace (`crates/app/src/use_case/checks/cache_refs.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
 - **The driver port in environment terms and the host driver** (`crates/runner/src/driver.rs`, `crates/driver-host/src/lib.rs`): start an environment, wait for its end, stop it and remove it, each an operation of its own, so that the runner bounds the start by `--start-timeout` (ADR 0080), with the driver's isolation and, for the sweep, list. The host driver starts at once. The host driver isolates nothing, so it lists nothing; it starts the job agent as a process group in a directory of its own, mode 0700, with the job token in a file there made with mode 0600, gives the agent the object cache's size, `--object-cache-size`, holds a lock on each environment's directory while the runner lives, and at start removes the directories no living runner holds, so runners may share a work directory, and stops it with `SIGTERM`, then `SIGKILL`; **the job agent** (`crates/job-agent`); and `check-executor` (`crates/runner/src/check_executor.rs`), which stops the job as timed out at `--timeout` whether it is still starting or running. `--executor` takes `host`.
 - **The server's side of the job API**: describe, uploads and result under `/v1/job/{id}` with the claim's job token (`crates/adapter-http/src/job_api.rs`).
 

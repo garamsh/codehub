@@ -4,9 +4,9 @@
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, land_checks, organisation, runner,
 };
-use app::domain::principal::Caller;
-use app::port::driving::job_api::JobApi;
-use app::port::driving::jobs::{Claimed, Jobs, JobsError};
+use app::domain::access::principal::Caller;
+use app::port::driving::checks::job_api::JobApi;
+use app::port::driving::checks::jobs::{Claimed, Jobs, JobsError};
 
 /// A deployment with one queued job of a check that times out after `timeout` seconds, claimed at
 /// 0 by the returned runner.

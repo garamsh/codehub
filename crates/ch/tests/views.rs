@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use app::port::driven::membership::Access;
+use app::port::driven::access::membership::Access;
 use common::{Run, User, put, repository, serve, unique};
 
 /// How long one run of `ch` may take.

@@ -4,26 +4,26 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use app::domain::address::{Address, AddressError};
-use app::domain::check::{CheckError, CheckKey, Need, Pattern, Timeout};
-use app::domain::credential::{Credential, EmptyCredential};
-use app::domain::derivation::DerivationError;
-use app::domain::draft::{DraftId, Instance};
-use app::domain::encoding::{DecodeError, EncodeError};
-use app::domain::file::FileKind;
-use app::domain::file_version::FileVersionError;
-use app::domain::job::JobId;
-use app::domain::merge::{Change, FileConflict, FileVersion, rebase};
-use app::domain::name::{DraftName, NameError};
-use app::domain::path::{Path, PathError};
-use app::domain::principal::{Identity, InvalidIdentity, InvalidPrincipalId, PrincipalId};
-use app::domain::repository::RepositoryId;
-use app::domain::run::RunId;
-use app::domain::runner::RegistrationId;
-use app::domain::tree::DeriveError;
-use app::port::driving::revert::{QueueChecksError, RevertError};
-use app::port::driving::source_control::LandError;
-use app::use_case::source_control::AfterLandingError;
+use app::domain::access::credential::{Credential, EmptyCredential};
+use app::domain::access::principal::{Identity, InvalidIdentity, InvalidPrincipalId, PrincipalId};
+use app::domain::checks::check::{CheckError, CheckKey, Need, Pattern, Timeout};
+use app::domain::checks::job::JobId;
+use app::domain::checks::run::RunId;
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::address::{Address, AddressError};
+use app::domain::source::derivation::DerivationError;
+use app::domain::source::draft::{DraftId, Instance};
+use app::domain::source::encoding::{DecodeError, EncodeError};
+use app::domain::source::file::FileKind;
+use app::domain::source::file_version::FileVersionError;
+use app::domain::source::merge::{Change, FileConflict, FileVersion, rebase};
+use app::domain::source::path::{Path, PathError};
+use app::domain::source::tree::DeriveError;
+use app::domain::tenancy::name::{DraftName, NameError};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driving::checks::revert::{QueueChecksError, RevertError};
+use app::port::driving::source::source_control::LandError;
+use app::use_case::source::source_control::AfterLandingError;
 
 #[cfg(test)]
 fn path(text: &str) -> Path {

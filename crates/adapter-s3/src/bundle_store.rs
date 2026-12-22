@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
-use app::port::driven::bundle_store::{BundleFile, BundleStore, BundleStoreError};
+use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore, BundleStoreError};
 use reqwest::{Client, StatusCode};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 

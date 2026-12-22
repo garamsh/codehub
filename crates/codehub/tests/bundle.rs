@@ -6,19 +6,19 @@ use adapter_memory::{
     MemoryRepositoryDirectory,
 };
 use adapter_oci::OciBundleFormat;
-use app::domain::address::Address;
-use app::domain::bundle::EntryKind;
-use app::domain::changeset::{Change, Changeset};
-use app::domain::file::{File, FileKind};
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::repository::RepositoryId;
-use app::port::driven::bundle_format::BundleFormat;
-use app::port::driven::bundle_store::{BundleFile, BundleStore};
-use app::port::driven::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::object_store::ObjectStore;
-use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
-use app::use_case::export_bundle::Export;
-use app::use_case::import_bundle::{Import, ImportError};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::{Change, Changeset};
+use app::domain::source::file::{File, FileKind};
+use app::domain::tenancy::bundle::EntryKind;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::tenancy::bundle_format::BundleFormat;
+use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
+use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::use_case::tenancy::export_bundle::Export;
+use app::use_case::tenancy::import_bundle::{Import, ImportError};
 use chunking::ChunkList;
 
 /// The ports of one deployment.
@@ -282,9 +282,9 @@ async fn refuses_an_entry_that_does_not_match_its_name_and_leaves_the_repository
         .unwrap();
     object.bytes = b"tampered".to_vec();
     let tampered = format.layer(&entries).unwrap();
-    manifest.layers = vec![app::domain::bundle::Blob::of(&tampered)];
+    manifest.layers = vec![app::domain::tenancy::bundle::Blob::of(&tampered)];
     let rewritten = format.manifest(&manifest).unwrap();
-    let described = app::domain::bundle::Blob::of(&rewritten);
+    let described = app::domain::tenancy::bundle::Blob::of(&rewritten);
     for (digest, bytes) in [
         (Address::of(&tampered), tampered),
         (described.digest, rewritten),

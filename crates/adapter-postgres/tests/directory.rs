@@ -3,10 +3,10 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::deletion::Deletion;
-use app::domain::name::{OrganisationName, RepositoryName};
-use app::domain::repository::RepositoryId;
-use app::port::driven::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::domain::tenancy::deletion::Deletion;
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use common::Harness;
 use test_support::contract::Deployment;
 

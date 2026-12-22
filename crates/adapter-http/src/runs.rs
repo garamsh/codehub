@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::changeset::Change;
-use app::domain::check::Command;
-use app::domain::file::FileKind;
-use app::domain::name::DraftName;
-use app::domain::path::{Path, Prefix};
-use app::domain::run::{
+use app::domain::checks::check::Command;
+use app::domain::checks::run::{
     NotWritten, Run, RunId, RunOutcome, RunResult, RunState, RunStream, WriteBack,
 };
-use app::port::driven::object_store::Grant;
-use app::port::driving::runs::{OutputFile, StartRun, StreamDownloads};
+use app::domain::source::changeset::Change;
+use app::domain::source::file::FileKind;
+use app::domain::source::path::{Path, Prefix};
+use app::domain::tenancy::name::DraftName;
+use app::port::driven::source::object_store::Grant;
+use app::port::driving::checks::runs::{OutputFile, StartRun, StreamDownloads};
 use axum::Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
@@ -267,7 +267,10 @@ impl From<OutputFile> for OutputFileBody {
         Self {
             path: output.path.to_string(),
             address: output.file.content.to_string(),
-            executable: matches!(output.file.kind, app::domain::file::FileKind::Executable),
+            executable: matches!(
+                output.file.kind,
+                app::domain::source::file::FileKind::Executable
+            ),
             chunked: output.file.chunked,
             download: output.download.into(),
             chunks: chunk_bodies(output.chunks),
@@ -293,8 +296,8 @@ pub async fn start(
 /// `run` as the caller reads it, with the grants to download the streams it reported.
 async fn read(
     ports: &ApiState,
-    caller: &app::domain::principal::Caller,
-    repository: app::domain::repository::RepositoryId,
+    caller: &app::domain::access::principal::Caller,
+    repository: app::domain::tenancy::repository::RepositoryId,
     run: Run,
 ) -> Result<Json<RunBody>, Problem> {
     let streams = ports.runs.streams(caller, repository, &run).await?;

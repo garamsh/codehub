@@ -22,7 +22,7 @@
 //! never asks it. A path that is not valid UTF-8 is denied without asking. The token client is
 //! one per organisation (`private_key_jwt`, ADR 0042): an organisation whose client the token
 //! endpoint refuses as `unauthorized_client` is denied (ADR 0043), and every other failure is
-//! [`app::port::driven::authorisation_decision::AuthorisationError::Backend`].
+//! [`app::port::driven::access::authorisation_decision::AuthorisationError::Backend`].
 //!
 //! # Repository changes
 //!

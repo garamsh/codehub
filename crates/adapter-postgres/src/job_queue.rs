@@ -1,18 +1,20 @@
-use app::domain::address::Address;
-use app::domain::check::CheckKey;
-use app::domain::draft::Instance;
-use app::domain::job::{
+use app::domain::access::principal::PrincipalId;
+use app::domain::checks::check::CheckKey;
+use app::domain::checks::job::{
     Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason,
 };
-use app::domain::job_token::JobTokenHash;
-use app::domain::name::{DraftName, OrganisationName};
-use app::domain::pool::{InstanceName, InstanceRecord, RunnerStatement};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::domain::run::{NewRun, Run, RunId, RunResult};
-use app::domain::runner::RegistrationId;
-use app::port::driven::job_queue::{JobKind, JobQueue, JobQueueError, Reporter, TokenClaim};
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
+use app::domain::checks::run::{NewRun, Run, RunId, RunResult};
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::address::Address;
+use app::domain::source::draft::Instance;
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::name::{DraftName, OrganisationName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::job_queue::{
+    JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
+};
 use sqlx::{FromRow, PgConnection, PgPool};
 
 use crate::conversion;

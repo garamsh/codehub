@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use adapter_distribution::{DistributionImages, InvalidSettings, Settings};
 use adapter_registry_jwt::{Es256RegistryTokenIssuance, InvalidKey};
-use app::port::driven::registry_token_issuance::RegistryTokenIssuance;
-use app::port::driven::repository_images::RepositoryImages;
+use app::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
+use app::port::driven::registry::repository_images::RepositoryImages;
 use clap::Args;
 
 use crate::settings::redact_url;

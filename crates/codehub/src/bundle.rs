@@ -7,10 +7,10 @@ use adapter_filesystem::FilesystemBundleStore;
 use adapter_oci::OciBundleFormat;
 use adapter_postgres::{PostgresChangesetLog, PostgresDerivedData, PostgresRepositoryDirectory};
 use adapter_s3::{S3BundleStore, S3ObjectStore};
-use app::domain::bundle::LAYER_LIMIT;
-use app::port::driven::bundle_store::BundleStore;
-use app::use_case::export_bundle::Export;
-use app::use_case::import_bundle::Import;
+use app::domain::tenancy::bundle::LAYER_LIMIT;
+use app::port::driven::tenancy::bundle_store::BundleStore;
+use app::use_case::tenancy::export_bundle::Export;
+use app::use_case::tenancy::import_bundle::Import;
 
 use crate::settings::{
     BundleCommand, BundleDestination, BundleDestinationOptions, BundleExportOptions,

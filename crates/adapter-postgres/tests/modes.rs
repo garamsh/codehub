@@ -12,16 +12,16 @@ use std::time::Duration;
 use adapter_postgres::{
     Database, DatabaseError, PostgresChangesetLog, PostgresJobQueue, PostgresOptions,
 };
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::job_token::JobTokenHash;
-use app::domain::name::Label;
-use app::domain::pool::RunnerStatement;
-use app::domain::repository::RepositoryId;
-use app::domain::runner::{NewRegistration, Placement, Registration};
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driven::job_queue::JobQueue;
-use app::port::driven::runner_registry::RunnerRegistry;
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::RunnerStatement;
+use app::domain::checks::runner::{NewRegistration, Placement, Registration};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::tenancy::name::Label;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use common::Harness;
 use common::proxy::{Fault, Proxy};
 use sqlx::postgres::PgConnectOptions;

@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3ObjectStore, Timeouts};
-use app::domain::address::Address;
-use app::domain::repository::RepositoryId;
-use app::port::driven::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::domain::source::address::Address;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
 use reqwest::StatusCode;
 
 const MAX_UPLOAD_SIZE: u64 = 1024;

@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use app::domain::job::{End, Job, JobId, Produced};
-use app::domain::run::Run;
-use app::port::driving::job_api::{AgentReport, Description};
-use app::port::driving::jobs::{ClaimedCache, ClaimedFile};
+use app::domain::checks::job::{End, Job, JobId, Produced};
+use app::domain::checks::run::Run;
+use app::port::driving::checks::job_api::{AgentReport, Description};
+use app::port::driving::checks::jobs::{ClaimedCache, ClaimedFile};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

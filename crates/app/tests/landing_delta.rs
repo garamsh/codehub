@@ -5,14 +5,14 @@ pub mod common;
 
 use std::collections::BTreeMap;
 
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::draft::{Draft, Instance};
-use app::domain::repository::RepositoryId;
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driving::source_control::{LandError, Landing};
-use app::use_case::land::land;
-use app::use_case::landing_attempts::LandingAttempts;
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::draft::{Draft, Instance};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driving::source::source_control::{LandError, Landing};
+use app::use_case::source::land::land;
+use app::use_case::source::landing_attempts::LandingAttempts;
 use common::Harness;
 use test_support::contract::Deployment;
 

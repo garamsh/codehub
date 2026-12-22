@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_changes::{
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
-use app::port::driven::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
+use app::port::driven::tenancy::directory_outbox::{DirectoryOutbox, DirectoryOutboxError};
 #[cfg(test)]
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::relay::{Delivery, DirectoryRelay, FIRST_BACKOFF, LEASE, MAX_BACKOFF, Pass};
+use app::use_case::tenancy::relay::{
+    Delivery, DirectoryRelay, FIRST_BACKOFF, LEASE, MAX_BACKOFF, Pass,
+};
 use common::Harness;
 use test_support::contract::Deployment;
 
@@ -249,7 +251,7 @@ async fn delivers_in_sequence_order_and_a_failure_holds_back_the_later_entries()
     harness
         .write_change(
             id,
-            app::port::driven::directory_changes::ChangeKind::Deleted,
+            app::port::driven::tenancy::directory_changes::ChangeKind::Deleted,
         )
         .await;
     let receiver = Receiver::new(Answer::Refuse);

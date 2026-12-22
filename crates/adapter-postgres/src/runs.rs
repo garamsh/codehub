@@ -2,20 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use app::domain::changeset::Change;
-use app::domain::draft::Instance;
-use app::domain::job::{Heartbeat, JobId, StopReason};
-use app::domain::job_token::JobTokenHash;
-use app::domain::name::DraftName;
-use app::domain::pool::{InstanceName, RunnerStatement};
-use app::domain::principal::PrincipalId;
-use app::domain::repository::RepositoryId;
-use app::domain::run::{
+use app::domain::access::principal::PrincipalId;
+use app::domain::checks::job::{Heartbeat, JobId, StopReason};
+use app::domain::checks::job_token::JobTokenHash;
+use app::domain::checks::pool::{InstanceName, RunnerStatement};
+use app::domain::checks::run::{
     NewRun, NotWritten, ObjectCounts, Run, RunId, RunOutcome, RunResult, RunState, RunStream,
     WriteBack,
 };
-use app::domain::runner::RegistrationId;
-use app::port::driven::job_queue::JobQueueError;
+use app::domain::checks::runner::RegistrationId;
+use app::domain::source::changeset::Change;
+use app::domain::source::draft::Instance;
+use app::domain::tenancy::name::DraftName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::job_queue::JobQueueError;
 use sqlx::{FromRow, PgPool};
 
 use crate::conversion;
@@ -242,7 +242,7 @@ fn result(row: &mut RunRow, outcome_text: &str) -> Result<RunResult, String> {
     })
 }
 
-fn paths(columns: &[Vec<u8>]) -> Result<Vec<app::domain::path::Path>, String> {
+fn paths(columns: &[Vec<u8>]) -> Result<Vec<app::domain::source::path::Path>, String> {
     columns.iter().map(|path| conversion::path(path)).collect()
 }
 
@@ -278,8 +278,9 @@ impl RunRow {
             .zip(self.cache_trees)
             .map(|(path, tree)| Ok((path, conversion::address(tree)?)))
             .collect::<Result<_, String>>()?;
-        let timeout = app::domain::check::Timeout::new(unsigned(self.timeout_seconds, "timeout")?)
-            .map_err(|error| format!("a stored run has a bad timeout: {error}"))?;
+        let timeout =
+            app::domain::checks::check::Timeout::new(unsigned(self.timeout_seconds, "timeout")?)
+                .map_err(|error| format!("a stored run has a bad timeout: {error}"))?;
         Ok(Run {
             id: RunId::new(unsigned(self.id, "identifier")?),
             state,
@@ -299,7 +300,7 @@ impl RunRow {
                 instance: Instance::new(unsigned(self.instance, "instance")?),
                 version: unsigned(self.version, "version")?,
                 base: self.base.map(conversion::address).transpose()?,
-                command: app::domain::check::Command::new(&self.command)
+                command: app::domain::checks::check::Command::new(&self.command)
                     .map_err(|error| format!("a stored run has a bad command: {error}"))?,
                 prefix: conversion::prefix(&self.prefix)?,
                 add: paths(&self.add_paths)?.into_iter().collect(),
@@ -399,7 +400,7 @@ pub(crate) async fn find(
         .fetch_optional(pool)
         .await
         .map_err(backend)?
-        .ok_or_else(|| JobQueueError::NotFound(app::domain::job::JobId::new(id.value())))?;
+        .ok_or_else(|| JobQueueError::NotFound(app::domain::checks::job::JobId::new(id.value())))?;
     run(row)
 }
 
@@ -424,9 +425,9 @@ pub(crate) async fn cancel(
         Some(row) => run(row),
         None => {
             find(pool, statements, id).await?;
-            Err(JobQueueError::Finished(app::domain::job::JobId::new(
-                id.value(),
-            )))
+            Err(JobQueueError::Finished(
+                app::domain::checks::job::JobId::new(id.value()),
+            ))
         }
     }
 }

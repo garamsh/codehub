@@ -9,21 +9,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use adapter_memory::MemoryChangesetLog;
-use app::domain::address::Address;
-use app::domain::changeset::Changeset;
-use app::domain::job::{JobResult, Outcome, Produced};
-use app::domain::path::Path;
-use app::domain::proposal::ProposalName;
-use app::domain::repository::RepositoryId;
-use app::domain::revert::Revert;
-use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driven::check_definitions::CheckDefinitions;
-use app::port::driving::jobs::{Jobs, JobsError};
-use app::port::driving::revert::RevertError;
-use app::port::driving::source_control::LandError;
-use app::use_case::jobs::{JobsAdapters, JobsService};
-use app::use_case::landing_attempts::LandingAttempts;
-use app::use_case::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::domain::checks::job::{JobResult, Outcome, Produced};
+use app::domain::source::address::Address;
+use app::domain::source::changeset::Changeset;
+use app::domain::source::path::Path;
+use app::domain::source::proposal::ProposalName;
+use app::domain::source::revert::Revert;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driving::checks::jobs::{Jobs, JobsError};
+use app::port::driving::checks::revert::RevertError;
+use app::port::driving::source::source_control::LandError;
+use app::use_case::checks::jobs::{JobsAdapters, JobsService};
+use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
+use app::use_case::source::landing_attempts::LandingAttempts;
 use common::Harness;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use test_support::contract::runner_deployment::{
@@ -142,7 +142,7 @@ async fn setup(
 ) -> (
     Repo<'_, Harness>,
     Address,
-    app::domain::job::JobId,
+    app::domain::checks::job::JobId,
     Arc<LosingLog>,
 ) {
     let ada = harness.caller("ada").await;
@@ -169,7 +169,7 @@ async fn setup(
 async fn report(
     harness: &Harness,
     log: &Arc<LosingLog>,
-    job: app::domain::job::JobId,
+    job: app::domain::checks::job::JobId,
     attempts: u32,
 ) -> Result<(), JobsError> {
     let checks = Arc::new(PostLandChecks::new(

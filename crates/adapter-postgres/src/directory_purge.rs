@@ -1,6 +1,6 @@
-use app::domain::name::OrganisationName;
-use app::domain::repository::RepositoryId;
-use app::port::driven::directory_purge::{
+use app::domain::tenancy::name::OrganisationName;
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
 use sqlx::PgPool;
