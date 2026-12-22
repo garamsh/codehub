@@ -8,6 +8,8 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Images
 - Server roles
 - Exporting and importing a repository
+- Backing up the repositories
+- Collecting unreferenced objects
 - Kubernetes
 - Secret contract
 - Server settings
@@ -92,6 +94,18 @@ With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or
 - `codehub bundle backup --organisation acme --repository widgets --backup-destination s3://backups/codehub` backs one repository up now under the same lease, and prunes its layout; it refuses while a worker is backing it up.
 - To restore, import the layout: `codehub bundle import --from s3://backups/codehub/<repository id> --organisation acme --repository widgets-restored`. An increment holds every layer of its base, so the newest bundle imports alone.
 - `codehub_bundle_backups_total` counts the passes by `outcome`: `full`, `increment`, `unchanged`, `pruned` or `failed`.
+
+## Collecting unreferenced objects
+
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083). An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+
+- A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
+- A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
+- What is referenced is what any changeset the log holds names, on a ref or not, what an open workspace stages, the trees of the cache refs and the outputs of the jobs and runs, followed to their files and chunks. Cache refs and outputs are kept however old for now; their removal after the output retention is not built.
+- An upload or a request that references a marked object removes the mark first, so the object stays. One that meets an object a sweep has claimed for deletion is answered as missing it, as an object never uploaded is.
+- A sweep that cannot read a tree or a chunk list a reference reaches deletes nothing and fails.
+- Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
+- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
 
 ## Kubernetes
 
@@ -242,6 +256,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--backup-increments` | `CODEHUB_BACKUP_INCREMENTS` | no | worker, all | Increments, 0 to 1000, default 30, after a full backup before the next is full again. |
 | `--backup-retention-days` | `CODEHUB_BACKUP_RETENTION_DAYS` | no | worker, all | Days, 1 to 36500, default 30, a backup is kept; a repository's newest is kept until it is purged. |
 | `--bundle-s3-endpoint`, `--bundle-s3-region`, `--bundle-s3-access-key`, `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_*` | no | worker, all | The store of an `s3` backup destination; the object store's settings where unset. |
+| `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
+| `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
 ## Runner options
 

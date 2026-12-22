@@ -17,7 +17,6 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::backup_schedule::BackupSchedule;
 use app::port::driven::tenancy::bundle_format::BundleFormat;
 use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;

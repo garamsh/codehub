@@ -129,6 +129,20 @@ pub trait ChangesetLog: Send + Sync {
         &self,
         repository: RepositoryId,
     ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError>;
+
+    /// Up to `limit` of the repository's changesets, on any ref or none, with their identifiers,
+    /// by identifier from the first after `after`; what a collection sweep reads to find the
+    /// objects the log references (ADR 0083).
+    ///
+    /// # Errors
+    ///
+    /// The log's [`ChangesetLogError`].
+    async fn changesets(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError>;
 }
 
 /// Why the changeset log refused or did not answer.

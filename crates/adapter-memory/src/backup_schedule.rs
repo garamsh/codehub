@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use app::domain::tenancy::repository::RepositoryId;
@@ -9,15 +10,25 @@ use app::port::driven::tenancy::directory_purge::ClaimToken;
 use crate::lock;
 use crate::repository_directory::{BackupRow, Directory};
 
-/// The backup schedule of a [`MemoryRepositoryDirectory`](crate::MemoryRepositoryDirectory)'s
-/// repositories.
+/// Which of a directory's two schedules a [`MemoryBackupSchedule`] keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kept {
+    /// The backups' (ADR 0071).
+    Backups,
+    /// The collections' (ADR 0083).
+    Collections,
+}
+
+/// The backup schedule, or the collection schedule, of a
+/// [`MemoryRepositoryDirectory`](crate::MemoryRepositoryDirectory)'s repositories.
 pub struct MemoryBackupSchedule {
     directory: Arc<Mutex<Directory>>,
+    kept: Kept,
 }
 
 impl MemoryBackupSchedule {
-    pub(crate) fn new(directory: Arc<Mutex<Directory>>) -> Self {
-        Self { directory }
+    pub(crate) fn new(directory: Arc<Mutex<Directory>>, kept: Kept) -> Self {
+        Self { directory, kept }
     }
 }
 
@@ -39,8 +50,22 @@ impl Directory {
         }
     }
 
+    fn rows(&mut self, kept: Kept) -> &mut BTreeMap<RepositoryId, BackupRow> {
+        match kept {
+            Kept::Backups => &mut self.backups,
+            Kept::Collections => &mut self.collections,
+        }
+    }
+
+    fn rows_of(&self, kept: Kept) -> &BTreeMap<RepositoryId, BackupRow> {
+        match kept {
+            Kept::Backups => &self.backups,
+            Kept::Collections => &self.collections,
+        }
+    }
+
     /// Gives every live repository without a row one, due at once.
-    fn schedule_new(&mut self) {
+    fn schedule_new(&mut self, kept: Kept) {
         let live: Vec<RepositoryId> = self
             .organisations
             .values()
@@ -48,7 +73,7 @@ impl Directory {
             .filter(|id| self.standing(*id) == Some(Standing::Live))
             .collect();
         for id in live {
-            self.backups.entry(id).or_insert(BackupRow {
+            self.rows(kept).entry(id).or_insert(BackupRow {
                 due_at: i64::MIN,
                 claim: None,
             });
@@ -56,11 +81,17 @@ impl Directory {
     }
 
     /// Claims the layout of `repository`, which no unlapsed claim holds.
-    fn take(&mut self, repository: RepositoryId, now: i64, lease: i64) -> Option<BackupClaim> {
+    fn take(
+        &mut self,
+        kept: Kept,
+        repository: RepositoryId,
+        now: i64,
+        lease: i64,
+    ) -> Option<BackupClaim> {
         let standing = self.standing(repository)?;
         self.backup_claims = self.backup_claims.saturating_add(1);
         let token = ClaimToken::new(self.backup_claims);
-        let row = self.backups.get_mut(&repository)?;
+        let row = self.rows(kept).get_mut(&repository)?;
         row.claim = Some((token, now.saturating_add(lease)));
         Some(BackupClaim {
             repository,
@@ -69,8 +100,8 @@ impl Directory {
         })
     }
 
-    fn holds(&self, claim: &BackupClaim, now: Option<i64>) -> bool {
-        self.backups
+    fn holds(&self, kept: Kept, claim: &BackupClaim, now: Option<i64>) -> bool {
+        self.rows_of(kept)
             .get(&claim.repository)
             .and_then(|row| row.claim)
             .is_some_and(|(token, until)| token == claim.token && now.is_none_or(|now| until > now))
@@ -85,9 +116,9 @@ impl BackupSchedule for MemoryBackupSchedule {
         lease: i64,
     ) -> Result<Option<BackupClaim>, BackupScheduleError> {
         let mut directory = lock(&self.directory);
-        directory.schedule_new();
+        directory.schedule_new(self.kept);
         let due = directory
-            .backups
+            .rows_of(self.kept)
             .iter()
             .filter(|(id, row)| {
                 row.due_at <= now
@@ -96,7 +127,7 @@ impl BackupSchedule for MemoryBackupSchedule {
             })
             .min_by_key(|(id, row)| (row.due_at, **id))
             .map(|(id, _)| *id);
-        Ok(due.and_then(|repository| directory.take(repository, now, lease)))
+        Ok(due.and_then(|repository| directory.take(self.kept, repository, now, lease)))
     }
 
     async fn claim_repository(
@@ -106,13 +137,13 @@ impl BackupSchedule for MemoryBackupSchedule {
         lease: i64,
     ) -> Result<Option<BackupClaim>, BackupScheduleError> {
         let mut directory = lock(&self.directory);
-        directory.schedule_new();
+        directory.schedule_new(self.kept);
         let free = directory
-            .backups
+            .rows_of(self.kept)
             .get(&repository)
             .is_some_and(|row| row.claim.is_none_or(|(_, until)| until <= now));
         Ok(free
-            .then(|| directory.take(repository, now, lease))
+            .then(|| directory.take(self.kept, repository, now, lease))
             .flatten())
     }
 
@@ -123,10 +154,10 @@ impl BackupSchedule for MemoryBackupSchedule {
         lease: i64,
     ) -> Result<bool, BackupScheduleError> {
         let mut directory = lock(&self.directory);
-        if !directory.holds(claim, Some(now)) {
+        if !directory.holds(self.kept, claim, Some(now)) {
             return Ok(false);
         }
-        if let Some(row) = directory.backups.get_mut(&claim.repository) {
+        if let Some(row) = directory.rows(self.kept).get_mut(&claim.repository) {
             row.claim = Some((claim.token, now.saturating_add(lease)));
         }
         Ok(true)
@@ -134,8 +165,8 @@ impl BackupSchedule for MemoryBackupSchedule {
 
     async fn finish(&self, claim: &BackupClaim, next: i64) -> Result<(), BackupScheduleError> {
         let mut directory = lock(&self.directory);
-        if directory.holds(claim, None)
-            && let Some(row) = directory.backups.get_mut(&claim.repository)
+        if directory.holds(self.kept, claim, None)
+            && let Some(row) = directory.rows(self.kept).get_mut(&claim.repository)
         {
             *row = BackupRow {
                 due_at: next,
@@ -147,8 +178,8 @@ impl BackupSchedule for MemoryBackupSchedule {
 
     async fn forget(&self, claim: &BackupClaim) -> Result<(), BackupScheduleError> {
         let mut directory = lock(&self.directory);
-        if directory.holds(claim, None) {
-            directory.backups.remove(&claim.repository);
+        if directory.holds(self.kept, claim, None) {
+            directory.rows(self.kept).remove(&claim.repository);
         }
         Ok(())
     }

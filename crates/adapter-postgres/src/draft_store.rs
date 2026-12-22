@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
+use app::domain::source::file::File;
 use app::domain::source::path::Path;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
@@ -302,6 +303,24 @@ impl DraftStore for PostgresDraftStore {
                     instance: Instance::new(u64::try_from(id).map_err(backend)?),
                     version: u64::try_from(version).map_err(backend)?,
                 })
+            })
+            .collect()
+    }
+    async fn staged(&self, repository: RepositoryId) -> Result<Vec<File>, DraftStoreError> {
+        let repository = conversion::repository_column(repository).map_err(backend)?;
+        self.statements
+            .query_as::<(String, Vec<u8>)>(
+                "select c.kind, c.content from draft_changes c join drafts d on d.id = c.draft \
+                 where d.repository = $1 and c.content is not null",
+            )
+            .bind(repository)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .into_iter()
+            .map(|(kind, content)| {
+                let content = conversion::address(content).map_err(DraftStoreError::Backend)?;
+                conversion::file(&kind, content).map_err(DraftStoreError::Backend)
             })
             .collect()
     }

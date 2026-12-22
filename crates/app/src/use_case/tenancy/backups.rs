@@ -101,16 +101,35 @@ pub struct Backups<E> {
     pub environment: Arc<E>,
 }
 
-fn seconds(duration: Duration) -> i64 {
+pub(crate) fn seconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// Renews a claim between a backup's steps, and stops the backup once the claim is lost.
-struct Renewal<'a, E> {
+/// Renews a claim between a sweep's steps, and stops the sweep once the claim is lost.
+pub(crate) struct Renewal<'a, E> {
     schedule: &'a dyn BackupSchedule,
     claim: BackupClaim,
     environment: &'a E,
     renewed: Mutex<Duration>,
+}
+
+impl<'a, E> Renewal<'a, E>
+where
+    E: BackgroundEnvironment,
+{
+    /// The renewal of `claim`, just taken from `schedule`.
+    pub(crate) fn new(
+        schedule: &'a dyn BackupSchedule,
+        claim: BackupClaim,
+        environment: &'a E,
+    ) -> Self {
+        Self {
+            schedule,
+            claim,
+            environment,
+            renewed: Mutex::new(environment.monotonic()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -244,12 +263,8 @@ where
         };
         let backed_up = match claim.standing {
             Standing::Live => {
-                let renewal = Renewal {
-                    schedule: self.schedule.as_ref(),
-                    claim: *claim,
-                    environment: self.environment.as_ref(),
-                    renewed: Mutex::new(self.environment.monotonic()),
-                };
+                let renewal =
+                    Renewal::new(self.schedule.as_ref(), *claim, self.environment.as_ref());
                 let backup = Backup {
                     directory: self.directory.as_ref(),
                     log: self.log.as_ref(),

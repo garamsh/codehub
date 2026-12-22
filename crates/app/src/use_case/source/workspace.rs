@@ -9,6 +9,7 @@ use crate::domain::source::draft::{ChangeStatus, Draft, DraftId, Edit, Precondit
 use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::source::collection_marks::CollectionMarks;
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::source::object_store::ObjectStore;
@@ -16,7 +17,7 @@ use crate::port::driving::source::source_control::{
     ChangedPath, PathDiff, Workspace, WorkspaceError,
 };
 use crate::use_case::source::read_file::file_at;
-use crate::use_case::source::stored_file::{Defect, chunk_downloads, defect};
+use crate::use_case::source::stored_file::{Defect, chunk_downloads, first_defect};
 
 /// One path a draft changes against its base.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -277,6 +278,7 @@ async fn failed(
 /// `repository`'s object store, so that a snapshot applies whole or not at all.
 pub(crate) async fn require_uploaded(
     objects: &dyn ObjectStore,
+    marks: &dyn CollectionMarks,
     repository: RepositoryId,
     edits: &BTreeMap<Path, Edit>,
     max_file_size: u64,
@@ -285,14 +287,11 @@ pub(crate) async fn require_uploaded(
         Edit::Record(Change::File(file)) => Some((path, *file)),
         Edit::Record(Change::Deletion) | Edit::Restore => None,
     });
-    for (path, file) in files {
-        match defect(objects, repository, path, file, max_file_size).await? {
-            None => {}
-            Some(Defect::Missing(address)) => return Err(WorkspaceError::ObjectMissing(address)),
-            Some(Defect::Refused(refusal)) => {
-                return Err(WorkspaceError::FileRefused(file.content, refusal));
-            }
+    match first_defect(objects, marks, repository, files, max_file_size).await? {
+        None => Ok(()),
+        Some((_, Defect::Missing(address))) => Err(WorkspaceError::ObjectMissing(address)),
+        Some((file, Defect::Refused(refusal))) => {
+            Err(WorkspaceError::FileRefused(file.content, refusal))
         }
     }
-    Ok(())
 }

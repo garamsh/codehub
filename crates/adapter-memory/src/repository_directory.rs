@@ -9,7 +9,7 @@ use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange
 use app::port::driven::tenancy::directory_purge::ClaimToken;
 use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 
-use crate::backup_schedule::MemoryBackupSchedule;
+use crate::backup_schedule::{Kept, MemoryBackupSchedule};
 use crate::directory_outbox::MemoryDirectoryOutbox;
 use crate::directory_purge::MemoryDirectoryPurge;
 use crate::job_queue::{Cancellation, MemoryJobQueue};
@@ -44,6 +44,8 @@ pub(crate) struct Directory {
     pub(crate) purge_claims: u64,
     /// When each layout backed up so far is next due, and its claim; kept past a purge.
     pub(crate) backups: BTreeMap<RepositoryId, BackupRow>,
+    /// When each repository is next collected, and its claim (ADR 0083).
+    pub(crate) collections: BTreeMap<RepositoryId, BackupRow>,
     /// The token of the latest backup claim.
     pub(crate) backup_claims: u64,
 }
@@ -181,7 +183,13 @@ impl MemoryRepositoryDirectory {
     /// The backup schedule of this directory's repositories.
     #[must_use]
     pub fn backups(&self) -> MemoryBackupSchedule {
-        MemoryBackupSchedule::new(Arc::clone(&self.directory))
+        MemoryBackupSchedule::new(Arc::clone(&self.directory), Kept::Backups)
+    }
+
+    /// The collection schedule of this directory's repositories (ADR 0083).
+    #[must_use]
+    pub fn collections(&self) -> MemoryBackupSchedule {
+        MemoryBackupSchedule::new(Arc::clone(&self.directory), Kept::Collections)
     }
 
     /// Writes the entry of a further change to `repository`, with a sequence one above its last,

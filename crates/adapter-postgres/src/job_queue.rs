@@ -13,7 +13,7 @@ use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::job_queue::{
-    JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
+    JobKind, JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
 };
 use sqlx::{FromRow, PgConnection, PgPool};
 
@@ -925,4 +925,73 @@ impl JobQueue for PostgresJobQueue {
         transaction.commit().await.map_err(backend)?;
         Ok(timed_out)
     }
+
+    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
+        let repository = conversion::repository_column(repository).map_err(backend)?;
+        let address = |bytes: Vec<u8>| conversion::address(bytes).map_err(backend);
+        let mut referenced = Referenced::default();
+        let outputs = self
+            .statements
+            .query_scalar::<Vec<u8>>(
+                "select output_tree from jobs where repository = $1 and output_tree is not null",
+            )
+            .bind(repository)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        for tree in outputs {
+            referenced.trees.push(address(tree)?);
+        }
+        let runs = self
+            .statements
+            .query_as::<RunReferences>(
+                "select file_kinds, file_contents, cache_trees, stdout_address, stderr_address, \
+                     output_tree, change_kinds, change_contents \
+                 from runs where repository = $1",
+            )
+            .bind(repository)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        for run in runs {
+            for (kind, content) in run.file_kinds.iter().zip(run.file_contents) {
+                referenced
+                    .files
+                    .push(conversion::file(kind, address(content)?).map_err(backend)?);
+            }
+            for tree in run.cache_trees.into_iter().chain(run.output_tree) {
+                referenced.trees.push(address(tree)?);
+            }
+            for stream in run.stdout_address.into_iter().chain(run.stderr_address) {
+                referenced.objects.push(address(stream)?);
+            }
+            let changes = run
+                .change_kinds
+                .unwrap_or_default()
+                .into_iter()
+                .zip(run.change_contents.unwrap_or_default());
+            for (kind, content) in changes {
+                // A deletion's content is empty.
+                if kind != "deleted" {
+                    referenced
+                        .files
+                        .push(conversion::file(&kind, address(content)?).map_err(backend)?);
+                }
+            }
+        }
+        Ok(referenced)
+    }
+}
+
+/// The columns of a run that name objects.
+#[derive(FromRow)]
+struct RunReferences {
+    file_kinds: Vec<String>,
+    file_contents: Vec<Vec<u8>>,
+    cache_trees: Vec<Vec<u8>>,
+    stdout_address: Option<Vec<u8>>,
+    stderr_address: Option<Vec<u8>>,
+    output_tree: Option<Vec<u8>>,
+    change_kinds: Option<Vec<String>>,
+    change_contents: Option<Vec<Vec<u8>>>,
 }

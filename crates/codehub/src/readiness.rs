@@ -93,7 +93,7 @@ mod tests {
     use super::*;
     use app::domain::tenancy::deletion::Deletion;
     use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-    use app::port::driven::source::object_store::{Grant, ObjectStoreError};
+    use app::port::driven::source::object_store::{Grant, ObjectStoreError, Written};
     use app::port::driven::tenancy::repository_directory::DirectoryError;
 
     /// How a stand-in answers.
@@ -249,6 +249,19 @@ mod tests {
 
         async fn remove_batch(&self, _: RepositoryId) -> Result<u64, ObjectStoreError> {
             Ok(0)
+        }
+
+        async fn written(
+            &self,
+            _: RepositoryId,
+            _: Option<Address>,
+            _: usize,
+        ) -> Result<Vec<Written>, ObjectStoreError> {
+            Ok(Vec::new())
+        }
+
+        async fn remove(&self, _: RepositoryId, _: &[Address]) -> Result<(), ObjectStoreError> {
+            Ok(())
         }
     }
 

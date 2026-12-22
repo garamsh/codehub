@@ -14,7 +14,7 @@ use app::port::driven::access::identity_verification::{IdentityError, IdentityVe
 use app::port::driven::checks::backlog::{
     Backlog, BacklogError, BacklogReading, PoolBacklog, QueueBacklog,
 };
-use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
 use app::port::driven::tenancy::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
 };
@@ -87,6 +87,19 @@ struct FailingStore(ObjectStoreError);
 
 #[async_trait::async_trait]
 impl ObjectStore for FailingStore {
+    async fn written(
+        &self,
+        _: RepositoryId,
+        _: Option<Address>,
+        _: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn remove(&self, _: RepositoryId, _: &[Address]) -> Result<(), ObjectStoreError> {
+        Err(self.0.clone())
+    }
+
     async fn put(&self, _: RepositoryId, _: Vec<u8>) -> Result<Address, ObjectStoreError> {
         Err(self.0.clone())
     }

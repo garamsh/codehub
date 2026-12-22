@@ -149,6 +149,13 @@ backup:
   increments: 30
   retentionDays: 30
 
+# The worker's collection of the objects nothing references (ADR 0083): a sweep of each repository
+# every `intervalHours` marks what was written more than `graceDays` ago and is not referenced, and
+# deletes it at the first sweep a grace later. `graceDays` is at least 2.
+collection:
+  intervalHours: 24
+  graceDays: 7
+
 # `codehub migrate`, a Job that runs before an install and before an upgrade, so a new version's
 # pods find the schema they need.
 migrate:

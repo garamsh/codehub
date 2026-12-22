@@ -159,6 +159,14 @@ fn describe() {
         observability::BUNDLE_BACKUPS,
         "Passes of the backup sweep over one repository's layout, by outcome: full, increment, unchanged, pruned or failed"
     );
+    metrics::describe_counter!(
+        observability::COLLECTION_SWEEPS,
+        "Passes of the collection sweep over one repository, by outcome: swept, skipped, stopped or failed"
+    );
+    metrics::describe_counter!(
+        observability::COLLECTION_OBJECTS,
+        "Objects the collection sweep marked, deleted, or kept because they were referenced again, by outcome"
+    );
     metrics::describe_histogram!(
         observability::OUTBOUND_DURATION,
         metrics::Unit::Seconds,

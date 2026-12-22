@@ -20,7 +20,7 @@ use crate::port::driven::access::authorisation_decision::{
 };
 use crate::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use crate::port::driven::checks::backlog::{Backlog, BacklogError, PoolBacklog, QueueBacklog};
-use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError};
+use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
 use crate::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
@@ -35,6 +35,10 @@ pub const LANDING_ATTEMPTS: &str = "codehub_landing_attempts";
 pub const LANDING_SWAPS_LOST: &str = "codehub_landing_swaps_lost_total";
 /// Passes of the backup sweep over one layout, by outcome.
 pub const BUNDLE_BACKUPS: &str = "codehub_bundle_backups_total";
+/// Passes of the collection sweep over one repository, by outcome.
+pub const COLLECTION_SWEEPS: &str = "codehub_collection_sweeps_total";
+/// Objects the collection sweep marked, deleted or found referenced again, by what it did.
+pub const COLLECTION_OBJECTS: &str = "codehub_collection_objects_total";
 /// Seconds an outbound call took, by dependency.
 pub const OUTBOUND_DURATION: &str = "codehub_outbound_call_duration_seconds";
 /// Outbound calls that failed, by dependency.
@@ -253,6 +257,35 @@ impl<T: ObjectStore> ObjectStore for Observed<T> {
             "remove_batch",
             store_failed,
             self.inner.remove_batch(repository),
+        )
+        .await
+    }
+
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        outbound(
+            self.dependency,
+            "written",
+            store_failed,
+            self.inner.written(repository, after, limit),
+        )
+        .await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        outbound(
+            self.dependency,
+            "remove",
+            store_failed,
+            self.inner.remove(repository, addresses),
         )
         .await
     }

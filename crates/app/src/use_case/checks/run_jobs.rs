@@ -21,6 +21,7 @@ use crate::port::driven::access::membership::Access;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
+use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::source::object_store::ObjectStore;
@@ -34,7 +35,7 @@ use crate::use_case::checks::cache_refs::{CacheOutcome, move_workspace_cache_ref
 use crate::use_case::checks::jobs::{claimed_file, covered, relative, store_tree, walk_tree};
 use crate::use_case::checks::runs::workspace_files;
 use crate::use_case::source::list_files::files_under;
-use crate::use_case::source::stored_file::defect;
+use crate::use_case::source::stored_file::{first_defect, keep};
 
 /// Hands out the jobs of runs and ends them.
 pub(crate) struct RunJobs {
@@ -46,6 +47,7 @@ pub(crate) struct RunJobs {
     authorisation: Arc<dyn AuthorisationDecision>,
     directory: Arc<dyn RepositoryDirectory>,
     principals: Arc<dyn PrincipalDirectory>,
+    marks: Arc<dyn CollectionMarks>,
     max_file_size: u64,
 }
 
@@ -73,7 +75,22 @@ impl RunJobs {
             authorisation,
             directory,
             principals,
+            marks: Arc::new(Unmarked),
             max_file_size: DEFAULT_MAX_FILE_SIZE,
+        }
+    }
+
+    /// These run jobs keeping what a report names from collection by `marks`, through which
+    /// `objects` writes (ADR 0083).
+    pub(crate) fn with_collection_marks(
+        self,
+        objects: Arc<dyn ObjectStore>,
+        marks: Arc<dyn CollectionMarks>,
+    ) -> Self {
+        Self {
+            objects,
+            marks,
+            ..self
         }
     }
 
@@ -308,8 +325,17 @@ impl RunJobs {
         repository: RepositoryId,
         report: &RunReport,
     ) -> Result<bool, JobsError> {
-        for stream in report.stdout.iter().chain(&report.stderr) {
-            if !self.objects.exists(repository, stream.address).await? {
+        let streams: Vec<Address> = report
+            .stdout
+            .iter()
+            .chain(&report.stderr)
+            .map(|stream| stream.address)
+            .collect();
+        if keep(&*self.marks, repository, &streams).await?.is_some() {
+            return Ok(false);
+        }
+        for stream in &streams {
+            if !self.objects.exists(repository, *stream).await? {
                 return Ok(false);
             }
         }
@@ -325,15 +351,15 @@ impl RunJobs {
                 Change::File(file) => Some((path, *file)),
                 Change::Deletion => None,
             });
-        for (path, file) in produced.chain(changed) {
-            if defect(&*self.objects, repository, path, file, self.max_file_size)
-                .await?
-                .is_some()
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(first_defect(
+            &*self.objects,
+            &*self.marks,
+            repository,
+            produced.chain(changed),
+            self.max_file_size,
+        )
+        .await?
+        .is_none())
     }
 
     /// The workspace of `held`'s principal, where it is still the instance `held` started in.

@@ -196,10 +196,11 @@ The ports below follow from the decisions, named for the conversation and in the
 - **Preconditions on a stage and a snapshot** (ADR 0103): the `path` type (`Precondition` in `crates/app/src/domain/source/draft.rs`), checked on each attempt of the record's compare-and-swap (`record_if` in `crates/app/src/use_case/source/workspace.rs`), `if` on the request bodies and 409 naming every failed path (`crates/adapter-http/src/source_control.rs`, `crates/adapter-http/src/workspace.rs`).
 - **Storage**: PostgreSQL behind `crates/adapter-postgres` with its forward-only migrations under `crates/adapter-postgres/migrations/`, primary discovery, retries and the read replica (ADR 0054); objects in S3 under `objects/<repository id>/<sha256 hex>` (`crates/adapter-s3/src/object_store.rs`).
 - **The `actions-to-checks` converter** (ADR 0104): the mapping in `crates/adapter-github-actions` (`src/job.rs` per job and step, `src/matrix.rs` for literal matrices, `src/name.rs` for check names), the writer `write_checks` in `crates/adapter-toml/src/write.rs`, whose output reads back to the same definitions, and the binary package `crates/actions-to-checks`, shipped at `/usr/local/bin/actions-to-checks` in the `codehub/ch` image (`deploy/ch.Dockerfile`).
+- **Object collection** (ADR 0083): the `worker`'s two-pass sweep of each repository's objects (`crates/app/src/use_case/source/collection.rs`), the marks a reference removes or is refused by (`crates/app/src/use_case/source/stored_file.rs`, `crates/app/src/use_case/source/kept_objects.rs`), kept in `collection_marks` and scheduled in `repository_collections` (migration `0039_collection.sql`); what any changeset, open workspace, cache ref, job or run references is kept, proposal refs included (ADR 0105).
 
 ## Decided, not built
 
-- **Object retention and collection** by the `worker`'s two-pass sweep (ADR 0083), keeping what a proposal ref reaches as what a ref reaches (ADR 0105).
+- **The removal of a lost swap's changeset and derived rows** once no ref reaches them, which until then keep the objects they name (ADR 0083).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098).
 
 ## Rationale

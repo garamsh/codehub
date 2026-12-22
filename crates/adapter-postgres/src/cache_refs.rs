@@ -203,4 +203,19 @@ impl CacheRefs for PostgresCacheRefs {
             .map_err(backend)?;
         Ok(())
     }
+
+    async fn trees(&self, repository: RepositoryId) -> Result<Vec<Address>, CacheRefsError> {
+        self.statements
+            .query_scalar::<Vec<u8>>(
+                "select tree from cache_refs where repository = $1 \
+                 union select tree from workspace_cache_refs where repository = $1",
+            )
+            .bind(conversion::repository_column(repository).map_err(backend)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .into_iter()
+            .map(|tree| conversion::address(tree).map_err(backend))
+            .collect()
+    }
 }
