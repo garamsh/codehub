@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::response::IntoResponse;
 
-use adapter_http::{ApiState, NpmRegistry, Pause, RunnerSettings};
+use adapter_http::{ApiState, InFlight, NpmRegistry, Pause, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
@@ -965,6 +965,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )),
             public_url: npm.public_url,
             publish_limit: npm.publish_limit,
+            publishing: InFlight::new(npm.publish_concurrency),
         })
     });
     let assembly = Assembly {

@@ -94,12 +94,16 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
             packages: Arc::new(stores.npm()),
             public_url: NPM_URL.to_owned(),
             publish_limit: NPM_PUBLISH_LIMIT,
+            publishing: InFlight::new(NPM_PUBLISH_CONCURRENCY),
         })),
     }
 }
 
 /// The largest publication the fixture's npm registries read, in bytes.
 pub const NPM_PUBLISH_LIMIT: usize = 4 << 20;
+
+/// The publications the test router reads at once.
+pub const NPM_PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN;
 
 /// Limits no test but the ones of the limits reaches: a thousand requests a second a principal,
 /// ten thousand in flight, a minute a request and a mebibyte a body.
@@ -229,6 +233,12 @@ impl Api {
         body: Option<Value>,
     ) -> Reply {
         send(self.router.clone(), method, uri, token, body).await
+    }
+
+    /// The router the fixture sends to, for a request it builds itself.
+    #[must_use]
+    pub fn router(&self) -> Router {
+        self.router.clone()
     }
 
     /// Sends a `GET` with `token`.

@@ -232,6 +232,21 @@ impl PackageIndex for PostgresPackageIndex {
             self.point(&mut transaction, name, id, tag, &published.version)
                 .await?;
         }
+        // The first version is `latest` too, whatever tag it was published under; `latest` is
+        // never removed, so only a package's first publication finds it missing.
+        self.statements
+            .query(
+                "insert into npm_dist_tags (repository, package, tag, version) \
+                 values ($1, $2, $3, $4) \
+                 on conflict (package, tag) do nothing",
+            )
+            .bind(id)
+            .bind(name.to_string())
+            .bind(DistTag::latest().as_str())
+            .bind(published.version.as_str())
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?;
         transaction.commit().await.map_err(backend)
     }
 

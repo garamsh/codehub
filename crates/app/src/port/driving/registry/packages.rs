@@ -74,6 +74,20 @@ pub trait Packages: Send + Sync {
         version: &PackageVersion,
     ) -> Result<Vec<u8>, PackagesError>;
 
+    /// Refuses, before the publication is read, a caller who may not publish `name` whatever the
+    /// publication says: one outside the name's scope, or one without `image_push` on the
+    /// repository the name is bound to. [`Packages::publish`] decides again.
+    ///
+    /// # Errors
+    ///
+    /// [`PackagesError::OtherScope`] or [`PackagesError::PublishDenied`], or the error of a port.
+    async fn may_publish(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PackageName,
+    ) -> Result<(), PackagesError>;
+
     /// Publishes `publication`, binding its name to the repository its `repository` field names
     /// where nothing has bound it yet. Of two publications of one version, one succeeds.
     ///
@@ -143,11 +157,13 @@ pub enum PackagesError {
     RepositoryUrl(RepositoryUrlError, Origin),
     /// The `repository` field names a repository of an organisation other than the scope's.
     RepositoryOfOtherOrganisation,
-    /// The caller may not publish to the repository named: it does not exist, or the caller does
-    /// not hold its `image_push`. Both read alike, so neither tells which.
-    PublishDenied(OrganisationName, RepositoryName),
+    /// The caller may not publish the package: the repository named does not exist, the caller
+    /// does not hold its `image_push`, or the name is bound already to a repository whose
+    /// `image_push` the caller does not hold. All read alike, so none tells which, nor whether
+    /// the name is bound.
+    PublishDenied,
     /// The name belongs to another repository: the one carried where the caller may read it,
-    /// `None` where the caller may not.
+    /// `None` where the caller may not, which reads as [`PackagesError::PublishDenied`].
     NameTaken(Option<(OrganisationName, RepositoryName)>),
     /// The version is published already.
     VersionExists,
@@ -200,18 +216,15 @@ impl fmt::Display for PackagesError {
                 "package.json's repository is in another organisation than the package's scope; \
                  name a repository of the scope's organisation",
             ),
-            Self::PublishDenied(organisation, repository) => write!(
-                f,
-                "you may not publish packages of {organisation}/{repository}: it needs image_push \
-                 on that repository"
+            Self::PublishDenied | Self::NameTaken(None) => f.write_str(
+                "you may not publish this package: it needs image_push on the repository \
+                 package.json names, and a name already published needs image_push on the \
+                 repository it belongs to",
             ),
             Self::NameTaken(Some((organisation, repository))) => write!(
                 f,
                 "the package belongs to {organisation}/{repository}; set package.json's repository \
                  to it, or choose another name"
-            ),
-            Self::NameTaken(None) => f.write_str(
-                "the package belongs to another repository; choose another name",
             ),
             Self::VersionExists => f.write_str(
                 "the version is published already; publish a new version",

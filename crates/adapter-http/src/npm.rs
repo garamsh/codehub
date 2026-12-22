@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ApiState;
 use crate::extract::{Authenticated, Params};
+use crate::overload::InFlight;
 use crate::problem::Problem;
 
 /// An organisation's npm registry, as the router serves it.
@@ -34,6 +35,9 @@ pub struct NpmRegistry {
     pub public_url: String,
     /// The largest publication read, in bytes.
     pub publish_limit: usize,
+    /// The publications read at once; one more is answered 503 before its body is
+    /// read.
+    pub publishing: InFlight,
 }
 
 /// The registry and the caller a request is made by.
@@ -80,7 +84,7 @@ fn problem(error: PackagesError) -> Problem {
         | PackagesError::NoIntegrity
         | PackagesError::IntegrityMismatch
         | PackagesError::Latest => Problem::bad_request(detail),
-        PackagesError::PublishDenied(..) | PackagesError::NameTaken(_) | PackagesError::Denied => {
+        PackagesError::PublishDenied | PackagesError::NameTaken(_) | PackagesError::Denied => {
             Problem::forbidden(detail)
         }
         PackagesError::VersionExists => Problem::conflict(detail),
@@ -344,13 +348,28 @@ pub async fn publish(
     let name: PackageName = name
         .parse()
         .map_err(|error| Problem::bad_request(format!("{error}")).for_npm())?;
+    // Who may not publish the name whatever the body says is refused before it is read, and a
+    // body is read only with a permit, so that publications refused or in excess never hold
+    // their size in memory.
+    npm.registry
+        .packages
+        .may_publish(&npm.caller, &organisation, &name)
+        .await
+        .map_err(problem)?;
+    let Some(_place) = npm.registry.publishing.enter() else {
+        return Err(Problem::publishing(PUBLISH_AGAIN_SECONDS).for_npm());
+    };
     let bytes = axum::body::to_bytes(request.into_body(), npm.registry.publish_limit)
         .await
         .map_err(|_| Problem::payload_too_large().for_npm())?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|error| {
         Problem::bad_request(format!("the body is not JSON: {error}")).for_npm()
     })?;
+    // At most two copies of the publication are held at once: the bytes and their JSON, then
+    // the JSON and the tarball it carries.
+    drop(bytes);
     let publication = publication(&name, &body)?;
+    drop(body);
     npm.registry
         .packages
         .publish(&npm.caller, &organisation, publication)
@@ -358,6 +377,9 @@ pub async fn publish(
         .map_err(problem)?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": "created" }))).into_response())
 }
+
+/// How long a publication beyond the ones read at once is told to wait, in seconds.
+const PUBLISH_AGAIN_SECONDS: u64 = 5;
 
 /// `GET /v1/npm/{org}/-/package/{package}/dist-tags`: the dist-tags, by tag.
 pub async fn dist_tags(

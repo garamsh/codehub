@@ -164,6 +164,19 @@ impl Problem {
         }
     }
 
+    /// The process is reading as many publications as it takes at once; the caller may publish
+    /// again in `retry_after` seconds.
+    pub(crate) fn publishing(retry_after: u64) -> Self {
+        Self {
+            retry_after: Some(retry_after),
+            ..Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the registry is reading as many publications as it may at once; publish again \
+                 shortly",
+            )
+        }
+    }
+
     /// The request took longer than the server allows.
     pub(crate) fn timed_out() -> Self {
         Self::new(

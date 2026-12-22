@@ -29,7 +29,7 @@ Alternatives not taken:
 
 **The actions**
 - **A package is read with `image_pull` and published with `image_push`** of its repository: the repository's read and publish actions serve every format, and no action is added to either AuthZEN profile. A package the caller may not read is answered as one that does not exist.
-- **Moving a dist-tag is a publication**: setting or removing one needs `image_push`, and `image_pull` to see the package. `latest` is not removed.
+- **Moving a dist-tag is a publication**: setting or removing one needs `image_push`, and `image_pull` to see the package. `latest` is not removed, and a package's first version is `latest` as well as the tag it names, so every package has one.
 
 **The tarball**
 - **It is stored under `npm/<repository id>/<sha-512 hex>.tgz`** of the one bucket (ADR 0088, ADR 0097).

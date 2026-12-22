@@ -1693,7 +1693,7 @@ mod tests {
             "registry-key-id",
         ];
         let purge = ["abandoned-import-days", "registry-url"];
-        let npm = ["public-url", "npm-publish-limit"];
+        let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];

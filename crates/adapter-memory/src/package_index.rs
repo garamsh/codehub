@@ -78,6 +78,11 @@ impl PackageIndex for MemoryPackageIndex {
         for tag in tags {
             point(package, tag, &published.version);
         }
+        // The first version is `latest` too, whatever tag it was published under.
+        let latest = DistTag::latest();
+        if !package.tags.iter().any(|(held, _)| *held == latest) {
+            point(package, &latest, &published.version);
+        }
         Ok(())
     }
 

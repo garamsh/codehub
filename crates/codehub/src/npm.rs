@@ -1,14 +1,20 @@
 //! The settings of the organisations' npm registries (ADR 0109): the URL clients reach this
-//! server at, which a published package's `repository` must name, and the largest publication
-//! read.
+//! server at, which a published package's `repository` must name, the largest publication read,
+//! and how many are read at once.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use app::domain::registry::package::Origin;
 use clap::Args;
 
 /// The largest publication read by default, in bytes: a tarball of 48 MiB, as base64 in JSON.
 const PUBLISH_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The publications a process reads at once by default. A publication at the limit holds at most
+/// twice the limit while it is read (its bytes and their JSON), so two hold 256 MiB at the default
+/// limit, half of the chart's 512 MiB for `api`.
+const PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 /// The settings of the npm registries. They are served where the public URL is given, and every
 /// npm route answers 404 where it is not.
@@ -21,6 +27,14 @@ pub struct NpmOptions {
     /// The largest request to publish read, in bytes; the tarball is in it as base64.
     #[arg(long, env = "CODEHUB_NPM_PUBLISH_LIMIT", default_value_t = PUBLISH_LIMIT)]
     pub npm_publish_limit: usize,
+    /// The publications a process reads at once; one more is answered 503 with `Retry-After`
+    /// before its body is read.
+    #[arg(
+        long,
+        env = "CODEHUB_NPM_PUBLISH_CONCURRENCY",
+        default_value_t = PUBLISH_CONCURRENCY
+    )]
+    pub npm_publish_concurrency: NonZeroUsize,
 }
 
 impl Default for NpmOptions {
@@ -28,6 +42,7 @@ impl Default for NpmOptions {
         Self {
             public_url: None,
             npm_publish_limit: PUBLISH_LIMIT,
+            npm_publish_concurrency: PUBLISH_CONCURRENCY,
         }
     }
 }
@@ -40,6 +55,8 @@ pub(crate) struct Npm {
     pub(crate) origin: Origin,
     /// The largest publication read, in bytes.
     pub(crate) publish_limit: usize,
+    /// The publications read at once.
+    pub(crate) publish_concurrency: NonZeroUsize,
 }
 
 /// The public URL is not an `http` or `https` URL with a host.
@@ -74,6 +91,7 @@ impl NpmOptions {
             public_url: url.trim_end_matches('/').to_owned(),
             origin,
             publish_limit: self.npm_publish_limit,
+            publish_concurrency: self.npm_publish_concurrency,
         }))
     }
 }

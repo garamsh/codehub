@@ -65,8 +65,9 @@ pub trait PackageIndex: Send + Sync {
     ) -> Result<Option<(RepositoryId, TarballDigest)>, PackageIndexError>;
 
     /// Records `published` as a version of `name` in `repository` and points each of `tags` at
-    /// it, in one step: binding the name to `repository` where nothing has bound it yet. Of two
-    /// publications of one version, one succeeds.
+    /// it, and `latest` too where the package has no `latest` yet, in one step: binding the name
+    /// to `repository` where nothing has bound it yet. Of two publications of one version, one
+    /// succeeds.
     ///
     /// # Errors
     ///

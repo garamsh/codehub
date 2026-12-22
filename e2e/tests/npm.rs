@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use common::{Server, TestDatabase, TokenUser, env, keycloak_token, principal_id, unique};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -155,10 +157,39 @@ async fn npm_publishes_and_installs_and_is_refused_what_the_registry_refuses() {
     let published = npm(&object_form, &as_alice, &["publish"]).await;
     assert!(published.status.success(), "{}", printed(&published));
 
-    // Step 2: the same version again is refused.
+    // Step 2: the same version again is refused. npm itself may refuse it before it sends, so
+    // the server's 409 is read from a publication sent as npm sends one.
     let again = npm(&object_form, &as_alice, &["publish"]).await;
-    assert!(!again.status.success());
-    assert!(printed(&again).contains("E409"), "{}", printed(&again));
+    assert!(!again.status.success(), "{}", printed(&again));
+    let tarball = b"kit two, again".to_vec();
+    let digest = <sha2::Sha512 as sha2::Digest>::digest(&tarball);
+    let sent = reqwest::Client::new()
+        .put(format!("{base}/v1/npm/acme/@acme%2fkit"))
+        .bearer_auth(alice.token())
+        .json(&json!({
+            "_id": "@acme/kit",
+            "name": "@acme/kit",
+            "dist-tags": { "latest": "1.1.0" },
+            "versions": {
+                "1.1.0": {
+                    "name": "@acme/kit",
+                    "version": "1.1.0",
+                    "repository": format!("{base}/acme/app"),
+                    "dist": { "integrity": format!("sha512-{}", STANDARD.encode(digest)) },
+                },
+            },
+            "_attachments": {
+                "@acme/kit-1.1.0.tgz": {
+                    "content_type": "application/octet-stream",
+                    "data": STANDARD.encode(&tarball),
+                    "length": tarball.len(),
+                },
+            },
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), reqwest::StatusCode::CONFLICT);
 
     // Step 3: another repository of the organisation may not publish the name.
     let elsewhere = npm(

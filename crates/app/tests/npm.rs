@@ -37,6 +37,11 @@ async fn a_package_is_read_with_image_pull_and_published_with_image_push() {
 }
 
 #[tokio::test]
+async fn a_bound_name_is_refused_before_the_publication_is_read() {
+    npm::a_bound_name_is_refused_before_the_publication_is_read::<Harness>().await;
+}
+
+#[tokio::test]
 async fn dist_tags_point_at_published_versions() {
     npm::dist_tags_point_at_published_versions::<Harness>().await;
 }

@@ -6477,7 +6477,7 @@
         }
       },
       "put": {
-        "summary": "Publishes one version, as `npm publish` sends it (ADR 0109). The manifest's `repository`, as a string or as an object's `url`, must name a repository of this organisation on this server's public URL, `git+` and `.git` allowed; the caller needs `image_push` on it. The first publication binds the name to that repository. The server computes the tarball's SHA-512 and refuses a publication whose `dist.integrity` differs. The body is read up to `CODEHUB_NPM_PUBLISH_LIMIT` bytes. A body with no attachment, as a deprecation is, answers 405.",
+        "summary": "Publishes one version, as `npm publish` sends it (ADR 0109). The manifest's `repository`, as a string or as an object's `url`, must name a repository of this organisation on this server's public URL, `git+` and `.git` allowed; the caller needs `image_push` on it. The first publication binds the name to that repository, and points `latest` at its version as well as the tag it names; later ones point only the tag they name, `latest` where they name none. A caller without `image_push` on the repository a name is bound to is refused before the body is read. The server computes the tarball's SHA-512 and refuses a publication whose `dist.integrity` differs. The body is read up to `CODEHUB_NPM_PUBLISH_LIMIT` bytes. A body with no attachment, as a deprecation is, answers 405.",
         "parameters": [
           {
             "name": "org",
@@ -6547,7 +6547,7 @@
             }
           },
           "403": {
-            "description": "The caller may not push to the repository named, or the name belongs to another repository, which is named only to a caller who may read it.",
+            "description": "The caller may not push to the repository named, or the name belongs to another repository, which is named only to a caller who may push to the one it belongs to; to any other caller the two refusals read alike.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6588,6 +6588,16 @@
           },
           "413": {
             "description": "The body is larger than `CODEHUB_NPM_PUBLISH_LIMIT`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The process is reading as many publications as `CODEHUB_NPM_PUBLISH_CONCURRENCY` allows; `Retry-After` says when to publish again. The body is not read.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7034,6 +7044,16 @@
           },
           "404": {
             "description": "The server serves no npm registry, the package is not there or hidden, or the version is not published.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the registry reads for a version.",
             "content": {
               "application/problem+json": {
                 "schema": {

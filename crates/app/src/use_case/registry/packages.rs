@@ -156,6 +156,34 @@ impl PackagesService {
 
 #[async_trait::async_trait]
 impl Packages for PackagesService {
+    async fn may_publish(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        name: &PackageName,
+    ) -> Result<(), PackagesError> {
+        if name.organisation() != organisation {
+            return Err(PackagesError::OtherScope);
+        }
+        let Some(bound) = self
+            .index
+            .repository_of(name)
+            .await
+            .map_err(PackagesError::Index)?
+        else {
+            return Ok(());
+        };
+        // A name bound to a repository that is gone takes no publication.
+        let Some(resource) = self.resource(bound).await? else {
+            return Err(PackagesError::PublishDenied);
+        };
+        if self.allowed(caller, Action::ImagePush, &resource).await? {
+            Ok(())
+        } else {
+            Err(PackagesError::PublishDenied)
+        }
+    }
+
     async fn packument(
         &self,
         caller: &Caller,
@@ -217,17 +245,13 @@ impl Packages for PackagesService {
             integrity,
             tarball,
         } = publication;
-        if name.organisation() != organisation {
-            return Err(PackagesError::OtherScope);
-        }
+        self.may_publish(caller, organisation, &name).await?;
         let url = repository_url.ok_or_else(|| PackagesError::NoRepository(self.origin.clone()))?;
         let named = NamedRepository::of_url(&url, &self.origin)
             .map_err(|error| PackagesError::RepositoryUrl(error, self.origin.clone()))?;
         if &named.organisation != organisation {
             return Err(PackagesError::RepositoryOfOtherOrganisation);
         }
-        let denied =
-            || PackagesError::PublishDenied(named.organisation.clone(), named.repository.clone());
         let repository = match self
             .directory
             .find_repository(&named.organisation, &named.repository)
@@ -237,7 +261,7 @@ impl Packages for PackagesService {
             Err(
                 DirectoryError::OrganisationNotFound(_) | DirectoryError::RepositoryNotFound(..),
             ) => {
-                return Err(denied());
+                return Err(PackagesError::PublishDenied);
             }
             Err(error) => return Err(PackagesError::Directory(error)),
         };
@@ -247,7 +271,7 @@ impl Packages for PackagesService {
             repository,
         };
         if !self.allowed(caller, Action::ImagePush, &resource).await? {
-            return Err(denied());
+            return Err(PackagesError::PublishDenied);
         }
         let stated = integrity.ok_or(PackagesError::NoIntegrity)?;
         let digest = TarballDigest::of(&tarball);

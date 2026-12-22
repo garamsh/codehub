@@ -10,7 +10,12 @@ use axum::http::{Method, Request, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{Api, NPM_PUBLISH_LIMIT, router};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tower::ServiceExt;
 
 const KIT: &str = "/v1/npm/acme/@acme%2fkit";
@@ -311,4 +316,115 @@ async fn a_publication_is_read_up_to_the_registrys_limit_and_not_the_apis() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     let refused: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(refused["error"].is_string());
+}
+
+#[cfg(test)]
+/// A body that sends `first` and then never ends, and says once it has been read from.
+fn endless(first: &[u8]) -> (Body, Arc<AtomicBool>) {
+    let read = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&read);
+    let first = axum::body::Bytes::copy_from_slice(first);
+    let chunks = futures_util::stream::once(async move {
+        flag.store(true, Ordering::SeqCst);
+        Ok::<_, Infallible>(first)
+    })
+    .chain(futures_util::stream::pending());
+    (Body::from_stream(chunks), read)
+}
+
+#[cfg(test)]
+fn publishing(token: &str, body: Body) -> Request<Body> {
+    Request::builder()
+        .method(Method::PUT)
+        .uri(KIT)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_publication_beyond_those_read_at_once_is_answered_503_unread() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let (slow, started) = endless(b"{");
+    let held = tokio::spawn(api.router().oneshot(publishing(&ada, slow)));
+    while !started.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let (second, read) = endless(b"{");
+    let refused = api
+        .router()
+        .oneshot(publishing(&ada, second))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.headers()[header::RETRY_AFTER], "5");
+    assert!(!read.load(Ordering::SeqCst));
+    let body: Value =
+        serde_json::from_slice(&to_bytes(refused.into_body(), 1 << 16).await.unwrap()).unwrap();
+    assert!(body["error"].is_string());
+
+    // Control: once the first is gone, its place is given back.
+    held.abort();
+    let _ = held.await;
+    assert_eq!(
+        api.put(KIT, &ada, publication("1.0.0", repository(), b"tarball"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn a_caller_who_may_not_publish_a_bound_name_is_answered_before_the_body_is_read() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    assert_eq!(
+        api.put(KIT, &ada, publication("1.0.0", repository(), b"tarball"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+
+    let (body, read) = endless(b"{");
+    let refused = tokio::time::timeout(
+        Duration::from_secs(10),
+        api.router().oneshot(publishing(&bob, body)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(!read.load(Ordering::SeqCst));
+    // It reads as the refusal of a publication naming a repository that is not there.
+    let refusal: Value =
+        serde_json::from_slice(&to_bytes(refused.into_body(), 1 << 16).await.unwrap()).unwrap();
+    let nowhere = api
+        .put(
+            "/v1/npm/acme/@acme%2fother",
+            &bob,
+            json!({
+                "_id": "@acme/other",
+                "name": "@acme/other",
+                "versions": {
+                    "1.0.0": {
+                        "name": "@acme/other",
+                        "version": "1.0.0",
+                        "repository": "https://codehub.test/acme/nowhere",
+                        "dist": { "integrity": integrity(b"tarball") },
+                    },
+                },
+                "_attachments": {
+                    "@acme/other-1.0.0.tgz": { "data": STANDARD.encode(b"tarball") },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(nowhere.status, StatusCode::FORBIDDEN);
+    assert_eq!(refusal["error"], nowhere.body["error"]);
 }
