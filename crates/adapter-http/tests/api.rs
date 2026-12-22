@@ -792,7 +792,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 14);
+    assert_eq!(deletes, 15);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -1101,6 +1101,61 @@ async fn registers_lists_and_removes_a_runner() {
     assert_eq!(again.status, StatusCode::NOT_FOUND);
     let listed = api.get("/v1/orgs/acme/runners", &ada).await;
     assert!(listed.body["runners"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn creates_changes_lists_and_removes_a_pool_and_refuses() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    let pools = "/v1/orgs/acme/pools";
+    let new = json!({"name": "builders", "kinds": "checks", "least_isolation": "container"});
+
+    let unstated = json!({"name": "other", "kinds": "checks"});
+    let refused = api.post(pools, &ada, unstated).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let denied = api.post(pools, &bob, new.clone()).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let created = api.post(pools, &ada, new.clone()).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["repository_ids"], Value::Null);
+    let taken = api.post(pools, &ada, new).await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+
+    let one = "/v1/orgs/acme/pools/builders";
+    let rules = json!({"repositories": ["app"], "kinds": "both", "least_isolation": "vm"});
+    let changed = api.send(Method::PUT, one, Some(&ada), Some(rules)).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    let listed = api.get(pools, &ada).await;
+    assert_eq!(listed.body["pools"], json!([changed.body]));
+
+    let r1 = api.principal_id("r1").await;
+    let registered = api
+        .post(
+            "/v1/orgs/acme/runners",
+            &ada,
+            json!({"principal": r1, "labels": [], "pool": "builders"}),
+        )
+        .await;
+    assert_eq!(
+        registered.status,
+        StatusCode::CREATED,
+        "{}",
+        registered.body
+    );
+    let weak = claim(&api, &api.token("r1")).await;
+    assert_eq!(weak.status, StatusCode::FORBIDDEN, "{}", weak.body);
+    let members = api.get(&format!("{one}/runners"), &ada).await;
+    assert_eq!(members.body["runners"][0]["principal"], r1);
+    let used = api.send(Method::DELETE, one, Some(&ada), None).await;
+    assert_eq!(used.status, StatusCode::CONFLICT);
+
+    let id = registered.body["id"].as_u64().unwrap();
+    let uri = format!("/v1/orgs/acme/runners/{id}");
+    api.send(Method::DELETE, &uri, Some(&ada), None).await;
+    let removed = api.send(Method::DELETE, one, Some(&ada), None).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

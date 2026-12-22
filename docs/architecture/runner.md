@@ -26,8 +26,9 @@ How a runner joins the system, receives jobs and runs them: registration, pollin
 
 - **A pool** belongs to an organisation, by a name unique in it, and holds the repositories it admits (all, or a listed set), the job kinds it admits (checks, runs, or both) and its least isolation (`none`, `container` or `vm`; required, no default). Organisation admins administer pools under the administer-runners action; a pool with registrations is not removed.
 - **A registration** names a principal, one pool of the organisation, and labels; a principal is in at most one pool per organisation.
-- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less is refused.
-- **Migration.** An organisation-wide registration moves to a pool `default` (all repositories, both kinds), a repository registration to a pool `repository-<id>`; both take `none`.
+- **Routing.** A job goes to a claiming runner whose pool admits its repository and kind, whose labels include every label of the job, and whose stated isolation is at least the pool's. A claim stating less than every pool of the caller asks is refused; one stating no isolation counts as `none`. The pool counts as it is when the job is taken: the job queue compares it in the statement that takes the job.
+- A registration that names no pool joins `default`, or `repository-<id>` where it names a repository, making the pool where it is missing.
+- **Migration.** An organisation-wide registration moves to a pool `default` (all repositories, both kinds), a repository registration to a pool `repository-<id>`; both take `none`. The release before pools, still running during an upgrade, claims no job for a registration of a named pool or of a pool whose rules changed.
 - Pools are per organisation; none is shared across organisations.
 
 ### Runner instances (ADR 0080)
@@ -90,7 +91,7 @@ The runner stops its job when a heartbeat answers stop.
 
 Declared in the application's terms (`docs/architecture/structure.md`).
 
-- **Runner registry** (server side): register, remove and list registrations, and find a principal's registrations, pools and the instances' last contact (ADR 0080). Adapters: PostgreSQL (ADR 0013) and in-memory.
+- **Runner registry** (server side): register, remove and list registrations, find a principal's registrations, and pools (ADR 0080). The job queue holds each instance's last contact and which instance holds a job. Adapters: PostgreSQL (ADR 0013) and in-memory.
 - **Job queue** (server side): the job records. It serves these operations:
   - record a changeset's jobs, waiting until the checks they need have ended, then queue, skip or pass each from the result cache;
   - hand the oldest matching job to a claiming runner;
@@ -107,16 +108,16 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 ## Built
 
 - **The runner API** `/v1/runner/jobs/claim`, `…/{id}/heartbeat`, `…/{id}/result`, `…/{id}/uploads`, `…/{id}/release` and `/v1/runner/jobs/held`, and **the job API** `/v1/job/{id}`, `…/uploads` and `…/result`, served by `runner-api` (`crates/adapter-http/src/lib.rs`, `crates/adapter-http/src/job_api.rs`); the claim issues the job token (`crates/app/src/domain/job_token.rs`), and `crates/api-spec/job.json` describes the job API.
-- **Registration** of a principal by its id (ADR 0091), for the organisation or one repository in it, with labels, and routing by those labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
+- **Registration** of a principal by its id (ADR 0091) into a pool, with labels, and routing by pool and labels (`crates/app/src/use_case/runners.rs`, `crates/adapter-postgres/src/runner_registry.rs`).
+- **Pools** (ADR 0080): create, change, list and remove under administer-runners, the migration of existing registrations to `default` and `repository-<id>` (`crates/adapter-postgres/migrations/0035_runner_pools.sql`), the claim's stated isolation against every pool of the caller, and each instance's last contact and held jobs in the pool's listing (`crates/app/src/domain/pool.rs`); `codehub-runner` states its executor, its driver's isolation and `--name` with each claim.
 - **The job queue** with the result cache and revert reservations, and **cache refs**, in PostgreSQL and in memory (`crates/adapter-postgres/src/job_queue.rs`, `crates/adapter-postgres/src/cache_refs.rs`).
-- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--object-cache-size`, `--job-server-url`, `--job-token-file`, a token file or client credentials, `check-executor`, and `--name`, `--max-jobs` and `--drain-timeout` (ADR 0080). For each claim it starts the job agent in an environment of its own through the host driver and heartbeats the lease, keeping one claim outstanding while it holds fewer than `--max-jobs` jobs; it reports a job only where the agent ended without reporting it, and never calls the job API (ADR 0096). On `SIGTERM` it drains, and releases the jobs left when the drain times out; under an isolating driver it sweeps at start and once a minute, asking `held` (`crates/codehub-runner/src/core.rs`). The name is only logged until the server records instances.
+- **`codehub-runner`** (`crates/codehub-runner/src/config.rs`): `--server`, `--work-dir`, `--once`, `--executor` `host`, `--job-agent-command`, `--object-cache-size`, `--job-server-url`, `--job-token-file`, a token file or client credentials, `check-executor`, and `--name`, `--max-jobs` and `--drain-timeout` (ADR 0080). For each claim it starts the job agent in an environment of its own through the host driver and heartbeats the lease, keeping one claim outstanding while it holds fewer than `--max-jobs` jobs; it reports a job only where the agent ended without reporting it, and never calls the job API (ADR 0096). On `SIGTERM` it drains, and releases the jobs left when the drain times out; under an isolating driver it sweeps at start and once a minute, asking `held` (`crates/codehub-runner/src/core.rs`).
 - **The job agent `job-agent`** (`crates/job-agent`): describes its job through the job API, fetches and checks the files, runs the command, uploads what the object store lacks through granted URLs and reports, with `CODEHUB_SERVER`, `CODEHUB_JOB`, `CODEHUB_JOB_TOKEN_FILE` or `CODEHUB_JOB_TOKEN`, and `CODEHUB_CACHE_DIR` (issue #447 items 17 to 19); it depends on `api-spec`'s `job` module, not on `codehub-runner`.
 - **The object cache** (`crates/object-cache`), shared with `ch`.
 - **Chunked files** sent to and left by a job (ADR 0082): a chunked file is assembled from its chunks by the job agent (`crates/job-agent/src/local.rs`), and a file above 8 MiB that a job leaves is chunked as it is collected (`crates/job-agent/src/job.rs`) and uploaded as its chunks and their list; the runner itself never reads the job API (ADR 0096).
 
 ## Decided, not built
 
-- **Pools and runner instances on the server** (ADR 0080): pools, the record of instances and the name a claim sends; pull request #421 is open.
 - **The release of a job whose environment did not start within its driver's start timeout** (ADR 0080), which needs the driver port's start apart from its wait; the host driver starts at once.
 - **The runner's crates `runner`, `driver-host` and `driver-kubernetes`**, the driver port's start, wait and stop as operations of their own, and `--job-agent-image` (ADR 0096, issue #447 items 17 and 18).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).

@@ -145,8 +145,9 @@ pub struct Config {
     #[arg(long, env = "CODEHUB_RUNNER_MAX_JOBS", default_value_t = NonZeroUsize::MIN)]
     pub max_jobs: NonZeroUsize,
 
-    /// The name of this runner instance; the host name where absent.
-    #[arg(long, env = "CODEHUB_RUNNER_NAME")]
+    /// This runner process's instance name, unique among the instances of its pool; the host
+    /// name where absent, and none where the host name does not have the form of one.
+    #[arg(long, env = "CODEHUB_RUNNER_NAME", value_parser = instance_name)]
     pub name: Option<String>,
 
     /// Seconds running jobs have to end after SIGTERM, before they are stopped and released.
@@ -174,6 +175,21 @@ pub struct Config {
         default_value_t = DEFAULT_OBJECT_CACHE_SIZE
     )]
     pub object_cache_size: u64,
+}
+
+/// The instance name of a runner on the machine `host` that was given none: the host name, or
+/// `None` where the server would not take it as an instance name.
+pub(crate) fn default_name(host: &str) -> Option<String> {
+    instance_name(host).ok()
+}
+
+/// An instance name as the server takes one.
+fn instance_name(text: &str) -> Result<String, String> {
+    if !text.is_empty() && text.len() <= 253 && text.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(text.to_owned())
+    } else {
+        Err("an instance name is 1 to 253 printable ASCII bytes with no space".to_owned())
+    }
 }
 
 impl fmt::Debug for Config {
@@ -223,6 +239,14 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::try_parse_from(std::iter::once("codehub-runner").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn a_host_name_the_server_would_refuse_is_no_instance_name() {
+        assert_eq!(default_name("runner-1").as_deref(), Some("runner-1"));
+        for host in ["", "a b", "\u{b7ec}\u{b108}"] {
+            assert_eq!(default_name(host), None, "{host:?}");
+        }
     }
 
     #[test]

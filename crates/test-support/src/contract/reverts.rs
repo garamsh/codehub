@@ -12,11 +12,12 @@ use app::domain::changeset::Changeset;
 use app::domain::job::{Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason};
 use app::domain::job_token::JobTokenHash;
 use app::domain::path::Path;
+use app::domain::pool::RunnerStatement;
 use app::domain::principal::Caller;
 use app::domain::proposal::ProposalName;
 use app::domain::repository::RepositoryId;
 use app::domain::revert::Revert;
-use app::domain::runner::{Registration, RegistrationId};
+use app::domain::runner::RegistrationId;
 use app::port::driven::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driven::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::job_queue::JobQueue;
@@ -219,19 +220,14 @@ async fn last_green<H: RunnerDeployment>(repo: &Repo<'_, H>) -> Option<Address> 
 
 /// The registrations `bot` holds.
 async fn held<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<RegistrationId> {
-    registrations(harness, bot)
-        .await
-        .iter()
-        .map(|registration| registration.id)
-        .collect()
-}
-
-async fn registrations<H: RunnerDeployment>(harness: &H, bot: &Caller) -> Vec<Registration> {
     harness
         .registry()
         .of_principal(bot.principal().id())
         .await
         .unwrap()
+        .iter()
+        .map(|registration| registration.id)
+        .collect()
 }
 
 /// Claims the next job as `bot` at `now` and reports it as `result`, returning it.
@@ -757,7 +753,8 @@ pub async fn a_claim_at_a_later_time_leaves_a_timed_out_blocking_job_to_the_reve
     let claimed = harness
         .queue()
         .claim(
-            &registrations(&harness, &bot).await,
+            &held(&harness, &bot).await,
+            &RunnerStatement::default(),
             200,
             LEASE,
             JobTokenHash::new([0; 32]),

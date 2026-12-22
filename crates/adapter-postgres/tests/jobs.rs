@@ -12,7 +12,8 @@ use app::domain::check::{CheckDefinition, CheckKey, Command, Timeout};
 use app::domain::job::{Heartbeat, Job, JobState, NewJob, Resolution, StopReason};
 use app::domain::job_token::{JOB_TOKEN_BYTES, JobToken, JobTokenHash};
 use app::domain::name::Label;
-use app::domain::runner::{NewRegistration, Registration};
+use app::domain::pool::RunnerStatement;
+use app::domain::runner::{NewRegistration, Placement, Registration};
 use app::port::driven::changeset_log::ChangesetLog;
 use app::port::driven::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::runner_registry::RunnerRegistry;
@@ -48,13 +49,19 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
         )
         .await
         .unwrap();
-    let registered = NewRegistration {
+    let new = NewRegistration {
         organisation: "acme".parse().unwrap(),
-        repository: None,
+        placement: Placement::Organisation,
         principal: harness.principal_id("bot").await,
         labels: BTreeSet::<Label>::new(),
     };
-    let id = harness.registry.register(registered.clone()).await.unwrap();
+    harness.registry.register(new.clone()).await.unwrap();
+    let registration = harness
+        .registry
+        .of_principal(new.principal)
+        .await
+        .unwrap()
+        .remove(0);
     let new: Vec<NewJob> = (0..count)
         .map(|n| NewJob {
             organisation: "acme".parse().unwrap(),
@@ -94,14 +101,14 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
         .unwrap();
     assert_eq!(held.len(), count);
     assert!(held.iter().all(|job| job.state == JobState::Queued));
-    (Registration { id, registered }, held)
+    (registration, held)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_claimers_are_handed_each_job_exactly_once() {
     let harness = Arc::new(Harness::with_pool(16).await);
     let (registration, held) = queued(&harness, JOBS, 600).await;
-    let registrations = Arc::new(vec![registration]);
+    let registrations = Arc::new(vec![registration.id]);
 
     let mut claimers = JoinSet::new();
     for _ in 0..CLAIMERS {
@@ -111,7 +118,13 @@ async fn concurrent_claimers_are_handed_each_job_exactly_once() {
             let mut claimed = Vec::new();
             while let Some(job) = harness
                 .queue
-                .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+                .claim(
+                    &registrations,
+                    &RunnerStatement::default(),
+                    0,
+                    30,
+                    JobTokenHash::new([0; 32]),
+                )
                 .await
                 .unwrap()
             {
@@ -138,18 +151,30 @@ async fn concurrent_claimers_are_handed_each_job_exactly_once() {
 async fn a_claim_leaves_a_job_whose_lease_lapsed_to_the_expiry() {
     let harness = Harness::new().await;
     let (registration, _) = queued(&harness, 1, 600).await;
-    let registrations = [registration];
+    let registrations = [registration.id];
 
     let first = harness
         .queue
-        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+        .claim(
+            &registrations,
+            &RunnerStatement::default(),
+            0,
+            30,
+            JobTokenHash::new([0; 32]),
+        )
         .await
         .unwrap();
     let first = first.unwrap();
     assert!(
         harness
             .queue
-            .claim(&registrations, 30, 30, JobTokenHash::new([0; 32]))
+            .claim(
+                &registrations,
+                &RunnerStatement::default(),
+                30,
+                30,
+                JobTokenHash::new([0; 32])
+            )
             .await
             .unwrap()
             .is_none()
@@ -157,7 +182,13 @@ async fn a_claim_leaves_a_job_whose_lease_lapsed_to_the_expiry() {
     assert!(harness.queue.expire(30).await.unwrap().is_empty());
     let again = harness
         .queue
-        .claim(&registrations, 30, 30, JobTokenHash::new([0; 32]))
+        .claim(
+            &registrations,
+            &RunnerStatement::default(),
+            30,
+            30,
+            JobTokenHash::new([0; 32]),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -176,10 +207,16 @@ async fn a_claim_leaves_a_job_whose_lease_lapsed_to_the_expiry() {
 async fn a_heartbeat_past_the_deadline_tells_the_runner_to_stop_without_a_separate_expiry() {
     let harness = Harness::new().await;
     let (registration, _) = queued(&harness, 1, 100).await;
-    let registrations = [registration.clone()];
+    let registrations = [registration.id];
     let job = harness
         .queue
-        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+        .claim(
+            &registrations,
+            &RunnerStatement::default(),
+            0,
+            30,
+            JobTokenHash::new([0; 32]),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -206,10 +243,16 @@ async fn a_heartbeat_past_the_deadline_tells_the_runner_to_stop_without_a_separa
 async fn a_heartbeat_after_the_expiry_returned_the_job_to_the_queue_finds_it_queued() {
     let harness = Harness::new().await;
     let (registration, _) = queued(&harness, 1, 600).await;
-    let registrations = [registration.clone()];
+    let registrations = [registration.id];
     let job = harness
         .queue
-        .claim(&registrations, 0, 30, JobTokenHash::new([0; 32]))
+        .claim(
+            &registrations,
+            &RunnerStatement::default(),
+            0,
+            30,
+            JobTokenHash::new([0; 32]),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -229,10 +272,16 @@ async fn a_claimed_job_keeps_only_the_hash_of_its_token_until_it_stops_running()
     let harness = Harness::new().await;
     let (registration, _) = queued(&harness, 1, 600).await;
     let token = JobToken::from_random([7; JOB_TOKEN_BYTES]);
-    let registrations = [registration.clone()];
+    let registrations = [registration.id];
     let job = harness
         .queue
-        .claim(&registrations, 0, 30, token.hash())
+        .claim(
+            &registrations,
+            &RunnerStatement::default(),
+            0,
+            30,
+            token.hash(),
+        )
         .await
         .unwrap()
         .unwrap();

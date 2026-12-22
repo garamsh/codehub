@@ -100,8 +100,6 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         (None, None) => TokenSource::File(PathBuf::new()),
     };
     let server = config.server.ok_or(Error::Missing("--server"))?;
-    let source: Arc<dyn JobSource> =
-        Arc::new(HttpJobSource::new(http.clone(), &server, tokens).with_executor(config.executor));
     let options = Options {
         mode: if config.once {
             Mode::Once
@@ -111,7 +109,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         max_jobs: config.max_jobs,
         drain_timeout: Duration::from_secs(config.drain_timeout),
     };
-    let name = config.name.unwrap_or_else(host_name);
+    let name = config.name.or_else(|| config::default_name(&host_name()));
     let driver: Arc<dyn Driver> = match config.executor {
         ExecutorKind::Host => {
             let work_dir = config.work_dir.unwrap_or_else(std::env::temp_dir);
@@ -126,6 +124,12 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
             })
         }
     };
+    let mut source = HttpJobSource::new(http, &server, tokens)
+        .with_executor(config.executor, driver.isolation());
+    if let Some(name) = &name {
+        source = source.with_instance(name.clone());
+    }
+    let source: Arc<dyn JobSource> = Arc::new(source);
     let agent = Agent {
         command: config.job_agent_command,
         server: config.job_server_url.unwrap_or(server),
@@ -134,7 +138,14 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     };
     let telemetry = Telemetry::install().map_err(Error::Telemetry)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signal)?;
-    eprintln!("runner {name} takes up to {} jobs", options.max_jobs);
+    match name {
+        Some(name) => eprintln!("runner {name} takes up to {} jobs", options.max_jobs),
+        None => eprintln!(
+            "a runner without an instance name takes up to {} jobs: the host name does not have \
+             the form of one, see --name",
+            options.max_jobs
+        ),
+    }
     let ran = core::run(source, driver, &agent, options, async move {
         terminate.recv().await;
     })

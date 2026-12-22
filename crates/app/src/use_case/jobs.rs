@@ -14,6 +14,7 @@ use crate::domain::job::{
 };
 use crate::domain::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::path::{Path, PathError, Prefix};
+use crate::domain::pool::RunnerStatement;
 use crate::domain::principal::{Caller, PrincipalId};
 use crate::domain::repository::RepositoryId;
 use crate::domain::run::{RunId, RunOutcome, RunReport};
@@ -140,6 +141,26 @@ impl JobsService {
         } else {
             Ok(registrations)
         }
+    }
+
+    /// The registrations of `principal` a claim by `runner` takes jobs for: those whose pool
+    /// takes its isolation. Records its instance as heard from.
+    async fn claimants(
+        &self,
+        principal: PrincipalId,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Vec<RegistrationId>, JobsError> {
+        let mut registrations = self.registrations(principal).await?;
+        registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
+        if registrations.is_empty() {
+            return Err(JobsError::BelowIsolation(runner.isolation));
+        }
+        let registrations = ids(&registrations);
+        if let Some(instance) = &runner.instance {
+            self.queue.attend(&registrations, instance, now).await?;
+        }
+        Ok(registrations)
     }
 
     /// Acts on time having passed to `now`, for the checks' jobs and for the runs.
@@ -421,13 +442,18 @@ fn ids(registrations: &[Registration]) -> Vec<RegistrationId> {
 
 #[async_trait::async_trait]
 impl Jobs for JobsService {
-    async fn claim(&self, caller: &Caller, now: i64) -> Result<Option<Claimed>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+    async fn claim_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<Claimed>, JobsError> {
+        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
         self.expire(now).await?;
         let token = job_token()?;
         let Some(job) = self
             .queue
-            .claim(&registrations, now, self.lease, token.hash())
+            .claim(&registrations, runner, now, self.lease, token.hash())
             .await?
         else {
             return Ok(None);
@@ -436,11 +462,16 @@ impl Jobs for JobsService {
         Ok(Some(Claimed { job, token, files }))
     }
 
-    async fn claim_run(&self, caller: &Caller, now: i64) -> Result<Option<ClaimedRun>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+    async fn claim_run_as(
+        &self,
+        caller: &Caller,
+        runner: &RunnerStatement,
+        now: i64,
+    ) -> Result<Option<ClaimedRun>, JobsError> {
+        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
         self.expire(now).await?;
         self.runs
-            .claim(&registrations, job_token()?, now, self.lease)
+            .claim(&registrations, runner, job_token()?, now, self.lease)
             .await
     }
 
@@ -458,10 +489,17 @@ impl Jobs for JobsService {
             .heartbeat_run(RunId::new(job.value()), &runners, now, self.lease)
             .await
         {
-            Err(JobQueueError::NotFound(_)) => {}
-            answer => return Ok(answer?),
+            Err(JobQueueError::NotFound(_)) => {
+                let answer = self.queue.heartbeat(job, &runners, now, self.lease).await?;
+                self.queue.touch(job, &runners, now).await?;
+                Ok(answer)
+            }
+            answer => {
+                let answer = answer?;
+                self.queue.touch(job, &runners, now).await?;
+                Ok(answer)
+            }
         }
-        Ok(self.queue.heartbeat(job, &runners, now, self.lease).await?)
     }
 
     async fn upload_grants(
@@ -532,7 +570,7 @@ impl Jobs for JobsService {
         self.expire(now).await?;
         let organisations: Vec<_> = registrations
             .into_iter()
-            .map(|registration| registration.registered.organisation)
+            .map(|registration| registration.organisation)
             .collect();
         Ok(self.queue.held_among(&jobs, &organisations).await?)
     }
