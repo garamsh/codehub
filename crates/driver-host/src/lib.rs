@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -41,13 +41,24 @@ pub struct HostDriver {
     cache_size: Option<u64>,
     hidden: Vec<String>,
     grace: Duration,
-    /// The environments started and not yet removed, by name.
-    started: Mutex<HashMap<String, Arc<Started>>>,
+    /// The environments whose start was asked and that are not yet removed, by name.
+    started: Mutex<HashMap<String, Arc<Held>>>,
 }
 
-/// A started environment: its locked directory and its program, until it is removed.
+/// An environment whose start was asked, recorded before anything of it is made, so that a start
+/// that is abandoned leaves [`Driver::remove`] what it made.
+#[derive(Default)]
+struct Held {
+    /// The environment's directory, recorded before it is made.
+    dir: Mutex<Option<PathBuf>>,
+    /// The lock on the directory, once it is made (see [`make_locked`]).
+    lock: Mutex<Option<File>>,
+    /// The program, once started.
+    program: OnceLock<Started>,
+}
+
+/// A started program: its process and the reading of its output, until it is removed.
 struct Started {
-    claimed: Claimed,
     /// The program, until a wait or the removal takes it.
     child: Mutex<Option<Child>>,
     /// The program's process group.
@@ -92,7 +103,7 @@ impl HostDriver {
     }
 
     /// Removes the environment directories that runners now dead left under the work directory,
-    /// and returns how many. One whose runner lives is locked by it (see [`Claimed`]) and is left,
+    /// and returns how many. One whose runner lives is locked by it (see [`make_locked`]) and is left,
     /// so runners may share a work directory; so is one of another user.
     ///
     /// # Errors
@@ -223,13 +234,33 @@ impl HostDriver {
         })
     }
 
-    /// The started environment `name`.
-    fn get(&self, name: &str) -> Option<Arc<Started>> {
+    /// The environment `name` whose start was asked.
+    fn get(&self, name: &str) -> Option<Arc<Held>> {
         self.started
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .cloned()
+    }
+
+    /// Makes and locks the environment's directory under the work directory, recording each
+    /// directory in `held` before it is made.
+    async fn claim(&self, held: &Held, name: &str) -> std::io::Result<PathBuf> {
+        let work_dir = self.work_dir.clone();
+        blocking(move || std::fs::create_dir_all(&work_dir)).await?;
+        loop {
+            let dir = self
+                .work_dir
+                .join(format!("{ENVIRONMENT_DIR_PREFIX}{name}-{:016x}", random()?));
+            *held.dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir.clone());
+            let made = dir.clone();
+            // A runner that starts between the making and the lock takes the lock first and
+            // removes the directory; another is made then.
+            if let Some(lock) = blocking(move || make_locked(&made)).await? {
+                *held.lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(lock);
+                return Ok(dir);
+            }
+        }
     }
 }
 
@@ -250,39 +281,39 @@ impl Driver for HostDriver {
     /// Makes the environment's directory, places its files and starts its program, which is
     /// running when this returns: the host driver starts at once.
     async fn start(&self, environment: &Environment) -> Result<(), DriverError> {
-        if self.get(&environment.name).is_some() {
-            return Err(DriverError::Environment(std::io::Error::new(
-                ErrorKind::AlreadyExists,
-                format!("environment {} is already started", environment.name),
-            )));
-        }
-        let work_dir = self.work_dir.clone();
-        let name = environment.name.clone();
-        let claimed = blocking(move || {
-            std::fs::create_dir_all(&work_dir)?;
-            Claimed::make(&work_dir, &name)
-        })
-        .await
-        .map_err(DriverError::Environment)?;
-        match self.spawn_in(&claimed.dir, environment).await {
+        let held = {
+            let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+            if started.contains_key(&environment.name) {
+                return Err(DriverError::Environment(std::io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    format!("environment {} is already started", environment.name),
+                )));
+            }
+            let held = Arc::new(Held::default());
+            started.insert(environment.name.clone(), Arc::clone(&held));
+            held
+        };
+        let made = match self.claim(&held, &environment.name).await {
+            Ok(dir) => self.spawn_in(&dir, environment).await,
+            Err(error) => Err(DriverError::Environment(error)),
+        };
+        match made {
             Ok(spawned) => {
                 let (stop, _) = watch::channel(false);
-                let started = Started {
-                    claimed,
+                // The program is set once, by the one start its name allows.
+                let _ = held.program.set(Started {
                     child: Mutex::new(Some(spawned.child)),
                     group: spawned.group,
                     log: spawned.log,
                     drains: Mutex::new(spawned.drains),
                     stop,
-                };
-                self.started
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(environment.name.clone(), Arc::new(started));
+                });
                 Ok(())
             }
             Err(error) => {
-                remove_dir(&environment.name, &claimed.dir).await;
+                if let Err(removing) = self.remove(&environment.name).await {
+                    eprintln!("environment {}: {removing}", environment.name);
+                }
                 Err(error)
             }
         }
@@ -292,9 +323,12 @@ impl Driver for HostDriver {
     /// and `SIGKILL` after the grace; then kills what it left running in its group and returns the
     /// end of its output.
     async fn wait(&self, name: &str) -> Result<Ended, DriverError> {
-        let started = self
+        let held = self
             .get(name)
             .ok_or_else(|| DriverError::Unknown(name.to_owned()))?;
+        let Some(started) = held.program.get() else {
+            return Err(DriverError::Unknown(name.to_owned()));
+        };
         let taken = started
             .child
             .lock()
@@ -350,7 +384,11 @@ impl Driver for HostDriver {
     }
 
     async fn stop(&self, name: &str) -> Result<(), DriverError> {
-        if let Some(started) = self.get(name) {
+        if let Some(started) = self
+            .get(name)
+            .as_deref()
+            .and_then(|held| held.program.get())
+        {
             started.stop.send_replace(true);
         }
         Ok(())
@@ -362,36 +400,55 @@ impl Driver for HostDriver {
         Ok(Vec::new())
     }
 
-    /// Kills the program where no wait took it, with its group, and removes the directory. An
-    /// environment this runner did not start is not one it can find: removing it succeeds.
+    /// Kills the program where no wait took it, with its group, and removes the directory, also
+    /// of a start that was abandoned or failed. An environment this runner did not start is not
+    /// one it can find: removing it succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Environment`] where the directory could not be removed; the environment is
+    /// kept, and removing it again tries again.
     async fn remove(&self, name: &str) -> Result<(), DriverError> {
-        let removed = self
-            .started
+        let Some(held) = self.get(name) else {
+            return Ok(());
+        };
+        if let Some(started) = held.program.get() {
+            let taken = started
+                .child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(mut child) = taken {
+                signal(started.group, Signal::KILL);
+                let _ = child.wait().await;
+            }
+            let drains = std::mem::take(
+                &mut *started
+                    .drains
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            for drain in drains {
+                drain.abort();
+            }
+        }
+        let dir = held
+            .dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(dir) = dir {
+            match tokio::fs::remove_dir_all(&dir).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(DriverError::Environment(error)),
+            }
+        }
+        // The directory's lock goes with the environment.
+        self.started
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);
-        let Some(started) = removed else {
-            return Ok(());
-        };
-        let taken = started
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(mut child) = taken {
-            signal(started.group, Signal::KILL);
-            let _ = child.wait().await;
-        }
-        let drains = std::mem::take(
-            &mut *started
-                .drains
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for drain in drains {
-            drain.abort();
-        }
-        remove_dir(name, &started.claimed.dir).await;
         Ok(())
     }
 }
@@ -403,39 +460,14 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Removes the environment `name`'s directory `dir`, and logs a failure: a directory left behind
-/// is removed by the next runner that starts.
-async fn remove_dir(name: &str, dir: &Path) {
-    if let Err(error) = tokio::fs::remove_dir_all(dir).await {
-        eprintln!(
-            "environment {name}: removing {} failed: {error}",
-            dir.display()
-        );
-    }
-}
-
-/// An environment's directory, locked for as long as this value lives. The lock is an exclusive
-/// `flock` on the directory itself, which the kernel frees when the runner dies however it dies,
-/// so a directory whose lock can be taken has no living runner.
-struct Claimed {
-    dir: PathBuf,
-    _lock: File,
-}
-
-impl Claimed {
-    /// Makes and locks a new directory under `work_dir` for the environment `name`. It is
-    /// returned empty and locked, so nothing secret is in a directory another runner may remove.
-    fn make(work_dir: &Path, name: &str) -> std::io::Result<Self> {
-        loop {
-            let dir = work_dir.join(format!("{ENVIRONMENT_DIR_PREFIX}{name}-{:016x}", random()?));
-            private_dir(&dir, false)?;
-            // A runner that starts between the two calls takes the lock first and removes the
-            // directory; another is made then.
-            if let Some(lock) = lock(&dir)? {
-                return Ok(Self { dir, _lock: lock });
-            }
-        }
-    }
+/// Makes the environment directory `dir`, empty and readable by the runner's user only, and locks
+/// it, so that nothing secret is in a directory another runner may remove; answers none where
+/// another runner removed it first. The lock is an exclusive `flock` on the directory itself,
+/// which the kernel frees when the runner dies however it dies, so a directory whose lock can be
+/// taken has no living runner.
+fn make_locked(dir: &Path) -> std::io::Result<Option<File>> {
+    private_dir(dir, false)?;
+    lock(dir)
 }
 
 /// Locks the directory `dir`, or answers none where another holds its lock or it is gone.

@@ -78,8 +78,10 @@ pub enum DriverError {
 impl fmt::Display for DriverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Environment(error) => write!(f, "making the environment failed: {error}"),
-            Self::Start(error) => write!(f, "starting the job agent failed: {error}"),
+            Self::Environment(error) => {
+                write!(f, "making or removing the environment failed: {error}")
+            }
+            Self::Start(error) => write!(f, "starting the environment's program failed: {error}"),
             Self::Unknown(name) => write!(f, "no environment {name} was started"),
         }
     }

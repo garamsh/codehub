@@ -323,3 +323,56 @@ fn a_file_path_is_kept_inside_the_directory() {
     assert_eq!(inside(Path::new("/run/a")), PathBuf::from("run/a"));
     assert_eq!(inside(Path::new("../../etc/x")), PathBuf::from("etc/x"));
 }
+
+#[tokio::test]
+async fn a_start_abandoned_partway_leaves_the_removal_its_directory() {
+    let work = scratch();
+    let driver = HostDriver::new(work.clone());
+    let token = EnvironmentFile {
+        path: PathBuf::from("/run/codehub/job-token"),
+        bytes: b"secret".to_vec(),
+        mode: 0o600,
+    };
+    let environment = environment("sleep 60", &[], vec![token]);
+    {
+        let mut start = std::pin::pin!(driver.start(&environment));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        // Each poll waits on a step done off the async threads, which the pause lets finish:
+        // after three, the directory is made and the start is not done.
+        for _ in 0..3 {
+            assert!(start.as_mut().poll(&mut context).is_pending());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    assert_eq!(
+        left(&work).len(),
+        1,
+        "the abandoned start made its directory"
+    );
+    driver.remove(&environment.name).await.unwrap();
+    let left = left(&work);
+    assert!(left.is_empty(), "{left:?}");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_removed_is_a_removal_error_and_the_removal_is_kept() {
+    let work = scratch();
+    let driver = HostDriver::new(work.clone());
+    let environment = environment("true", &[], Vec::new());
+    driver.start(&environment).await.unwrap();
+    driver.wait(&environment.name).await.unwrap();
+    // A file where the directory was is not removed as one, whoever the runner's user is.
+    let [name] = left(&work).try_into().unwrap();
+    let dir = work.join(name);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::write(&dir, "not a directory").unwrap();
+    let error = driver.remove(&environment.name).await.unwrap_err();
+    assert!(matches!(error, DriverError::Environment(_)), "{error}");
+    // Removing the environment again tries again.
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    driver.remove(&environment.name).await.unwrap();
+    assert!(left(&work).is_empty());
+    std::fs::remove_dir_all(&work).unwrap();
+}

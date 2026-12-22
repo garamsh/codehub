@@ -1,7 +1,8 @@
 //! The runner's loop: claim jobs up to a limit, start each one's agent in an environment of its
-//! own while heartbeating it, report the job where the agent could not, release it where the
-//! runner gives it up or its environment did not start in time, drain on shutdown, and sweep the
-//! environments no runner holds (ADR 0080, ADR 0096).
+//! own while heartbeating it until the environment is removed, report the job where the agent
+//! could not, release it where the runner gives it up or its environment did not start in time,
+//! and only once its environment is removed, drain on shutdown, and sweep the environments no
+//! runner holds (ADR 0080, ADR 0096).
 
 use std::convert::Infallible;
 use std::future::{Future, pending};
@@ -36,6 +37,13 @@ const MIN_HEARTBEAT: Duration = Duration::from_secs(1);
 
 /// How many times the runner asks whether the agent reported, once its environment ended.
 const SETTLE_ATTEMPTS: u32 = 5;
+
+/// The pause before a failed stop or removal of an environment is asked again; each pause after
+/// is twice the one before, up to [`RETRY_MOST`].
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest pause between two attempts to stop or remove an environment.
+const RETRY_MOST: Duration = Duration::from_secs(60);
 
 /// How many jobs the runner takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,7 +115,8 @@ impl Agent {
 /// Claims and runs jobs as `options` say, one claim outstanding while fewer than
 /// [`Options::max_jobs`] are held, and sweeps the environments of an isolating driver at start and
 /// every [`SWEEP_EVERY`]. Once `shutdown` completes it claims no more, waits
-/// [`Options::drain_timeout`] for the held jobs, then stops those left and releases them.
+/// [`Options::drain_timeout`] for the held jobs, then stops those left and releases each whose
+/// environment it removes.
 ///
 /// # Errors
 ///
@@ -284,23 +293,53 @@ async fn run_job(
     }
     let (signal, mut stop) = Stop::channel();
     let stopping = Mutex::new(None);
+    let (lost, _) = watch::channel(false);
+    // One heartbeat for the job's whole stay: while its environment starts and runs, and on until
+    // the environment is removed, however long that takes, so that its lease holds meanwhile.
+    let heartbeats = keep_alive(source.as_ref(), &job, &signal, &stopping, &lost);
+    tokio::pin!(heartbeats);
     let ran = {
         let watched = drive(driver.as_ref(), &environment, start_timeout, &mut stop)
             .instrument(tracing::info_span!("environment"));
         tokio::select! {
             ran = watched => ran,
-            never = keep_alive(source.as_ref(), &job, &signal, &stopping) => match never {},
+            never = &mut heartbeats => match never {},
             never = give_up(&mut abandon, &signal, &stopping) => match never {},
         }
     };
-    if let Err(error) = driver.remove(&environment.name).await {
-        eprintln!("job {}: removing its environment failed: {error}", job.id);
-    }
     let stopping = *stopping.lock().unwrap_or_else(PoisonError::into_inner);
-    let outcome = match (ran, stopping) {
+    let finished = async {
+        let outcome = outcome(source.as_ref(), &job, ran, stopping, start_timeout).await;
+        finish(
+            source.as_ref(),
+            driver.as_ref(),
+            &job,
+            &environment.name,
+            outcome,
+            &mut abandon,
+            lost.subscribe(),
+        )
+        .await;
+    };
+    tokio::select! {
+        () = finished => {}
+        never = &mut heartbeats => match never {},
+    }
+}
+
+/// What the runner tells the server of `job`, from how far its environment got and why the runner
+/// stopped it.
+async fn outcome(
+    source: &dyn JobSource,
+    job: &Job,
+    ran: Ran,
+    stopping: Option<Stopping>,
+    start_timeout: Duration,
+) -> Outcome {
+    match (ran, stopping) {
         // An environment that ended by itself is reported, even where the drain gave it up.
         (Ran::Ended(Ok(ended)), _) if ended.end != End::Stopped => {
-            match settle(source.as_ref(), &job, &ended).await {
+            match settle(source, job, &ended).await {
                 Some(report) => Outcome::Report(report),
                 None => Outcome::Forget,
             }
@@ -320,21 +359,92 @@ async fn run_job(
         }),
         (_, Some(Stopping::Asked(reason))) => Outcome::Report(stopped(reason)),
         (_, Some(Stopping::NotHeld) | None) => Outcome::Forget,
-    };
+    }
+}
+
+/// Removes `job`'s environment `name` and tells the server `outcome`. A job to be released is
+/// released only once its environment is removed, the removal asked again until it is, so that no
+/// other runner runs the job beside an environment still running it; where the drain gives up on
+/// the job or the server no longer holds it first, the job is not released and its lease lapses.
+/// A job whose end is reported, or that is forgotten, is told after one removal, and an
+/// environment that removal left is the sweep's.
+async fn finish(
+    source: &dyn JobSource,
+    driver: &dyn Driver,
+    job: &Job,
+    name: &str,
+    outcome: Outcome,
+    abandon: &mut watch::Receiver<bool>,
+    mut lost: watch::Receiver<bool>,
+) {
     match outcome {
+        Outcome::Release => {
+            if removed(driver, job, name, abandon, &mut lost).await {
+                eprintln!("job {} released", job.id);
+                if let Err(error) = source.release(job.id).await {
+                    eprintln!("job {}: releasing failed: {error}", job.id);
+                }
+            } else {
+                eprintln!(
+                    "job {}: its environment was not removed, so it is not released; its lease \
+                     lapses",
+                    job.id
+                );
+            }
+        }
         Outcome::Report(report) => {
+            remove_once(driver, job, name).await;
             eprintln!("job {} ended: {:?}", job.id, report.status);
-            if let Err(error) = source.report(&job, &report).await {
+            if let Err(error) = source.report(job, &report).await {
                 eprintln!("job {}: reporting failed: {error}", job.id);
             }
         }
-        Outcome::Release => {
-            eprintln!("job {} released", job.id);
-            if let Err(error) = source.release(job.id).await {
-                eprintln!("job {}: releasing failed: {error}", job.id);
-            }
+        Outcome::Forget => {
+            remove_once(driver, job, name).await;
+            eprintln!("job {} ended", job.id);
         }
-        Outcome::Forget => eprintln!("job {} ended", job.id),
+    }
+}
+
+/// Removes the environment `name` of `job` once, and leaves one that remains to the sweep.
+async fn remove_once(driver: &dyn Driver, job: &Job, name: &str) {
+    if let Err(error) = driver.remove(name).await {
+        eprintln!(
+            "job {}: removing its environment failed, so what is left is the sweep's: {error}",
+            job.id
+        );
+    }
+}
+
+/// Removes the environment `name` of `job`, asking again after each failure once a pause has
+/// passed, and returns whether it was removed: not where the drain gives up on the job or the
+/// server no longer holds it before an attempt succeeds.
+async fn removed(
+    driver: &dyn Driver,
+    job: &Job,
+    name: &str,
+    abandon: &mut watch::Receiver<bool>,
+    lost: &mut watch::Receiver<bool>,
+) -> bool {
+    let mut pause = RETRY_FIRST;
+    loop {
+        match driver.remove(name).await {
+            Ok(()) => return true,
+            Err(error) => eprintln!("job {}: removing its environment failed: {error}", job.id),
+        }
+        tokio::select! {
+            () = sleep(pause) => {}
+            () = set(abandon) => return false,
+            () = set(lost) => return false,
+        }
+        pause = (pause * 2).min(RETRY_MOST);
+    }
+}
+
+/// Waits until `flag` is set, or forever where its sender is gone without setting it.
+async fn set(flag: &mut watch::Receiver<bool>) {
+    if flag.wait_for(|set| *set).await.is_err() {
+        pending::<()>().await;
     }
 }
 
@@ -369,10 +479,22 @@ async fn drive(
         ended = &mut waiting => return Ran::Ended(ended),
         () = stop.requested() => {}
     }
-    if let Err(error) = driver.stop(&environment.name).await {
-        eprintln!("environment {}: stopping failed: {error}", environment.name);
+    tokio::select! {
+        ended = waiting => Ran::Ended(ended),
+        never = stop_until_asked(driver, &environment.name) => match never {},
     }
-    Ran::Ended(waiting.await)
+}
+
+/// Asks the driver to stop the environment `name`, asking again after each failure once a pause
+/// has passed, and then waits forever: the environment's end is the wait's.
+async fn stop_until_asked(driver: &dyn Driver, name: &str) -> Infallible {
+    let mut pause = RETRY_FIRST;
+    while let Err(error) = driver.stop(name).await {
+        eprintln!("environment {name}: stopping failed: {error}");
+        sleep(pause).await;
+        pause = (pause * 2).min(RETRY_MOST);
+    }
+    pending().await
 }
 
 /// Stops the environment once the drain gives up on the running jobs, and then waits forever.
@@ -479,12 +601,13 @@ async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Repo
 }
 
 /// Heartbeats for as long as it is polled, and stops the environment where the server asks or no
-/// longer holds the job.
+/// longer holds the job; sets `lost` once the server no longer holds it.
 async fn keep_alive(
     source: &dyn JobSource,
     job: &Job,
     signal: &StopSignal,
     stopping: &Mutex<Option<Stopping>>,
+    lost: &watch::Sender<bool>,
 ) -> Infallible {
     let every = job.heartbeat_interval.max(MIN_HEARTBEAT);
     let mut ticks = interval_at(tokio::time::Instant::now() + every, every);
@@ -497,6 +620,7 @@ async fn keep_alive(
             Ok(Heartbeat::Stop(reason)) => Stopping::Asked(reason),
             Err(SourceError::NotHeld) => {
                 eprintln!("job {}: the server no longer holds it; stopping", job.id);
+                lost.send_replace(true);
                 Stopping::NotHeld
             }
             Err(error) => {

@@ -66,5 +66,9 @@ async fn a_host_directory_that_cannot_be_made_is_a_driver_error() {
 async fn an_agent_that_is_not_there_is_a_driver_error() {
     let outcome = run(&host(), "/nonexistent/job-agent", "true", LONG).await;
     assert_eq!(outcome.code, 125);
-    assert!(outcome.stderr.contains("job agent"), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("program failed"),
+        "{}",
+        outcome.stderr
+    );
 }
