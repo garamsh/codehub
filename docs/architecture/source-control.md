@@ -115,7 +115,7 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **A move is a change of where a ref points**, with its position, what arrived and left, who asked and who carried it out, the evidence, the rules, the number of the permission copy, and the digest of the move before it.
 - **Only the moves of one ref are in order.** A change's generation says that something was added, not when.
 - **A landing is three round trips to the database where the folders are in memory** (ADR 0113, ADR 0115): read what to judge by; confirm the objects in the store; move the ref with its evidence, where nothing it was judged by has changed.
-- **The answers are** moved, missing, conflict, changed, busy and unknown. An attempt id makes asking again safe.
+- **The answers are** moved, missing, conflict, changed, expired, busy and unknown. `expired` is a move more than an hour after its objects were written, which is refused (ADR 0113). An attempt id makes asking again safe.
 - **The ledger judges every move by the rules in force**, on top of the permission to write. A rule names a ref, an area and requirements, `check` and `approve` at first; every rule that matches applies. What is missing is answered with why.
 - **An author of the same edits is no reviewer of them**, whatever change they are in. What was said of a version counts for a carried one only where the edits are the same and no merge was made.
 - **A request to land one exact version** lets a part carry it out as the requester's own landing, judged by the requester's permission at that moment.

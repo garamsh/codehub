@@ -88,6 +88,7 @@ Alternatives not taken:
 3. The store confirms the new objects in one batch and holds them, for an hour as the ledger counts it (ADR 0113).
 4. In one transaction and one round trip, before that time: check that the ref, the generation of each change, the rules and the permission copy are the ones judged; then write the version, the move with its evidence, and the ref.
 
+- **A hold that has ended at step 4 refuses the move.** The server goes back to step 3 once by itself, and answers `expired` where that does not help.
 - **Anything different at step 4 means judging again.** Nothing of the attempt is recorded, and its objects are collected later (ADR 0113).
 - **Three round trips where the folders are in memory**, counted by a test. A folder that is not costs what ADR 0113 says. The gate per process stands (ADR 0039).
 - **Batching is not decided.** Measured as above, one transaction for several landings gave 614 a second. The record allows it: each landing is still its own move.
@@ -100,6 +101,7 @@ Alternatives not taken:
 | missing | a requirement is not met, each named with why (ADR 0116) | meets it |
 | conflict | paths that do not merge | resolves them |
 | changed | the ref, the change or the rules moved meanwhile, past the server's retries | asks again |
+| expired | the store's hold had ended: more than an hour passed between writing the objects and the move (ADR 0113). Nothing moved | asks again, which writes them again; content the store no longer has is named, and is uploaded again |
 | busy | nothing was judged: too many at once, or the permission copy is too old; when to retry | waits |
 | unknown | the outcome was lost, as when a connection breaks | asks again with the same attempt id |
 
