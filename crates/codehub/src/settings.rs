@@ -1906,7 +1906,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 88, "{all:?}");
+        assert_eq!(all.len(), 91, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1972,6 +1972,7 @@ mod tests {
             "collection-interval-hours",
             "collection-grace-days",
         ];
+        let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -2013,6 +2014,7 @@ mod tests {
                 &overload_settings,
                 &replica,
                 &migration,
+                &secrets,
             ]),
         );
         assert_eq!(
