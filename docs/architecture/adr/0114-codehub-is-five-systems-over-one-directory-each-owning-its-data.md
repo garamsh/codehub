@@ -1,6 +1,6 @@
 # ADR 0114: codehub is five systems over one directory, each owning its data, and starts as one program on one database
 
-> Status: accepted
+> Status: accepted; the name `directory` and the schema name `directory` superseded by ADR-0120
 > Date: 2026-12-23
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

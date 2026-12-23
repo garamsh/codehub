@@ -25,7 +25,7 @@ Who is calling the system and whether the call is allowed: the ports the core us
 
 ### The copy of permissions and passes (ADR 0117)
 
-- **Each system that decides keeps a numbered copy of permissions**, given out by the directory, which keeps what each number changed and by whom. A landing is judged by the newest one the ledger has, and its record says which permissions it used.
+- **Each system that decides keeps a numbered copy of permissions**, given out by the organisation system, which keeps what each number changed and by whom. A landing is judged by the newest one the ledger has, and its record says which permissions it used.
 - **Under codehub's own grants** the copy is the grants. The call that takes one away is answered when the ledger has the new copy. It has no age while all systems share one database.
 - **Under an outside asked by AuthZEN**, garam today, the copy is the answers received, each kept for its whole question: principal, action, resource, path and bot. So a landing on paths not just asked about always asks. An outside that can tell that something changed is given a port when one does.
 - **Limits**: 60 seconds for an outside's answer, counted from when it was asked; a pass for one object 15 minutes, 5 once clients ask for a new one by themselves; a bot's token 600 seconds (ADR 0102). Past the first, a landing is answered `busy` and nothing moves.
@@ -117,7 +117,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 - The `image_pull` and `image_push` actions, granted for the whole repository, and asked by the registry token endpoint: ADR 0053. `delete` under `image_push`: ADR 0073. The same two read and publish npm packages: ADR 0109.
 - Deletion as an admin's action, reported through the outbox: ADR 0072.
 - The `release` action, granted for the whole repository, over releasing under `write`: ADR 0074.
-- Teams that only carry grants, public repositories kept with the memberships and read by every authenticated principal, and `propose` drafting on readable paths and moving proposal refs, over teams with roles or nesting, publicity in the directory, anonymous reading and `write` including `propose`: ADR 0105.
+- Teams that only carry grants, public repositories kept with the memberships and read by every authenticated principal, and `propose` drafting on readable paths and moving proposal refs, over teams with roles or nesting, publicity in the organisation system, anonymous reading and `write` including `propose`: ADR 0105.
 - The CLI's token sources and RFC 8693 exchange: ADR 0031.
 - Listings that omit unreadable paths, over refusing the whole listing or showing names and refusing the read: ADR 0064; it supersedes ADR 0048's refusal of the whole listing.
 - A login module in the install that meets the core over OIDC, over ADR 0065's provider outside every artefact, a login inside the core and a bundled outside product: ADR 0092.

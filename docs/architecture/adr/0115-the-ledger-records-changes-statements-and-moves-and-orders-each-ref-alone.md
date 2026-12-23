@@ -1,6 +1,6 @@
 # ADR 0115: The ledger records changes, statements and moves, and promises an order for each ref alone
 
-> Status: accepted
+> Status: accepted; the name `directory` superseded by ADR-0120
 > Date: 2026-12-23
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
