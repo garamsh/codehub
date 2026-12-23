@@ -3,115 +3,12 @@
 #[cfg(test)]
 pub mod common;
 
-use std::sync::Arc;
-
-use common::{AUDIENCE, ISSUER, NOW, harness, settings, subject};
-use login::domain::provider::device::{Decision, DeviceAuthorization};
-use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
-use login::domain::provider::id::GrantId;
-use login::domain::provider::secret::SecretHash;
-use login::domain::provider::user_code::UserCode;
-use login::port::driven::provider::grant_store::{GrantStore, GrantStoreError};
+use common::{AUDIENCE, ISSUER, NOW, Slip, harness, harness_with, subject};
+use login::domain::provider::device::Decision;
 use login::port::driving::provider::device_flow::{
     DeviceDecisionError, DeviceFlow, DeviceStartError,
 };
 use login::port::driving::provider::tokens::{TokenError, TokenRequest, Tokens};
-use login::use_case::provider::Provider;
-use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
-
-/// A store in memory where another poll always took an approved authorization first.
-#[derive(Default)]
-struct TakenElsewhere(MemoryGrantStore);
-
-#[async_trait::async_trait]
-impl GrantStore for TakenElsewhere {
-    async fn put_device_authorization(
-        &self,
-        authorization: &DeviceAuthorization,
-        now: i64,
-    ) -> Result<(), GrantStoreError> {
-        self.0.put_device_authorization(authorization, now).await
-    }
-
-    async fn decide_device_authorization(
-        &self,
-        user_code: &UserCode,
-        decision: Decision,
-        now: i64,
-    ) -> Result<bool, GrantStoreError> {
-        self.0
-            .decide_device_authorization(user_code, decision, now)
-            .await
-    }
-
-    async fn poll_device_authorization(
-        &self,
-        device_code: &SecretHash,
-        now: i64,
-    ) -> Result<Option<DeviceAuthorization>, GrantStoreError> {
-        self.0.poll_device_authorization(device_code, now).await
-    }
-
-    async fn take_device_authorization(
-        &self,
-        _device_code: &SecretHash,
-    ) -> Result<bool, GrantStoreError> {
-        Ok(false)
-    }
-
-    async fn put_authorization_code(
-        &self,
-        code: &AuthorizationCode,
-        now: i64,
-    ) -> Result<(), GrantStoreError> {
-        self.0.put_authorization_code(code, now).await
-    }
-
-    async fn take_authorization_code(
-        &self,
-        code: &SecretHash,
-    ) -> Result<Option<AuthorizationCode>, GrantStoreError> {
-        self.0.take_authorization_code(code).await
-    }
-
-    async fn create_grant(
-        &self,
-        grant: &Grant,
-        refresh: Option<&RefreshToken>,
-        access: &AccessToken,
-        now: i64,
-    ) -> Result<(), GrantStoreError> {
-        self.0.create_grant(grant, refresh, access, now).await
-    }
-
-    async fn refresh_token(
-        &self,
-        token: &SecretHash,
-    ) -> Result<Option<(RefreshToken, Grant)>, GrantStoreError> {
-        self.0.refresh_token(token).await
-    }
-
-    async fn rotate_refresh_token(
-        &self,
-        used: &SecretHash,
-        next: &RefreshToken,
-        access: &AccessToken,
-        now: i64,
-    ) -> Result<bool, GrantStoreError> {
-        self.0.rotate_refresh_token(used, next, access, now).await
-    }
-
-    async fn revoke_grant(&self, grant: &GrantId) -> Result<(), GrantStoreError> {
-        self.0.revoke_grant(grant).await
-    }
-
-    async fn access_token(
-        &self,
-        token: &SecretHash,
-    ) -> Result<Option<(AccessToken, Grant)>, GrantStoreError> {
-        self.0.access_token(token).await
-    }
-}
 
 /// The token request of `ch` polling with `device_code`.
 #[cfg(test)]
@@ -350,12 +247,8 @@ async fn a_decision_on_a_code_nobody_started_or_already_decided_is_refused() {
 
 #[tokio::test]
 async fn an_approval_another_poll_took_first_issues_nothing() {
-    let signing = Arc::new(RecordingAccessTokenSigning::new());
-    let provider = Provider::new(
-        Arc::new(TakenElsewhere::default()),
-        signing.clone(),
-        settings(),
-    );
+    let harness = harness_with(Slip::DeviceTaken);
+    let provider = &harness.provider;
     let started = provider.start("ch", None, NOW).await.unwrap();
     provider
         .decide(
@@ -372,5 +265,5 @@ async fn an_approval_another_poll_took_first_issues_nothing() {
             .await,
         Err(TokenError::InvalidGrant)
     );
-    assert!(signing.signed().is_empty());
+    assert!(harness.signing.signed().is_empty());
 }
