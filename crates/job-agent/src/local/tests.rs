@@ -752,7 +752,38 @@ fn a_value_is_masked_whole_however_the_stream_was_cut_before_it() {
         for chunk in stream.chunks(split) {
             tail.push(chunk);
         }
-        assert_eq!(tail.masked(&["s3cr3t"]), "xx***yyyyy", "{split}");
+        assert_eq!(tail.masked(&["s3cr3t"]), "***yyyyy", "{split}");
+    }
+}
+
+#[test]
+fn no_part_of_a_value_written_many_times_is_left_in_the_tail() {
+    let value = "S3CRET-abcdefghijklmnop";
+    let mut tail = Tail::with_margin(64, value.len());
+    for _ in 0..40 {
+        tail.push(value.as_bytes());
+    }
+    assert_eq!(tail.masked(&[value]), "***");
+    // Every part of the value two bytes or longer, looked for in tails of every length, the
+    // stream written in pieces of several sizes.
+    let parts: Vec<&str> = (0..value.len())
+        .flat_map(|from| (from + 2..=value.len()).filter_map(move |to| value.get(from..to)))
+        .collect();
+    let stream = format!("{value}:").repeat(40);
+    for limit in 4..=100 {
+        for split in [1, 7, 25, 1000] {
+            let mut tail = Tail::with_margin(limit, value.len());
+            for chunk in stream.as_bytes().chunks(split) {
+                tail.push(chunk);
+            }
+            let masked = tail.masked(&[value]);
+            assert!(masked.len() <= limit, "{limit}: {masked}");
+            assert!(
+                parts.iter().all(|part| !masked.contains(part)),
+                "{limit}, {split}: {masked}"
+            );
+            assert!(masked.ends_with("***:"), "{limit}: {masked}");
+        }
     }
 }
 

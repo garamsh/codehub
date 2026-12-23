@@ -80,27 +80,63 @@ impl Tail {
         }
     }
 
-    /// The last `limit` bytes of the kept text, cut so that it starts on a character boundary,
-    /// with each of `values` in it replaced by `***` first, over the margin too, so that no part
-    /// of a value as long as the margin is left.
+    /// The last `limit` bytes of the kept text with each of `values` in it replaced by `***`.
+    ///
+    /// Where each value lies and where the text is cut are both decided on the text as it was
+    /// written, so that replacing a value, which shortens the text, never brings a part of a value
+    /// cut off before the margin into the result. A value the cut falls inside is masked whole, and
+    /// a cut no value covers moves forward to a character boundary. Values next to each other are
+    /// one `***`.
     fn masked(&self, values: &[&str]) -> String {
+        const MASK: &[u8] = b"***";
         let start = self.bytes.len().saturating_sub(self.limit + self.margin);
         let kept = self.bytes.get(start..).unwrap_or_default();
-        let skip = kept
-            .iter()
-            .take(3)
-            .take_while(|byte| (**byte & 0xC0) == 0x80)
-            .count();
-        let kept = kept.get(skip..).unwrap_or_default();
-        let mut text = String::from_utf8_lossy(kept).into_owned();
-        for value in values.iter().filter(|value| !value.is_empty()) {
-            text = text.replace(value, "***");
+        let mut hidden = vec![false; kept.len()];
+        for value in values.iter().map(|value| value.as_bytes()) {
+            if value.is_empty() {
+                continue;
+            }
+            for (at, window) in kept.windows(value.len()).enumerate() {
+                if window == value {
+                    hidden
+                        .iter_mut()
+                        .skip(at)
+                        .take(value.len())
+                        .for_each(|byte| *byte = true);
+                }
+            }
         }
-        let mut from = text.len().saturating_sub(self.limit);
-        while !text.is_char_boundary(from) {
+        let mut cut = kept.len().saturating_sub(self.limit);
+        let straddled = hidden.get(cut).copied().unwrap_or(false);
+        if !straddled {
+            while kept.get(cut).is_some_and(|byte| (byte & 0xC0) == 0x80) {
+                cut += 1;
+            }
+        }
+        let mut text = Vec::with_capacity(self.limit);
+        let mut in_value = false;
+        for (byte, is_hidden) in kept.iter().zip(&hidden).skip(cut) {
+            if !*is_hidden {
+                text.push(*byte);
+            } else if !in_value {
+                text.extend_from_slice(MASK);
+            }
+            in_value = *is_hidden;
+        }
+        // A short value replaced by the longer `***`, or one the cut falls inside, can make the
+        // text longer than `limit`: it loses bytes from its front, after a leading `***` that
+        // stands for a value the cut fell inside, and from a character boundary.
+        let lead = if straddled { MASK.len() } else { 0 };
+        let rest = text.get(lead..).unwrap_or_default();
+        let mut from = rest.len().saturating_sub(self.limit.saturating_sub(lead));
+        while rest.get(from).is_some_and(|byte| (byte & 0xC0) == 0x80) {
             from += 1;
         }
-        text.get(from..).unwrap_or_default().to_owned()
+        let mut masked = String::from_utf8_lossy(text.get(..lead).unwrap_or_default()).into_owned();
+        masked.push_str(&String::from_utf8_lossy(
+            rest.get(from..).unwrap_or_default(),
+        ));
+        masked
     }
 
     /// The last `limit` bytes, and whether anything before them was dropped.
