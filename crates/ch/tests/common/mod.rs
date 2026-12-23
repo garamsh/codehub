@@ -160,6 +160,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             request_timeout: Duration::from_secs(60),
             body_bytes: 1 << 20,
         },
+        npm: None,
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));

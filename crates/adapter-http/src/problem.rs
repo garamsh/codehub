@@ -36,6 +36,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use crate::npm::Refused;
 /// The challenge of a 401 that asks for a bearer token.
 const BEARER: &str = "Bearer";
 
@@ -47,6 +48,7 @@ pub struct Problem {
     paths: Vec<String>,
     challenge: &'static str,
     retry_after: Option<u64>,
+    npm: bool,
 }
 
 impl Problem {
@@ -57,6 +59,7 @@ impl Problem {
             paths: Vec::new(),
             challenge: BEARER,
             retry_after: None,
+            npm: false,
         }
     }
 
@@ -71,7 +74,25 @@ impl Problem {
             paths: paths.into_iter().collect(),
             challenge: BEARER,
             retry_after: None,
+            npm: false,
         }
+    }
+
+    /// The caller is known but may not take the action.
+    pub(crate) fn forbidden(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, detail)
+    }
+
+    /// The request conflicts with what is stored.
+    pub(crate) fn conflict(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, detail)
+    }
+
+    /// Repeats the detail as an `error` member, the member the npm client prints.
+    #[must_use]
+    pub(crate) fn for_npm(mut self) -> Self {
+        self.npm = true;
+        self
     }
 
     /// The request is malformed: a name, a path, an address or a body does not parse.
@@ -145,6 +166,34 @@ impl Problem {
         }
     }
 
+    /// A published version's manifest is larger than `limit` bytes.
+    pub(crate) fn manifest_too_large(limit: usize) -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("the version's manifest is larger than {limit} bytes"),
+        )
+    }
+
+    /// A publication was given no place to be read in; the caller may publish again in
+    /// `retry_after` seconds.
+    pub(crate) fn publishing(refused: Refused, retry_after: u64) -> Self {
+        let (status, detail) = match refused {
+            Refused::Own => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "you are publishing already; publish again once that has ended",
+            ),
+            Refused::Full => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the registry is reading as many publications as it may at once; publish again \
+                 shortly",
+            ),
+        };
+        Self {
+            retry_after: Some(retry_after),
+            ..Self::new(status, detail)
+        }
+    }
+
     /// The request took longer than the server allows.
     pub(crate) fn timed_out() -> Self {
         Self::new(
@@ -169,6 +218,9 @@ impl IntoResponse for Problem {
         });
         if let (false, Value::Object(members)) = (self.paths.is_empty(), &mut body) {
             members.insert("paths".to_owned(), json!(self.paths));
+        }
+        if let (true, Value::Object(members)) = (self.npm, &mut body) {
+            members.insert("error".to_owned(), json!(self.detail));
         }
         let mut response = (self.status, Json(body)).into_response();
         response.headers_mut().insert(

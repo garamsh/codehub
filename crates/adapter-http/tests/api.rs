@@ -792,7 +792,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 16);
+    assert_eq!(deletes, 19);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -801,6 +801,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
     let routed: BTreeSet<(String, String)> = adapter_http::ROUTES
         .iter()
         .chain(adapter_http::REGISTRY_ROUTES)
+        .chain(adapter_http::NPM_ROUTES)
         .chain(adapter_http::RUNNER_ROUTES)
         .chain(adapter_http::HEALTH_ROUTES)
         .chain(adapter_http::METRICS_ROUTES)

@@ -28,7 +28,7 @@ use oauth_client::PinnedCa;
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
-use crate::{Error, ImageRemovalOptions, RegistryOptions};
+use crate::{Error, ImageRemovalOptions, NpmOptions, RegistryOptions};
 
 /// The default of `--runner-claim-hold`, in seconds.
 const DEFAULT_CLAIM_HOLD: u64 = 30;
@@ -278,6 +278,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
+    pub(crate) npm: NpmOptions,
+    #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
     pub(crate) expiry: ExpiryOptions,
@@ -407,6 +409,8 @@ pub struct AllOptions {
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
+    #[command(flatten)]
+    pub(crate) npm: NpmOptions,
     #[command(flatten)]
     pub(crate) purge: PurgeOptions,
     #[command(flatten)]
@@ -1778,6 +1782,7 @@ mod tests {
                 directory_delivery_wait: 2,
             },
             registry: RegistryOptions::default(),
+            npm: NpmOptions::default(),
             purge: PurgeOptions {
                 abandoned_import_days: 7,
             },
@@ -1942,6 +1947,7 @@ mod tests {
             "registry-key-id",
         ];
         let purge = ["abandoned-import-days", "registry-url"];
+        let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
@@ -1995,6 +2001,7 @@ mod tests {
                 &creation_wait,
                 &registry_settings,
                 &purge,
+                &npm,
                 &expiry,
                 &retention,
                 &backlog,
@@ -2015,6 +2022,7 @@ mod tests {
                 &replica,
                 &migration,
                 &secrets,
+                &npm,
             ]),
         );
         assert_eq!(

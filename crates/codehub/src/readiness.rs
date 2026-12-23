@@ -152,6 +152,13 @@ mod tests {
             Ok(RepositoryId::new(1))
         }
 
+        async fn repositories_of(
+            &self,
+            _: &OrganisationName,
+        ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError> {
+            Ok(Vec::new())
+        }
+
         async fn names_of(
             &self,
             _: RepositoryId,

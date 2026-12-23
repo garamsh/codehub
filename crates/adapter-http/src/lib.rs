@@ -9,6 +9,7 @@ mod job_api;
 mod jobs;
 mod jwks;
 mod members;
+mod npm;
 mod observe;
 mod overload;
 mod principal;
@@ -48,6 +49,7 @@ use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
+pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{Admission, InFlight, Limits};
 
 /// The dependencies the readiness probe asks about.
@@ -122,6 +124,9 @@ pub struct ApiState {
     pub readiness: Arc<dyn Readiness>,
     /// The limits of this process on how much it is asked (ADR 0055).
     pub limits: Limits,
+    /// Serves the organisations' npm registries (ADR 0109); `None` where the server is not
+    /// configured to, and every npm route answers 404 to a caller it identifies.
+    pub npm: Option<Arc<NpmRegistry>>,
 }
 
 /// Declares a router's routes once, as both the router and its list of routes, so the two cannot
@@ -219,6 +224,22 @@ fn registry_routed() -> Router<Arc<ApiState>> {
 }
 
 routes! {
+    NPM_ROUTES, npm_routed, Arc<ApiState>;
+    "/v1/npm/{org}/{package}" => get(npm::read), put(npm::publish);
+    "/v1/npm/{org}/{package}/-rev/{rev}" => put(npm::unchanged), delete(npm::unchanged);
+    "/v1/npm/{org}/{package}/{name}/-/{file}" => get(npm::tarball);
+    "/v1/npm/{org}/{package}/{name}/-/{file}/-rev/{rev}" => delete(npm::unchanged);
+    "/v1/npm/{org}/-/package/{package}/dist-tags" => get(npm::dist_tags);
+    "/v1/npm/{org}/-/package/{package}/dist-tags/{tag}" => put(npm::set_tag), delete(npm::remove_tag);
+}
+
+/// The routes of [`NPM_ROUTES`], with no limit of the settings on a body: a publication carries
+/// its tarball, and the handler reads it up to the registry's own limit.
+fn npm_bounded() -> Router<Arc<ApiState>> {
+    npm_routed().layer(DefaultBodyLimit::disable())
+}
+
+routes! {
     RUNNER_ROUTES, runner_routed, Arc<ApiState>;
     "/v1/runner/jobs/claim" => post(jobs::claim);
     "/v1/runner/jobs/{id}/heartbeat" => post(jobs::heartbeat);
@@ -306,20 +327,28 @@ fn runner_bounded() -> Router<Arc<ApiState>> {
 }
 
 /// The router serving the whole API over `state`: every route of [`ROUTES`], [`REGISTRY_ROUTES`],
+/// [`NPM_ROUTES`],
 /// [`RUNNER_ROUTES`], [`JOB_ROUTES`] and [`HEALTH_ROUTES`], and a fallback for a request no route
 /// matches.
 pub fn router(state: ApiState) -> Router {
     serve(
-        routed().merge(registry_routed()).merge(runner_bounded()),
+        routed()
+            .merge(registry_routed())
+            .merge(npm_bounded())
+            .merge(runner_bounded()),
         state,
     )
 }
 
-/// The router of the user and agent API: every route of [`ROUTES`], [`REGISTRY_ROUTES`] and
+/// The router of the user and agent API: every route of [`ROUTES`], [`REGISTRY_ROUTES`],
+/// [`NPM_ROUTES`] and
 /// [`HEALTH_ROUTES`], and a fallback for a request no route matches, which `/v1/runner/` and
 /// `/v1/job/` are.
 pub fn api_router(state: ApiState) -> Router {
-    serve(routed().merge(registry_routed()), state)
+    serve(
+        routed().merge(registry_routed()).merge(npm_bounded()),
+        state,
+    )
 }
 
 /// The router of the runner API and the job API: every route of [`RUNNER_ROUTES`], [`JOB_ROUTES`]

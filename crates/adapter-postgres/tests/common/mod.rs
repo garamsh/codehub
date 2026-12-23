@@ -5,11 +5,12 @@ pub mod proxy;
 
 use std::sync::Arc;
 
-use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
+use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
     PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex,
     PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
     PostgresRunnerRegistry,
 };
@@ -64,6 +65,10 @@ pub struct Harness {
     pub releases: Arc<PostgresReleaseRefs>,
     /// The check definitions, read from TOML.
     pub definitions: Arc<TomlCheckDefinitions>,
+    /// The npm registries' rows.
+    pub packages: Arc<PostgresPackageIndex>,
+    /// The npm registries' tarballs, in memory.
+    pub tarballs: Arc<MemoryPackageTarballs>,
     /// The directory changes reported: none.
     pub changes: Arc<()>,
     /// The delivery that follows a repository's creation: none.
@@ -108,6 +113,8 @@ impl Harness {
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
             releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
+            packages: Arc::new(PostgresPackageIndex::new(&database)),
+            tarballs: Arc::new(MemoryPackageTarballs::default()),
             changes: Arc::new(()),
             delivery: Arc::new(()),
             database: test_database,
@@ -137,6 +144,7 @@ impl Deployment for Harness {
     type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
     type Principals = PostgresPrincipalDirectory;
+    type Packages = PostgresPackageIndex;
     type Marks = PostgresCollectionMarks;
     type Secrets = PostgresJobSecrets;
 
@@ -174,6 +182,14 @@ impl Deployment for Harness {
 
     fn principals(&self) -> &Arc<PostgresPrincipalDirectory> {
         &self.principals
+    }
+
+    fn packages(&self) -> &Arc<PostgresPackageIndex> {
+        &self.packages
+    }
+
+    fn tarballs(&self) -> &Arc<MemoryPackageTarballs> {
+        &self.tarballs
     }
 
     fn marks(&self) -> &Arc<PostgresCollectionMarks> {
