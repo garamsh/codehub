@@ -42,13 +42,13 @@ What a version changes against its first parent has a digest of its own, `edits-
 1. the 16 ASCII bytes `codehub edits v1` and a zero byte;
 2. for each changed path, in the order of its bytes: the path, a zero byte, the entry before, the entry after.
 
-- **An entry** is its mode as the folder stores it, a zero byte, and 32 bytes: the SHA-256 of a file's or a link's bytes, or of the name a submodule is pinned by. An entry that is not there is one zero byte.
+- **An entry** is its mode as the folder stores it, a zero byte, and 32 bytes: the SHA-256 of a file's or a link's bytes; for a submodule, of the name it is pinned by, written with its format in ASCII, as `git-sha1:<40 hex>`. An entry that is not there is one zero byte.
 - Folders are not listed. Of two equal names the last counts (ADR 0112). A version that changes nothing has no such digest.
 - **Two versions have the same edits where this digest is equal**, and that is so exactly where one is the other carried to a base on which every file it touches was the same. A merge inside a file gives another digest.
 - **It is no fence against copying.** One changed space gives another digest. It ties an approval to edits and finds the authors of the same edits.
 - **Each such digest has one row in a repository**: the first version that had it, taken by a unique key and not by time, and a count raised by every version that has it. A rule about who was first needs the row, and no rule reads it yet.
 
-**Test vector.** `a.txt` with the bytes `hello\n` goes from `100644` to `100755`; `docs/link` is made as `120000` to `a.txt`; `src/run`, `100755` with `hello\n`, is deleted: `edits-v1:d9e1c18513de2f0ee24b82866f912d8bae847322b53c731b9f8a282c00007a6d`.
+**Test vector.** `a.txt` with the bytes `hello\n` goes from `100644` to `100755`; `docs/link` is made as `120000` to `a.txt`; `src/run`, `100755` with `hello\n`, is deleted; `vendor/lib` is made as a submodule, `160000`, pinned by 20 bytes of `0x11`: `edits-v1:aaab4a7dcd483f18370c6a2ef54b5f4a2aae6957c0d2135c9b0fca383944369d`.
 
 ### Statements
 
@@ -73,7 +73,9 @@ What a version changes against its first parent has a digest of its own, `edits-
   - the principal who answers for it, and the bot that acted, by issuer and subject (ADR 0101);
   - the work session;
   - **how and when they were verified**: the method, the issuer, when the ledger's server verified it, when the person last signed in where the token says so, and whether that sign-in was made for this statement;
-  - the permission it was allowed under: the copy's number, and for a bot the scope of its token (ADR 0117).
+  - for a bot, the scope of its token (ADR 0117).
+- **The permissions a statement or a move used are kept with it in one form**, a body of its own, `used`: the paths; under codehub's own grants, the copy's number and each grant; under an outside, each question with its whole context, the answer, and when it was asked. The ledger cannot look up an old number later, and an outside has none.
+- **An `approve` or a `request` is judged for `write` on the changed paths when it is made**, and its `used` says for which of them it was allowed. An approval counts for the areas where that is all of them (ADR 0116)
 - **There is a place for the speaker's own signature and for an outside timestamp.** Nothing fills them yet.
 - **A work session is one agent's or tool's stretch of work**: who asked for it, who may steer it, the session it was started from, the model and its version, the tool and its version, the versions of source handed out to it. Each field says who vouches for it: the server saw it, the machine running the agent stated it, or the agent said it of itself.
 - **A session is optional, and its absence is recorded.** No rule takes a field an agent stated itself as proof.
@@ -86,7 +88,7 @@ What a version changes against its first parent has a digest of its own, `edits-
   - the changes that arrive; those that leave, where a ref goes back; the landing it undoes, where it is a revert;
   - who asked for it and what carried it out;
   - **what it was judged by**: the rules by their position, the version of the judge's meaning, the statement that filled each requirement, the generation of each change and the count of each edits row it read, and the position of any other ref it read;
-  - **the permissions it used**: under codehub's own grants, the copy's number and each grant; under an outside, each question with its whole context, the answer, and when it was asked. They are the move's body.
+  - **the permissions it used**, in the form above, for who asked and for each person whose approval filled a requirement.
 - **`main` only goes forward.** A revert is a new commit on top, so it takes nothing away in the sense of ADR 0116.
 - **The move is the record of the checks it owes** (ADR 0113).
 - **An import records one move**, to the source's newest commit.
@@ -96,37 +98,54 @@ What a version changes against its first parent has a digest of its own, `edits-
 
 - **A change has a generation**, a counter raised by each version and statement added to it. Each of them records the generation it made. So "in force at generation 7" is answered from the record.
 - **A term is the generation of the database**, under another name so the two are not confused. Every record has it. It rises when another server takes over or a database is restored, and the takeover is a record too.
-  - PostgreSQL raises a timeline of its own at each promotion and each recovery from an archive, and the ledger compares it before it writes. After loading a dump, the operator raises the term by a command.
+  - PostgreSQL raises a timeline of its own at each promotion and each recovery from an archive. The ledger reads it from `pg_walfile_name(pg_current_wal_lsn())` and compares it before it writes. `pg_control_checkpoint()` is not used: in review it still gave the old one six seconds after a promotion.
+  - Loading a dump, or starting a copy of the disk as it is, raises no timeline. The operator then raises the term by a command.
   - Seconds of record can be lost in a takeover, and a change number or a position can then be given twice. The two differ in term, and a reader finds the last move it shares by its digest.
 
 ### The form of a record
 
 - **A record is a JSON object of named fields, and its digest is `record-v1:<64 hex>`**: the SHA-256 of the 17 ASCII bytes `codehub record v1`, a zero byte, and the object in the bytes of RFC 8785 (https://www.rfc-editor.org/rfc/rfc8785).
-- **Fields hold** strings, `true` or `false`, lists, objects, and integers below 2^53. Times are UTC with six decimals and `Z`. Text that is not UTF-8 is in a `_base64` field as in ADR 0112. A field with no value is left out, so a field added later changes no digest already made. `form` names the form.
+- **What a field holds:**
+
+| Type | Form | Fields |
+|---|---|---|
+| Count | an integer from 0, below 2^53 | `form`, `repository`, `term`, `change`, `generation`, `version`, `position`, `judge`, `copy`, `count` |
+| Id | text, a UUIDv7 in lower case with hyphens (ADR 0091) | `id`, `principal`, `session`, `parent`, `owner`, and wherever a statement, a session or a principal is named |
+| Name | text, with its format before it | `name`, `digest`, `edits`, `body`, `used`, `previous`: `git-sha1:`, `digest-v1:`, `edits-v1:`, `body-v1:`, `record-v1:` |
+| Time | text, UTC, six decimals and `Z` | `at`, `verified_at`, `signed_in_at`, `asked_at` |
+| Word | text from a fixed list | `record`, `kind`, `how`, `method`, `reason`, `cause`, `vouched_by` |
+| Text | text, as it came | `ref`, `path`, `prefix`, `action`, `issuer`, `subject`, `tool`, `model`, a check's name |
+| Yes or no | `true` or `false` | `for_this`, `allowed` |
+
+- Every other field is an object or a list of these. Text that is not UTF-8 is in a `_base64` field as in ADR 0112. A field with no value is left out, so a field added later changes no digest already made. `form` names the form.
 - **A body's digest** is `body-v1:<64 hex>`: the SHA-256 of `codehub body v1`, a zero byte, 32 random bytes kept with the body, and the body. So a removed body cannot be guessed from it.
 
 | Record | Fields, beside `record`, `form`, `repository`, `term`, `at` and `who` |
 |---|---|
 | `change` | `change`, `owner` |
 | `version` | `change`, `generation`, `version`, `name`, `digest`, `edits`, `first`, `made` (`how`, `tool`, `tool_version`), `from` |
-| `statement` | `id`, `change`, `generation`, `about`, `kind`, `content`, `replaces`, `body`, `signature`, `timestamp` |
+| `statement` | `id`, `change`, `generation`, `about`, `kind`, `content`, `replaces`, `body`, `used`, `signature`, `timestamp` |
 | `session` | `id`, `asked_by`, `steered_by`, `parent`, `model`, `tool`, `sources`, each as `value` and `vouched_by` |
-| `move` | `ref`, `position`, `before`, `after`, `previous`, `arrived`, `left`, `undoes`, `carried_by`, `rules`, `judge`, `filled`, `generations`, `edits`, `refs`, `body` |
-| `removal` | `of`, `reason` |
+| `move` | `ref`, `position`, `before`, `after`, `previous`, `arrived`, `left`, `undoes`, `carried_by`, `rules` (`position`), `judge`, `filled`, `generations` (`change`, `generation`), `edits_read` (`edits`, `count`), `refs` (`ref`, `position`), `used` |
+| `removal` | `of`, `reason`: `secret`, `personal`, `legal` or `other` |
 | `takeover` | `before`, `cause` |
-| Inside `who` | `principal`, `actor`, `session`, `proof` (`method`, `issuer`, `verified_at`, `signed_in_at`, `for_this`), `permission` (`copy`, `scope`) |
+| Inside `who` | `principal`, `actor`, `session`, `proof` (`method`, `issuer`, `verified_at`, `signed_in_at`, `for_this`), `scope` |
+| Inside the body `used` | `paths`, and `copy` with `grants` (`principal` or `team`, `action`, `prefix`), or `questions` (`principal`, `actor`, `action`, `resource`, `path`, `allowed`, `asked_at`) |
 
 - `how` is one of: sealed from a workspace, carried without a merge, carried with a merge, settled by hand, imported, revert.
 - **The digests make a change to the record visible** to anyone holding a later one, so they can be put outside at any time. They do not stop whoever controls the database.
 
-**Test vector.** The body `Looks right.` with 32 bytes of `0x11`, and an approval of commit `second` of ADR 0112:
+**Test vector.** The body `Looks right.` with 32 bytes of `0x11`; the permissions used, in the bytes of RFC 8785, with 32 bytes of `0x22`; and an approval of commit `second` of ADR 0112 that holds both:
 
 ```
 body-v1:0321201a704ff74418b54c0c0a8ae4d7ab460f18b4afe69be30649282732b6ba
 
-{"about":{"digest":"digest-v1:e051c8c5489d63e7082b19f8f534c40da254d0516da0405bb49aa6f1f48223eb","name":"git-sha1:522f3f1af43f0f7bf104241c5b063b4db046ba94","version":1},"at":"2026-01-02T03:04:05.000007Z","body":"body-v1:0321201a704ff74418b54c0c0a8ae4d7ab460f18b4afe69be30649282732b6ba","change":12,"content":{"conclusion":"yes"},"form":1,"generation":3,"id":"41","kind":"approve","record":"statement","repository":7,"term":1,"who":{"permission":{"copy":9},"principal":5,"proof":{"issuer":"https://id.example.invalid","method":"bearer","verified_at":"2026-01-02T03:04:05.000006Z"}}}
+{"copy":9,"grants":[{"action":"write","prefix":"docs","principal":"01890a5d-ac96-774b-bcce-b302099a8057"},{"action":"write","prefix":"src","principal":"01890a5d-ac96-774b-bcce-b302099a8057"}],"paths":["docs/link","src/run"]}
+body-v1:2899e2e760228f3b37d0275448f9735df59c9f0a08a86de14b72fad297a9fd66
 
-record-v1:da4e0904af2c008a3eb09d476d377447bb250703f8ce0f0e3f5a6b638ea9a33c
+{"about":{"digest":"digest-v1:e051c8c5489d63e7082b19f8f534c40da254d0516da0405bb49aa6f1f48223eb","name":"git-sha1:522f3f1af43f0f7bf104241c5b063b4db046ba94","version":1},"at":"2026-01-02T03:04:05.000007Z","body":"body-v1:0321201a704ff74418b54c0c0a8ae4d7ab460f18b4afe69be30649282732b6ba","change":12,"content":{"conclusion":"yes"},"form":1,"generation":3,"id":"01890a5d-ac96-774b-bcce-b302099a8058","kind":"approve","record":"statement","repository":7,"term":1,"used":"body-v1:2899e2e760228f3b37d0275448f9735df59c9f0a08a86de14b72fad297a9fd66","who":{"principal":"01890a5d-ac96-774b-bcce-b302099a8057","proof":{"for_this":false,"issuer":"https://id.example.invalid","method":"bearer","verified_at":"2026-01-02T03:04:05.000006Z"}}}
+
+record-v1:e6831a740e275de86564e3683179320f43dc69b6113a6d50de420817b49d310c
 ```
 
 ### The order promised
@@ -139,10 +158,30 @@ record-v1:da4e0904af2c008a3eb09d476d377447bb250703f8ce0f0e3f5a6b638ea9a33c
 1. Read, in one round trip **and one snapshot**: the ref, the change, its versions and statements, the edits row, the rules, and the permissions that apply.
 2. Compute the new folders and the commit from the folders in memory, reading from the store those that are not, and judge.
 3. The store confirms the new objects in one batch and holds them, for an hour as the ledger counts it (ADR 0113).
-4. In one transaction and one round trip, before that time: write the attempt id; **lock the rows the judgment rested on, and hold them until the commit**; check that each is as it was read; write the version, the move and the ref.
+4. In one transaction and one round trip, before that time: **take the locks, then read again what the judgment rested on**, and where each is as it was, write the version, the move and the ref.
 
-- **The rows of step 4** are the term, the rules' ref, each change by its generation, each edits row by its count, the permissions used, and the ref. They are taken in that order. Whoever withdraws an approval or takes a grant away writes one of them, so waits until the landing has committed or makes it judge again.
-- **A snapshot, since READ COMMITTED sees each statement's own moment.** In review a withdrawal between two reads of one round trip was missed that way, and seen under REPEATABLE READ. Without the locks, access was reported as taken away before a landing that used it had committed.
+**Step 4 in its order**, sent as one call:
+
+1. three advisory locks that end with the transaction, shared, always in this order: the installation's term, the organisation's permissions, the repository's rules. A move of `rules` takes the last one alone, exclusive, from the start;
+2. the attempt id, by its unique key;
+3. read: the term, the rules' position, the permissions used, the position of any other ref, which no rule of the first build reads. An outside's answer is read for being the newest and within its limit;
+4. each change by its number, then each edits row by its digest, then the ref, each taken for writing;
+5. write.
+
+- **Whoever takes something away takes the same lock exclusive and then writes**: a grant, a membership or a narrowing the permissions' lock, a takeover the term's. PostgreSQL queues these locks, so a landing that comes after one waiting stands behind it. Shared row locks do not queue: each new landing goes ahead of the one waiting.
+- **The locks come first, in a statement of their own, under READ COMMITTED.** A statement sees what was committed when it began. Read in the same statement as the lock, or under REPEATABLE READ, the copy is the one from before the wait, and a grant taken away is missed. Step 1 is one snapshot for the opposite reason: in review, a withdrawal between two of its reads was missed under READ COMMITTED.
+- **The attempt id comes after the locks**, or two repeats of one attempt and one taking away could wait for each other in a ring.
+- **Withdrawing an approval needs no lock of this kind.** It writes the change's row, which a landing takes for writing too, since it adds a version. So does another author the edits row.
+- **Every other write to the ledger takes the first two locks the same way**, so an approval is judged by the grants of its own moment.
+- **It costs no round trip**: the locks are the first statement of the call.
+- **Measured**, PostgreSQL 18.6, taking a grant away five times while transactions of 2 ms that use it run without a pause:
+
+| At once | Shared row locks | These locks |
+|---|---|---|
+| 1 | 2 to 8 ms | 1 to 3 ms |
+| 4 | 11 to 75 ms; in review 1 s to over 10 s | 2 ms |
+| 32 | 71 ms to 16 s; in review over 10 s each time | 2 to 5 ms |
+
 - **Authors are safe because of the edits row.** Another change with the same edits adds an author without raising this change's generation. It raises the count.
 - **A hold that has ended refuses the move.** The server goes back to step 3 once by itself, and answers `expired` where that does not help.
 - **Anything different at step 4 means judging again.** The objects of the attempt are collected later (ADR 0113).
@@ -205,12 +244,12 @@ A prototype of about 1,070 lines ran changes, versions, statements, rules and mo
 | Promise | What verifies it |
 |---|---|
 | The record is enough to judge a move again later | A test that replays every move of a run from the record alone and gets the same answer |
-| Nothing that a landing rested on changes unseen | A test for each row of step 4 that changes it after step 1 and during step 4: a withdrawal, a grant taken away, another author of the same edits, new rules |
+| Nothing that a landing rested on changes unseen | A test for each row of step 4 that changes it after step 1 and during step 4: a withdrawal, a grant taken away, another author of the same edits, new rules, a new term. One that keeps 32 landings running and takes a grant away in under a second. One that repeats an attempt while a grant is taken away |
 | "In force" needs no order of arrival | A property test that delivers the same statements in every order and gets one answer |
 | A takeover is noticed before the first write | A test that promotes a standby. On one server, PostgreSQL 18.6, an ordinary restart kept the timeline and a recovery raised it, readable by a role with no privileges |
 | Another program computes the same digests | The vectors above, made by a short script, checked by the code |
 | Work session fields are available from the agents in use | The first integration that fills them |
-| Three round trips, with statements, rules and locks in them and with the store apart, keep up with 35 landings a second | The landing test of the gate stage: 1,000,000 files, 1 ms to the database, two servers. In review, step 4 with its locks ran as one call in 1.9 ms, alone |
+| Three round trips, with statements, rules and locks in them and with the store apart, keep up with 35 landings a second | The landing test of the gate stage: 1,000,000 files, 1 ms to the database, two servers. Step 4 as written here, with its locks, attempt id, term and edits row, was one call of 2.5 ms, 99th percentile 5.1 ms, over 1,000 landings one after another, `fsync` on, a million rows in each large table. It ran alone and read no approver's grant |
 | The record grows by 810,000 to 2,340,000 rows a day at the target | A calculation. The scale stage loads one day of it and measures landing beside it |
 
 ## Consequences
@@ -220,7 +259,7 @@ A prototype of about 1,070 lines ran changes, versions, statements, rules and mo
 - A landing writes more rows than today, in far fewer round trips.
 - An approval of one change never waits for a landing of another.
 - A reader that wants "everything that happened, in order" does not get it. It gets each ref and each change in order.
-- Taking a grant away waits for the landings that are using it, a few milliseconds each.
+- Taking a grant away waits for the landings already in step 4: 2 to 5 ms in the test above. A landing that comes later waits behind it.
 - Whoever audits refusals has to keep the server's log.
 - The skeleton of a statement cannot be removed. What goes in it has to be harmless: names and digests, no free text. A check's name is there, and is shown by ADR 0112's rule.
 

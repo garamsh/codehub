@@ -65,7 +65,7 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 - **The moves of one ref are in order, and so is what is added to one change** (ADR 0115). Nothing orders two refs or two changes.
 - **A term tells one database from the one that took over from it**, and stands on every record (ADR 0115).
 - **Every follower reads a ref from the last position it handled**, and may be behind. The index says how far it has read (ADR 0119).
-- **An outside's answer is used for 60 seconds at first**, counted from when it was asked. codehub's own grants have no age while all share one database (ADR 0117).
+- **An outside's answer is used for 60 seconds at first**, counted from when it was asked. codehub's own grants have no age while all share one database; a landing reads them under a lock that whoever takes one away queues for (ADR 0115, ADR 0117).
 
 ### Moving a system out (ADR 0114)
 

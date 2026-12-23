@@ -67,11 +67,17 @@ The same rule holds for a requirement (ADR 0116), for `last-green` and for reusi
 | 50 % | 14 % | always |
 | 80 % | 1 % | always |
 
-- So a check that is rarely wrong never shuts a door for good, and one that mostly fails is not let through by asking often. Runs that were cancelled or could not run count as neither.
+- So one that mostly fails is not let through by asking often. Runs that were cancelled or could not run count as neither.
+- **A failed result is reused like a passed one.** A landing that meets a key which failed is told so, and nothing runs. That holds for checks that read the clock or the network too, whose passes are not reused. Otherwise a stopped outside service would add a failure with every landing: after 50, a check that is wrong 1 % of the time passes 150 times in a row with a chance of 22 %.
+- **A key that failed is run again only:**
+  - by itself, one hour after it settled, four hours after, and then with the daily full run, while `main` or a landing still waits for it;
+  - when someone asks who may `write` where the check is declared, at most three times a day for a key. Who asked is recorded with the run.
+- **Such a rerun goes on until it has passed often enough or has failed once**, so it adds one failure at most.
+- **So the door does not stay shut.** After a service that was down for a day a key has at most eight failures, and needs 24 passes in a row: a check that is wrong 1.06 % of the time gets there with a chance of 77 % at the first try and 98 % within three.
 
 ### When a result is reused
 
-A result is reused where all of these hold. Otherwise the check runs.
+A pass is reused where all of these hold. Otherwise the check runs. A failure is reused as said above.
 
 - The key is the same: the check's definition, its files, the results it needs (ADR 0049, ADR 0112), and the tool image and environment. The key is computed again after a version is carried.
 - The run was made by the checks system, on a runner the author of the change could not write to.
@@ -90,18 +96,38 @@ A result is reused where all of these hold. Otherwise the check runs.
 
 1. **Run the failed check again** at the same version. If it passes as above, nothing is reverted.
 2. **Find a suspect** by halves: the first landing since the check last passed at which it fails, among those whose changes the check reads.
-3. **Try `main` as it is now without the suspect**, before asking for anything: the check twice at the newest `main`, and twice at the newest `main` with the suspect's edits taken out. Failing twice and then passing twice confirms it.
-4. **If it still fails without the suspect, set the suspect aside** and look again among the landings after it, each tried without those set aside. When `main` passes without all of them, each is put back in turn, and only those without which it fails are confirmed. After three suspects the search stops.
+3. **Try `main` as it is now without the suspect**, before asking for anything: the check twice at the newest `main`, and three times at the newest `main` with the suspect's edits taken out. Failing twice and then passing three times confirms it.
+4. **Set the suspect aside where it still fails**, and look again among the landings after it, each tried without those set aside where their edits come out. When `main` passes without all of them, each is put back in turn, and only those whose return makes it fail are confirmed. After three suspects the search stops.
+   - **A landing already undone, and one whose edits do not come out without a conflict, are set aside at once and not counted among the three.** The search goes on after them.
+   - A person is told of each that conflicts: it may be the cause, and cannot be reverted automatically. Where it is, `main` fails whatever else is taken out, so nothing is confirmed until they have dealt with it.
 5. **Ask the ledger for a revert** of each confirmed landing, by a request that names it and carries the runs as its reason. The right it is judged by is in ADR 0116.
 
-- **Step 3 takes the place of trying the version before the suspect and the suspect itself**, for the same four runs. It tries what will be on `main` afterwards. The older pair can both hold for a landing that was reverted or repaired since: with one landing breaking a check, a second breaking it otherwise and the first reverted, it blames the first for ever. Step 4 then finds the second.
-- **A landing already undone is no suspect to revert.** One whose edits do not come out without a conflict is not reverted, and its owner is told.
+- **These runs are new ones**, and are no reused results. They count at their keys like any other.
+- **Three passes and not two**, since one more run makes a wrong revert four times rarer at 4 % (below).
+- **Step 3 takes the place of trying the version before the suspect and the suspect itself.** It tries what will be on `main` afterwards. The older pair can both hold for a landing that was reverted or repaired since: with one landing breaking a check, a second breaking it otherwise and the first reverted, it blames the first for ever. Step 4 then finds the second.
 - **Without a confirmed cause nothing is reverted.** `last-green` stays, the failure is shown, and the owners of the landings in question are told.
 - **A landing is reverted at most once, a revert is never reverted automatically, and a revert that conflicts is recorded and left** (ADR 0035). Landing the work again is a new landing and can be reverted again.
 - **The change is open again after its revert**, and the principal who answers for it is told, since the session that did the work is probably gone.
-- **A check that disagrees with itself in more than 5 % of its last 200 runs loses the power to revert**, and keeps showing its results. It gets it back when it is below 3 % of 200. A run counts as disagreeing where another at the same key ended the other way.
-  - Calculated: a check with a true rate of 2.1 % is over the line in 0.4 % of such windows, and one with 4.5 % in 29 %. A window that moves with every run crosses it more often than one looked at once, and the lower line for getting it back keeps it from going to and fro.
-  - Losing the power undoes nothing and only waits for a person, so an error here is cheap.
+
+**The power to revert.** A check that is often wrong loses it, and keeps showing its results:
+
+- **Counted are the runs that ended otherwise than their key was settled in the end**, among the check's last 300. One failure followed by three passes is one wrong run, not four.
+- **Above 3 % it loses the power, and below 1.5 % it gets it back.**
+- **The promise: less than one automatic revert in a thousand is of an innocent change, for a check that is wrong in up to 4 % of its runs.** The window does not make the share smaller, it only makes such reverts few. So the lines are there to keep checks beyond the promise from reverting at all.
+
+| A single run is wrong | Has the power, share of the time | Innocent among the reverts, in a thousand | The same with two passes in step 3 |
+|---|---|---|---|
+| 1.06 % | 99.3 % | 0.003 | 0.03 |
+| 2 % | 73 % | 0.04 | 0.2 |
+| 3 % | 21 % | 0.1 | 0.5 |
+| 4 % | 3 % | 0.3 | 1.1 |
+| 5 % | 0.3 % | 0.5 | 2.0 |
+| 7 % | not calculated | 1.4 | not calculated |
+
+- **Calculated by a model, not measured**: 4,000,000 histories for each rate, 1,000,000 for the last column, of up to 16 landings and two causes, with landings undone, repaired by hand and in conflict among them; and 20,000,000 runs for the share of time. Beyond 4 % the promise is not made: at 5 % this model still keeps it and at 7 % it does not, and another mix of histories gives other figures.
+- **Our own checks are at about 1.06 %**: 2.1 % of pairs of runs differed, and either run of a pair can be the wrong one.
+- **300 runs**, since with 200 a check at 1.06 % is without the power 2.3 % of the time and one at 5 % has it for 1 %.
+- A check beyond the lines waits for a person, so an error here is cheap.
 
 ### The first shape
 
@@ -112,27 +138,29 @@ The first build has: following by position, conclusions as statements, the daily
 | ADR | Superseded | Stands |
 |---|---|---|
 | 0035 | "Each landing on `main` queues one job per check of the landed changeset"; "When a blocking check of a changeset fails or times out, the server lands a new changeset on `main` that undoes that changeset's delta", now after the five steps | Blocking or not, when `last-green` moves, at most one revert, cancelled checks revert nothing |
-| 0049 | "A check whose key already passed is not run", for the daily run, checks declared to read the clock or the network, and passes too few after a failure | Declaration, `needs`, outputs, caches, order, planning; `inputs` as what a check is given |
+| 0049 | "A check whose key already passed is not run", for the daily run, checks declared to read the clock or the network, and passes too few after a failure; "A failed, timed-out or cancelled run is not cached, so a later landing with the same key runs it again", for failed and timed-out runs | Declaration, `needs`, outputs, caches, order, planning; `inputs` as what a check is given |
 | 0076 | with ADR 0114: checks follow the moves in place of an owed entry | Queuing is idempotent |
 
 ### Not yet verified
 
 | Promise | What verifies it |
 |---|---|
-| The steps revert an innocent change less than once in a thousand | A run with failures and flakiness injected, at least 3,000 reverts long: none wrong in 3,000 puts the rate under 0.1 % with 95 % confidence. The comparison with GitHub is too short to show it: none in 200 says only under 1.5 % |
-| The search finds the cause that is still there | The same run, with landings already reverted, repaired by hand, and two causes at once. A model of the steps did it for all three. In 60,000 random histories it blamed no innocent change with 0 and 1 % of runs wrong, and 48 of 23,248 with 5 % |
-| The confirming runs cost little | An earlier model, with the older four runs, says about 36 machines at the target. The same run, with machine time counted |
+| The steps revert an innocent change less than once in a thousand, up to 4 % | Runs with failures and flakiness injected. At 1.06 %: 3,000 reverts and none wrong, which puts the rate under 0.1 % with 95 % confidence. At 4 %: 15,000 reverts and at most 8 wrong, which does the same; about 4 are expected. Nothing is promised at 5 %. The comparison with GitHub is too short: none in 200 says only under 1.5 % |
+| The search finds the cause that is still there | The same runs. The model finds it where the first cause was undone, where it was repaired by hand, and where three were undone and a fourth is live |
+| The confirming runs cost little | An earlier model, with four runs in place of five, says about 36 machines at the target. The same run, with machine time counted |
 | The shares measured on three repositories hold elsewhere | The comparison, for ours only |
 | An undeclared file is noticed at once | A test repository with a file read and not declared |
-| 5 % and 3 % of 200 are the right lines | Watching it on our repositories |
+| 3 % and 1.5 % of 300 are the right lines, and one hour, four hours and three requests a day the right spacing | Watching it on our repositories |
 
 ## Consequences
 
-- A broken change stays on `main` a little longer, for the time of a rerun, a search and four runs, and longer where there is more than one cause. Fewer good ones are undone.
+- A broken change stays on `main` a little longer, for the time of a rerun, a search and five runs, and longer where there is more than one cause. Fewer good ones are undone.
 - Deployment has to start from `last-green`, as before, and more so.
 - Not every version of `main` has results of its own.
 - Checks can stop, move or be replaced without a landing noticing, where the rules do not ask for one.
 - The daily run is a fixed cost, whatever was reused.
+- A check that failed for a cause outside the files stays failed for an hour after the cause is gone, unless someone asks.
+- A check wrong in 2 % of its runs reverts only about three quarters of the time.
 
 ## Signs the decision was wrong
 

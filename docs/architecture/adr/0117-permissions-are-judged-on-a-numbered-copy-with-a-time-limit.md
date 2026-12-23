@@ -29,7 +29,7 @@ Alternatives not taken:
 ### The copy
 
 - **The directory gives out a numbered copy of permissions, and each system that decides keeps its own.** It holds, for an organisation: principals, teams and their members, grants with their path prefix, which repositories are public, which are deleted, and the narrowings of bots. The number rises with every change, and **the directory keeps what each number changed, by whom and when**, so a number can be read years later.
-- **The ledger judges a move only by the newest copy it has**, and records what it used with the move (ADR 0115). The transaction that moves the ref holds those rows until it commits: the number for grants, and each answer used. So a change that arrives meanwhile either waits or makes the landing judge again.
+- **The ledger judges a move only by the newest copy it has**, and records what it used with the move (ADR 0115). The transaction that moves the ref takes the organisation's permission lock before it reads them again, and whoever changes a permission takes the same lock alone (ADR 0115). So a change that arrives meanwhile either waits a few milliseconds or makes the landing judge again. An outside's answers need no lock: they are read again there, and their promise is the limit.
 - **The ledger's copy is in its own tables.** For reading, a process may keep an outside's answers in memory, under the same limits. codehub's own grants are read from the database each time.
 
 ### How it is filled
@@ -44,6 +44,7 @@ Alternatives not taken:
 - **An answer is kept for the whole question**: the principal, the action, the resource and everything in the context, which is the path and the bot. Another path can have another answer, so an answer is never stretched over one.
 - **So a landing on paths nobody asked about lately always asks the outside.** What is kept helps the same caller on the same paths. A landing may ask nearly as much as today.
 - **A place, and no code: a notice.** An outside could tell that an organisation's permissions changed, with a number for that organisation. codehub would drop the answers it holds for it and ask again, so access taken away would stop sooner than the limit. It gets a port when an outside sends one.
+- **An approval counted in a landing asks for its approver too**, so a landing under review asks the outside about more than one person.
 - **An allow and a deny are kept alike.** What codehub cannot tell apart from a failure is not kept.
 - **Batch questions stand** (ADR 0038, ADR 0041), as the way the second row is filled.
 
@@ -66,7 +67,7 @@ Alternatives not taken:
 
 - **The outside's column counts from when its policy service has the change.** How long a change of role or team takes to reach garam's policy service is garam's, and comes on top.
 - **The pass's lifetime goes to 5 minutes once `ch` and the job agent ask for a new one by themselves** when one has expired. Opening a large view can take longer than that. The last row is then 6 minutes.
-- **The limits are an operator's settings, with a highest value of 5 minutes for moving a ref.** We run with 60 seconds.
+- **The limits are an operator's settings, with a highest value of 5 minutes for moving a ref.** We will run with 60 seconds.
 
 ### Passes
 

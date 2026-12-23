@@ -40,7 +40,7 @@ Alternatives not taken:
 | Kind | Filled when |
 |---|---|
 | `check` | the named check passes at its key as ADR 0118 defines it, said by the checks system and by no one else. `on = "asked"` takes the version that was asked for; `on = "result"` takes exactly what will land |
-| `approve` | the given number of people approve, each holding `write` on the area both when they said it and now, none of them an author of it |
+| `approve` | the given number of people approve, each holding `write` on the area's changed paths both when they said it, as the statement keeps it, and now, none of them an author of it |
 
 - **A failure is not undone by one later pass.** At the same key a check that failed passes again only after three passes in a row for each failure (ADR 0118). So running it until it passes once gains nothing, and a check marked flaky does not shut the door for good.
 - **Only a person's own approval counts in the first build.** A bot may state one, and it fills nothing: it would be its owner's second voice. To state an approval at all asks `read` on the whole of what is approved.
@@ -156,6 +156,7 @@ What the reviewers found is all in the first two groups:
 - A mistake in a queue delays landings and cannot let one through.
 - A bot's owner has to approve in person.
 - A revert can reach `main` without a person's approval in `review/1`, where the rules do not ask otherwise.
+- **Someone who may write only `services/a` can have a landing in `services/b` reverted**: a blocking check placed in `a` that reads `b`, and fails for it. They must be able to read `b` (ADR 0112), and today's server does the same. A repository that relies on its areas asks for approval of automatic reverts in the rules of `b`, or for approval of changes to check files.
 - Some rules people will want cannot be said in the first form, and have to wait.
 - A branch-like ref now holds something other than source, and shows in the list of refs.
 
