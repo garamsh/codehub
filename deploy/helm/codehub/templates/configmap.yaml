@@ -21,6 +21,11 @@ data:
   # Where the worker's purge removes images from (ADR 0097).
   CODEHUB_REGISTRY_URL: {{ printf "http://%s-registry:%v" (include "codehub.fullname" .) .Values.registry.service.port | quote }}
   {{- end }}
+  {{- if .Values.npm.publicUrl }}
+  CODEHUB_PUBLIC_URL: {{ .Values.npm.publicUrl | quote }}
+  CODEHUB_NPM_PUBLISH_LIMIT: {{ .Values.npm.publishLimit | int64 | quote }}
+  CODEHUB_NPM_PUBLISH_CONCURRENCY: {{ .Values.npm.publishConcurrency | int64 | quote }}
+  {{- end }}
   {{- if .Values.backup.destination }}
   CODEHUB_BACKUP_DESTINATION: {{ .Values.backup.destination | quote }}
   CODEHUB_BACKUP_INTERVAL_HOURS: {{ .Values.backup.intervalHours | quote }}

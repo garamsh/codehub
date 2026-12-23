@@ -1,8 +1,9 @@
 name: garam-e2e
 
-# Runs `make e2e-garam` against garam's images, which only the garam-e2e environment may pull:
-# the pull role's trust policy admits only that environment's subject of this repository. Action
-# pins take the form ci.yml states.
+# Runs `make e2e-garam` against garam's images in registry.garam.sh, which only the garam-e2e
+# environment may pull: the registry's read account is in that environment's secrets
+# OCI_REGISTRY_USERNAME and OCI_REGISTRY_PASSWORD, and a job without the environment receives
+# neither. Action pins take the form ci.yml states.
 on:
   pull_request:
   push:
@@ -14,21 +15,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # Role of aurora#780: read access on garam/server and garam/policy only, audience sts.amazonaws.com.
-  AWS_ROLE: arn:aws:iam::486152169996:role/github-actions-codehub-pull
-  AWS_REGION: ap-northeast-2
-
 jobs:
   garam-e2e:
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
     environment: garam-e2e
     permissions:
-      # A job's block replaces the workflow's, so the checkout's read is written beside the
-      # federated pull credential.
       contents: read
-      id-token: write
     steps:
       - name: Record runner image
         run: echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
@@ -41,12 +34,13 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      # The action hands the password to `docker login --password-stdin`, so it is on no command
+      # line. Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          role-to-assume: ${{ env.AWS_ROLE }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+          registry: registry.garam.sh
+          username: ${{ secrets.OCI_REGISTRY_USERNAME }}
+          password: ${{ secrets.OCI_REGISTRY_PASSWORD }}
 
       - name: Pull garam's images
         run: docker compose --env-file dev/test.env -f compose.garam.yaml pull --policy missing migrate policy-migrate

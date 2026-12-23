@@ -98,7 +98,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 - Repository changes through an outbox, delivered at least once, because a repository garam does not hold is denied there: ADR 0044.
 - garam's parts as one optional adapter over a client both profiles share: ADR 0106.
 - The `run` action apart from `write`, granted for the whole repository: ADR 0051.
-- The `image_pull` and `image_push` actions, granted for the whole repository, and asked by the registry token endpoint: ADR 0053. `delete` under `image_push`: ADR 0073.
+- The `image_pull` and `image_push` actions, granted for the whole repository, and asked by the registry token endpoint: ADR 0053. `delete` under `image_push`: ADR 0073. The same two read and publish npm packages: ADR 0109.
 - Deletion as an admin's action, reported through the outbox: ADR 0072.
 - The `release` action, granted for the whole repository, over releasing under `write`: ADR 0074.
 - Teams that only carry grants, public repositories kept with the memberships and read by every authenticated principal, and `propose` drafting on readable paths and moving proposal refs, over teams with roles or nesting, publicity in the directory, anonymous reading and `write` including `propose`: ADR 0105.

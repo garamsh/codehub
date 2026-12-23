@@ -92,7 +92,7 @@ async fn garam_signed_bot_token_reads_and_lands_through_ch_from_its_environment(
     const PLACE: &str = "grn:acme/iam/project/site";
     let garam = Garam::running();
     let database = TestDatabase::new().await;
-    // The pinned policy service knows no bot, so the built-in grants decide here; the `grn`
+    // The built-in grants decide here, so the test needs no bot registered in garam; the `grn`
     // subject codehub sends for a bot is the AuthZEN adapter's own test.
     let server = garam.server_with_built_in_grants(&database);
     let bot = TokenUser::with_token(&server, "bot", &garam.bot_token(BOT, PLACE, -600));

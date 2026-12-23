@@ -348,6 +348,26 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         }
     }
 
+    async fn repositories_of(
+        &self,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError> {
+        let found = self
+            .statements
+            .query_as::<(String, i64)>(
+                "select name, id from repositories \
+                 where organisation = $1 and deleted_at is null and not hidden order by name",
+            )
+            .bind(organisation.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found
+            .into_iter()
+            .map(|(name, id)| Ok((name.parse().map_err(backend)?, identifier(id)?)))
+            .collect()
+    }
+
     async fn names_of(
         &self,
         repository: RepositoryId,
