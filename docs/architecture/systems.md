@@ -13,9 +13,9 @@ flowchart TB
     store["Store: files and commits"]
     checks["Checks: what runs and its results"]
     index["Index: search and history"]
-    directory["Directory: organisations, people, grants"]
+    organisation["Organisation: organisations, people, grants"]
   end
-  callers --> workspaces & ledger & store & checks & index & directory
+  callers --> workspaces & ledger & store & checks & index & organisation
   workspaces -->|seal| ledger
   workspaces -->|content| store
   ledger -->|confirm| store
@@ -24,18 +24,18 @@ flowchart TB
   checks -->|write-back| workspaces
   index -->|moves| ledger
   index -->|content| store
-  worker["Background jobs: collection, purge, backup"] --> store & ledger & workspaces & checks & directory
-  directory -.->|copy of permissions| ledger & store & workspaces & checks & index
+  worker["Background jobs: collection, purge, backup"] --> store & ledger & workspaces & checks & organisation
+  organisation -.->|copy of permissions| ledger & store & workspaces & checks & index
 ```
 
-### The five systems and the directory (ADR 0114)
+### The five systems and the organisation system (ADR 0114, ADR 0120)
 
 - **Ledger**: where each ref points and every move of it, changes and versions, statements, the rules in force, the newest copy of permissions. No file content passes through it.
 - **Store**: the bytes and the index of Git objects, uploads, collection, and later caches in front.
 - **Workspaces**: unfinished work of people and bots.
 - **Checks**: plans, jobs, runs, runners, logs and results, the result cache and build caches.
 - **Index**: search, history, blame and what depends on what, computed ahead.
-- **Directory**: organisations, repositories' names and settings, principals, teams and grants. It is none of the five: all of them use it, through a copy.
+- **Organisation**: organisations, repositories' names and settings, principals, teams and grants. It is none of the five: all of them use it, through a copy.
 - The registry and the login module stand beside them (`registry.md`, `access.md`).
 
 ### Boundaries (ADR 0114)
@@ -55,7 +55,7 @@ flowchart TB
 | Workspaces | what is sealed | yes | no | yes | yes |
 | Checks | where no rule asks for one first | yes | yes | no | yes |
 | Index | yes | yes | yes | yes, choosing more widely | what is already computed |
-| Directory | yes, on the ledger's own copy | no | no | running ones finish | no |
+| Organisation | yes, on the ledger's own copy | no | no | running ones finish | no |
 | An outside decision point | what was just asked, for 60 seconds | the same | the same | running ones finish | the same |
 
 While they share one database, PostgreSQL stopping stops all but cached content.
@@ -76,7 +76,7 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 
 - Ledger, store, workspaces and index: `source-control.md`.
 - Checks: `source-control.md` for what is declared and when a revert follows, `runner.md` and `execution.md` for how a job runs.
-- Directory: `tenancy.md` and `access.md`.
+- Organisation: `tenancy.md` and `access.md`.
 
 ## Built
 
@@ -91,7 +91,7 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 
 ## Rationale
 
-- Five systems over one directory, because checkouts, unfinished work and checks grow by resources and amounts the order of `main` never reaches, over scaling one application, five deployments now and three parts: ADR 0114.
+- Five systems over the organisation system, because checkouts, unfinished work and checks grow by resources and amounts the order of `main` never reaches, over scaling one application, five deployments now and three parts: ADR 0114.
 - An order for each ref alone, over one record in order for a repository: ADR 0115.
 - Rules judged in the ledger, over switches, an expression language and parts that move refs: ADR 0116.
 - A copy with a limit, over asking on every request and over grants in a token: ADR 0117.

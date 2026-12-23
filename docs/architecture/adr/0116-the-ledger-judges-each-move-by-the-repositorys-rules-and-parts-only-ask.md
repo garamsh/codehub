@@ -1,6 +1,6 @@
 # ADR 0116: The ledger judges each move by the repository's rules, and parts only ask
 
-> Status: accepted
+> Status: accepted; the name `directory` superseded by ADR-0120
 > Date: 2026-12-23
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

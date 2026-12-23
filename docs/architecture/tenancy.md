@@ -16,7 +16,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **Organisation names are shared with an outside layer with no mapping table** (ADR 0028). The name is the key on both sides, so an organisation is not renamed on one side alone. A repository is named by its name, except in the `grn` profile, which names it by its id (ADR 0043).
 - **In external authorisation mode an organisation is created on first use** when the decision point allows `CreateOrganisation`, and is not created when it denies; no admin grant is written (ADR 0030). In every mode, repository creation is written to an outbox in the repository's transaction and delivered at least once through the directory-change port; creating a repository waits a bounded time for delivery and answers 201 either way (ADR 0044). Organisation creation is reported at most once to the in-process adapter (ADR 0030). A deletion is written to the same outbox and an undeletion as a creation (ADR 0072); an organisation is deleted only by an explicit call the decision port allows as `DeleteOrganisation`, never on inference, and its deletion is reported after each of its repositories' (ADR 0067).
 - **A repository has an id that is never reused**, the identity column of its row. The GRN profile names a repository by it (ADR 0043).
-- **The directory and the metadata are in one shared PostgreSQL schema** with a repository identifier on every row below the directory (ADR 0022).
+- **The organisation system's data and the metadata are in one shared PostgreSQL schema** with a repository identifier on every row below those of the organisation system (ADR 0022).
 - Authentication and authorisation of people, agents and runners are outside this document (`docs/architecture/access.md`).
 
 ### Export and backup
@@ -66,7 +66,7 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **The `v2` bundle** of Git objects with every ref (ADR 0113). The code writes and reads `v1`, with `main` and `last-green` only.
 - **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
-- **The directory as a part of its own** that the five systems use through a copy, in its own schema (ADR 0114): deleting a repository hides it there, and each system removes its own data before the name is freed. The code removes every row in one purge.
+- **The organisation system as a part of its own** that the five systems use through a copy, in its own schema, `organisation` (ADR 0114, ADR 0120): deleting a repository hides it there, and each system removes its own data before the name is freed. The code removes every row in one purge.
 - **The ledger's record in a bundle** (ADR 0115).
 
 ## Rationale
@@ -79,7 +79,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - The tombstone, the retention and the purge, over deletion in the request, no undelete, the registry keyed by id and freeing the name at once: ADR 0072.
 - No limit on concurrent landings, and the gate in each process instead of a lock across replicas: ADR 0039, measured in `docs/guide/scale-baseline.md`.
 - Lazily created organisation names accepted as the decision point allows them, and an organisation deleted only by an explicit decided call: ADR 0067.
-- The directory apart from the ledger, because it spans repositories and the ledger is to be divided by them: ADR 0114.
+- The organisation system apart from the ledger, because it spans repositories and the ledger is to be divided by them: ADR 0114.
 
 ## Open questions
 
