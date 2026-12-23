@@ -1,6 +1,6 @@
 # ADR 0012: A workspace has named refs moved by compare-and-swap, and landing merges at line level
 
-> Status: accepted; the creation of a landing's changeset apart from the swap superseded by ADR-0113
+> Status: accepted
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

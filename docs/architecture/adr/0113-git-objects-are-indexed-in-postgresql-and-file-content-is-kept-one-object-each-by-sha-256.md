@@ -34,7 +34,7 @@ Alternatives not taken for the first layout:
 
 ### Layout
 
-- **An index row for each object of a repository**, in PostgreSQL: its Git name, type, size, SHA-256, and where its bytes are. The name says what an object is and the row says where; a later layout changes rows and no name.
+- **An index row for each object of a repository**, in PostgreSQL: its Git name, type, size, SHA-256, its digest where it has one (ADR 0112), when it was written, and where its bytes are. The name says what an object is and the row says where; a later layout changes rows and no name.
 - **Commits, folders and annotated tags have their bytes in the row**, exactly as Git hashes them, without the header.
 - **File content is in the object store, one object each, at `objects/<repository id>/<sha256 hex>`**, the key of ADR 0088, uncompressed. A link's target is file content.
 - **A file above 8 MiB is kept as chunks**, each an object under the same kind of key, and its row holds the list of them. Boundaries are ADR 0082's. They are a matter of storage now, not of identity: they can change without renaming anything.
@@ -43,14 +43,39 @@ Alternatives not taken for the first layout:
 
 ### Writing
 
-- **A landing writes in one transaction** its new folders, its commit, the commit's skip pointer, the move of `main` and the owed checks. A landing that loses the swap writes nothing.
-- **A version's list of files is kept as folders are**: a folder of it that did not change is shared with the version before. Until now each commit kept a row for every file it held, which for babel's 19,018 commits of up to 30,820 files would be hundreds of millions.
-- **An import writes content first, then rows, then checks that every named object is there, and then shows the repository** (ADR 0071's hiding).
+The **store** is the objects: the index rows and the file content. The **ledger** is the refs and the record of how they moved. They are two boundaries of data from the first day (issue #499), so that either can move to a server of its own. The store's tables are in a PostgreSQL schema of their own. **No transaction and no query spans both**, and neither has a foreign key into the other.
+
+- **The ledger names only what the store has confirmed.** A landing is, in order:
+  1. it reads `main` and the folders on the paths it changes;
+  2. it writes to the store, in one transaction and one batch, its new folders, its commit, their digests and the commit's skip pointer, and renews every file the commit adds. The store answers the commit's name, its digest and a time the hold ends;
+  3. it moves `main` in the ledger's transaction, by compare-and-swap on the name alone. The same transaction records the commit's name and digest and the checks it owes.
+- **That is three round trips** where the folders are in the process's cache; folders never change, so the cache is never wrong. A cold one costs one more for each level of folders and one for the values the digests need. A lost swap repeats the three. The number is a goal to be measured, not a result.
+- **A landing that loses the swap, or stops after step 2, leaves its objects in the store.** Nothing undoes them: no ref reaches them, and collection removes them.
+- **A proposal and a revert** go the same way. An import confirms every object before it sets any ref.
+
+**The hold** keeps collection away between steps 2 and 3:
+
+- **What holds:** the write itself. Writing or renewing an object sets the time it was written and removes its mark, whether it is new or was there. A file's content is renewed by its SHA-256, and a large file's chunks with it. An object whose removal has begun is answered as missing: the server writes a folder or commit anew, and content has to be uploaded again.
+- **What need not be held:** what `main` or the draft's base already reaches.
+- **How long:** collection cannot remove an object for a grace after it was written, 7 days by default and at least 2 (ADR 0083). The ledger's part is shorter: it refuses to move a ref once the hold's end, one hour after the write, has passed. The gap between an hour and two days is what clocks may differ by.
+- **When it is cut off:** a server that dies leaves nothing to release. A landing that comes back after the hour writes to the store again, which renews the hold.
+
+**Whose each derived value is:**
+
+| Value | Belongs to | Written |
+|---|---|---|
+| Skip pointer and depth | the store: they follow from the commit alone | with the commit |
+| Digests | the store | with the object |
+| Checks owed | the ledger | with the move of `main` |
+| The versions of files, a commit's list of them, and blame | the index: rebuilt from the store at any time | after the landing, and by a query that finds them missing |
+
+- **The index may be late, so it decides no landing.** The overlap check and the merge read the store's folders.
+- **A commit's list of file versions is kept as folders are**: a folder of it that did not change is shared with the version before. Until now each commit kept a row for every file it held, which for babel's 19,018 commits of up to 30,820 files would be hundreds of millions.
 
 ### Upload, and who holds what
 
 1. The client states each content's SHA-256 and size and gets a grant. The grant carries an upload id, signed as metadata of the upload.
-2. The store checks the bytes against the SHA-256.
+2. The object store checks the bytes against the SHA-256.
 3. The client records a path with that SHA-256. The server checks that the stored object carries an upload id given to this caller for this draft or job, reads the bytes, computes the Git name, writes the row, and answers the name.
 
 - **Content is accepted from whoever uploaded it, or by naming a path of the draft or its base that the caller may read and that holds it.** Otherwise it is missing, and the answer does not depend on whether it is stored. A file moved, or a chunk kept from the version before, is named that way and not uploaded again. A job may also name what it was sent.
@@ -68,7 +93,8 @@ Alternatives not taken for the first layout:
 
 ### Collecting and purging
 
-- **What is kept is ADR 0083's rule**, walked through commits, folders, tags and chunk lists. The new refs of ADR 0112 are roots, and so is a large file being named.
+- **What is kept is ADR 0083's rule**, walked through commits, folders, tags and chunk lists. The new refs of ADR 0112 are roots, and so is a large file being named. A commit no ref, draft or record of a check reaches is not kept, which is how a lost landing goes.
+- **A sweep reads the roots from the most fleeting to the most lasting:** drafts, then checks and runs, then the ledger's refs. What a landing moves from one to the next is then seen in one of them.
 - **Content is marked by its SHA-256**, since a file, a chunk and a run's output can be the same stored object. It is live while any of them is.
 - **Rows of commits, folders and tags** are marked and removed in the database alone. Whatever writes a row that is already there removes its mark in the same transaction.
 - **A mark is removed before the bytes are looked at.** Naming content removes the mark first, then reads, then writes the row. A claimed mark means missing. So a sweep that runs beside it either loses the mark or has already made the content missing.
@@ -80,25 +106,43 @@ Alternatives not taken for the first layout:
 
 - **The bundle format is `v2`** in its artifact, config and layer media types. An importer of either version refuses the other as unknown (ADR 0071 point 8).
 - **Entries are `blob/<name>`, `tree/<name>`, `commit/<name>` and `tag/<name>`**, holding the object's bytes, in that order. A large file is one entry with its whole content.
-- **The config adds the object format, and `refs` holds every ref**: release, proposal and imported ones too, and the folder a release ref names. A proposal's owner is not in it.
-- **An import checks every entry against its name**, and computes the SHA-256, the chunks and the derived data itself.
+- **The config adds the object format, and `refs` holds every ref**, by name and digest: release, proposal and imported ones too, and the folder a release ref names. A proposal's owner is not in it.
+- **An import checks every entry against its name**, computes the SHA-256, the digests, the chunks and the derived data itself, and compares the digest of each ref.
 - **The increments, the schedule, the retention and the destinations stand.** The restore order of PostgreSQL and the bucket in `operations.md` stands too: the index is in the first and the content in the second, as the log and the objects were.
 
-### When to move to another layout
+### How far this layout goes
 
-Bundles for small objects are proposed when one of these is measured on operating data:
+Issue #499 plans for 30,000 landings a day, reckoned as about 2,500,000 new objects, and for ten times that. The store was measured against it with PostgreSQL 18.6 on two cores and 1 GB of memory, 256 MB of it `shared_buffers`, eight writers, each write one landing's 83 objects, half of them with 650 bytes in the row, names random:
 
-- opening a view or a clone spends more time on requests than on bytes;
-- requests are the larger part of the store's cost or load;
-- folders and commits are the larger part of PostgreSQL's size, or its backup no longer fits its window.
+| | 1,000,000 rows at the start | 26,500,000 rows at the start |
+|---|---|---|
+| Index of names | 47 MB, fits in memory | 1,259 MB, does not |
+| Landings a second, at most | 921 | 215 |
+| Objects a second, at most | 76,000 | 17,800 |
+
+| Load | Objects a second, mean | Rows and bodies a day | Index of names a day |
+|---|---|---|---|
+| 30,000 landings a day | 29 | 1.4 GB | 0.12 GB |
+| 300,000 landings a day | 290 | 14 GB | 1.2 GB |
+
+- **The rate is not the limit.** Even with the index out of memory, the measured rate is 60 times the mean of the larger load.
+- **The size is.** At the larger load the index of names passes 64 GB in about two months, and the table 5 TB in a year. At the smaller it takes ten times as long. These are the measured sizes multiplied; no larger table was measured, and an index grown by random writes is less dense than the one measured, which was built at once.
+
+The next step is proposed when one of these is seen on operating data:
+
+- the index of names is larger than the memory PostgreSQL has for caching: writes had fallen to a quarter where it was a quarter larger;
+- new objects stay above 5,000 a second, under a third of what was measured with the index out of memory;
+- folders and commits are the larger part of PostgreSQL's size, or its backup no longer fits its window;
+- opening a view or a clone spends more time on requests than on bytes, or requests are the larger part of the object store's cost.
+
+The steps, in order: the store's schema on a PostgreSQL server of its own; then its rows partitioned; then the bytes of folders, commits and small files bundled in the object store, with rows that say where. None changes a name or a digest.
 
 **What this supersedes**, statement by statement. What is not listed stands.
 
 | ADR | Superseded | Stands |
 |---|---|---|
 | 0015 | nothing: bytes still move directly between client and store. The server now also reads them, to name them | All of it |
-| 0012 | "is separate from creating the changeset", and its consequence that a changeset can be created and then lose the swap, for a landing | A swap compares and moves that ref alone; a proposal's commit moves no `main` |
-| 0022 | "A landing that lost the compare-and-swap leaves its changeset and derived rows", now it leaves none | One shared schema, forward-only migrations, the rest |
+| 0022 | "in one schema shared by all organisations", for the store's tables, which have a schema of their own, shared likewise; "leaves its changeset and derived rows", for the derived rows that are the index's, now written only after a landing | Forward-only migrations, the repository on every row, a lost landing's commit left to be reused or collected |
 | 0023 | The SHA-256 in the key as the object's address, for source; it is where the bytes are | Per repository keys, the signed checksum, single-part uploads, no compression |
 | 0071 | Points 2 and 3 for entries, media types and refs; "the objects their deltas name" in point 4, now the objects their folders reach | The layout, the snapshot, the increments, integrity, schedule, retention |
 | 0082 | For source: a chunk list as an object with an address; entry kinds `0x04` and `0x05`; "A chunked file's content address […] is its chunk list's address"; boundaries as "part of format version 1"; "It does not read chunk bytes" | When a file is chunked, the parameters, the limits, large files as binary; all of it for output trees |
@@ -108,19 +152,23 @@ Bundles for small objects are proposed when one of these is measured on operatin
 
 ## Consequences
 
+- The store or the ledger can move to a server of its own without changing how a landing works.
 - A caller downloads exactly the files it may read, each from the store, each checked.
 - Recording a change makes the server read what was uploaded. At the measured rate 5,000 small files take under a second beside the store, and longer over a network.
 - A full clone reads every file version from the store: at the measured rate babel's 154,282 take about 20 s before any packing.
 - PostgreSQL grows with history's folders: about 146 MB of bytes for babel's.
 - A small change to a very large file is cheap to upload and dear to name. A 64 GiB file takes about two minutes of a core each time.
 - The store holds content uncompressed, as now.
-- A lost landing leaves nothing to collect.
+- Every lost landing leaves its folders and commit in the store for one to two graces and the sweep's interval.
+- `log` and `blame` may do work at the first question after a landing.
 
 ## Signs the decision was wrong
 
 - A caller receives bytes of a file it may not read.
-- Live content is collected, or a row names content the store does not hold.
+- Live content is collected, a ref names an object the store does not hold, or a row names content it does not.
+- Landings are refused because a hold ended.
+- A landing takes more than three round trips in ordinary use.
 - Naming content is the larger part of the time of a snapshot, or the queue of large files waiting for a name keeps growing.
-- One of the measurements under §When to move to another layout is met soon after the first repositories move.
+- One of the signals under §How far this layout goes is met soon after the first repositories move.
 - Callers are often told that content is missing which they did upload.
 - The store codehub runs on does not keep or check a signed metadata header.
