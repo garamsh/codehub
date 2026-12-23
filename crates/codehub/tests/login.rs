@@ -8,6 +8,10 @@ pub mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{Server, TestDatabase};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -52,12 +56,26 @@ async fn has_table(database: &TestDatabase, table: &str) -> bool {
     found.is_some()
 }
 
-/// A P-256 key in a PEM file of its own, for the login module to sign with.
+/// A freshly generated P-256 key as a PEM PKCS#8 file of its own, for the login module to sign
+/// with.
 #[cfg(test)]
 fn key_file() -> PathBuf {
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+            .unwrap();
+    let body = STANDARD.encode(pkcs8.as_ref());
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        lines.join("\n")
+    );
     let path =
         std::env::temp_dir().join(format!("{}.pem", test_support::unique("codehub-login-key")));
-    std::fs::write(&path, rcgen::KeyPair::generate().unwrap().serialize_pem()).unwrap();
+    std::fs::write(&path, pem).unwrap();
     path
 }
 
