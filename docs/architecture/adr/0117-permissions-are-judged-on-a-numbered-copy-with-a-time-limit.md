@@ -30,7 +30,7 @@ Alternatives not taken:
 - **The directory gives out a numbered copy of permissions, and each system that decides keeps its own.** It holds, for an organisation: principals, teams and their members, grants with their path prefix, which repositories are public, and the narrowings of bots. The number rises with every change.
 - **The ledger judges a move only by the newest copy it has**, and records the copy's number with the move (ADR 0115). The transaction that moves the ref checks that what the judgment used is still the newest: the number for grants, and for answers each answer used. So a change that arrives while a landing is judged is not missed.
 - **A copy has an age**, counted from when its source last confirmed it, by the database's clock.
-- **The ledger's copy is in its own tables.** For reading, a process may keep what it was answered in memory, under the same limits.
+- **The ledger's copy is in its own tables.** For reading, a process may keep an outside's answers in memory, under the same limits. codehub's own grants are read from the database each time.
 
 ### How it is filled
 
@@ -59,10 +59,10 @@ Alternatives not taken:
 | Action | codehub's own grants | An outside that only answers |
 |---|---|---|
 | Landing | none once the call is answered | 60 seconds |
-| Reading a listing or a small file through the API | none once the call is answered, and never above 60 seconds | 60 seconds |
+| Reading a listing or a small file through the API | none once the call is answered | 60 seconds |
 | Downloading an object by a pass already given | 15 minutes | 16 minutes |
 
-- **The pass's lifetime goes to 5 minutes once `ch` and the job agent ask for a new one by themselves** when one has expired. Opening a large view takes longer than that today.
+- **The pass's lifetime goes to 5 minutes once `ch` and the job agent ask for a new one by themselves** when one has expired. Opening a large view can take longer than that.
 - **The limits are an operator's settings, with a highest value of 5 minutes for moving a ref.**
 
 ### Passes

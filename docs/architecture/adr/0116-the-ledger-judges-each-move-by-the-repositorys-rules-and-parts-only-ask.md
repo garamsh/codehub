@@ -39,7 +39,7 @@ Alternatives not taken:
 
 | Kind | Filled when |
 |---|---|
-| `check` | the named check's result in force is a pass, given by the checks system. `on = "asked"` takes the version that was asked for; `on = "result"` takes exactly what will land |
+| `check` | a result of the named check in force is a pass and none in force is anything else, all given by the checks system. `on = "asked"` takes the version that was asked for; `on = "result"` takes exactly what will land |
 | `approve` | the given number of principals who may write the area approved, none of them an author of it |
 
 - **An author is every principal who answers for a version of the change, for a version it came from, or for any version in the repository with the same edits.** So making the same work again as a new change does not make its author a reviewer.
