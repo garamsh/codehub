@@ -1,0 +1,179 @@
+//! The provider's routes over in-memory adapters, and a client calling them in process.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use jwt_signer::{JwkSet, Signer, SigningError};
+use login::domain::provider::client::{Client, Clients};
+use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
+use login_adapter_http::{LoginRoutes, NotReady, Readiness, router};
+use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
+use serde_json::Value;
+use tower::ServiceExt as _;
+
+/// The issuer of every test's provider.
+pub const ISSUER: &str = "https://login.example.com";
+
+/// The id and secret of the introspecting client.
+pub const INTROSPECTION: (&str, &str) = ("codehub-core", "introspection-secret");
+
+/// The Unix time every test starts at.
+pub const NOW: i64 = 1_800_000_000;
+
+/// A signer whose key set is fixed and empty; the provider's tokens are signed by the recording
+/// signer instead.
+pub struct NoKeys;
+
+#[async_trait::async_trait]
+impl Signer for NoKeys {
+    async fn sign(&self, _typ: &str, _claims: &Value) -> Result<String, SigningError> {
+        Err(SigningError::new("this signer signs nothing"))
+    }
+
+    async fn public_keys(&self) -> Result<JwkSet, SigningError> {
+        Ok(JwkSet::default())
+    }
+}
+
+/// A readiness probe whose answer the test sets.
+#[derive(Default)]
+pub struct Settable(pub Mutex<Option<NotReady>>);
+
+#[async_trait::async_trait]
+impl Readiness for Settable {
+    async fn check(&self) -> Result<(), NotReady> {
+        let answer = *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        answer.map_or(Ok(()), Err)
+    }
+}
+
+/// The routes, the provider behind them, the probe and the clock they read.
+pub struct Harness {
+    /// The routes.
+    pub router: Router,
+    /// The provider, for what no route does yet: a person's decision.
+    pub provider: Arc<Provider>,
+    /// The readiness probe.
+    pub readiness: Arc<Settable>,
+    /// The time the routes answer at.
+    pub now: Arc<AtomicI64>,
+}
+
+/// A provider serving `ch` (the device grant) behind the routes, at [`NOW`].
+///
+/// # Panics
+///
+/// Never: every value it parses is valid.
+#[cfg(test)]
+pub fn harness() -> Harness {
+    let settings = ProviderSettings {
+        issuer: ISSUER.parse().unwrap(),
+        audience: "codehub".parse().unwrap(),
+        clients: Clients::new(vec![Client::new("ch".parse().unwrap(), Vec::new(), true)]).unwrap(),
+        introspection: IntrospectionClient::new(INTROSPECTION.0.parse().unwrap(), INTROSPECTION.1),
+        verification_uri: format!("{ISSUER}/device"),
+        lifetimes: Lifetimes::default(),
+    };
+    let provider = Arc::new(Provider::new(
+        Arc::new(MemoryGrantStore::new()),
+        Arc::new(RecordingAccessTokenSigning::new()),
+        settings,
+    ));
+    let readiness = Arc::new(Settable::default());
+    let now = Arc::new(AtomicI64::new(NOW));
+    let clock_now = now.clone();
+    let router = router(LoginRoutes {
+        issuer: ISSUER.parse().unwrap(),
+        device: provider.clone(),
+        tokens: provider.clone(),
+        introspection: provider.clone(),
+        signer: Arc::new(NoKeys),
+        readiness: readiness.clone(),
+        clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
+    });
+    Harness {
+        router,
+        provider,
+        readiness,
+        now,
+    }
+}
+
+/// An answer: its status, headers and body, the body as JSON where it is.
+pub struct Answer {
+    /// The status.
+    pub status: StatusCode,
+    /// The headers.
+    pub headers: HeaderMap,
+    /// The body as text.
+    pub text: String,
+}
+
+impl Answer {
+    /// The body as JSON.
+    ///
+    /// # Panics
+    ///
+    /// Where the body is not JSON.
+    #[cfg(test)]
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.text).unwrap()
+    }
+}
+
+/// Sends `request` to `router`.
+///
+/// # Panics
+///
+/// Where the body cannot be read.
+#[cfg(test)]
+pub async fn send(router: &Router, request: Request<Body>) -> Answer {
+    let answer = router.clone().oneshot(request).await.unwrap();
+    let status = answer.status();
+    let headers = answer.headers().clone();
+    let bytes = to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+    Answer {
+        status,
+        headers,
+        text: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+/// A GET of `path`.
+///
+/// # Panics
+///
+/// Never: the request is well formed.
+#[cfg(test)]
+pub fn get(path: &str) -> Request<Body> {
+    Request::get(path).body(Body::empty()).unwrap()
+}
+
+/// A POST of the form `form` to `path`, with `authorization` as the header where given.
+///
+/// # Panics
+///
+/// Never: the request is well formed.
+#[cfg(test)]
+pub fn post(path: &str, form: &str, authorization: Option<&str>) -> Request<Body> {
+    let mut request =
+        Request::post(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(authorization) = authorization {
+        request = request.header(header::AUTHORIZATION, authorization);
+    }
+    request.body(Body::from(form.to_owned())).unwrap()
+}
+
+/// The Basic header of `id` and `secret`.
+#[cfg(test)]
+pub fn basic(id: &str, secret: &str) -> String {
+    format!("Basic {}", STANDARD.encode(format!("{id}:{secret}")))
+}

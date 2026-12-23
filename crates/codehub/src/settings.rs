@@ -25,6 +25,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;
 
+use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
@@ -210,6 +211,9 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
+    /// Serve the login module's OpenID Connect provider on its own address and database
+    /// connection (ADR 0108).
+    Login(LoginRoleOptions),
 }
 
 /// The options of `api`.
@@ -328,6 +332,8 @@ pub struct MigrateOptions {
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
     pub(crate) migration: MigrationOptions,
+    #[command(flatten)]
+    pub(crate) login: LoginMigrationOptions,
 }
 
 /// The options of `all`, which is every option there is.
@@ -343,6 +349,8 @@ pub struct AllOptions {
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
     pub(crate) migration: MigrationOptions,
+    #[command(flatten)]
+    pub(crate) login: LoginOptions,
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
@@ -1497,7 +1505,7 @@ fn garam_needs_grn() -> Error {
 }
 
 /// What stands where a secret would print.
-const REDACTED: &str = "<redacted>";
+pub(crate) const REDACTED: &str = "<redacted>";
 
 /// The URL with the password of its userinfo, and any `password` query parameter, replaced by
 /// `<redacted>`. A string that is not `scheme://authority...` is returned as `<redacted>` whole,
@@ -1595,6 +1603,20 @@ mod tests {
                 postgres_migrate_url: Some(
                     "postgres://migrator:migrate-secret-value@direct.example/db".to_owned(),
                 ),
+            },
+            login: LoginOptions {
+                login_listen: "127.0.0.1:0".parse().unwrap(),
+                login_issuer: None,
+                login_audience: None,
+                login_postgres_url: Some(
+                    "postgres://login:login-secret-value@db.example/codehub".to_owned(),
+                ),
+                login_postgres_pool_size: 1,
+                login_key_file: None,
+                login_key_id: None,
+                login_introspection_client_id: None,
+                login_introspection_client_secret: Some("login-introspection-secret".to_owned()),
+                login_access_token_lifetime: 3_600,
             },
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
@@ -1720,7 +1742,8 @@ mod tests {
             | Role::RunnerApi(_)
             | Role::Worker(_)
             | Role::Migrate(_)
-            | Role::Bundle(_)) => {
+            | Role::Bundle(_)
+            | Role::Login(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -2030,7 +2053,8 @@ mod tests {
                 | Role::RunnerApi(_)
                 | Role::Migrate(_)
                 | Role::All(_)
-                | Role::Bundle(_)) => {
+                | Role::Bundle(_)
+                | Role::Login(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -2065,6 +2089,8 @@ mod tests {
         assert!(!shown.contains("replica-secret-value"), "{shown}");
         assert!(!shown.contains("migrate-secret-value"), "{shown}");
         assert!(!shown.contains("bundle-secret-value"), "{shown}");
+        assert!(!shown.contains("login-secret-value"), "{shown}");
+        assert!(!shown.contains("login-introspection-secret"), "{shown}");
         assert!(shown.contains("introspection-client-visible"), "{shown}");
         assert!(shown.contains("authzen-client-visible"), "{shown}");
         assert!(shown.contains("bucket-visible"), "{shown}");

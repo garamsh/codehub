@@ -865,3 +865,87 @@ fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own()
     let runner = pod(&objects, "Deployment", "codehub-runner");
     assert!(runner["serviceAccountName"].is_null());
 }
+
+/// The values that turn the login role on.
+#[cfg(test)]
+const LOGIN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/login.yaml"
+);
+
+/// The `env` entries of the first container of `pod`, by name.
+#[cfg(test)]
+fn env<'a>(pod: &'a Value, name: &str) -> Option<&'a Value> {
+    pod["containers"][0]["env"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["name"] == name)
+}
+
+#[test]
+fn runs_the_login_role_only_where_it_is_on_with_its_own_key_and_database_user() {
+    let off = render(&[]);
+    assert!(
+        off.iter().all(|o| o["metadata"]["name"] != "codehub-login"),
+        "the login role renders while it is off"
+    );
+    assert_eq!(
+        env(pod(&off, "Job", "codehub-migrate"), "CODEHUB_LOGIN_ISSUER"),
+        None
+    );
+
+    let objects = render(&["-f", LOGIN]);
+    let login = pod(&objects, "Deployment", "codehub-login");
+    let container = &login["containers"][0];
+    assert_eq!(container["args"][0], "login");
+    assert!(
+        container["envFrom"].is_null(),
+        "the login role reads the core's configuration"
+    );
+    assert_eq!(
+        env(login, "CODEHUB_LOGIN_ISSUER").and_then(|entry| entry["value"].as_str()),
+        Some("https://login.example.com")
+    );
+    assert_eq!(
+        env(login, "CODEHUB_LOGIN_POSTGRES_URL")
+            .and_then(|entry| entry["valueFrom"]["secretKeyRef"]["name"].as_str()),
+        Some("login-pg")
+    );
+    assert_eq!(env(login, "CODEHUB_POSTGRES_URL"), None);
+    assert_eq!(container["readinessProbe"]["httpGet"]["path"], "/readyz");
+    assert!(
+        mounts(login).contains(&(
+            "login-key".to_owned(),
+            true,
+            "/etc/codehub/login".to_owned()
+        )),
+        "{:?}",
+        mounts(login)
+    );
+    assert_eq!(service_port(&objects, "codehub-login"), 8090);
+    for role in ["api", "runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert!(
+            mounts(pod).iter().all(|(name, _, _)| name != "login-key"),
+            "{role} mounts the login key"
+        );
+    }
+    assert_eq!(
+        env(
+            pod(&objects, "Job", "codehub-migrate"),
+            "CODEHUB_LOGIN_ISSUER"
+        )
+        .and_then(|entry| entry["value"].as_str()),
+        Some("https://login.example.com")
+    );
+}
+
+#[test]
+fn refuses_the_login_role_without_its_issuer() {
+    assert!(helm(&["-f", LOGIN]).is_ok());
+
+    let refused = helm(&["-f", LOGIN, "--set", "login.issuer="]).unwrap_err();
+
+    assert!(refused.contains("login.issuer is required"), "{refused}");
+}

@@ -1,0 +1,17 @@
+[package]
+name = "login-adapter-jwt"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+jwt-signer = { path = "../jwt-signer" }
+login = { path = "../login" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

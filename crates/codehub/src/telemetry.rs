@@ -100,6 +100,7 @@ impl Role {
             Self::Migrate(options) => &options.telemetry,
             Self::All(options) => &options.telemetry,
             Self::Bundle(options) => options.telemetry(),
+            Self::Login(options) => &options.telemetry,
         }
     }
 
@@ -112,6 +113,7 @@ impl Role {
             Self::Migrate(_) => "migrate",
             Self::All(_) => "all",
             Self::Bundle(_) => "bundle",
+            Self::Login(_) => "login",
         }
     }
 }
