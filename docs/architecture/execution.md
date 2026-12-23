@@ -11,14 +11,14 @@ How a job's environment is built from repository data: caches, images, their del
 - An organisation holds a base layer shared by its repositories (`tenancy.md`). How it and other layers combine in a job is open.
 - Promoting a new cache version is a server policy limited to trusted jobs, because an untrusted job writing the cache would poison later jobs.
 - **A build cache is a cache ref** (ADR 0049).
-  - The ref maps (repository, folder, cache path) to a tree in the object store.
+  - The ref maps (repository, check, the check's scope, cache path) to a tree in the object store, so that no other check starts from it and a change of `inputs` or `needs` starts an empty one (ADR 0112).
   - A job starts from the ref's tree.
   - The ref advances to the tree the job leaves only when the job passed and its commit is later on `main` than the one the ref records. Otherwise the job's changes are dropped.
   - A trusted job is a post-land job on `main`.
   - A cache is not part of a check's key.
   - A ref neither advanced nor read for `CODEHUB_OUTPUT_RETENTION_DAYS` (30 by default) is removed, and a check's output tree is kept for that long after its job ended; a result-cache entry whose output tree is past it is removed, so the check runs again (ADR 0083).
 - **A workspace has its own cache refs** (ADR 0051).
-  - Each maps (repository, workspace instance, cache path) to a tree, for each cache path `.codehub/run.toml` names. The first run naming the path creates it from the root folder's ref of that path on `main`, or empty; seeding from `main`'s needs `read` on the whole repository.
+  - Each maps (repository, workspace instance, cache path) to a tree, for each cache path `.codehub/run.toml` names. The first run naming the path creates it from the latest of the root checks' refs of that path on `main`, or empty; seeding from `main`'s needs `read` on the whole repository.
   - It moves to the tree a run leaves when the command ended with an exit code, whatever the code, and the instance is open, by compare-and-swap from the tree the run started from; a ref moved meanwhile keeps the newer tree.
   - Moving on a job not on `main` refines the trusted-job limit above and ADR 0049's dropped changes: only the workspace's own runs, by the principal who wrote it, read the ref.
   - A run never moves a ref of `main`, and a workspace's refs are removed when its instance closes.
@@ -83,6 +83,7 @@ Declared in the application's terms (`docs/architecture/structure.md`); the adap
 
 ## Decided, not built
 
+- **A cache ref per check and scope** (ADR 0112): the code keys it by folder and path.
 - **`CODEHUB_COMMIT`, and holding back an entry unsafe to lay out** (ADR 0112): the agent still sets `CODEHUB_CHANGESET` and fails the job on such a link.
 - **Job secrets** (ADR 0095).
 - **The removal of unused cache refs and outputs after the output retention** (ADR 0083).

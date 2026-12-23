@@ -96,8 +96,8 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 | `pool remove <pool>` | Removes a pool that has no registrations | ADR 0080 |
 | `run [--draft <name>] [--prefix <path>] [--add <path>]... [--output <path>]... -- <command>...` | Runs a command on a runner against the workspace, writes its changes back and exits with its code | ADR 0051 |
 | `fetch <path> [<dest>] [--draft <name>] [--run <id>]` | Downloads a file, or the files under a directory, of a run's output tree: the run `--run` names, or otherwise the workspace's latest ended run | ADR 0051 |
-| `checks [<commit>] [--wait] [--timeout <seconds>]` | Shows the check results of a commit, the head of `main` by default, and `last-green`; `--wait` polls until every check has ended, giving up after `--timeout`, 600 by default | ADR 0035 |
-| `checks plan [--draft <name>]` | Prints for the draft each check in `needs` order, whether it would run or is a cache hit, and why | ADR 0049 |
+| `checks [<commit>] [--wait] [--timeout <seconds>]` | Shows the check results of a commit, for the checks whose files the caller may read (ADR 0112), the head of `main` by default, and `last-green`; `--wait` polls until every check has ended, giving up after `--timeout`, 600 by default | ADR 0035 |
+| `checks plan [--draft <name>]` | Prints for the draft each check in `needs` order, whether it would run or is a cache hit, and why, naming only checks and paths the caller may read | ADR 0049 |
 | `refs` | Lists the selected repository's refs: name, commit and, where it names one, folder | ADR 0074 |
 | `release <name> [<commit>] [--folder <folder>]` | Creates or moves the release ref `release/<name>` to the commit, or to `last-green` (that of the ref's folder) where it is absent; `--folder` names the folder whose `last-green` bounds a new ref | ADR 0074 |
 | `release --delete <name>` | Deletes the release ref `release/<name>` | ADR 0074 |

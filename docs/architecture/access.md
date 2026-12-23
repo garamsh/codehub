@@ -82,7 +82,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 
 ## Decided, not built
 
-- **What a partial reader may learn of a repository** (ADR 0112): content accepted only from who uploaded it or may read it, and a check's output answered only to who may read its inputs.
+- **What a partial reader may learn of a repository** (ADR 0112): content accepted only from who uploaded it or may read it, a check shown only to who may read the file that declares it, and its output only to who may read its scope.
 - **The principal's id as the plain profile's AuthZEN subject, and an API that links a further identity** (ADR 0091; issue #437, lead decision of 2026-12-22): the plain profile still sends the identity, and the principal directory port links an identity that no route exposes.
 - **The login module**, the `login` crate (ADR 0092), as the `login` role with its own crates and schema, joining outside providers behind its one issuer, with bots acting within their owner's authority on exchanged tokens, per-device clients, clusters proving by a ServiceAccount token or an X.509-SVID, the Sandbox record written by a cluster's Sandbox manager, and the three switches (ADR 0100, ADR 0108).
 - **A deletion's actor in an API answer** (ADR 0101): the actor is stored with the tombstone, but no route answers who deleted an organisation or a repository yet, so neither is answered.
