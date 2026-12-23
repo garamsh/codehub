@@ -25,7 +25,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - **The unit is a bundle** of the commit log, the objects it references, and metadata.
 - **A bundle is an OCI image layout** (image-spec v1.1.0) holding one repository's bundles, each a manifest with artifact type `application/vnd.garamsh.codehub.bundle.v2`; its config is the metadata and its layers are zstd tars of `blob/<name>`, `tree/<name>`, `commit/<name>` and `tag/<name>` entries in that order, each an object's bytes under its Git name, each layer under 1 GiB before compression (ADR 0071, ADR 0113). A `v1` bundle is refused.
 - **The metadata** is the organisation and repository names, the source's id, its object format, every ref it has by name and digest with the folder a release ref names, the base's refs for an increment, the time and the codehub version; a field an older importer may ignore keeps the version, and anything else takes the next (ADR 0071).
-- **A bundle holds the commits reachable from its refs and the objects their folders reach**, whatever store holds them, and no derived data, draft, run, job, check result, cache ref, grant, member or runner (ADR 0071). Derived data is rebuildable (`docs/architecture/source-control.md`); which other data is derived is stated by the document that owns it (`docs/architecture/execution.md`).
+- **A bundle holds the commits reachable from its refs and the objects their folders reach**, whatever store holds them, with the ledger's record of changes, statements and moves (ADR 0115), and no derived data, draft, run, job, cache ref, grant, member or runner (ADR 0071). Of a check it holds the conclusion and digests, as a statement. Derived data is rebuildable (`docs/architecture/source-control.md`); which other data is derived is stated by the document that owns it (`docs/architecture/execution.md`).
 - **A backup is a snapshot of the refs**, read once, and then of immutable rows and objects only, so landing goes on (ADR 0071).
 - **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the commits reachable from the current refs and not from the base's with the objects they reach; full otherwise, or every 30 increments (ADR 0071).
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
@@ -66,6 +66,8 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **The `v2` bundle** of Git objects with every ref (ADR 0113). The code writes and reads `v1`, with `main` and `last-green` only.
 - **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
+- **The directory as a part of its own** that the five systems use through a copy, in its own schema (ADR 0114): deleting a repository hides it there, and each system removes its own data before the name is freed. The code removes every row in one purge.
+- **The ledger's record in a bundle** (ADR 0115).
 
 ## Rationale
 
@@ -77,6 +79,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - The tombstone, the retention and the purge, over deletion in the request, no undelete, the registry keyed by id and freeing the name at once: ADR 0072.
 - No limit on concurrent landings, and the gate in each process instead of a lock across replicas: ADR 0039, measured in `docs/guide/scale-baseline.md`.
 - Lazily created organisation names accepted as the decision point allows them, and an organisation deleted only by an explicit decided call: ADR 0067.
+- The directory apart from the ledger, because it spans repositories and the ledger is to be divided by them: ADR 0114.
 
 ## Open questions
 
