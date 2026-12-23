@@ -56,7 +56,7 @@ The runner stops its job when a heartbeat answers stop.
 ### What a job receives (ADR 0049)
 
 - **Only the files the check declares:**
-  - the files its `inputs` match, at the landed changeset;
+  - the files its `inputs` match, at the landed commit;
   - the output trees of the checks it needs, at the paths they declared;
   - the trees of its cache refs.
 
@@ -78,8 +78,8 @@ The runner stops its job when a heartbeat answers stop.
 
 ### Object cache (ADR 0051)
 
-- Every job takes its files through an object cache, a directory of files named by address; on host it is `objects/` under the runner's `--work-dir`, which every job's agent shares.
-- The job agent uses it through `object-cache` at the directory the driver gives in `CODEHUB_CACHE_DIR`: on host the runner's cache directory, under kubernetes a volume. Jobs sharing it is safe because it is addressed by content (issue #447 item 19).
+- Every job takes its files through an object cache, a directory of files named by SHA-256; on host it is `objects/` under the runner's `--work-dir`, which every job's agent shares.
+- The job agent uses it through `object-cache` at the directory the driver gives in `CODEHUB_CACHE_DIR`: on host the runner's cache directory, under kubernetes a volume. Jobs sharing it cannot give each other wrong content, because it is addressed by content (issue #447 item 19); it hides nothing between jobs on one host runner (ADR 0112).
 - The cache is the `object-cache` library, which `ch`'s cache (ADR 0084) is built on too.
 - An object enters it only once its bytes match its address, and is copied into the job's directory, never linked.
 - An object enters it when the agent downloads it, and for each object it reports, whether it uploads it or finds the object store already holding it: the files a job leaves under its outputs and cache paths, and the changes a run reports. A later job is sent those objects and downloads none of them. Output streams are not kept, since no job is sent one.
@@ -93,15 +93,15 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **Runner registry** (server side): register, remove and list registrations, find a principal's registrations, and pools (ADR 0080). The job queue holds each instance's last contact and which instance holds a job. Adapters: PostgreSQL (ADR 0013) and in-memory.
 - **Job queue** (server side): the job records. It serves these operations:
-  - record a changeset's jobs, waiting until the checks they need have ended, then queue, skip or pass each from the result cache;
+  - record a commit's jobs, waiting until the checks they need have ended, then queue, skip or pass each from the result cache;
   - hand the oldest matching job to a claiming runner;
   - take heartbeats, results with the output tree, and cancellations; releases and the held question; answer the claim a job token may speak for, with the hash recorded at the claim, and end a job for its agent only under that claim (ADR 0077, ADR 0080);
   - expire leases and timeouts;
   - answer the result cache: whether a key passed in a repository, with the output tree of that run. A result-cache entry is a passed job record, so the cache stays on this port;
-  - reserve and record a changeset's revert;
+  - reserve and record a commit's revert;
   - hold a workspace's runs: queue one, take its result with its changes, output streams and output tree, answer it to its principal, and list the runs of a workspace instance not yet ended (ADR 0051, ADR 0075).
   Adapters: PostgreSQL, where claims never hand one job out twice, and in-memory.
-- **Cache refs** (server side): read the cache ref of a (repository, folder, cache path), and move it by compare-and-swap from the changeset it records; read, move by compare-and-swap from the tree it holds, and remove a workspace's cache ref of (repository, workspace instance, cache path) (ADR 0051). That a ref moves only to a later landing on `main`'s first-parent line is the rule of the use case, not of the port. Adapters: PostgreSQL and in-memory.
+- **Cache refs** (server side): read the cache ref of a (repository, folder, cache path), and move it by compare-and-swap from the commit it records; read, move by compare-and-swap from the tree it holds, and remove a workspace's cache ref of (repository, workspace instance, cache path) (ADR 0051). That a ref moves only to a later landing on `main`'s first-parent line is the rule of the use case, not of the port. Adapters: PostgreSQL and in-memory.
 - **Job source** (runner side): the claim, heartbeat and result conversation. Adapters: HTTP, and a test double.
 - **Executor driver** (runner side): see `execution.md`.
 
@@ -119,10 +119,12 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 ## Decided, not built
 
+- **Who may read a check's name and output, and a job's content taken only from what it uploaded or was sent** (ADR 0112, ADR 0113).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
 
 ## Rationale
 
+- A check's output shown only to who may read its inputs, and a job's content taken only from what it uploaded or was sent: ADR 0112, ADR 0113.
 - The GitHub Actions model, and what would show it wrong: ADR 0009.
 - Runner as principal, HTTP long-poll, label routing and the host driver: ADR 0034. The gaon driver and its result listener: ADR 0046, superseded by ADR 0077, under which a job reports to the server with its own job token and never reaches the runner. The job API under `/v1/job/` with a version of its own, the runner API's compatibility promise and the shared `api-spec` crate, over one prefix and one document for both: ADR 0090.
 - Pools over label conventions, persistent runners over one-job runners, and several jobs per runner: ADR 0080. ADR 0034 supersedes ADR 0009's registration token and runner credentials, ADR 0006's mutual TLS for runners, and the runner identity verification port. Checking an executor's setup without a server: ADR 0047. Runs of a workspace on the check path, and the object cache, with why it copies rather than links: ADR 0051.

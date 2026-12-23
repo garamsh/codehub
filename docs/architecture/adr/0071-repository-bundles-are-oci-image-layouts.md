@@ -1,6 +1,6 @@
 # ADR 0071: A repository bundle is an OCI image layout, backed up as a chain of layers from a snapshot of its refs
 
-> Status: accepted
+> Status: accepted; the entries, the media types and the refs a bundle holds superseded by ADR-0113
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

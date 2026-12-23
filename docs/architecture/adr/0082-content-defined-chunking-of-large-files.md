@@ -1,6 +1,6 @@
 # ADR 0082: A file above 8 MiB is stored as FastCDC chunks listed by a chunk-list object
 
-> Status: accepted
+> Status: accepted; the chunk list as a file's address, its entry kinds, the boundaries as part of the format, and the server not reading chunks superseded by ADR-0113 for source
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

@@ -1,6 +1,6 @@
 # ADR 0022: Metadata lives in one shared PostgreSQL schema, migrated forward-only at server start
 
-> Status: accepted
+> Status: accepted; one schema for the store's tables, and the derived rows a lost landing leaves, superseded by ADR-0113
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

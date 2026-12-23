@@ -7,7 +7,7 @@ How the system is divided into organisations and repositories, and how a reposit
 ### Tenancy
 
 - **An organisation contains repositories** (ADR 0004; the term "repository" is ADR 0020, which replaces "workspace" in ADR 0004 and ADR 0005).
-- **One repository is one codebase**, with one changeset log (`docs/architecture/source-control.md`).
+- **One repository is one codebase**, with one commit log (`docs/architecture/source-control.md`).
 - **An organisation holds a base layer** that its repositories share.
 - **Target scale** is hundreds of concurrent agents.
 - **A repository sets no limit on concurrent landings.** Each server process passes the landings of one repository one at a time, in arrival order, and does not bound how many wait (ADR 0039, `source-control.md`).
@@ -22,12 +22,12 @@ How the system is divided into organisations and repositories, and how a reposit
 ### Export and backup
 
 - **Export, backup and import are per repository** (ADR 0005).
-- **The unit is a bundle** of the changeset log, the objects it references, and metadata.
-- **A bundle is an OCI image layout** (image-spec v1.1.0) holding one repository's bundles, each a manifest with artifact type `application/vnd.garamsh.codehub.bundle.v1`; its config is the metadata and its layers are zstd tars of `objects/<hex>` and `changesets/<hex>` entries, objects first and each changeset after its parents, each layer under 1 GiB before compression (ADR 0071).
-- **The metadata** is the organisation and repository names, the source's id, the refs held (`main`, `last-green`), the base's refs for an increment, the time and the codehub version; a field an older importer may ignore stays in v1, and anything else is v2 (ADR 0071).
-- **A bundle holds the changesets reachable from its refs and the objects they name**, whatever store holds them, and no derived data, draft, run, job, check result, cache ref, grant, member or runner (ADR 0071). Derived data is rebuildable (`docs/architecture/source-control.md`); which other data is derived is stated by the document that owns it (`docs/architecture/execution.md`).
+- **The unit is a bundle** of the commit log, the objects it references, and metadata.
+- **A bundle is an OCI image layout** (image-spec v1.1.0) holding one repository's bundles, each a manifest with artifact type `application/vnd.garamsh.codehub.bundle.v2`; its config is the metadata and its layers are zstd tars of `blob/<name>`, `tree/<name>`, `commit/<name>` and `tag/<name>` entries in that order, each an object's bytes under its Git name, each layer under 1 GiB before compression (ADR 0071, ADR 0113). A `v1` bundle is refused.
+- **The metadata** is the organisation and repository names, the source's id, its object format, every ref it has by name and digest with the folder a release ref names, the base's refs for an increment, the time and the codehub version; a field an older importer may ignore keeps the version, and anything else takes the next (ADR 0071).
+- **A bundle holds the commits reachable from its refs and the objects their folders reach**, whatever store holds them, and no derived data, draft, run, job, check result, cache ref, grant, member or runner (ADR 0071). Derived data is rebuildable (`docs/architecture/source-control.md`); which other data is derived is stated by the document that owns it (`docs/architecture/execution.md`).
 - **A backup is a snapshot of the refs**, read once, and then of immutable rows and objects only, so landing goes on (ADR 0071).
-- **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the changesets reachable from the current refs and not from the base's with the objects they name; full otherwise, or every 30 increments (ADR 0071).
+- **Backup is incremental**: onto the newest bundle while its `main` is on the current `main`'s first-parent chain, adding the commits reachable from the current refs and not from the base's with the objects they reach; full otherwise, or every 30 increments (ADR 0071).
 - **Integrity is the layout's digests and the entries' names, checked on import; confidentiality is the destination's encryption at rest.** codehub does not encrypt bundles (ADR 0071).
 - **Backups run in the `worker` role**, daily by default, into `<destination>/<repository id>/` on a filesystem or an S3-compatible prefix, the latter kept under the bucket's `bundles/` (ADR 0088); `codehub bundle export|import|backup` are operator subcommands; bundles older than 30 days are pruned, keeping an existing repository's newest (ADR 0071). A backup and a prune stop once their lease is lost, write the index only over the one they read, and leave a blob no bundle names for a day; each backup records its installation (`installation`), and a layout holding another installation's backups is neither written nor pruned.
 - **Import reads the same bundle** and creates a new repository with a new id, hidden until it is complete (ADR 0071). A deletion does not reach a hidden repository, and one whose organisation is deleted meanwhile is not revealed.
@@ -37,7 +37,7 @@ How the system is divided into organisations and repositories, and how a reposit
 
 - **Deleting a repository or an organisation leaves a tombstone** in one transaction with its outbox entries: it answers as unknown, its jobs and runs are cancelled, and its name stays held (ADR 0072).
 - **It is undone within the retention**, 7 days by default, by an undelete, which is written to the outbox as a creation (ADR 0072).
-- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` (ADR 0088), its npm tarballs under `npm/<repository id>/` (ADR 0109), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
+- **After the retention the `worker` purges it**: its images (`registry.md`), its objects under `objects/<repository id>/` and `incoming/<repository id>/` (ADR 0088, ADR 0113), closing the store to late writes first and looking again an hour later, its npm tarballs under `npm/<repository id>/` (ADR 0109), its rows, then its own row, which frees the name; no earlier than 300 seconds after the deletion (ADR 0072, ADR 0073). The directory outbox keeps the deletion until it is delivered, and principals stay, since a person may belong to other organisations.
 - **An organisation is deleted only by an explicit call decided as `DeleteOrganisation`**, never on inference (ADR 0067). **Its deletion covers its repositories**, each reported before the organisation's own; its undeletion restores those deleted with it; its members, grants and runners go after its last repository is purged (ADR 0072).
 - **Bundles outlive a purge** until their retention, and restore a purged repository under a new id without its images (ADR 0071, ADR 0072).
 
@@ -64,6 +64,7 @@ How the system is divided into organisations and repositories, and how a reposit
 
 ## Decided, not built
 
+- **The `v2` bundle** of Git objects with every ref (ADR 0113). The code writes and reads `v1`, with `main` and `last-green` only.
 - **The organisation's base layer** (ADR 0004). The first release uses none, so how it composes with a repository and where its objects are stored are not asked until one is built (issue #447 item 15).
 
 ## Rationale
@@ -72,7 +73,7 @@ How the system is divided into organisations and repositories, and how a reposit
 - Roles, grants and the ownership of the containers: ADR 0021. The shared schema: ADR 0022.
 - Shared organisation names, lazy creation in external mode and the directory-change port: ADR 0028 and ADR 0030; the outbox and at-least-once delivery of repository changes: ADR 0044.
 - The term "repository" for what ADR 0004 and ADR 0005 call a workspace is in ADR 0020.
-- The bundle as the one unit for export, backup and import is in ADR 0005. The OCI image layout as its format, over a tar or a layout of the project's own, a backup tool's repository, a layer per object and a manifest diff: ADR 0071.
+- The bundle as the one unit for export, backup and import is in ADR 0005. The OCI image layout as its format, over a tar or a layout of the project's own, a backup tool's repository, a layer per object and a manifest diff: ADR 0071. Its entries as Git objects and its refs: ADR 0113.
 - The tombstone, the retention and the purge, over deletion in the request, no undelete, the registry keyed by id and freeing the name at once: ADR 0072.
 - No limit on concurrent landings, and the gate in each process instead of a lock across replicas: ADR 0039, measured in `docs/guide/scale-baseline.md`.
 - Lazily created organisation names accepted as the decision point allows them, and an organisation deleted only by an explicit decided call: ADR 0067.
