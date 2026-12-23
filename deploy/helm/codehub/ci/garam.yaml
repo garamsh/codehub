@@ -1,5 +1,5 @@
 # Render-only fixture: its values have garam's shape but are not garam's real ones.
-imagePullSecrets: [{name: ecr-pull}]
+imagePullSecrets: [{name: registry-garam-pull}]
 postgres:
   urlSecret: {name: codehub-db-runtime, key: url}
   migrateUrlSecret: {name: codehub-db-migrate, key: url}
