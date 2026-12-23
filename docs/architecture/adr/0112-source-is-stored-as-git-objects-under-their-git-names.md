@@ -67,13 +67,13 @@ Alternatives not taken:
 | A submodule | `s` | zeros |
 
 - **What an object names:** a folder, each of its entries; a commit, its folder and then its parents; a tag, its one object. A signature or a `mergetag` header names nothing here: it is covered as bytes.
-- **Nothing is sorted, joined or corrected.** Entries count in the order they are stored, one that appears twice counts twice, and the kind is the one Git reads from the mode. The exact mode, the order and the names are covered by the third item. An empty folder has no fourth item.
+- **Nothing is sorted, joined or corrected.** Entries count in the order they are stored, one that appears twice counts twice, and the kind is the one Git reads from the mode: a folder, a file or a link for the modes whose file type is one of those, and a submodule for every other, `644`, `60000` and `0` included. The exact mode, the order and the names are covered by the third item. An empty folder has no fourth item.
 - **A submodule's content is not covered**, only the name it is pinned by, which is in the folder's bytes. Where that name is SHA-1, this part rests on SHA-1.
 - **The rule is the same in a `git-sha256` repository.** The folders' bytes differ there, so the same files have another digest than in a `git-sha1` one.
-- **A file has no such digest.** The SHA-256 of its bytes is already that.
+- **A file has no such digest.** The SHA-256 of its bytes is already that, and is what stands beside the name of a ref that points at a file.
 - **It is kept in the object's index row** (ADR 0113), computed when the row is written: what the object names is stored before it, so each step needs one level only.
 - **Who checks it:** the server computes it and takes it from no one. A bundle carries it for each ref, and an import compares. Anyone with a full clone can compute it from the clone alone.
-- **Who sees it:** a commit's digest is shown wherever its name is, and a tag's likewise. A folder's is shown to no one.
+- **Who sees it:** whoever sees the name.
 
 **Test vector**, in a `git-sha1` repository. `\0` is a zero byte, `\n` a newline, and `<x>` the 20 bytes of a name.
 
@@ -82,7 +82,7 @@ Alternatives not taken:
 | `hello` | `hello\n` |
 | `target` | `a.txt` |
 | `src` | `100755 run\0<hello>` |
-| `root` | `100644 a.txt\0<hello>` `100664 a.txt\0<target>` `120000 link\0<target>` `160000 module\0` and 20 bytes of `0x11`, `040000 src\0<src>`, with nothing between them |
+| `root` | `100644 a.txt\0<hello>` `100664 a.txt\0<target>` `120000 link\0<target>` `160000 module\0` and 20 bytes of `0x11`, `644 odd\0` and 20 bytes of `0x22`, `040000 src\0<src>`, with nothing between them |
 | `first` | `tree <root in hex>\nauthor W\ncommitter W\n\none\n`, where `W` is `A <a@example.invalid> 1700000000 +0900` |
 | `second` | `tree <root in hex>\nparent <first in hex>\nauthor W\ncommitter W\n\ntwo\n` |
 | `v1` | `object <second in hex>\ntype commit\ntag v1\ntagger W\n\nv1\n` |
@@ -92,10 +92,10 @@ Alternatives not taken:
 | `hello` | `ce013625030ba8dba906f756967f9e9ca394464a` | `5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03` | none |
 | `target` | `8d14cbf983b3fad683171c9418998d9f68340823` | `18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993` | none |
 | `src` | `3440006aacc5bfcdb685a6cc558b1548abf45028` | `af88713ecdf06c4d08128d136df462c86c3521fa50d62555fdc43341473ce0e6` | `d85bea46309a7e3d8a9e4c5dc64567080f50113badad3f1655331eba31a78b10` |
-| `root` | `d7ea068a3926f8cb19bce9763aa47bf7df670788` | `b7c5bd669c5110feeab168c3d24c663897460c03d4b83b5d3614ab3d78169aeb` | `7b1d3e203283256e76ebc7b10d82a7d0dbc51f7e2933c7a4a7631c3649762b77` |
-| `first` | `f4b08fcecba25f9ba984e5d61f67cac34e0ae0bc` | `19bd1dc6808e2278c4833325631c9aa4f0ac565ea2121fe9ea9d5708a72ec77c` | `e8cf4069b93824a18a8a7b7130d94e669b804e5e879abd1c717080346294a3ed` |
-| `second` | `4ae0ebb8e1b983efe788956612da7b11a6d21019` | `a70dd7bb71f216ef203675e78d9c2e9f058cdb89ab6f9d6f9addae5c6f0357db` | `f190778378092571a8853910065876762dceb145b032991d38e8c8ac5031e36e` |
-| `v1` | `f99e76fd3e726679d0349e70344aa966a5c83231` | `f116915a5bcb1203455fed0792daf44b1fcbef9ea74e769f93eb931eaa087d2f` | `66b2487a8a2510dc1106c8bfc06e8087306920a98b89e659167c2326a725adc6` |
+| `root` | `25ab75a16d2988b4faed108752922e1383184fab` | `40c5d9f9d1cd427bd84805af1436f629bed8cda6043c7f4fcb2fda63f3cf0f44` | `61dc370c2ec53f4c37e56caafa7511ee9a48287a9909ffff4412d7869199254b` |
+| `first` | `4cc33c1390a183c17c19aa98ffeff39565bf3477` | `13bc260f542a6d34b8055e4dd052f39c45e02607f943373b65d12191a2796a69` | `e273445f8bc8dfc5cb66a62e42436d2a9b6d19905c55163473beafeadd3a335c` |
+| `second` | `522f3f1af43f0f7bf104241c5b063b4db046ba94` | `7e92a97865830142fedab7bf5df35464a3b004e8a53011956f2bbcd18018d6cc` | `e051c8c5489d63e7082b19f8f534c40da254d0516da0405bb49aa6f1f48223eb` |
+| `v1` | `0cae5126e1aa581bd2bd26dcb18e7619ecc50584` | `d08dffd7de4ef79286ec0782195279f1a3a9832e9480096948dd3cb350f1cf7d` | `7d7e82e31a240a464bb61a4b692606b7c6b2e9dd5698882a516bfeb1cce77f02` |
 
 **What it costs**, on one thread of an AMD Ryzen 5 9600X, over babel at commit `82e6e99b5d33e4e058474c8eb1e61a7c356661c3` and vite at commit `f4e87e14454a1733894771e13fb319fea7047aa3`; "per landing" is the mean of the last 3,000 first-parent commits:
 
@@ -127,28 +127,34 @@ Alternatives not taken:
 - **Message:** the bytes given, in UTF-8, with a final newline added where there is none. A message holding a NUL is refused.
 - **Nothing else:** no signature and no extra header.
 - **A commit's name follows from its folder, parents, people, times and message.** Trying again with the same inputs gives the same commit. After a lost swap the parent is new and so is the name; the time and the people stay. A client that repeats a landing that succeeded finds its draft closed, as today.
+- **A revert's message names the reverted commit and no check:** a check's name holds its folder's, and the message is shown to more people than may read that folder. The check is in the revert's record.
 - **Whether a commit is codehub's revert is read from the revert's record**, never from the author or the message: an imported commit can carry any text.
 
 ### Receiving, recording, reading and laying out
 
-- **Receiving keeps every object Git can parse, byte for byte.** It refuses only: bytes that do not parse as their type, a name that does not match, a detected collision, an object that is named and missing, and a folder, commit or tag above 32 MiB.
-- **Recording is strict.** What a caller writes is safe on every reader.
+- **Receiving keeps every object Git can parse, byte for byte.** It refuses only: bytes that do not parse as their type; a name that does not match; a detected collision; an object that is named and missing; an entry whose mode says another type than its object has, submodules aside; and a folder, commit or tag above 32 MiB.
+- **Recording is strict.** A caller's change adds nothing that `git fsck` calls an error, so a clone with `fetch.fsckObjects` on takes the commits codehub makes. The errors are those of Git 2.56.1. What a landing's merge writes is checked too, and is a conflict on its path where it fails. A folder that a change would take above 32 MiB is refused.
 - **Laying out holds back.** An entry that is not safe to write is skipped and reported, and the rest is laid out. An entry held back is not a deletion: a snapshot or a run never reports it as removed.
-- **Editing a folder keeps the bytes of the entries not edited**, odd modes included.
 
 | Entry | Received | Recorded by a caller | Read through the API | Laid out by `ch` and the job agent |
 |---|---|---|---|---|
 | `.git`, and names a filesystem reads as `.git` | kept | refused | listed | held back |
 | `.`, `..`, an empty name, a name holding `/` | kept | refused | not listed: no path names it | held back |
-| A name twice in one folder | kept | cannot arise | the first is answered | the first is laid out |
+| A name twice in one folder | kept | made single | the last is answered | the last is laid out |
+| Entries out of Git's order | kept | order kept | listed | laid out |
 | Names equal but for case or Unicode form | kept | accepted | listed | the first is written; one the filesystem takes for the same is held back |
-| A name not in UTF-8 | kept | refused | listed, its bytes in base64 in a field of their own | written where the filesystem takes it, else held back |
+| A name not in UTF-8 | kept | refused | listed | written where the filesystem takes it, else held back |
 | A name above 255 bytes, a path above 4,095 | kept | refused | listed | held back |
-| A mode Git no longer writes | kept | cannot be asked for | the kind Git reads it as | laid out as that kind |
+| A mode Git no longer writes | kept | cannot be asked for | the kind Git reads it as, a submodule for `644` | laid out as that kind |
 | A link breaking ADR 0107's target rule | kept | refused | listed as a link | held back |
+| `.gitmodules` as a link or a folder, or with a submodule name, URL, path or update setting Git disallows | kept | refused | listed | as any entry of its kind |
+| `.gitattributes` as a folder, or with a line of more than 2,048 bytes | kept | refused | listed | laid out |
+| `.gitmodules` or `.gitattributes` above 8 MiB | kept | refused | listed | laid out |
 | A submodule | kept | refused; it can be deleted | kind `submodule`, with the commit it pins | an empty directory, and a notice |
 | An empty folder | kept | not made: a folder left empty is removed | not listed | not laid out |
 
+- **Editing a folder keeps the bytes of the entries not edited**, odd modes and order included. A change or a deletion of a name applies to every entry of that name: the last takes the change and the others go. A new entry goes before the first entry that Git's order puts after it.
+- **The last of two equal names** is what `git clone` writes (Git 2.56.1). `git rev-parse <commit>:<path>` answers the first, so the two differ there as they do in Git.
 - **`ch` and the job agent take these rules from one crate**, the one that holds the link rule today.
 - **A job is not failed by an entry held back.** Its log names each one.
 - **A path below a submodule is not recorded**: it is a file against a directory (ADR 0019).
@@ -162,27 +168,36 @@ A Git folder holds the names and hashes of everything in it, so the rule is: **a
 |---|---|
 | A commit's name and digest | whoever may read the repository, through refs, listings and landings |
 | A commit's author, time and message | with a version of a path the caller may read, as today |
+| A tag's name, digest and the commit it leads to | whoever may read the repository |
+| A tag's tagger and message; a tag that leads to a file or a folder, at all | whoever may read the whole repository: no path decides it |
 | A file's name, size and SHA-256 | with a path the caller may read |
-| A folder's name and digest | no one through the API |
+| A folder's name and digest | no one through the API, but for such a tag |
 | Raw bytes of a commit, folder or tag | Git clients only, which need `read` on the whole repository |
 
 What is left open by showing a commit's name and digest: they cover the folder, so someone who knows everything else in the repository can test a guess about the rest against them. A changeset's address allowed the same.
+
+**The scope of a check** is what it could ever read: the fixed leading part of each of its input patterns, and of those of every check it needs, directly or not. A check without `inputs` has its folder. A caller may read a check's scope where it may `read` each of those prefixes. The scope is taken from the patterns and not from the files they matched, so what an earlier commit held is covered too.
 
 | Leak path | How it is closed |
 |---|---|
 | Asking for an object by its name | No route takes one. A commit's name selects a version, and the path is decided before anything is looked up |
 | Giving a folder's or a file's name where a commit is asked | Answered as an unknown commit |
 | Naming content one does not hold, to learn that it exists or to read it back | Content is accepted only from a caller that uploaded it, or by naming a path it may read that holds it; otherwise it is missing, whether or not it is stored (ADR 0113). This holds for jobs too |
-| Upload answers | A grant never says that the store already holds the content, unless the same caller put it there |
-| Listings, `find`, `status`, `diff`, `checks plan` | Unreadable paths are left out with no trace (ADR 0064) |
+| Upload answers, how long an upload takes, and the time on a download | An upload is taken in the same way whether or not the content is stored, and another's upload does not change its answer. What the time on a download still tells is in ADR 0113 |
+| Listings, `find`, `status`, `diff` | Unreadable paths are left out with no trace (ADR 0064) |
 | Error text | Names only paths in the request, or paths the caller may read |
 | Case clashes with a hidden sibling | Not reported by the server; it does not compare them |
 | Timing | A single path is decided before it is looked up. A listing takes longer when it leaves more out: accepted, it shows an amount and no name |
 | `ch`'s cache | Per user, and read only with a digest the server answered (ADR 0084) |
-| A runner's cache | Not a boundary: jobs on one host runner share it and are not isolated from each other. Where that matters the driver is kubernetes, whose cache is each job's own |
-| A check's output | Its output tail and output tree are answered only to a caller who may read every input of the check and of the checks it needs. Its state stays visible with the commit |
-| A check defined to print what its author may not read | A landing that changes a check file asks `read` on the fixed leading part of each input pattern, the checks it needs included |
-| Fetch over Git | `read` on the whole repository; a `want` is served only for a commit or tag reachable from a ref that is served; no partial-clone filter. Drafts, proposals and landings that lost their swap are never served |
+| A runner's object cache | Not a boundary: jobs on one host runner share it and are not isolated from each other. Where that matters the driver is kubernetes, whose cache is each job's own |
+| The names of checks and their folders, in a commit's checks and in `checks plan` | A check is listed to who may read the file that declares it, and left out otherwise. The needed checks, inputs and changed paths named with it are only those the caller may read. An unreadable check file is named to who may read it |
+| The paths of a revert that conflicted | Only those the caller may read |
+| A check's output tail and output tree | Answered only to a caller who may read the check's scope. Its state is shown with the check |
+| A check's build cache | A cache ref belongs to one check and one scope: its key is the repository, the check's name, its scope and the cache path. Another check never starts from it, and a check whose `inputs` or needs change starts from an empty one, so what a cache holds comes from the scope that guards the output |
+| A check defined to print what its author may not read | A landing that changes a check file asks `read` on the scope of each check it adds or changes |
+| Fetch over Git | `read` on the whole repository. A `want` is served for what a served ref points at, whatever its type, what a tag leads to, and every commit reachable from those; nothing else, and no partial-clone filter. Drafts, proposals and landings that lost their swap are never served |
+
+- **A run's cache** still starts from `main`'s for a caller with `read` on the whole repository (ADR 0051): from the root checks' refs of that path, the one recorded at the latest commit, then by the smaller name.
 
 A decision point that would deny any path of a repository has to deny `read` on the whole of it, since a clone shows every path.
 
@@ -202,9 +217,11 @@ A decision point that would deny any path of a repository has to deny `read` on 
 - **The source's default branch becomes `main`.**
 - **`branch/<name>` and `tag/<name>` are two new kinds of ref**, made only by an import and never moved. They hold the source's other branches and its tags. They are deleted under `release`, and read by whoever may read the repository.
 - **Their names are any Git accepts**, not only those of a release.
+- **A release's name, and so a proposal's, must also pass `git check-ref-format`** as `refs/tags/<name>`: no `..`, no part that starts with `.` or ends in `.lock`, no `.` at the end.
+- **No served name is a folder of another.** Creating `release/v1/hotfix` beside a release or an imported tag `v1`, or the other way round, is refused, in the ledger's transaction: a client could not hold both.
 - **A tag ref points at what it pointed at in the source**: an annotated tag object, or a commit, folder or file directly.
 - **Not imported:** any ref outside branches and tags, such as pull requests and notes.
-- **Served to Git clients:** `main` as `refs/heads/main` and as `HEAD`, `branch/<name>` as `refs/heads/<name>`, and `tag/<name>` and `release/<name>` as `refs/tags/<name>`. A release whose name an imported tag has is refused. An imported branch called `main` that was not the default is kept and not served.
+- **Served to Git clients:** `main` as `refs/heads/main` and as `HEAD`, `branch/<name>` as `refs/heads/<name>`, and `tag/<name>` and `release/<name>` as `refs/tags/<name>`. A release whose name an imported tag has is refused. An imported branch called `main`, or under `main/`, that was not the default is kept and not served.
 - **Not served:** `last-green`, its folders' refs and proposal refs. A proposal ref still points at a commit on the draft's base (ADR 0105).
 
 ### API
@@ -213,6 +230,7 @@ A decision point that would deny any path of a repository has to deny `read` on 
 - **A commit is answered with** its Git name and its digest.
 - **A file is answered with** its Git name, its size, its SHA-256, and a download: one grant, or the list of its chunks. The `chunked` flag and the chunk list's address go.
 - **Kinds are** `regular`, `executable`, `symlink` and `submodule`.
+- **Text that Git does not promise to be UTF-8**, a path, a ref's name, a message, an author's or tagger's name and address, is a string with each wrong byte shown as U+FFFD, and beside it a field of the same name ending in `_base64` with the exact bytes, present only where they differ. A commit's `encoding` header is answered and not applied. In a route such a path or name is given percent-encoded, byte for byte.
 - **Both documents in `api-spec` change in place** and keep their versions and paths: no release has promised them yet.
 
 **Not decided here:** splitting the code into a core, rules and parts; copying permissions; change numbers and statements; a repository's own record of events; receiving a push from Git; a protocol for objects and a cache layer.
@@ -224,12 +242,16 @@ A decision point that would deny any path of a repository has to deny `read` on 
 | 0003 | "Git tooling does not work against a workspace", for reading a repository | No push; commits and landing are the server's |
 | 0011 | "Objects are addressed by SHA-256", as the identity of source; "A changeset is a delta against its first parent" and "The delta log is the source of truth"; "Merkle directory trees are derived data"; "a file-version node points at the previous version node", as an object with an address | SHA-256 as what the store checks; one derivation mechanism, each type eager or deferred; blame and ancestry |
 | 0016 | The encoding, the address and the changeset identifier, for source | The tree encoding, for output trees and cache trees, which are not source (ADR 0113) |
-| 0035 | "A principal who may read the repository may read a changeset's check results", for a check's output | The results' state, `last-green`, and the revert |
-| 0049 | "the path and content address of each file its `inputs` match", now path, mode and SHA-256; the name `CODEHUB_CHANGESET` | The rest |
-| 0074 | "and no others", for the two kinds of imported ref; a release name an imported tag has | The rest |
+| 0019 | "a tree holds no name twice", for a folder that was received | Both decisions; a caller's change makes no name twice |
+| 0035 | "A principal who may read the repository may read a changeset's check results", for a check's name and its output; "its message names the reverted changeset and the failed check", now the commit alone | The results' state, `last-green`, and the revert |
+| 0048 | The "content address" in a snapshot and a listing, now SHA-256 to record and Git name with SHA-256 to read; the kinds, which gain `submodule` to read | The rest |
+| 0049 | "the path and content address of each file its `inputs` match", now path, mode and SHA-256; "A cache ref maps (repository, folder, cache path)", now by check and scope; the name `CODEHUB_CHANGESET` | The rest |
+| 0051 | "starts from the root folder's cache ref of the same path", now from the root checks' refs | The rest |
+| 0074 | "and no others", for the two kinds of imported ref; a release name an imported tag has, one Git refuses, and one that is a folder of another | The rest |
 | 0081 | "then the smaller changeset address", now the smaller commit name | The rest |
 | 0098 | "each commit a changeset"; "Each imported changeset keeps its commit's original hash as metadata"; the mapping of a tree entry; "Each changeset maps to one commit by a deterministic function"; "The commits and Git objects of the export are derived data" | Import as creating a repository; read-only export over smart HTTP, `read` on the whole repository; no push |
 | 0101 | "The text is part of the changeset's address", now of the commit's name, in the author's name field | The rest |
+| 0103 | The `content` of a `path` precondition, now the file's Git name, of the kinds a caller can record | The rest |
 | 0105 | "as one changeset", now a commit | The rest |
 | 0107 | "Entry kind `0x06`", for source; readers that "refuse one whose target breaks the rule", now held back; its consequence that such a repository "cannot be imported as it is" | The target rule for what is recorded; the merge rule; never writing through a link |
 
@@ -243,7 +265,8 @@ Data in the old format is not moved, because codehub is not released yet.
 - A repository can hold content that no view shows whole. `ch` and a job say what they held back.
 - Someone with `read` on part of a repository cannot clone it, and works through `ch`.
 - A caller uploads content again that the repository already holds, unless it names a readable path that has it.
-- A check's author needs `read` on what the check reads, and some readers of a repository no longer see every check's output.
+- A check's author needs `read` on what the check reads, and some readers of a repository no longer see every check, or its output. A commit can be reverted for a check its author may not see; its state then says only that it was reverted.
+- Checks of one folder no longer share a build cache, and changing `inputs` or `needs` empties it.
 - SHA-1 repositories rest on collision detection and on the first bytes winning. A new attack that detection misses can only add an object, not replace one, and does not change a digest.
 - A version can be signed and recorded by a value that does not rest on SHA-1, submodules aside.
 - An imported author's e-mail address is shown to whoever reads a path it changed, as in any Git repository.
@@ -253,6 +276,7 @@ Data in the old format is not moved, because codehub is not released yet.
 - An imported repository's clone has a different name for any object, or `git fsck` reports on it what it did not report on the source.
 - Two sets of bytes are found under one name, or a collision is reported outside a test.
 - Callers with partial `read` are the usual case and ask to clone, so that a hidden path in one repository costs them Git.
+- A clone with `fetch.fsckObjects` on fails at a commit codehub made.
 - Entries held back break builds often enough that users ask for them to be laid out.
 - New repositories mostly ask for `git-sha256`, or the forges and clients codehub works with refuse `git-sha1`.
 - Two implementations of the digest disagree on an object the test vector does not cover.

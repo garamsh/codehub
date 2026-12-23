@@ -1,6 +1,6 @@
 # ADR 0015: The server API is HTTP with JSON described by OpenAPI, and object bytes move by presigned URL
 
-> Status: accepted
+> Status: accepted; object bytes never passing through the server superseded by ADR-0113, for its own reading and putting of uploads
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

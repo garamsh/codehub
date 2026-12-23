@@ -1,6 +1,6 @@
 # ADR 0035: Post-land checks are configured in the repository, move `last-green` and revert a blocking failure
 
-> Status: accepted; who may read a check's output superseded by ADR-0112
+> Status: accepted; who may read a check's name and output, and the check named in a revert's message, superseded by ADR-0112
 > Date: 2026-11-12
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

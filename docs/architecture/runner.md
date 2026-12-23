@@ -119,7 +119,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 ## Decided, not built
 
-- **Who may read a check's output, and a job's content taken only from what it uploaded or was sent** (ADR 0112, ADR 0113).
+- **Who may read a check's name and output, and a job's content taken only from what it uploaded or was sent** (ADR 0112, ADR 0113).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
 
 ## Rationale
