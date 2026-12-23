@@ -2546,7 +2546,7 @@ mod tests {
                 secrets.secrets_sealer = SealerKind::File;
                 secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
             }),
-            Ok(SealerMode::File(path)) if path == PathBuf::from("/keys/secrets.key")
+            Ok(SealerMode::File(path)) if path.as_path() == std::path::Path::new("/keys/secrets.key")
         ));
         assert!(matches!(
             sealer(|secrets| secrets.secrets_sealer = SealerKind::Transit),
