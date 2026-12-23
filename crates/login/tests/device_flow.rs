@@ -358,12 +358,18 @@ async fn an_approval_another_poll_took_first_issues_nothing() {
     );
     let started = provider.start("ch", None, NOW).await.unwrap();
     provider
-        .decide(&started.user_code.to_string(), Decision::Approve(subject(1)), NOW)
+        .decide(
+            &started.user_code.to_string(),
+            Decision::Approve(subject(1)),
+            NOW,
+        )
         .await
         .unwrap();
 
     assert_eq!(
-        provider.exchange(poll(started.device_code.as_str()), NOW).await,
+        provider
+            .exchange(poll(started.device_code.as_str()), NOW)
+            .await,
         Err(TokenError::InvalidGrant)
     );
     assert!(signing.signed().is_empty());

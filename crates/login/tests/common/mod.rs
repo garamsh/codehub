@@ -79,7 +79,11 @@ pub fn settings() -> ProviderSettings {
 pub fn harness() -> Harness {
     let signing = Arc::new(RecordingAccessTokenSigning::new());
     Harness {
-        provider: Provider::new(Arc::new(MemoryGrantStore::new()), signing.clone(), settings()),
+        provider: Provider::new(
+            Arc::new(MemoryGrantStore::new()),
+            signing.clone(),
+            settings(),
+        ),
         signing,
     }
 }
