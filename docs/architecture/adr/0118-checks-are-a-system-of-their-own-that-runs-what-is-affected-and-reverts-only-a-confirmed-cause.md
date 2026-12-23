@@ -73,7 +73,7 @@ The same rule holds for a requirement (ADR 0116), for `last-green` and for reusi
   - by itself, one hour after it settled, four hours after, and then with the daily full run, while `main` or a landing still waits for it;
   - when someone asks who may `write` where the check is declared, at most three times a day for a key. Who asked is recorded with the run.
 - **Such a rerun goes on until it has passed often enough or has failed once**, so it adds one failure at most.
-- **So the door does not stay shut.** After a service that was down for a day a key has at most eight failures, and needs 24 passes in a row: a check that is wrong 1.06 % of the time gets there with a chance of 77 % at the first try and 98 % within three.
+- **So the door does not stay shut.** After a service that was down for a day a key has at most five failures by itself: two at first, and one, four and 24 hours later. Reruns that someone asks for are not in that number and add up to three a day. With eight it needs 24 passes in a row: a check that is wrong 1.06 % of the time gets there with a chance of 77 % at the first try and 98 % within three.
 
 ### When a result is reused
 
@@ -96,13 +96,15 @@ A pass is reused where all of these hold. Otherwise the check runs. A failure is
 
 1. **Run the failed check again** at the same version. If it passes as above, nothing is reverted.
 2. **Find a suspect** by halves: the first landing since the check last passed at which it fails, among those whose changes the check reads.
-3. **Try `main` as it is now without the suspect**, before asking for anything: the check twice at the newest `main`, and three times at the newest `main` with the suspect's edits taken out. Failing twice and then passing three times confirms it.
-4. **Set the suspect aside where it still fails**, and look again among the landings after it, each tried without those set aside where their edits come out. When `main` passes without all of them, each is put back in turn, and only those whose return makes it fail are confirmed. After three suspects the search stops.
+3. **Try `main` as it is now without the suspect**, before asking for anything: five runs one after another, never side by side: the newest `main` fails, `main` with the suspect's edits taken out passes, `main` fails, without them it passes, and passes again. Only this order confirms it. Any other ends the search unconfirmed, but for a second run that fails, which is step 4.
+4. **Set the suspect aside where it still fails** without it, and look again among the landings after it, each tried without those set aside where their edits come out. When `main` passes without all of them, each is put back in turn, and only those whose return makes it fail are confirmed. Each such failure is followed by `main` without all of them passing once more; where it does not, that one is not confirmed. After three suspects the search stops.
    - **A landing already undone, and one whose edits do not come out without a conflict, are set aside at once and not counted among the three.** The search goes on after them.
    - A person is told of each that conflicts: it may be the cause, and cannot be reverted automatically. Where it is, `main` fails whatever else is taken out, so nothing is confirmed until they have dealt with it.
 5. **Ask the ledger for a revert** of each confirmed landing, by a request that names it and carries the runs as its reason. The right it is judged by is in ADR 0116.
 
 - **These runs are new ones**, and are no reused results. They count at their keys like any other.
+- **They take turns because an outside service can stop and come back.** While it is stopped everything fails, so the suspect is the first landing after the last pass, whatever it did. Two failures and then three passes would confirm it if the service came back between them. Taking turns, it would have to stop twice at the right moments. In a model with no cause at all and stops of 3, 6 and 12 runs on average, the first order reverted an innocent change in 3 to 5 % of the stops, and this one in none; with 1.06 % of runs wrong as well, in 0.04 to 0.06 %.
+- **A search that ends unconfirmed starts again from step 2** when the failed key is next run again, by itself or because someone asked, and fails.
 - **Three passes and not two**, since one more run makes a wrong revert four times rarer at 4 % (below).
 - **Step 3 takes the place of trying the version before the suspect and the suspect itself.** It tries what will be on `main` afterwards. The older pair can both hold for a landing that was reverted or repaired since: with one landing breaking a check, a second breaking it otherwise and the first reverted, it blames the first for ever. Step 4 then finds the second.
 - **Without a confirmed cause nothing is reverted.** `last-green` stays, the failure is shown, and the owners of the landings in question are told.
@@ -117,14 +119,14 @@ A pass is reused where all of these hold. Otherwise the check runs. A failure is
 
 | A single run is wrong | Has the power, share of the time | Innocent among the reverts, in a thousand | The same with two passes in step 3 |
 |---|---|---|---|
-| 1.06 % | 99.3 % | 0.003 | 0.03 |
-| 2 % | 73 % | 0.04 | 0.2 |
-| 3 % | 21 % | 0.1 | 0.5 |
-| 4 % | 3 % | 0.3 | 1.1 |
-| 5 % | 0.3 % | 0.5 | 2.0 |
-| 7 % | not calculated | 1.4 | not calculated |
+| 1.06 % | 99.3 % | 0.004 | 0.01 |
+| 2 % | 73 % | 0.02 | 0.06 |
+| 3 % | 21 % | 0.06 | 0.2 |
+| 4 % | 3 % | 0.1 | 0.4 |
+| 5 % | 0.3 % | 0.2 | 0.8 |
+| 7 % | not calculated | 0.7 | 2.2 |
 
-- **Calculated by a model, not measured**: 4,000,000 histories for each rate, 1,000,000 for the last column, of up to 16 landings and two causes, with landings undone, repaired by hand and in conflict among them; and 20,000,000 runs for the share of time. Beyond 4 % the promise is not made: at 5 % this model still keeps it and at 7 % it does not, and another mix of histories gives other figures.
+- **Calculated by a model, not measured**: 4,000,000 histories for each rate, of up to 16 landings and two causes, with landings undone, repaired by hand and in conflict among them; and 20,000,000 runs for the share of time. **It takes each run to be wrong independently of the others**, which a stopped service is not: that is what taking turns is for. Beyond 4 % the promise is not made. This model still keeps it at 7 %, and another mix of histories gives other figures.
 - **Our own checks are at about 1.06 %**: 2.1 % of pairs of runs differed, and either run of a pair can be the wrong one.
 - **300 runs**, since with 200 a check at 1.06 % is without the power 2.3 % of the time and one at 5 % has it for 1 %.
 - A check beyond the lines waits for a person, so an error here is cheap.
@@ -145,7 +147,7 @@ The first build has: following by position, conclusions as statements, the daily
 
 | Promise | What verifies it |
 |---|---|
-| The steps revert an innocent change less than once in a thousand, up to 4 % | Runs with failures and flakiness injected. At 1.06 %: 3,000 reverts and none wrong, which puts the rate under 0.1 % with 95 % confidence. At 4 %: 15,000 reverts and at most 8 wrong, which does the same; about 4 are expected. Nothing is promised at 5 %. The comparison with GitHub is too short: none in 200 says only under 1.5 % |
+| The steps revert an innocent change less than once in a thousand, up to 4 % | Runs with failures and flakiness injected. At 1.06 %: 3,000 reverts and none wrong, which puts the rate under 0.1 % with 95 % confidence. At 4 %: 15,000 reverts and at most 8 wrong, which does the same; about 2 are expected. Among them a service that stops and comes back, at every point of the five runs and of step 4. Nothing is promised at 5 %. The comparison with GitHub is too short: none in 200 says only under 1.5 % |
 | The search finds the cause that is still there | The same runs. The model finds it where the first cause was undone, where it was repaired by hand, and where three were undone and a fourth is live |
 | The confirming runs cost little | An earlier model, with four runs in place of five, says about 36 machines at the target. The same run, with machine time counted |
 | The shares measured on three repositories hold elsewhere | The comparison, for ours only |

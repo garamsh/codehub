@@ -113,11 +113,23 @@ What a version changes against its first parent has a digest of its own, `edits-
 | Id | text, a UUIDv7 in lower case with hyphens (ADR 0091) | `id`, `principal`, `session`, `parent`, `owner`, and wherever a statement, a session or a principal is named |
 | Name | text, with its format before it | `name`, `digest`, `edits`, `body`, `used`, `previous`: `git-sha1:`, `digest-v1:`, `edits-v1:`, `body-v1:`, `record-v1:` |
 | Time | text, UTC, six decimals and `Z` | `at`, `verified_at`, `signed_in_at`, `asked_at` |
-| Word | text from a fixed list | `record`, `kind`, `how`, `method`, `reason`, `cause`, `vouched_by` |
-| Text | text, as it came | `ref`, `path`, `prefix`, `action`, `issuer`, `subject`, `tool`, `model`, a check's name |
+| Word | text from a fixed list | `record`, `kind`, `how`, `method`, `reason`, `cause`, `vouched_by`, `conclusion` |
+| Text | text, as it came | `ref`, `path`, `prefix`, `action`, `issuer`, `subject`, `team`, `tool`, `tool_version`, `model`, `model_version`, `requirement`, a check's name |
 | Yes or no | `true` or `false` | `for_this`, `allowed` |
+| Bytes | text, base64 | `signature`, `timestamp` |
 
-- Every other field is an object or a list of these. Text that is not UTF-8 is in a `_base64` field as in ADR 0112. A field with no value is left out, so a field added later changes no digest already made. `form` names the form.
+- **Fields that name something else:**
+  - by id: `replaces`, `asked_by`, and `steered_by` as a list;
+  - by digest: `of`, the body that was removed;
+  - `before` and `after` of a move: `name` and `digest`. `before` of a takeover is a count, the term it follows;
+  - `first`, `from`, and each of `arrived` and `left`: `change` and `version`;
+  - `undoes`: `ref` and `position`;
+  - `about`: `version`, `name` and `digest` for a version, `change` for a change, `id` for a statement;
+  - each of `sources`: `name` and `digest`. Each of `filled`: `requirement`, and `statements` by their digests.
+- **Lists of texts:** `scope`, `paths`. **Lists of objects:** `generations`, `edits_read`, `refs`, `grants`, `questions`, with the fields given below.
+- **Objects:** `actor` is `issuer` and `subject`; `resource` is `type` and `id`, both text; `carried_by` is as `who`; `content` is `conclusion` and the kind's own fields, set in these types when the kind is built.
+- **In a session every field but `id` is an object** of `value`, in the type above, and `vouched_by`. Elsewhere `tool` and `tool_version` are plain text.
+- Text that is not UTF-8 is in a `_base64` field as in ADR 0112. A field with no value is left out, so a field added later changes no digest already made. `form` names the form.
 - **A body's digest** is `body-v1:<64 hex>`: the SHA-256 of `codehub body v1`, a zero byte, 32 random bytes kept with the body, and the body. So a removed body cannot be guessed from it.
 
 | Record | Fields, beside `record`, `form`, `repository`, `term`, `at` and `who` |
@@ -125,7 +137,7 @@ What a version changes against its first parent has a digest of its own, `edits-
 | `change` | `change`, `owner` |
 | `version` | `change`, `generation`, `version`, `name`, `digest`, `edits`, `first`, `made` (`how`, `tool`, `tool_version`), `from` |
 | `statement` | `id`, `change`, `generation`, `about`, `kind`, `content`, `replaces`, `body`, `used`, `signature`, `timestamp` |
-| `session` | `id`, `asked_by`, `steered_by`, `parent`, `model`, `tool`, `sources`, each as `value` and `vouched_by` |
+| `session` | `id`, `asked_by`, `steered_by`, `parent`, `model`, `model_version`, `tool`, `tool_version`, `sources`, each as `value` and `vouched_by` |
 | `move` | `ref`, `position`, `before`, `after`, `previous`, `arrived`, `left`, `undoes`, `carried_by`, `rules` (`position`), `judge`, `filled`, `generations` (`change`, `generation`), `edits_read` (`edits`, `count`), `refs` (`ref`, `position`), `used` |
 | `removal` | `of`, `reason`: `secret`, `personal`, `legal` or `other` |
 | `takeover` | `before`, `cause` |
@@ -162,13 +174,17 @@ record-v1:e6831a740e275de86564e3683179320f43dc69b6113a6d50de420817b49d310c
 
 **Step 4 in its order**, sent as one call:
 
-1. three advisory locks that end with the transaction, shared, always in this order: the installation's term, the organisation's permissions, the repository's rules. A move of `rules` takes the last one alone, exclusive, from the start;
+1. three advisory locks that end with the transaction, always in this order: the installation's term, the organisation's permissions, the repository's rules. All three are shared. A move of `rules` takes the first two shared and only the last exclusive, from the start;
 2. the attempt id, by its unique key;
 3. read: the term, the rules' position, the permissions used, the position of any other ref, which no rule of the first build reads. An outside's answer is read for being the newest and within its limit;
 4. each change by its number, then each edits row by its digest, then the ref, each taken for writing;
 5. write.
 
-- **Whoever takes something away takes the same lock exclusive and then writes**: a grant, a membership or a narrowing the permissions' lock, a takeover the term's. PostgreSQL queues these locks, so a landing that comes after one waiting stands behind it. Shared row locks do not queue: each new landing goes ahead of the one waiting.
+- **The key of a lock is two 32-bit integers, the kind and the number**, so an organisation and a repository never share one: `pg_advisory_xact_lock(kind, number)`. Kinds are 1 for the term, with number 0; 2 for permissions; 3 for rules. The advisory locks codehub has today use the form with one 64-bit integer, which PostgreSQL keeps apart from this one.
+  - A repository's id has 64 bits and an organisation is known by its name, so neither fits as it is. The number is the low 32 bits of the id, and the first 4 bytes of the SHA-256 of the name, both read as a signed integer. The server computes them.
+  - Two that come out equal wait for each other for a few milliseconds, and nothing else: what is read under the lock is found by the whole id or name.
+- **Whoever takes something away takes the term's lock shared, then its own exclusive, and then writes.** Under the permissions' lock: taking away a grant, a membership or a team, narrowing a bot, deleting a repository, and making one no longer public. Under the term's own, exclusive: a takeover. A change to several organisations at once takes their locks in the order of their numbers.
+- **These locks queue** in PostgreSQL, so a landing that comes after one waiting stands behind it. Shared row locks do not queue: each new landing goes ahead of the one waiting.
 - **The locks come first, in a statement of their own, under READ COMMITTED.** A statement sees what was committed when it began. Read in the same statement as the lock, or under REPEATABLE READ, the copy is the one from before the wait, and a grant taken away is missed. Step 1 is one snapshot for the opposite reason: in review, a withdrawal between two of its reads was missed under READ COMMITTED.
 - **The attempt id comes after the locks**, or two repeats of one attempt and one taking away could wait for each other in a ring.
 - **Withdrawing an approval needs no lock of this kind.** It writes the change's row, which a landing takes for writing too, since it adds a version. So does another author the edits row.
