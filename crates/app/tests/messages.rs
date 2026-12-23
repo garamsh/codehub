@@ -252,6 +252,10 @@ fn an_identity_error_says_which_part_is_wrong_and_the_parts_are_given_back() {
         InvalidIdentity::Subject.to_string(),
         "a subject is not empty"
     );
+    assert_eq!(
+        InvalidIdentity::ActorSubject.to_string(),
+        "an actor's subject holds no control character"
+    );
     let identity = Identity::new("https://id", "ada").unwrap();
     assert_eq!(identity.issuer(), "https://id");
     assert_eq!(identity.subject(), "ada");

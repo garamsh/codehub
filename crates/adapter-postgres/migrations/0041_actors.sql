@@ -6,6 +6,8 @@
 -- Expand-only: every column is nullable, so the previous version's writes still meet the tables
 -- and are read as made by the principal itself. Each pair's constraint is added without scanning
 -- the table and validated after, and the statements give up on a lock after a bounded wait.
+-- Both steps share the migration's one transaction, so the validating scan still holds the lock the
+-- add took; at the tables' present sizes that scan is short (a million rows in about 0.2 s).
 set local lock_timeout = '5s';
 
 alter table drafts

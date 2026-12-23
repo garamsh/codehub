@@ -445,6 +445,11 @@ async fn rejects_a_token_whose_act_is_malformed_and_accepts_it_without_act() {
         ("iss not a string", json!({"sub": "b", "iss": 7})),
         ("iss null", json!({"sub": "b", "iss": null})),
         ("iss with whitespace", json!({"sub": "b", "iss": "a b"})),
+        ("sub with a line break", json!({"sub": "b\nforged"})),
+        (
+            "nested sub with a control character",
+            json!({"sub": "b", "act": {"sub": "a\u{0}"}}),
+        ),
         ("nested null", json!({"sub": "b", "act": null})),
         (
             "nested without sub",

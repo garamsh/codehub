@@ -15,14 +15,19 @@ pub struct Actor {
 }
 
 impl Actor {
-    /// The actor `subject` of `issuer`, held to the rules of an [`Identity`].
+    /// The actor `subject` of `issuer`, held to the rules of an [`Identity`] and holding no control
+    /// character in its subject, which the author text of a changeset carries (ADR 0101).
     ///
     /// # Errors
     ///
-    /// [`InvalidIdentity::Issuer`] where `issuer` is empty or holds whitespace, and
-    /// [`InvalidIdentity::Subject`] where `subject` is empty.
+    /// [`InvalidIdentity::Issuer`] where `issuer` is empty or holds whitespace,
+    /// [`InvalidIdentity::Subject`] where `subject` is empty, and
+    /// [`InvalidIdentity::ActorSubject`] where `subject` holds a control character.
     pub fn new(issuer: &str, subject: &str) -> Result<Self, InvalidIdentity> {
         let checked = Identity::new(issuer, subject)?;
+        if subject.chars().any(char::is_control) {
+            return Err(InvalidIdentity::ActorSubject);
+        }
         Ok(Self {
             issuer: checked.issuer().to_owned(),
             subject: checked.subject().to_owned(),
@@ -238,6 +243,30 @@ mod tests {
             Act::from_entries(ISSUER, [entry(None, "b"), entry(None, "")], None, None),
             Err(InvalidIdentity::Subject)
         );
+    }
+
+    #[test]
+    fn refuses_a_subject_holding_a_control_character_at_any_depth() {
+        for subject in [
+            "grn:acme/iam/bot/b\nforged",
+            "b\r",
+            "b\u{0}",
+            "\u{7f}b",
+            "b\u{85}",
+        ] {
+            assert_eq!(
+                Act::from_entries(ISSUER, [entry(None, subject)], None, None),
+                Err(InvalidIdentity::ActorSubject),
+                "{subject:?}"
+            );
+            assert_eq!(
+                Act::from_entries(ISSUER, [entry(None, "b"), entry(None, subject)], None, None),
+                Err(InvalidIdentity::ActorSubject),
+                "{subject:?}"
+            );
+        }
+        // The control: a subject with spaces and characters beyond ASCII, none of them controls.
+        assert!(Act::from_entries(ISSUER, [entry(None, "bot b é")], None, None).is_ok());
     }
 
     #[test]

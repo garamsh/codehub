@@ -25,3 +25,8 @@ async fn a_run_a_bot_starts_records_the_bot() {
 async fn a_changeset_a_bot_lands_names_the_bot_in_its_author() {
     actors::a_changeset_a_bot_lands_names_the_bot_in_its_author::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_changeset_a_bot_proposes_names_the_bot_in_its_author() {
+    actors::a_changeset_a_bot_proposes_names_the_bot_in_its_author::<Harness>().await;
+}

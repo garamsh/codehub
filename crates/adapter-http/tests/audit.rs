@@ -1,5 +1,6 @@
-//! The span of a request a bot makes carries the bot (ADR 0101). The only test of its binary, so
-//! that no other test reaches the span's callsite while no subscriber is set.
+//! The span of a request a bot makes carries the bot (ADR 0101), whichever route identifies the
+//! caller. The only tests of their binary, so that no test reaches the span's callsite while no
+//! subscriber is set; each sets its own.
 
 #[cfg(test)]
 pub mod common;
@@ -133,5 +134,66 @@ async fn the_span_of_a_bots_request_carries_the_bot_its_chain_device_and_run() {
             ("device", "grn:root/iam/device/d1"),
             ("bot_run", "run-7"),
         ])
+    );
+}
+
+/// The fields naming the bot that [`Api::bot_token`] issues a token for, acting as `bot`.
+#[cfg(test)]
+fn bot_fields(bot: &str) -> BTreeMap<&str, &str> {
+    BTreeMap::from([
+        ("actor.issuer", "https://id.test"),
+        ("actor.subject", bot),
+        ("actor.chain", ""),
+    ])
+}
+
+#[tokio::test]
+async fn the_span_of_a_bots_registry_token_request_carries_the_bot() {
+    let spans = RequestSpans::default();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(spans.clone()));
+    let api = Api::new();
+    let own = api.token("ada");
+    let bot = api.bot_token("ada", "grn:root/iam/bot/b2");
+    let uri = format!("/v1/registry/token?service={}", common::REGISTRY_SERVICE);
+
+    // The control: the owner's own request, whose span names no party acting for it.
+    let mine = api.get(&uri, &own).await;
+    let theirs = api.get(&uri, &bot).await;
+
+    assert_eq!(mine.status, StatusCode::OK);
+    assert_eq!(theirs.status, StatusCode::OK);
+    let recorded = spans.fields();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(actor_fields(&recorded[0]), BTreeMap::new());
+    assert_eq!(
+        actor_fields(&recorded[1]),
+        bot_fields("grn:root/iam/bot/b2")
+    );
+}
+
+#[tokio::test]
+async fn the_span_of_a_bots_npm_request_carries_the_bot() {
+    let spans = RequestSpans::default();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(spans.clone()));
+    let api = Api::new();
+    let own = api.token("ada");
+    let bot = api.bot_token("ada", "grn:root/iam/bot/b2");
+    let uri = "/v1/npm/acme/@acme%2fkit";
+
+    // The control: the owner's own request, whose span names no party acting for it.
+    let mine = api.get(uri, &own).await;
+    let theirs = api.get(uri, &bot).await;
+
+    // Both callers are identified, and the package does not exist for either.
+    assert_eq!(mine.status, StatusCode::NOT_FOUND);
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND);
+    let recorded = spans.fields();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(actor_fields(&recorded[0]), BTreeMap::new());
+    assert_eq!(
+        actor_fields(&recorded[1]),
+        bot_fields("grn:root/iam/bot/b2")
     );
 }

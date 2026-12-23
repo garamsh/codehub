@@ -480,6 +480,11 @@ async fn rejects_a_malformed_act_and_accepts_the_same_answer_without_one() {
         ("empty sub", json!({"sub": ""})),
         ("iss not a string", json!({"sub": "b", "iss": 7})),
         ("iss null", json!({"sub": "b", "iss": null})),
+        ("sub with a line break", json!({"sub": "b\nforged"})),
+        (
+            "nested sub with a control character",
+            json!({"sub": "b", "act": {"sub": "a\u{0}"}}),
+        ),
         ("nested not an object", json!({"sub": "b", "act": "a"})),
         ("nested without sub", json!({"sub": "b", "act": {}})),
     ] {
@@ -492,6 +497,67 @@ async fn rejects_a_malformed_act_and_accepts_the_same_answer_without_one() {
             "{name}"
         );
     }
+}
+
+/// An answer whose `act`, or whose `client_id`, nests `depth` objects, beyond the depth the JSON
+/// parser descends to where `depth` is over 128.
+#[cfg(test)]
+fn nested(member: &str, depth: usize) -> String {
+    let inner = format!(
+        "{}{{\"sub\":\"b\"}}{}",
+        "{\"sub\":\"b\",\"act\":".repeat(depth - 1),
+        "}".repeat(depth - 1)
+    );
+    let act = if member == "act" {
+        inner.clone()
+    } else {
+        r#"{"sub":"b"}"#.to_owned()
+    };
+    let client_id = if member == "client_id" {
+        inner
+    } else {
+        r#""d1""#.to_owned()
+    };
+    format!(
+        r#"{{"active":true,"aud":"codehub","sub":"owner","act":{act},"client_id":{client_id}}}"#
+    )
+}
+
+#[tokio::test]
+async fn rejects_an_act_nested_deeper_than_the_parser_descends() {
+    let deep = Stub::start("200 OK", &nested("act", 200)).await;
+    // The control: an `act` nested a few levels is read whole.
+    let shallow = Stub::start("200 OK", &nested("act", 3)).await;
+
+    assert_eq!(
+        deep.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    let act = shallow
+        .verifier()
+        .verify(&credential("t"))
+        .await
+        .unwrap()
+        .act
+        .unwrap();
+    assert_eq!(act.chain().len(), 2);
+    assert_eq!(act.device(), Some("d1"));
+}
+
+#[tokio::test]
+async fn leaves_a_client_id_nested_deeper_than_the_parser_descends_unrecorded() {
+    let deep = Stub::start("200 OK", &nested("client_id", 200)).await;
+
+    let act = deep
+        .verifier()
+        .verify(&credential("t"))
+        .await
+        .unwrap()
+        .act
+        .unwrap();
+
+    assert_eq!(act.actor().subject(), "b");
+    assert_eq!(act.device(), None);
 }
 
 #[tokio::test]

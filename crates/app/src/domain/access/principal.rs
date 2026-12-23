@@ -122,6 +122,9 @@ pub enum InvalidIdentity {
     Issuer,
     /// The subject is empty.
     Subject,
+    /// An actor's subject holds a control character, a line break among them: it is written into
+    /// the author text of the changesets the actor lands (ADR 0101).
+    ActorSubject,
 }
 
 impl fmt::Display for InvalidIdentity {
@@ -129,6 +132,7 @@ impl fmt::Display for InvalidIdentity {
         match self {
             Self::Issuer => f.write_str("an issuer is not empty and holds no whitespace"),
             Self::Subject => f.write_str("a subject is not empty"),
+            Self::ActorSubject => f.write_str("an actor's subject holds no control character"),
         }
     }
 }

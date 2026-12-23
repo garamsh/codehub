@@ -1,14 +1,15 @@
 //! The party acting for a principal, read from the token's `act` (ADR 0101): a bot's call is its
-//! owner's, and the workspace it opens, the run it starts and the changeset it lands record the
-//! bot beside the owner, while the owner's own calls record none.
+//! owner's, and the workspace it opens, the run it starts and the changeset it lands or proposes
+//! record the bot beside the owner, while the owner's own calls record none.
 
 use std::collections::BTreeSet;
 
 use app::domain::access::actor::Actor;
 use app::domain::checks::check::Command;
+use app::domain::source::proposal::ProposalName;
 use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driving::checks::runs::{Runs, StartRun};
-use app::port::driving::source::source_control::SourceControl;
+use app::port::driving::source::source_control::{Landing, SourceControl};
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, draft};
@@ -135,6 +136,51 @@ pub async fn a_changeset_a_bot_lands_names_the_bot_in_its_author<H: Deployment>(
     // The control: the owner's own landing.
     repo.stage(&ada, &draft("own"), &[("b", "b")]).await;
     let own = repo.land(&ada, &draft("own"), "by ada").await.unwrap();
+    let changeset = harness.log().get(repo.id, own).await.unwrap();
+    assert_eq!(changeset.author, "https://id.test ada");
+}
+
+/// A changeset a bot proposes names the bot after its owner's identity in its author text; one the
+/// owner proposes names the owner alone.
+pub async fn a_changeset_a_bot_proposes_names_the_bot_in_its_author<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bot = harness.bot("ada", BOT).await;
+    let repo = harness.repository(&ada, "acme").await;
+    let source = harness.source_control();
+    let landing = Landing {
+        message: "proposed".to_owned(),
+        timestamp: 0,
+    };
+    repo.stage(&bot, &draft("work"), &[("a", "a")]).await;
+
+    let proposed = source
+        .put_proposal_ref(
+            &bot,
+            repo.id,
+            &"by-bot".parse::<ProposalName>().unwrap(),
+            &draft("work"),
+            None,
+            landing.clone(),
+        )
+        .await
+        .unwrap();
+
+    let changeset = harness.log().get(repo.id, proposed).await.unwrap();
+    assert_eq!(changeset.author, format!("https://id.test ada (bot {BOT})"));
+    // The control: the owner's own proposal.
+    repo.stage(&ada, &draft("own"), &[("b", "b")]).await;
+    let own = source
+        .put_proposal_ref(
+            &ada,
+            repo.id,
+            &"by-ada".parse::<ProposalName>().unwrap(),
+            &draft("own"),
+            None,
+            landing,
+        )
+        .await
+        .unwrap();
     let changeset = harness.log().get(repo.id, own).await.unwrap();
     assert_eq!(changeset.author, "https://id.test ada");
 }

@@ -5,6 +5,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use app::domain::access::actor::Act;
+use app::domain::access::credential::Credential;
+use app::domain::access::principal::Caller;
+use app::port::driving::access::authentication::{Authentication, AuthenticationError};
+use async_trait::async_trait;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::header;
 use axum::middleware::Next;
@@ -42,7 +46,7 @@ fn method_label(method: &axum::http::Method) -> String {
 /// Wraps one request in the span `http.request`, continuing the trace its `traceparent` header
 /// names, logs it once and records its duration. The log line carries the method, the route
 /// template and the status, never the headers, the query or the body. The span carries the party
-/// acting for the caller once [`record_act`] has recorded it, and so does every line logged in it,
+/// acting for the caller once [`Recorded`] has established the caller, and so does every line logged in it,
 /// the request's own included.
 pub(crate) async fn observe(request: Request, next: Next) -> Response {
     let method = method_label(request.method());
@@ -96,10 +100,25 @@ pub(crate) async fn observe(request: Request, next: Next) -> Response {
     response
 }
 
+/// The authentication every route reaches through the router's state, recording the party acting
+/// for each caller it establishes on the request's span (ADR 0101). The router wraps its state's
+/// authentication in it once, so that no route that identifies its caller, whichever extractor or
+/// handler asks, leaves the party out.
+pub(crate) struct Recorded(pub(crate) Arc<dyn Authentication>);
+
+#[async_trait]
+impl Authentication for Recorded {
+    async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
+        let caller = self.0.authenticate(credential).await?;
+        record_act(caller.act());
+        Ok(caller)
+    }
+}
+
 /// Records on the current request's span the party acting for its caller, the earlier actors and
 /// the device and the run the token was obtained for (ADR 0101); a caller without an actor
 /// records nothing, so that its request is recorded as before.
-pub(crate) fn record_act(act: Option<&Act>) {
+fn record_act(act: Option<&Act>) {
     let Some(act) = act else {
         return;
     };

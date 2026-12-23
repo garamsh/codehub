@@ -31,6 +31,11 @@ async fn a_changeset_a_bot_lands_names_the_bot_in_its_author() {
     actors::a_changeset_a_bot_lands_names_the_bot_in_its_author::<Harness>().await;
 }
 
+#[tokio::test]
+async fn a_changeset_a_bot_proposes_names_the_bot_in_its_author() {
+    actors::a_changeset_a_bot_proposes_names_the_bot_in_its_author::<Harness>().await;
+}
+
 /// Who deleted the row and the actor beside it, as a tombstone stores them.
 #[cfg(test)]
 type Tombstone = (Option<String>, Option<String>, Option<String>);

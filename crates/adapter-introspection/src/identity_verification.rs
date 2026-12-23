@@ -9,6 +9,7 @@ use app::port::driven::access::identity_verification::{
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// Identity verification by RFC 7662 token introspection. Every verification is one request to
 /// the endpoint, authenticated as the configured client; nothing is cached.
@@ -29,29 +30,28 @@ struct Response {
     sub: Option<String>,
     aud: Option<Audience>,
     /// The party acting for `sub` (RFC 8693 §4.1), read whatever its shape so that a malformed
-    /// one is refused rather than taken for none.
+    /// one is refused rather than taken for none. It is kept unparsed until the token's own rules
+    /// are checked, so that one nested deeper than the parser descends refuses the token, as the
+    /// claims of a JWT that cannot be read do, rather than failing the endpoint's answer.
     #[serde(default, deserialize_with = "present")]
-    act: Option<Value>,
+    act: Option<Box<RawValue>>,
     /// The client the token was issued to (RFC 7662 §2.2), the device for a bot's token
-    /// (ADR 0100); recorded where it is a string.
+    /// (ADR 0100); recorded where it is a string. Unparsed for the same reason as `act`.
     #[serde(default)]
-    client_id: Option<Value>,
+    client_id: Option<Box<RawValue>>,
     /// The workspace or run the token was obtained for, recorded where it is a string.
     #[serde(default)]
-    bot_run: Option<Value>,
+    bot_run: Option<Box<RawValue>>,
 }
 
 /// A member that is present, `null` included, as `Some`; an absent one takes the default, `None`.
-fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
 }
 
 /// The text of a member that is a string; any other member is not recorded.
-fn text(member: Option<Value>) -> Option<String> {
-    match member {
-        Some(Value::String(text)) => Some(text),
-        _ => None,
-    }
+fn text(member: Option<&RawValue>) -> Option<String> {
+    member.and_then(|member| serde_json::from_str(member.get()).ok())
 }
 
 /// The `act` objects of `act`, outermost first: each an object with a string `sub` and, where it
@@ -155,13 +155,17 @@ impl IdentityVerification for IntrospectionIdentityVerification {
         let identity = Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)?;
         let act = match &response.act {
             None => None,
-            Some(act) => Act::from_entries(
-                issuer,
-                act_entries(act)?,
-                text(response.client_id),
-                text(response.bot_run),
-            )
-            .map_err(|_| IdentityError::Rejected)?,
+            Some(act) => {
+                let act: Value =
+                    serde_json::from_str(act.get()).map_err(|_| IdentityError::Rejected)?;
+                Act::from_entries(
+                    issuer,
+                    act_entries(&act)?,
+                    text(response.client_id.as_deref()),
+                    text(response.bot_run.as_deref()),
+                )
+                .map_err(|_| IdentityError::Rejected)?
+            }
         };
         Ok(Verified { identity, act })
     }
