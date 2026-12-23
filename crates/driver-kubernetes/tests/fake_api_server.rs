@@ -20,7 +20,7 @@ use driver_kubernetes::KubernetesDriver;
 use driver_kubernetes::api::ApiClient;
 use driver_kubernetes::objects::{ENVIRONMENT_LABEL, POOL_LABEL, Resources, Template};
 use runner::core::{Agent, Mode, Options};
-use runner::driver::{Driver, End, Environment, EnvironmentFile};
+use runner::driver::{Driver, End, Environment, EnvironmentFile, Isolation};
 use runner::job_source::{Heartbeat, Job, JobId, JobSource, Report, SourceError};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -1025,4 +1025,29 @@ async fn a_stop_whose_deletion_failed_is_asked_again_and_the_job_ends_cancelled(
     let objects = fake.objects.lock().unwrap();
     assert_eq!(objects.delete_faults, 0, "both failed deletions were asked");
     assert!(objects.sandboxes.is_empty() && objects.secrets.is_empty());
+}
+
+#[tokio::test]
+#[cfg(test)]
+async fn the_driver_states_container_under_a_configured_runtime_class_and_under_the_default() {
+    // No RuntimeClass is verified above `container` at the sandbox-capabilities revision that
+    // `docs/architecture/execution.md` §Isolation levels names, whatever its runtime.
+    let (_, configured) = setup().await;
+    let default = KubernetesDriver::new(
+        ApiClient::new("http://127.0.0.1:1", PathBuf::from("/nonexistent"), None).unwrap(),
+        Template {
+            namespace: NAMESPACE.into(),
+            pool: "main".into(),
+            runtime_class: None,
+            user: 10001,
+            resources: Resources {
+                cpu: "1".into(),
+                memory: "2Gi".into(),
+                ephemeral_storage: "10Gi".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(configured.isolation(), Isolation::Container);
+    assert_eq!(default.isolation(), Isolation::Container);
 }
