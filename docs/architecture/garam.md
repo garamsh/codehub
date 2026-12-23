@@ -24,6 +24,7 @@ What codehub holds of garam: the AuthZEN `grn` profile that speaks garam's contr
 ## Decided, not built
 
 - **`context.actor` on a bot's call in the `grn` profile** (ADR 0102), with the rest of ADR 0102's checks in `access.md`.
+- **garam's answers kept for up to 60 seconds** (ADR 0117): codehub goes on for that long when garam stops, and access taken away there can work that much longer. More takes garam sending its grants.
 
 ## Rationale
 
@@ -32,6 +33,7 @@ What codehub holds of garam: the AuthZEN `grn` profile that speaks garam's contr
 - A token per organisation by `private_key_jwt`, because garam binds codehub's principal to one organisation and offers no client secret: ADR 0042; the client id defaulting to codehub's installation, because garam installs codehub in every organisation under that principal: ADR 0070.
 - Repository changes delivered at least once from an outbox, because a repository garam does not hold is denied there: ADR 0044.
 - One optional adapter over a shared client, over a feature on each of two crates, an adapter naming another or copied request code, and why the feature is on by default: ADR 0106.
+- Answers kept with a limit rather than asked each time: ADR 0117.
 
 ## Open questions
 

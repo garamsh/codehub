@@ -121,6 +121,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **Who may read a check's output, and a job's content taken only from what it uploaded or was sent** (ADR 0112, ADR 0113).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
+- **Checks as a system of their own** (ADR 0114, ADR 0118): its tables in a schema `checks`, planning from `main`'s moves by position, conclusions given to the ledger as statements by a principal of its own, the confirming runs before a revert, and a check that disagrees with itself too often losing the power to revert.
 
 ## Rationale
 
@@ -134,6 +135,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
   - a job runs on a self-hosted runner that has all the labels it names;
   - runner groups limit which repositories use a runner;
   - an ephemeral runner is de-registered after one job.
+- What checks own and what they give the ledger, and results reused only from runs the author could not write to: ADR 0118.
 
 ## Open questions
 

@@ -62,6 +62,8 @@ How the server is run in production: what bounds a process under load, what it r
 ## Decided, not built
 
 - **The `login` role** (ADR 0108): the login module as a role of the `codehub` binary with its own listening address, database connection and schema `login`, migrated by `migrate`; its database user reads only that schema and the core's roles' user cannot read it (issue #470, lead decision of 2026-12-22; `docs/guide/deployment.md` §PostgreSQL); not ready while that schema is older than the binary, and a chart Deployment of its own, off by default.
+- **The age of the permission copy as a metric**, the setting of its limits, and the operator's command that puts a repository's rules back (ADR 0116, ADR 0117).
+- **A position for each follower of `main` as a metric**, for checks and the index, so that one falling behind is seen (ADR 0118, ADR 0119).
 
 ## Rationale
 

@@ -46,6 +46,15 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
 - **Source is named by Git name** (ADR 0112), `git-sha1:<hex>` or `git-sha256:<hex>` in full, in bodies, paths and output; `ch` also takes a bare full name. A file is answered with its name, size, SHA-256 and one download or the list of its chunks, and its kind is `regular`, `executable`, `symlink` or `submodule`. A repository's answer carries its `object_format`.
 - **A view holds back what is unsafe to write** and says so (ADR 0112, `source-control.md`); a snapshot never reports it as deleted.
 - **Events are CloudEvents 1.0 in structured content mode** (ADR 0099), typed `codehub.<resource>.<action>.v1`. An event says what happened and where, carries no content and is no command; a receiver reads the rest through the API with its own permissions. The first release fixes one, `codehub.release.created.v1`, when a release ref is created, naming the organisation, the repository, the release ref and its commit. Other events, and JUnit and SARIF results, are issue #435's.
+- **An agent works through the API by default, without a copy of the repository.** A view is for tools that need files on a disk. Issue #499 sets this; the operations are:
+  - **read**: several paths of one version in a request, each whole or a range of lines, text in the answer up to a limit of bytes and a download beyond it;
+  - **find**: paths by pattern, and content by a literal or a regular expression under a prefix of a named version, a limited amount at a time with where to continue (ADR 0119);
+  - **open a part**: a view of several prefixes, where `--prefix` takes one today;
+  - **edit**: exact replacements made by the server, several files in one request, each with the content it expects there (ADR 0103), all or none;
+  - **run**: a command on a runner over the workspace, with nothing laid out for the caller (ADR 0051);
+  - **seal**: turn the workspace into a version of a change, answered with the change's number and the version (ADR 0115). `land` does it by itself where the caller did not.
+- **Every answer from the index says how far it has read**, and a caller may ask for at least the position its own landing was given (ADR 0119).
+- **A landing is answered in ADR 0115's terms.** `moved` is 200. `missing`, `conflict` and `changed` are 409, told apart by a field, and `missing` lists each requirement with why. `busy` is 503 with `Retry-After`. A caller may send an attempt id and ask again with it after a lost answer.
 - **Credentials are not decided here.** What the server accepts is in `access.md`; interfaces carry what it defines.
 
 ### `ch` verbs
@@ -106,6 +115,8 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 - **Commits and Git names in the API and `ch`** (ADR 0112): routes, fields and output still say changeset and show SHA-256 addresses, a chunked file is marked `chunked`, and an entry that may not be laid out fails the view.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
+- **The API for an agent without a copy**: reading several paths and ranges, searching content, a view of several prefixes, edits made by the server, and sealing. The code lists files with a grant each, reads one file at a time, edits in `ch`, and records a snapshot.
+- **A landing's answers and attempt id** (ADR 0115), and a position in answers from the index (ADR 0119).
 
 ## Rationale
 
@@ -123,6 +134,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 - Proposal refs, teams and public repositories in the API, and `member add --propose`: ADR 0105. Release refs and `ch release`: ADR 0074. Discarding a workspace: ADR 0075. History through merges and blame: ADR 0081. The per-user object cache over none, one per repository and hard links into a view: ADR 0084.
 - Events as structured CloudEvents with a versioned type and the release event first, over a format of codehub's own, binary mode and the whole catalogue now: ADR 0099.
 - The M2 verbs, local state and output format, and the alternatives not taken: ADR 0025. The API's version, description and status codes: ADR 0024. The documents in `crates/api-spec` and the job API's own prefix and version: ADR 0090. Why DELETE carries no body: ADR 0032.
+- Search by reading the files of a named version first, over opening a view to search it and over a search engine now, since an agent without a copy has no other way and that answer is always right: ADR 0119.
 
 ## Open questions
 
@@ -130,6 +142,5 @@ Each is settled in an ADR when the project takes a side (`docs/architecture/READ
 
 - **How an event is delivered, and its `source`** (ADR 0099, raised on issue #447). Options: HTTP POST to endpoints the operator configures, under the CloudEvents HTTP binding, from an outbox written in the release's transaction as repository changes are (ADR 0044); a feed a receiver polls; both. Recommendation: the outbox and configured endpoints, delivered at least once, with `source` the repository as `/<org>/<repo>` under the server's URL.
 - **Further verbs of `ch`** beyond those in M2 (ADR 0025) and those ADRs 0048, 0049, 0051 and 0062 add. Options: a fixed small set; a small set plus an alias or plugin mechanism. Recommendation: a fixed small set.
-- **Searching file content.** `find` matches paths only (ADR 0062). Options: a search the server answers; keep to opening a view and searching it with the caller's own tools. Recommendation: the view, until agents without one are seen to need content search.
 - **A lazy view.** A view materialises every file of its base (ADR 0048). Options: keep materialising; a lazy filesystem view, FUSE-like, fetching files on first read behind the same verbs. Recommendation: the lazy view once materialising a view is measured to dominate an agent's time on a real repository.
 - **Streaming and long-running operations**, such as reporting a landing and its post-land checks. Options: long-poll; server-sent events; a status resource the client polls. Recommendation: none yet; ADR 0010 counts repeated polling around one workflow as a sign of a wrong unit of work, so the choice is made per operation with that in view.

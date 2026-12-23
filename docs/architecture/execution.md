@@ -87,6 +87,7 @@ Declared in the application's terms (`docs/architecture/structure.md`); the adap
 - **Job secrets** (ADR 0095).
 - **The removal of unused cache refs and outputs after the output retention** (ADR 0083).
 - **Images**: the image store, the image builder and delivery by presigned URL (ADR 0007, ADR 0008); issues #329 and #330.
+- **The tool image and the environment in a check's key**, and a planner that writes which files each check reads (ADR 0118).
 
 ## Rationale
 
