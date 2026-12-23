@@ -3,7 +3,8 @@
 //! Every helper panics when a reply is not the one expected, as a failed assertion does.
 
 use adapter_http::{
-    Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Readiness, RunnerSettings,
+    Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
+    RunnerSettings,
 };
 use adapter_memory::MemoryRegistryTokenIssuance;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -94,7 +95,7 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
             packages: Arc::new(stores.npm()),
             public_url: NPM_URL.to_owned(),
             publish_limit: NPM_PUBLISH_LIMIT,
-            publishing: InFlight::new(NPM_PUBLISH_CONCURRENCY),
+            publishing: Publishing::new(NPM_PUBLISH_CONCURRENCY),
         })),
     }
 }
@@ -103,7 +104,7 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
 pub const NPM_PUBLISH_LIMIT: usize = 4 << 20;
 
 /// The publications the test router reads at once.
-pub const NPM_PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN;
+pub const NPM_PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 /// Limits no test but the ones of the limits reaches: a thousand requests a second a principal,
 /// ten thousand in flight, a minute a request and a mebibyte a body.

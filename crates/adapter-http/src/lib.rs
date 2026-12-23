@@ -47,7 +47,7 @@ use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
-pub use crate::npm::NpmRegistry;
+pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{Admission, InFlight, Limits};
 
 /// The dependencies the readiness probe asks about.

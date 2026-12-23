@@ -37,6 +37,11 @@ Alternatives not taken:
 - **The tarball is written before the version's row**, so a row never names a missing tarball. A tarball no row names is removed by its repository's purge.
 - **A version is published once.** Of two publications of one version, one succeeds, and the tarball read back is the one that succeeded.
 
+**What is answered before a publication is read**
+- **Nothing that depends on whether a package exists.** A caller with `image_push` on no repository of the organisation is refused with 403; every other answer about the name comes after the body is read and checked.
+- **A principal is read one publication at a time** in each process, so that one caller's connections do not hold every place.
+- **Only the fields the registry uses are taken from the body.** The version's manifest, the one part parsed as JSON values, is at most 1 MiB, and a publication names at most 16 dist-tags.
+
 **What the first version leaves out**
 - **`npm unpublish` and `npm deprecate` are answered 405.** A published version is not changed.
 - **A publication's size is a setting**, `CODEHUB_NPM_PUBLISH_LIMIT`, 64 MiB by default, in place of the API's limit on a request body.

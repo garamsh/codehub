@@ -293,7 +293,8 @@ pub async fn a_name_belongs_to_the_repository_that_first_published_it<H: Deploym
             publication("1.1.0", Some(&url_of("web")), b"two")
         )
         .await,
-        Err(PackagesError::PublishDenied)
+        // Reads as the refusal of a publication that may not be made.
+        Err(PackagesError::NameTaken(None))
     );
     // Control: bob publishes another name from the repository he may push to.
     let mut other = publication("1.0.0", Some(&url_of("web")), b"two");
@@ -368,11 +369,13 @@ pub async fn a_package_is_read_with_image_pull_and_published_with_image_push<H: 
     );
 }
 
-/// Who may not publish a name whatever the publication says is refused before it is read: one
-/// outside the name's scope, and one without `image_push` on the repository the name is bound to.
-/// An unbound name is left to the publication, and the refusal reads as one for a repository
-/// that does not exist.
-pub async fn a_bound_name_is_refused_before_the_publication_is_read<H: Deployment>() {
+/// Before a publication is read, only a caller with no repository of the organisation to publish
+/// to is refused, whatever the name: one with `image_push` on another repository than the name's
+/// is refused by the publication, and the refusal reads as one for a repository that does not
+/// exist.
+pub async fn only_who_may_publish_nothing_is_refused_before_the_publication_is_read<
+    H: Deployment,
+>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let bob = harness.caller("bob").await;
@@ -396,30 +399,33 @@ pub async fn a_bound_name_is_refused_before_the_publication_is_read<H: Deploymen
     .await
     .unwrap();
 
-    for refused in [&bob, &cat] {
-        assert_eq!(
-            npm.may_publish(refused, &acme(), &kit()).await,
-            Err(PackagesError::PublishDenied)
-        );
-    }
     assert_eq!(
-        npm.may_publish(&ada, &"other".parse().unwrap(), &kit())
-            .await,
-        Err(PackagesError::OtherScope)
+        npm.may_publish(&cat, &acme()).await,
+        Err(PackagesError::PublishDenied)
     );
-    let unbound: PackageName = "@acme/unbound".parse().unwrap();
-    assert_eq!(npm.may_publish(&bob, &acme(), &unbound).await, Ok(()));
-    // Control: the holder of `image_push` on the bound repository may.
-    assert_eq!(npm.may_publish(&ada, &acme(), &kit()).await, Ok(()));
-    // The refusal before the read is the one a repository that does not exist is given.
-    let mut nowhere = publication("1.0.0", Some(&url_of("nowhere")), b"one");
-    nowhere.name = unbound;
-    nowhere.manifest = r#"{"name":"@acme/unbound","version":"1.0.0"}"#.to_owned();
-    let after = npm.publish(&bob, &acme(), nowhere).await;
-    assert_eq!(after, Err(PackagesError::PublishDenied));
     assert_eq!(
-        after.map_err(|error| error.to_string()),
-        Err(PackagesError::PublishDenied.to_string())
+        npm.may_publish(&ada, &"other".parse().unwrap()).await,
+        Err(PackagesError::PublishDenied)
+    );
+    // Controls: the holders of `image_push` on any repository of the organisation may.
+    assert_eq!(npm.may_publish(&ada, &acme()).await, Ok(()));
+    assert_eq!(npm.may_publish(&bob, &acme()).await, Ok(()));
+
+    let bound = npm
+        .publish(
+            &bob,
+            &acme(),
+            publication("1.1.0", Some(&url_of("app")), b"two"),
+        )
+        .await;
+    assert_eq!(bound, Err(PackagesError::PublishDenied));
+    let mut nowhere = publication("1.0.0", Some(&url_of("nowhere")), b"one");
+    nowhere.name = "@acme/unbound".parse().unwrap();
+    nowhere.manifest = r#"{"name":"@acme/unbound","version":"1.0.0"}"#.to_owned();
+    let unbound = npm.publish(&bob, &acme(), nowhere).await;
+    assert_eq!(
+        bound.map_err(|error| error.to_string()),
+        unbound.map_err(|error| error.to_string())
     );
 }
 
@@ -533,17 +539,13 @@ pub async fn a_deleted_repository_hides_its_packages_and_keeps_their_names<H: De
         Err(PackagesError::NotFound)
     );
     // The deleted repository's name is held until the purge, so another repository is refused
-    // it, before the publication is read.
+    // it.
     second(&harness, &ada, "web").await;
     let web = url_of("web");
     assert_eq!(
-        npm.may_publish(&ada, &acme(), &kit()).await,
-        Err(PackagesError::PublishDenied)
-    );
-    assert_eq!(
         npm.publish(&ada, &acme(), publication("1.1.0", Some(&web), b"two"))
             .await,
-        Err(PackagesError::PublishDenied)
+        Err(PackagesError::NameTaken(None))
     );
     // Control: the new repository publishes a name of its own.
     let mut other = publication("1.0.0", Some(&web), b"two");

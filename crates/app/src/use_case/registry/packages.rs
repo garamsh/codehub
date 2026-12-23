@@ -31,6 +31,10 @@ pub struct PackagesAdapters {
     pub tarballs: Arc<dyn PackageTarballs>,
 }
 
+/// The repositories asked about in one decision request while looking for one the caller may
+/// publish to.
+const DECIDED_AT_ONCE: usize = 32;
+
 /// The npm registries of every organisation.
 pub struct PackagesService {
     directory: Arc<dyn RepositoryDirectory>,
@@ -160,28 +164,31 @@ impl Packages for PackagesService {
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        name: &PackageName,
     ) -> Result<(), PackagesError> {
-        if name.organisation() != organisation {
-            return Err(PackagesError::OtherScope);
-        }
-        let Some(bound) = self
-            .index
-            .repository_of(name)
+        let repositories = self
+            .directory
+            .repositories_of(organisation)
             .await
-            .map_err(PackagesError::Index)?
-        else {
-            return Ok(());
-        };
-        // A name bound to a repository that is gone takes no publication.
-        let Some(resource) = self.resource(bound).await? else {
-            return Err(PackagesError::PublishDenied);
-        };
-        if self.allowed(caller, Action::ImagePush, &resource).await? {
-            Ok(())
-        } else {
-            Err(PackagesError::PublishDenied)
+            .map_err(PackagesError::Directory)?;
+        for repositories in repositories.chunks(DECIDED_AT_ONCE) {
+            let resources: Vec<Resource> = repositories
+                .iter()
+                .map(|(name, repository)| Resource::Repository {
+                    organisation: organisation.clone(),
+                    name: name.clone(),
+                    repository: *repository,
+                })
+                .collect();
+            let decisions = self
+                .authorisation
+                .decide_all(caller.principal(), Action::ImagePush, &resources)
+                .await
+                .map_err(PackagesError::Authorisation)?;
+            if decisions.contains(&Decision::Allow) {
+                return Ok(());
+            }
         }
+        Err(PackagesError::PublishDenied)
     }
 
     async fn packument(
@@ -245,7 +252,9 @@ impl Packages for PackagesService {
             integrity,
             tarball,
         } = publication;
-        self.may_publish(caller, organisation, &name).await?;
+        if name.organisation() != organisation {
+            return Err(PackagesError::OtherScope);
+        }
         let url = repository_url.ok_or_else(|| PackagesError::NoRepository(self.origin.clone()))?;
         let named = NamedRepository::of_url(&url, &self.origin)
             .map_err(|error| PackagesError::RepositoryUrl(error, self.origin.clone()))?;

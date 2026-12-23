@@ -343,23 +343,56 @@ fn publishing(token: &str, body: Body) -> Request<Body> {
         .unwrap()
 }
 
+#[cfg(test)]
+/// Adds `name` to `acme`, whose admin holds `admin`, with `image_push` on its repository `repo`,
+/// and answers `name`'s token.
+async fn pusher(api: &Api, admin: &str, name: &str, repo: &str) -> String {
+    let id = api.principal_id(name).await;
+    let added = api
+        .put(
+            "/v1/orgs/acme/members",
+            admin,
+            json!({ "principal": id, "role": "member" }),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+    let granted = api
+        .put(
+            &format!("/v1/orgs/acme/repos/{repo}/grants"),
+            admin,
+            json!({ "principal": id, "prefix": "", "access": "image_push" }),
+        )
+        .await;
+    assert_eq!(granted.status, StatusCode::NO_CONTENT, "{}", granted.body);
+    api.token(name)
+}
+
+#[cfg(test)]
+/// A publication by `token` that is being read and never ends, held until the task is aborted.
+async fn held(api: &Api, token: &str) -> tokio::task::JoinHandle<()> {
+    let (slow, started) = endless(b"{");
+    let sent = api.router().oneshot(publishing(token, slow));
+    let task = tokio::spawn(async move {
+        let _ = sent.await;
+    });
+    while !started.load(Ordering::SeqCst) {
+        assert!(!task.is_finished(), "the publication was answered unread");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    task
+}
+
 #[tokio::test]
 async fn a_publication_beyond_those_read_at_once_is_answered_503_unread() {
     let api = Api::new();
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
-    let (slow, started) = endless(b"{");
-    let held = tokio::spawn(api.router().oneshot(publishing(&ada, slow)));
-    while !started.load(Ordering::SeqCst) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let bob = pusher(&api, &ada, "bob", "app").await;
+    let cat = pusher(&api, &ada, "cat", "app").await;
+    let holders = [held(&api, &ada).await, held(&api, &bob).await];
 
-    let (second, read) = endless(b"{");
-    let refused = api
-        .router()
-        .oneshot(publishing(&ada, second))
-        .await
-        .unwrap();
+    let (third, read) = endless(b"{");
+    let refused = api.router().oneshot(publishing(&cat, third)).await.unwrap();
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers()[header::RETRY_AFTER], "5");
     assert!(!read.load(Ordering::SeqCst));
@@ -367,15 +400,211 @@ async fn a_publication_beyond_those_read_at_once_is_answered_503_unread() {
         serde_json::from_slice(&to_bytes(refused.into_body(), 1 << 16).await.unwrap()).unwrap();
     assert!(body["error"].is_string());
 
-    // Control: once the first is gone, its place is given back.
-    held.abort();
-    let _ = held.await;
+    // Control: once the others are gone, their places are given back.
+    for holder in holders {
+        holder.abort();
+        let _ = holder.await;
+    }
+    assert_eq!(
+        api.put(KIT, &cat, publication("1.0.0", repository(), b"tarball"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn one_principals_slow_publications_hold_one_place_and_leave_others_theirs() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bob = pusher(&api, &ada, "bob", "app").await;
+    let slow = held(&api, &ada).await;
+
+    let (second, read) = endless(b"{");
+    let refused = tokio::time::timeout(
+        Duration::from_secs(10),
+        api.router().oneshot(publishing(&ada, second)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.headers()[header::RETRY_AFTER], "5");
+    assert!(!read.load(Ordering::SeqCst));
+
+    assert_eq!(
+        api.put(KIT, &bob, publication("1.0.0", repository(), b"tarball"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    slow.abort();
+}
+
+#[cfg(test)]
+/// The status and body `token` is answered for a publication of `name`: `body` sent to it.
+async fn answered(api: &Api, token: &str, name: &str, body: Body) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/v1/npm/acme/@acme%2f{name}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(body)
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(10), api.router().oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 16).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn no_answer_before_a_publication_is_checked_tells_whether_its_name_exists() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let web = api
+        .post("/v1/orgs/acme/repos", &ada, json!({ "name": "web" }))
+        .await;
+    assert_eq!(web.status, StatusCode::CREATED);
     assert_eq!(
         api.put(KIT, &ada, publication("1.0.0", repository(), b"tarball"))
             .await
             .status,
         StatusCode::CREATED
     );
+    // `bob` may publish nowhere; `cat` only to `web`, not to the repository `kit` is bound to.
+    let bob = api.token("bob");
+    let cat = pusher(&api, &ada, "cat", "web").await;
+    let dan = pusher(&api, &ada, "dan", "app").await;
+    let broken = || Body::from("{");
+    let oversized = || Body::from(vec![b' '; NPM_PUBLISH_LIMIT + 1]);
+
+    // `kit` exists and `nothing` does not. The answers are equal for the two names.
+    let both = |token: String, body: fn() -> Body| {
+        let api = &api;
+        async move {
+            let existing = answered(api, &token, "kit", body()).await;
+            let absent = answered(api, &token, "nothing", body()).await;
+            assert_eq!(existing, absent);
+            existing
+        }
+    };
+    let denied = both(bob.clone(), broken).await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    assert_eq!(both(bob.clone(), oversized).await, denied);
+    // Controls: the same bodies from one who may publish somewhere are read and judged.
+    assert_eq!(both(cat.clone(), broken).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        both(cat.clone(), oversized).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    let holders = [held(&api, &ada).await, held(&api, &dan).await];
+    let (body, read) = endless(b"{");
+    assert_eq!(answered(&api, &bob, "kit", body).await, denied);
+    assert!(!read.load(Ordering::SeqCst));
+    assert_eq!(both(bob, broken).await, denied);
+    assert_eq!(both(cat, broken).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    for holder in holders {
+        holder.abort();
+    }
+}
+
+#[tokio::test]
+async fn many_small_values_in_a_publication_are_skipped_or_refused() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let many = json!(vec![0; 600_000]);
+    let entries: serde_json::Map<String, Value> = (0..100_000)
+        .map(|index| (format!("t{index}"), json!("1.0.0")))
+        .collect();
+    let plain = || publication("1.0.0", repository(), b"tarball");
+    let mut manifest = plain();
+    manifest["versions"]["1.0.0"]["files"] = many.clone();
+    let mut tags = plain();
+    tags["dist-tags"] = Value::Object(entries.clone());
+    let mut versions = plain();
+    for key in entries.keys() {
+        versions["versions"][key] = json!(0);
+    }
+    let mut attachments = plain();
+    for key in entries.keys() {
+        attachments["_attachments"][key] = json!(0);
+    }
+
+    for (body, status) in [
+        (manifest, StatusCode::PAYLOAD_TOO_LARGE),
+        (tags, StatusCode::BAD_REQUEST),
+        (versions, StatusCode::BAD_REQUEST),
+        (attachments, StatusCode::BAD_REQUEST),
+    ] {
+        let reply = api.put(KIT, &ada, body).await;
+        assert_eq!(reply.status, status, "{}", reply.body);
+    }
+    // A value of the wrong type is not quoted: serde quotes what a typed read meets, several
+    // times its size, so each answer is the registry's own for that field.
+    let long = "v".repeat(1 << 20);
+    let attachment = "/_attachments/@acme~1kit-1.0.0.tgz";
+    for (path, value, detail) in [
+        (
+            "/name".to_owned(),
+            json!([long]),
+            "the body names another package than the path",
+        ),
+        (
+            "/dist-tags".to_owned(),
+            json!(long),
+            "the dist-tags are not an object",
+        ),
+        (
+            "/versions".to_owned(),
+            json!(long),
+            "a publication carries one version",
+        ),
+        (
+            "/_attachments".to_owned(),
+            json!(long),
+            "a published version is not changed",
+        ),
+        (
+            attachment.to_owned(),
+            json!(long),
+            "the attachment is not an object",
+        ),
+        (
+            format!("{attachment}/length"),
+            json!(long),
+            "the tarball is not as long",
+        ),
+        // Written with escapes.
+        (
+            format!("{attachment}/data"),
+            json!("\n".repeat(1 << 19)),
+            "the tarball is not base64",
+        ),
+    ] {
+        let mut mistyped = plain();
+        *mistyped.pointer_mut(&path).expect(&path) = value;
+        let reply = api.put(KIT, &ada, mistyped).await;
+        assert!(reply.status.is_client_error(), "{path}: {}", reply.status);
+        let told = reply.body["detail"].as_str().expect(&path);
+        assert!(told.starts_with(detail), "{path}: {told:.200}");
+    }
+    let reply = api.put(KIT, &ada, json!(long)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.body["detail"],
+        "the body is not a publication as a JSON object"
+    );
+    // Control: values in a field the registry does not read are skipped.
+    let mut unread = plain();
+    unread["a"] = many;
+    let reply = api.put(KIT, &ada, unread).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 }
 
 #[tokio::test]

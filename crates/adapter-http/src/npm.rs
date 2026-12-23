@@ -10,21 +10,27 @@ use app::domain::tenancy::name::OrganisationName;
 use app::domain::tenancy::timestamp::rfc3339;
 use app::port::driven::registry::package_index::PackageIndexError;
 use app::port::driven::registry::package_tarballs::PackageTarballsError;
-use app::port::driving::registry::packages::{Packages, PackagesError, Packument, Publication};
+use app::port::driving::registry::packages::{Packages, PackagesError, Packument};
 use axum::Json;
+use axum::body::{Body, HttpBody};
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::ApiState;
 use crate::extract::{Authenticated, Params};
-use crate::overload::InFlight;
 use crate::problem::Problem;
+
+mod publication;
+mod publishing;
+
+pub use publishing::{Publishing, Refused};
 
 /// An organisation's npm registry, as the router serves it.
 pub struct NpmRegistry {
@@ -35,9 +41,8 @@ pub struct NpmRegistry {
     pub public_url: String,
     /// The largest publication read, in bytes.
     pub publish_limit: usize,
-    /// The publications read at once; one more is answered 503 before its body is
-    /// read.
-    pub publishing: InFlight,
+    /// The publications read at once, refused before their bodies are read.
+    pub publishing: Publishing,
 }
 
 /// The registry and the caller a request is made by.
@@ -239,104 +244,6 @@ pub async fn tarball(
     Ok(response)
 }
 
-/// What a request to publish carries that names one version: npm sends the version's manifest,
-/// the dist-tags to point at it, and its tarball as the one attachment.
-fn publication(name: &PackageName, body: &Value) -> Result<Publication, Problem> {
-    let bad = |detail: &str| Problem::bad_request(detail).for_npm();
-    if body.get("name").and_then(Value::as_str) != Some(name.to_string().as_str()) {
-        return Err(bad("the body names another package than the path"));
-    }
-    let attachments = body
-        .get("_attachments")
-        .and_then(Value::as_object)
-        .filter(|attachments| !attachments.is_empty())
-        .ok_or_else(|| {
-            Problem::method_not_allowed(
-                "a published version is not changed: this registry neither deprecates nor \
-                 unpublishes; publish a new version",
-            )
-            .for_npm()
-        })?;
-    let mut versions = body
-        .get("versions")
-        .and_then(Value::as_object)
-        .map(|versions| versions.iter())
-        .into_iter()
-        .flatten();
-    let (Some((version, manifest)), None) = (versions.next(), versions.next()) else {
-        return Err(bad("a publication carries one version"));
-    };
-    let version: PackageVersion = version
-        .parse()
-        .map_err(|error| Problem::bad_request(format!("{error}")).for_npm())?;
-    let mut manifest = manifest
-        .as_object()
-        .cloned()
-        .ok_or_else(|| bad("the version's manifest is not an object"))?;
-    if manifest.get("name") != body.get("name")
-        || manifest.get("version").and_then(Value::as_str) != Some(version.as_str())
-    {
-        return Err(bad("the manifest names another package or version"));
-    }
-    let mut attached = attachments.values();
-    let (Some(attachment), None) = (attached.next(), attached.next()) else {
-        return Err(bad("a publication carries one tarball"));
-    };
-    let tarball = attachment
-        .get("data")
-        .and_then(Value::as_str)
-        .and_then(|data| STANDARD.decode(data).ok())
-        .ok_or_else(|| bad("the tarball is not base64"))?;
-    let stated_length = attachment.get("length").and_then(Value::as_u64);
-    if stated_length.is_some_and(|length| u64::try_from(tarball.len()).ok() != Some(length)) {
-        return Err(bad("the tarball is not as long as the publication states"));
-    }
-    let dist = manifest.remove("dist");
-    let integrity = dist
-        .as_ref()
-        .and_then(|dist| dist.get("integrity"))
-        .and_then(Value::as_str)
-        .and_then(|integrity| {
-            integrity
-                .split_whitespace()
-                .find_map(|hash| hash.strip_prefix("sha512-"))
-        })
-        .and_then(|encoded| STANDARD.decode(encoded).ok())
-        .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
-        .map(TarballDigest::from_bytes);
-    let repository_url = match manifest.get("repository") {
-        Some(Value::String(url)) => Some(url.clone()),
-        Some(Value::Object(repository)) => repository
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        Some(_) | None => None,
-    };
-    let mut tags = Vec::new();
-    for (tag, pointed) in body
-        .get("dist-tags")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        if pointed.as_str() == Some(version.as_str()) {
-            let tag: DistTag = tag
-                .parse()
-                .map_err(|error| Problem::bad_request(format!("{error}")).for_npm())?;
-            tags.push(tag);
-        }
-    }
-    Ok(Publication {
-        name: name.clone(),
-        version,
-        manifest: Value::Object(manifest).to_string(),
-        repository_url,
-        tags,
-        integrity,
-        tarball,
-    })
-}
-
 /// `PUT /v1/npm/{org}/{package}`: publishes the one version the body carries, as `npm publish`
 /// sends it. A body that carries no tarball, as a deprecation does, is refused with 405.
 pub async fn publish(
@@ -348,28 +255,24 @@ pub async fn publish(
     let name: PackageName = name
         .parse()
         .map_err(|error| Problem::bad_request(format!("{error}")).for_npm())?;
-    // Who may not publish the name whatever the body says is refused before it is read, and a
-    // body is read only with a permit, so that publications refused or in excess never hold
-    // their size in memory.
+    // Nothing answered before the body is read depends on whether a package exists. A body is
+    // read only for a caller who may publish something here and holds no other place, so that
+    // publications refused or in excess never hold their size in memory.
     npm.registry
         .packages
-        .may_publish(&npm.caller, &organisation, &name)
+        .may_publish(&npm.caller, &organisation)
         .await
         .map_err(problem)?;
-    let Some(_place) = npm.registry.publishing.enter() else {
-        return Err(Problem::publishing(PUBLISH_AGAIN_SECONDS).for_npm());
-    };
-    let bytes = axum::body::to_bytes(request.into_body(), npm.registry.publish_limit)
-        .await
-        .map_err(|_| Problem::payload_too_large().for_npm())?;
-    let body: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        Problem::bad_request(format!("the body is not JSON: {error}")).for_npm()
-    })?;
-    // At most two copies of the publication are held at once: the bytes and their JSON, then
-    // the JSON and the tarball it carries.
+    let _place = npm
+        .registry
+        .publishing
+        .enter(npm.caller.principal().id())
+        .map_err(|refused| Problem::publishing(refused, PUBLISH_AGAIN_SECONDS).for_npm())?;
+    let bytes = read_up_to(request.into_body(), npm.registry.publish_limit).await?;
+    // The publication borrows from the bytes and owns only its manifest and its tarball, so the
+    // bytes are dropped before it is stored.
+    let publication = publication::parse(&name, &bytes)?;
     drop(bytes);
-    let publication = publication(&name, &body)?;
-    drop(body);
     npm.registry
         .packages
         .publish(&npm.caller, &organisation, publication)
@@ -378,7 +281,27 @@ pub async fn publish(
     Ok((StatusCode::CREATED, Json(json!({ "ok": "created" }))).into_response())
 }
 
-/// How long a publication beyond the ones read at once is told to wait, in seconds.
+/// The bytes of `body`, of at most `limit`, gathered into one buffer as they arrive: a body
+/// collected in pieces and then joined is held twice while it is joined.
+async fn read_up_to(body: Body, limit: usize) -> Result<Vec<u8>, Problem> {
+    let declared = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
+    if declared > limit {
+        return Err(Problem::payload_too_large().for_npm());
+    }
+    let mut bytes = Vec::with_capacity(declared);
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk =
+            chunk.map_err(|_| Problem::bad_request("the body could not be read").for_npm())?;
+        if chunk.len() > limit - bytes.len() {
+            return Err(Problem::payload_too_large().for_npm());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// How long a publication refused its place is told to wait, in seconds.
 const PUBLISH_AGAIN_SECONDS: u64 = 5;
 
 /// `GET /v1/npm/{org}/-/package/{package}/dist-tags`: the dist-tags, by tag.

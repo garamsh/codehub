@@ -35,6 +35,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use crate::npm::Refused;
 /// The challenge of a 401 that asks for a bearer token.
 const BEARER: &str = "Bearer";
 
@@ -164,16 +165,31 @@ impl Problem {
         }
     }
 
-    /// The process is reading as many publications as it takes at once; the caller may publish
-    /// again in `retry_after` seconds.
-    pub(crate) fn publishing(retry_after: u64) -> Self {
-        Self {
-            retry_after: Some(retry_after),
-            ..Self::new(
+    /// A published version's manifest is larger than `limit` bytes.
+    pub(crate) fn manifest_too_large(limit: usize) -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("the version's manifest is larger than {limit} bytes"),
+        )
+    }
+
+    /// A publication was given no place to be read in; the caller may publish again in
+    /// `retry_after` seconds.
+    pub(crate) fn publishing(refused: Refused, retry_after: u64) -> Self {
+        let (status, detail) = match refused {
+            Refused::Own => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "you are publishing already; publish again once that has ended",
+            ),
+            Refused::Full => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the registry is reading as many publications as it may at once; publish again \
                  shortly",
-            )
+            ),
+        };
+        Self {
+            retry_after: Some(retry_after),
+            ..Self::new(status, detail)
         }
     }
 

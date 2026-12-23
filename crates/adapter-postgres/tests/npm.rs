@@ -37,8 +37,8 @@ async fn a_package_is_read_with_image_pull_and_published_with_image_push() {
 }
 
 #[tokio::test]
-async fn a_bound_name_is_refused_before_the_publication_is_read() {
-    npm::a_bound_name_is_refused_before_the_publication_is_read::<Harness>().await;
+async fn only_who_may_publish_nothing_is_refused_before_the_publication_is_read() {
+    npm::only_who_may_publish_nothing_is_refused_before_the_publication_is_read::<Harness>().await;
 }
 
 #[tokio::test]

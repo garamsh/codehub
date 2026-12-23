@@ -82,6 +82,17 @@ pub trait RepositoryDirectory: Send + Sync {
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError>;
 
+    /// The repositories of `organisation` that [`RepositoryDirectory::find_repository`] finds,
+    /// with their names, in name order; none where there is no such organisation.
+    ///
+    /// # Errors
+    ///
+    /// The directory's [`DirectoryError`].
+    async fn repositories_of(
+        &self,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError>;
+
     /// The organisation holding `repository` and the name it has there; `None` where no
     /// repository has this identifier or it is deleted.
     ///

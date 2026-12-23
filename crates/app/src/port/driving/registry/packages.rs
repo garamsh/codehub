@@ -74,18 +74,17 @@ pub trait Packages: Send + Sync {
         version: &PackageVersion,
     ) -> Result<Vec<u8>, PackagesError>;
 
-    /// Refuses, before the publication is read, a caller who may not publish `name` whatever the
-    /// publication says: one outside the name's scope, or one without `image_push` on the
-    /// repository the name is bound to. [`Packages::publish`] decides again.
+    /// Refuses, before a publication is read, a caller who holds `image_push` on no repository
+    /// of `organisation`, and so may publish nothing there. It takes no package's name, so what it
+    /// answers cannot tell which names exist; [`Packages::publish`] decides for the name.
     ///
     /// # Errors
     ///
-    /// [`PackagesError::OtherScope`] or [`PackagesError::PublishDenied`], or the error of a port.
+    /// [`PackagesError::PublishDenied`], or the error of a port.
     async fn may_publish(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
-        name: &PackageName,
     ) -> Result<(), PackagesError>;
 
     /// Publishes `publication`, binding its name to the repository its `repository` field names
