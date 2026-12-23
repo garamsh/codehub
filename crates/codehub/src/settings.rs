@@ -350,7 +350,7 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) migration: MigrationOptions,
     #[command(flatten)]
-    pub(crate) login: LoginOptions,
+    pub(crate) login: Box<LoginOptions>,
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
@@ -1604,7 +1604,7 @@ mod tests {
                     "postgres://migrator:migrate-secret-value@direct.example/db".to_owned(),
                 ),
             },
-            login: LoginOptions {
+            login: Box::new(LoginOptions {
                 login_listen: "127.0.0.1:0".parse().unwrap(),
                 login_issuer: None,
                 login_audience: None,
@@ -1617,7 +1617,7 @@ mod tests {
                 login_introspection_client_id: None,
                 login_introspection_client_secret: Some("login-introspection-secret".to_owned()),
                 login_access_token_lifetime: 3_600,
-            },
+            }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
             },

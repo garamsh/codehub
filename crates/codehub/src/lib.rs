@@ -650,7 +650,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 purge: Some((&options.purge, &options.image_removal)),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
-                login: Some(&options.login),
+                login: Some(options.login.as_ref()),
             })
             .await
         }
