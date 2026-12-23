@@ -70,14 +70,14 @@ The two crossings meant to exist are **sealing** and **receiving the copy of per
 
 | Crossing | How it stays apart |
 |---|---|
-| Sealing: workspace to store to ledger | The store confirms first, then the ledger records a version by name. A stop between them leaves stored objects that nothing names, which are collected |
+| Sealing: workspace to store to ledger | The store confirms and holds first, then the ledger records a version by name before the hold ends (ADR 0113). A stop between them leaves stored objects that nothing names, which are collected |
 | Permissions: directory to every system | Numbered copies with a time limit (ADR 0117) |
-| A landing's checks | Checks read the ledger's moves from the last position they handled. The ledger writes nothing for them |
+| A landing's checks | The move is the record of the checks it owes, as ADR 0113 asks. Checks read the moves from the last position they handled, and no other row is written for them |
 | A check's conclusion | A statement to the ledger, repeated safely by its attempt id |
 | A revert | Checks ask the ledger for a landing like any other caller |
 | Closing a workspace that landed | Workspaces close it when told, or when they read the move. Until then it is open and shows that it landed |
 | A run's write-back | A call to workspaces at the version the run started from, as today (ADR 0051) |
-| Collection | The store asks each system which names it holds, then marks, waits and removes (ADR 0083). A system that does not answer stops the collection, not the others |
+| Collection | The store asks each system which names it holds, workspaces first, then checks, then the ledger (ADR 0113), and then marks, waits and removes (ADR 0083). A system that does not answer stops the collection, not the others |
 | Deleting a repository | The directory hides it; each system then removes its own data and reports done; the name is freed last (ADR 0072) |
 | Export, backup and import | A reader of the ledger at one position and of the store. An import writes the store, then the ledger |
 | Events for the outside | Written by the ledger or the directory in the transaction of the change they tell (ADR 0044, ADR 0099) |
@@ -87,6 +87,7 @@ The two crossings meant to exist are **sealing** and **receiving the copy of per
 - **One PostgreSQL schema per system**: `ledger`, `store`, `workspaces`, `checks`, `index`, `directory`, beside `registry` and `login`. All organisations share them, with a repository's id on each row, as ADR 0022 says.
 - **No foreign key, join or transaction crosses a schema.** An id from another system is a plain value. What a foreign key removed by cascade is removed by the crossing above.
 - **A statement names its schema.** Nothing relies on a session's search path, which a transaction pooler does not keep (ADR 0054).
+- **ADR 0113 sets this for the store and the ledger.** Here it holds for all.
 - **A new table goes into its system's schema from now on.** The existing ones move in the one migration that replaces the storage format, which already breaks with the server before it.
 
 ### Keeping the boundary in the code
@@ -126,7 +127,7 @@ A system moves when its own signal is measured and the cheaper step before it is
 
 | ADR | Superseded | Stands |
 |---|---|---|
-| 0022 | "in one schema shared by all organisations", now one schema per system | Shared by all organisations, the repository identifier on every row, forward-only migrations |
+| 0022 | "in one schema shared by all organisations", now one schema per system; ADR 0113 has done so for the store | Shared by all organisations, the repository identifier on every row, forward-only migrations |
 | 0040 | nothing; "The cheaper steps are taken" gains the step above | All of it |
 | 0052 | nothing: "the roles talk to each other only through PostgreSQL and the object store" holds until a system is moved out | All of it |
 | 0076 | "writes, in the same transaction, an owed-checks entry", and the entry's delivery and grace | Queuing is idempotent; every landing's checks are planned whoever stops |
@@ -136,7 +137,7 @@ A system moves when its own signal is measured and the cheaper step before it is
 | Promise | What verifies it |
 |---|---|
 | Each row of the table of what works | Tests that fail one system's adapters and run the API's main paths |
-| A landing that confirms in the store and then moves in the ledger is as fast as one transaction | The landing test of the gate stage, with 1 ms to the database |
+| A landing that confirms in the store and then moves in the ledger is as fast as one transaction, which is what was measured (ADR 0115) | The landing test of the gate stage, with 1 ms to the database |
 | The load figures | They are a calculation. The scale stage measures the parts one machine can |
 
 ## Consequences

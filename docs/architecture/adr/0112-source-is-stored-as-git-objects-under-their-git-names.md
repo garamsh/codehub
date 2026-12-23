@@ -26,7 +26,7 @@ Alternatives not taken:
 - **codehub's encoding with the Git bytes kept beside it.** Two forms of one commit that must agree, and two names for everything.
 - **Refusing at import what breaks a rule.** The original names cannot be kept that way, and most of the measured repositories would be refused or rewritten.
 - **SHA-256 names for every repository.** An imported SHA-1 repository would be renamed whole, signatures included.
-- **A second, recursive digest over folders and commits.** See §Integrity digest.
+- **Resting on the Git name alone** for what is signed or recorded about a version. In a SHA-1 repository a signature would be as weak as SHA-1.
 - **Hiding part of a repository from a Git client.** A folder object lists the names of everything in it, and changing it changes every name above it.
 
 ## Decision
@@ -45,24 +45,72 @@ Alternatives not taken:
 - **SHA-1 is computed with collision detection.** Bytes that show a known collision attack are refused, whoever sends them.
 - **A name is bound to the first bytes stored under it.** Other bytes with the same name, told apart by their SHA-256 (ADR 0113), are refused and reported to the operator.
 
-### Integrity digest
+### Integrity digests
 
-- **Each stored object has a SHA-256 of its bytes**, without the Git header, recorded when it is stored (ADR 0113). There is one rule for a file, a folder, a commit and a tag. A submodule has no object here; the commit it pins is part of its folder's bytes.
-- **No digest is recursive.** Nothing would read one today. It can be computed later from the recorded digests and the folders' bytes, and would be as trustworthy then, because each name is already bound to one digest.
-- **It is checked** by the store on upload, by the server when it first names the bytes, by `ch` and the job agent on download, and by a bundle import. A cache shared between repositories is keyed by it, never by a Git name: a SHA-1 name from one repository must not decide what another reads.
+**The SHA-256 of the bytes.** Each stored object has the SHA-256 of its bytes, without the Git header, recorded when it is stored (ADR 0113), written `sha256:<64 hex>`. The store checks it on upload, the server when it first names the bytes, `ch` and the job agent on download, and a bundle import. A cache shared between repositories is keyed by it, never by a Git name: a SHA-1 name from one repository must not decide what another reads.
 
-Measured on one thread of an AMD Ryzen 5 9600X, over babel at commit `82e6e99b5d33e4e058474c8eb1e61a7c356661c3` and vite at commit `f4e87e14454a1733894771e13fb319fea7047aa3`; "per landing" is the mean of the last 3,000 first-parent commits:
+**The digest of what an object holds.** A folder, a commit and a tag also have a digest computed from the bottom up, so that one value stands for a whole version and its history without resting on SHA-1. The record of what moved `main` and why names a commit by both its name and its digest (issue #499), and a signature that leaves the repository signs the digest.
+
+- **It is written `digest-v1:<64 hex>`**, so it is not taken for a Git SHA-256 name or for the SHA-256 of bytes. Another rule would be `digest-v2`.
+- **It is the SHA-256 of these bytes, one after another:**
+  1. the 17 ASCII bytes `codehub digest v1` and a zero byte;
+  2. `tree`, `commit` or `tag` in ASCII, and a zero byte;
+  3. the SHA-256 of the object's bytes, 32 bytes;
+  4. for each object it names, in the order its bytes name them, one ASCII letter and 32 bytes, from the table below.
+
+| Named object | Letter | The 32 bytes |
+|---|---|---|
+| A file or a link | `b` | the SHA-256 of its bytes |
+| A folder | `t` | its digest |
+| A commit | `c` | its digest |
+| A tag | `g` | its digest |
+| A submodule | `s` | zeros |
+
+- **What an object names:** a folder, each of its entries; a commit, its folder and then its parents; a tag, its one object. A signature or a `mergetag` header names nothing here: it is covered as bytes.
+- **Nothing is sorted, joined or corrected.** Entries count in the order they are stored, one that appears twice counts twice, and the kind is the one Git reads from the mode. The exact mode, the order and the names are covered by the third item. An empty folder has no fourth item.
+- **A submodule's content is not covered**, only the name it is pinned by, which is in the folder's bytes. Where that name is SHA-1, this part rests on SHA-1.
+- **The rule is the same in a `git-sha256` repository.** The folders' bytes differ there, so the same files have another digest than in a `git-sha1` one.
+- **A file has no such digest.** The SHA-256 of its bytes is already that.
+- **It is kept in the object's index row** (ADR 0113), computed when the row is written: what the object names is stored before it, so each step needs one level only.
+- **Who checks it:** the server computes it and takes it from no one. A bundle carries it for each ref, and an import compares. Anyone with a full clone can compute it from the clone alone.
+- **Who sees it:** a commit's digest is shown wherever its name is, and a tag's likewise. A folder's is shown to no one.
+
+**Test vector**, in a `git-sha1` repository. `\0` is a zero byte, `\n` a newline, and `<x>` the 20 bytes of a name.
+
+| Object | Bytes |
+|---|---|
+| `hello` | `hello\n` |
+| `target` | `a.txt` |
+| `src` | `100755 run\0<hello>` |
+| `root` | `100644 a.txt\0<hello>` `100664 a.txt\0<target>` `120000 link\0<target>` `160000 module\0` and 20 bytes of `0x11`, `040000 src\0<src>`, with nothing between them |
+| `first` | `tree <root in hex>\nauthor W\ncommitter W\n\none\n`, where `W` is `A <a@example.invalid> 1700000000 +0900` |
+| `second` | `tree <root in hex>\nparent <first in hex>\nauthor W\ncommitter W\n\ntwo\n` |
+| `v1` | `object <second in hex>\ntype commit\ntag v1\ntagger W\n\nv1\n` |
+
+| Object | Git name | SHA-256 of the bytes | Digest |
+|---|---|---|---|
+| `hello` | `ce013625030ba8dba906f756967f9e9ca394464a` | `5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03` | none |
+| `target` | `8d14cbf983b3fad683171c9418998d9f68340823` | `18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993` | none |
+| `src` | `3440006aacc5bfcdb685a6cc558b1548abf45028` | `af88713ecdf06c4d08128d136df462c86c3521fa50d62555fdc43341473ce0e6` | `d85bea46309a7e3d8a9e4c5dc64567080f50113badad3f1655331eba31a78b10` |
+| `root` | `d7ea068a3926f8cb19bce9763aa47bf7df670788` | `b7c5bd669c5110feeab168c3d24c663897460c03d4b83b5d3614ab3d78169aeb` | `7b1d3e203283256e76ebc7b10d82a7d0dbc51f7e2933c7a4a7631c3649762b77` |
+| `first` | `f4b08fcecba25f9ba984e5d61f67cac34e0ae0bc` | `19bd1dc6808e2278c4833325631c9aa4f0ac565ea2121fe9ea9d5708a72ec77c` | `e8cf4069b93824a18a8a7b7130d94e669b804e5e879abd1c717080346294a3ed` |
+| `second` | `4ae0ebb8e1b983efe788956612da7b11a6d21019` | `a70dd7bb71f216ef203675e78d9c2e9f058cdb89ab6f9d6f9addae5c6f0357db` | `f190778378092571a8853910065876762dceb145b032991d38e8c8ac5031e36e` |
+| `v1` | `f99e76fd3e726679d0349e70344aa966a5c83231` | `f116915a5bcb1203455fed0792daf44b1fcbef9ea74e769f93eb931eaa087d2f` | `66b2487a8a2510dc1106c8bfc06e8087306920a98b89e659167c2326a725adc6` |
+
+**What it costs**, on one thread of an AMD Ryzen 5 9600X, over babel at commit `82e6e99b5d33e4e058474c8eb1e61a7c356661c3` and vite at commit `f4e87e14454a1733894771e13fb319fea7047aa3`; "per landing" is the mean of the last 3,000 first-parent commits:
 
 | | vite | babel |
 |---|---|---|
 | New folders per landing, and their bytes | 7.40, 4,777 | 23.46, 15,325 |
 | Naming them (SHA-1 with collision detection) | 8.0 µs | 24.3 µs |
-| Their flat SHA-256 | 2.2 µs | 7.1 µs |
-| A recursive digest instead, all children in memory | 10.2 µs | 33.4 µs |
-| Child digests it would look up, mean and 99th percentile | 120, 543 | 316, 1,654 |
-| Flat SHA-256 of every folder and commit | 0.03 s | 0.10 s |
+| The SHA-256 of their bytes | 2.2 µs | 7.1 µs |
+| Their digests and the commit's, at most | 6.9 µs | 43.3 µs |
+| Values looked up for those digests, mean and 99th percentile | 120, 543 | 316, 1,654 |
+| Digests of every folder and commit in a clone | 75,807 in 0.10 s | 248,415 in 0.35 s |
 
-Looking up 300 child digests among 1,000,000 rows took 0.4 to 0.5 ms in PostgreSQL 18.6 once cached, and 2.7 ms the first time. So a recursive digest is affordable; it is left out because it has no reader, not because of its cost.
+- "At most", because the folders timed for a landing included some that it did not change.
+- **An import** computes parents before children. The hashing is the figure above; it needs the values of 933,993 named objects for vite and 2,966,160 for babel, which an import holds in memory or looks up in batches.
+- **A landing** looks up what the folders it rewrites name: 300 values among 1,000,000 rows took 0.4 to 0.5 ms in PostgreSQL 18.6 once cached, and 2.7 ms the first time.
 
 ### Commits codehub makes
 
@@ -112,13 +160,13 @@ A Git folder holds the names and hashes of everything in it, so the rule is: **a
 
 | What | Who sees it |
 |---|---|
-| A commit's name | whoever may read the repository, through refs, listings and landings |
+| A commit's name and digest | whoever may read the repository, through refs, listings and landings |
 | A commit's author, time and message | with a version of a path the caller may read, as today |
 | A file's name, size and SHA-256 | with a path the caller may read |
-| A folder's name | no one through the API |
+| A folder's name and digest | no one through the API |
 | Raw bytes of a commit, folder or tag | Git clients only, which need `read` on the whole repository |
 
-What is left open by showing a commit's name: it covers the folder's name, so someone who knows everything else in the repository can test a guess about the rest against it. A changeset's address allowed the same.
+What is left open by showing a commit's name and digest: they cover the folder, so someone who knows everything else in the repository can test a guess about the rest against them. A changeset's address allowed the same.
 
 | Leak path | How it is closed |
 |---|---|
@@ -146,6 +194,7 @@ A decision point that would deny any path of a repository has to deny `read` on 
 - **A merge commit**, which only an import brings, is shown as its difference from its first parent. A file's history still walks every parent, and `last-green`, "later on `main`" and `--first-parent` follow the first (ADR 0081).
 - **A version of a file is known by the commit that introduced it and its path.** The encoded file-version node goes. Blame is as ADR 0081 says.
 - **A check's key uses each input's path, mode and SHA-256**, and for a submodule the commit it pins. The mode is new: a file made executable now runs its checks again. Results cached under earlier keys are not used.
+- **None of it decides a landing where it can be late** (ADR 0113).
 - **An imported commit owes no checks**, and `last-green` is unset until something lands.
 
 ### Refs
@@ -161,6 +210,7 @@ A decision point that would deny any path of a repository has to deny `read` on 
 ### API
 
 - **Routes and fields that say changeset say commit**, and `CODEHUB_CHANGESET` in a job becomes `CODEHUB_COMMIT`.
+- **A commit is answered with** its Git name and its digest.
 - **A file is answered with** its Git name, its size, its SHA-256, and a download: one grant, or the list of its chunks. The `chunked` flag and the chunk list's address go.
 - **Kinds are** `regular`, `executable`, `symlink` and `submodule`.
 - **Both documents in `api-spec` change in place** and keep their versions and paths: no release has promised them yet.
@@ -194,7 +244,8 @@ Data in the old format is not moved, because codehub is not released yet.
 - Someone with `read` on part of a repository cannot clone it, and works through `ch`.
 - A caller uploads content again that the repository already holds, unless it names a readable path that has it.
 - A check's author needs `read` on what the check reads, and some readers of a repository no longer see every check's output.
-- SHA-1 repositories rest on collision detection and on the first bytes winning. A new attack that detection misses can only add an object, not replace one.
+- SHA-1 repositories rest on collision detection and on the first bytes winning. A new attack that detection misses can only add an object, not replace one, and does not change a digest.
+- A version can be signed and recorded by a value that does not rest on SHA-1, submodules aside.
 - An imported author's e-mail address is shown to whoever reads a path it changed, as in any Git repository.
 
 ## Signs the decision was wrong
@@ -204,6 +255,6 @@ Data in the old format is not moved, because codehub is not released yet.
 - Callers with partial `read` are the usual case and ask to clone, so that a hidden path in one repository costs them Git.
 - Entries held back break builds often enough that users ask for them to be laid out.
 - New repositories mostly ask for `git-sha256`, or the forges and clients codehub works with refuse `git-sha1`.
-- A user needs a digest of a whole version that does not rest on SHA-1, such as to sign a release.
+- Two implementations of the digest disagree on an object the test vector does not cover.
 - The difference from the first parent, computed when asked, shows up in the time of a landing or of `log`.
 - Someone learns of a path or content they may not read.

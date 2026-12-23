@@ -7,7 +7,7 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 ## Context
 
-Some questions are answered from much more than was asked for: which lines did this version introduce, where is this name used, what depends on this file. codehub computes history when a commit lands, in the landing's own steps, and blame when asked (ADR 0011, ADR 0081). Agents that work without a copy of the repository will ask such questions all the time.
+Some questions are answered from much more than was asked for: which lines did this version introduce, where is this name used, what depends on this file. codehub computes history when a commit lands, in the landing's own steps, and blame when asked (ADR 0011, ADR 0081). ADR 0113 moves the versions of files and blame out of the landing, to an index that may be late. This ADR says what else that index holds, and what its answers have to say. Agents that work without a copy of the repository will ask such questions all the time.
 
 Computing them in the landing makes landing slower and dependent on them. Computing them afterwards means an answer can be behind `main`. Both are acceptable only if a reader can tell, and if nothing that must be right rests on it.
 
@@ -21,21 +21,16 @@ Alternatives not taken:
 
 ## Decision
 
-- **The index owns search over content, a path's history, blame, and what depends on what.** Everything in it can be computed again from the ledger's moves and the store. Losing it loses no data, and it is in no bundle.
+- **The index owns search over content, a path's history, blame, and what depends on what.** A commit's skip pointer is the store's (ADR 0113), since it follows from the commit alone. Everything in it can be computed again from the ledger's moves and the store. Losing it loses no data, and it is in no bundle.
 - **It follows refs by position** (ADR 0114), in the background, and never inside a landing.
-- **No landing, check plan or permission is decided from it.** The two uses above are answered elsewhere: whether a base is on `main` by the ledger's positions, and what changed since by comparing folders in the store.
+- **No landing, check plan or permission is decided from it.** The two uses above are answered by the store: whether a base is on `main` by the skip pointers, and what changed since by comparing folders.
 - **An answer about a version named by the caller is right or is not there.** A version never changes, so its history and blame do not go stale. Where they are not computed yet, the answer says so, or they are computed at once as blame is today.
 - **An answer about a ref says how far it has read**: the ref, the position and the commit it speaks of.
 - **A caller may ask for at least a position**, such as that of its own landing. The index waits up to a limit, 10 seconds at first, and then answers `behind` with the position it has.
 - **It shows only what the caller may read.** Each result carries its paths and is left out with no trace where one is not readable (ADR 0064), and so are counts.
 - **The first search reads the files of the named version** under a path prefix, with a literal or a regular expression that runs in linear time, up to a limit of bytes, and says where to continue. It needs no index and is always right. An index of content takes its place behind the same route when a measurement asks for one.
 
-**What this supersedes**, statement by statement. What is not listed stands.
-
-| ADR | Superseded | Stands |
-|---|---|---|
-| 0011 | nothing: derived data can still be rebuilt, by one mechanism | All of it |
-| 0081 | "computed eagerly when the changeset is appended", for the depth and the jump pointer: they follow the move, and so do file versions | What they are and how they are walked; blame when asked |
+**What this supersedes:** nothing. It adds to ADR 0011's one mechanism of derivation, ADR 0081's history and blame, and ADR 0113's index.
 
 ### Not yet verified
 

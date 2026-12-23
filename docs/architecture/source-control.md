@@ -8,7 +8,8 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **Source is Git objects** (ADR 0112): files, folders, commits and annotated tags are kept byte for byte as Git has them and never modified. A commit is what codehub called a changeset, and is the unit of work.
 - **An object has one name, its Git name**, written in full with its format: `git-sha1:<40 hex>` or `git-sha256:<64 hex>` (ADR 0112). `sha256:<hex>` is the form of a content digest and names no source object.
 - **A repository has one format**, set at its creation and never changed: `git-sha1` unless the creator asks for `git-sha256`, and the source's for an import. SHA-1 is computed with collision detection, a detected collision is refused, and a name stays bound to the first bytes stored under it (ADR 0112).
-- **Each stored object has the SHA-256 of its bytes recorded**, a flat digest and no recursive one: the store checks it on upload, clients on download, and caches are keyed by it (ADR 0112).
+- **Each stored object has the SHA-256 of its bytes recorded:** the store checks it on upload, clients on download, and caches are keyed by it (ADR 0112).
+- **A folder, a commit and a tag have a digest**, `digest-v1:<64 hex>`, computed from the bottom up from those SHA-256s, so that a record or a signature of a version does not rest on SHA-1 (ADR 0112, which holds the rule and a test vector). A commit's is shown with its name.
 - **A repository has one log of commits** (ADR 0004).
 - **A commit codehub makes is a function of its inputs** (ADR 0112): the folder, the parents (`main` as read, or the draft's base for a proposal), the author (whose work it is) and the committer (who asked for it), each named by the author text of ADR 0101 with an address that is no e-mail address, the request's time in seconds at `+0000`, and the message. The same inputs give the same commit. A revert is codehub's own, and is known by its record and not by its author.
 - **What is received is ruled apart from what is laid out** (ADR 0112):
@@ -20,7 +21,7 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **A commit's change, history and blame are derived data**, computed on the server from the commits and folders. A commit's change is the difference between its folder and its first parent's, computed when asked and never stored (ADR 0112). Derived data is rebuildable and is not a source of truth.
 - **One derivation mechanism.** Every derived type is computed recursively from its values for the parents, and each type is flagged eager or deferred (ADR 0011). The types and their flags:
   - **File versions** — one per changed file, known by the commit that introduced it and its path, pointing at the previous versions of the same path; a commit's list of them shares every unchanged folder with the one before (ADR 0112, ADR 0113).
-  - **Skip lists** — computed by the index after the move (ADR 0119): a commit's depth along first parents and one jump pointer to a first-parent ancestor, chosen from its first parent's by Myers' rule, so that the ancestor at any depth, and so whether one commit is later on `main` than another, is found in logarithmic steps (ADR 0081). A commit recorded without one has it derived when first asked about.
+  - **Skip lists** — eager, the store's, written with the commit (ADR 0113): its depth along first parents and one jump pointer to a first-parent ancestor, chosen from its first parent's by Myers' rule, so that the ancestor at any depth, and so whether one commit is later on `main` than another, is found in logarithmic steps (ADR 0081). A commit recorded without one has it derived when first asked about.
   - **Blame** — deferred, per file-version node of a text file: each line names the version that introduced it, carried from the first previous version whose Histogram diff matches the line, and otherwise the node itself; a query computes and stores what it needs, and binary and chunked files have none (ADR 0081).
 - **A path's history walks every previous node:** from the path's version in a commit back through every entry of each node's previous list, each node once, newest first in an order where a version precedes every version it reaches, ties broken by the newer commit timestamp and then the smaller commit name, each version carrying its commit's landing message. `--first-parent` keeps the walk along first previous nodes only (ADR 0081).
 - **A repository has named refs** (ADR 0012, ADR 0074, ADR 0105, ADR 0112), and no others:
@@ -33,7 +34,9 @@ How versions of a repository's content are stored, changed, landed and queried.
   - `branch/<name>` and `tag/<name>` — the other branches and the tags of an imported repository, under any name Git accepts, made only by the import, never moved, deleted under `release` and listed to every reader; a tag ref points at the annotated tag object where the source had one (ADR 0112).
 - **PostgreSQL holds the directory, the commit log, refs, drafts, derived data and grants** in one schema per system (ADR 0114), each shared by all organisations, with a repository identifier on every row below the directory. The minimum major version is 18, the server takes a connection URL, migrations are forward-only SQL files in `crates/adapter-postgres` applied by the `migrate` role, or at start by `all` (ADR 0052), and connections are pooled in process, 40 per server process by default, with the sum over processes kept below PostgreSQL's `max_connections` (ADR 0022, ADR 0037). The server finds the writable primary among the hosts of a URL and follows it after a failover, retries the statements a transient error interrupted where a retry is safe, bounds the wait for a connection and the running time of a statement, serves the reads of immutable data from a read replica where one is set, and runs behind a transaction-mode pooler (ADR 0054).
 - **A draft is identified by repository, principal and draft name** (ADR 0022).
-- **A landing writes its folders, its commit and the move of `main` in one transaction**, so one that lost the compare-and-swap leaves nothing (ADR 0113).
+- **The store and the ledger are two boundaries of data** (ADR 0113, issue #499): the store is the objects and their index rows, in a schema of its own; the ledger is the refs and how they moved. No transaction spans both. A landing writes its folders and commit to the store in one batch, and then moves `main` in the ledger by name, recording the commit's digest. The move is itself the record of the checks it owes (ADR 0114).
+- **Writing or renewing an object holds it** from collection for the grace, and the ledger refuses a move an hour after the write (ADR 0113). A landing that lost the compare-and-swap leaves its objects, which collection removes.
+- **The versions of files and blame are an index** written after a landing, or by a query that finds them missing, and decide no landing (ADR 0113).
 - **An object's name is apart from where its bytes are** (ADR 0113). An index row in PostgreSQL holds each object's name, type, size and SHA-256. Commits, folders and tags have their bytes in the row; file content is in the object store, one object each, uncompressed, at `objects/<repository id>/<sha256 hex>` (ADR 0088). Nothing is shared between repositories. The ADR names what would call for bundling small objects.
 - **Uploads are single-part with `x-amz-checksum-sha256` signed**, so the store verifies the bytes. The server refuses a grant above a configured maximum no larger than S3's single-PUT limit, and presigned URLs expire after a configured time, 15 minutes by default (ADR 0023).
 - **The server names what a client uploads** by reading it, and a client never states a Git name for new content (ADR 0113). Content is accepted only from the caller that uploaded it, known by an upload id signed with the upload, or by naming a readable path that holds it; otherwise it is answered as missing, whether or not it is stored.
@@ -57,7 +60,7 @@ How versions of a repository's content are stored, changed, landed and queried.
   - only the principal that started it sees it, and any other caller is answered 404;
   - it records its exit code, its standard output and standard error as two objects, each whole up to 64 MiB, the runner's object counts, and an output tree of the files under its `outputs` and cache paths, which `ch fetch` reads.
 - **A commit's files are listed with a download grant each**, under an optional path prefix; read is asked for every listed path in one decision, and the listing omits every path the caller may not read (ADR 0048, ADR 0064).
-- **Moving a ref is a compare-and-swap on that ref alone**, comparing the ref's current commit identifier, and needs no new commit; a landing does both in one transaction (ADR 0012, ADR 0113).
+- **Moving a ref is a compare-and-swap on that ref alone**, comparing the ref's current commit identifier, and is separate from creating the commit (ADR 0012).
 - **Landing is performed on the server**, in this order:
   - rebase the commit onto the current `main`;
   - advance `main` by compare-and-swap, so a landing that lost a race to another landing is not applied;
@@ -111,7 +114,7 @@ How versions of a repository's content are stored, changed, landed and queried.
 - **A work session** names who asked for the work, who may steer it, the model and tool, and what the server handed out, each with who vouches for it.
 - **A move is a change of where a ref points**, with its position, what arrived and left, who asked and who carried it out, the evidence, the rules, the number of the permission copy, and the digest of the move before it.
 - **Only the moves of one ref are in order.** A change's generation says that something was added, not when.
-- **A landing is three round trips to the database, four when folders are not in memory**: read what to judge by; read folders; confirm the objects in the store; move the ref with its evidence, where nothing it was judged by has changed.
+- **A landing is three round trips to the database where the folders are in memory** (ADR 0113, ADR 0115): read what to judge by; confirm the objects in the store; move the ref with its evidence, where nothing it was judged by has changed.
 - **The answers are** moved, missing, conflict, changed, busy and unknown. An attempt id makes asking again safe.
 - **The ledger judges every move by the rules in force**, on top of the permission to write. A rule names a ref, an area and requirements, `check` and `approve` at first; every rule that matches applies. What is missing is answered with why.
 - **An author of the same edits is no reviewer of them**, whatever change they are in. What was said of a version counts for a carried one only where the edits are the same and no merge was made.
@@ -228,13 +231,13 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Decided, not built
 
-- **Source as Git objects** (ADR 0112, ADR 0113): the names and a repository's format, the commits codehub makes, the index, naming what is uploaded and who holds it, the rules for receiving, recording and laying out, the refs `branch/` and `tag/`, who sees a check's output, and the word commit in the API and `ch`. Until then the code stores the encoding of §Object encoding and says changeset.
-- **The removal of a lost swap's changeset and derived rows**, which the code still leaves (ADR 0083); ADR 0113 leaves none.
+- **Source as Git objects** (ADR 0112, ADR 0113): the names, the digests and a repository's format, the commits codehub makes, the store's schema and the ledger after it, naming what is uploaded and who holds it, the rules for receiving, recording and laying out, the refs `branch/` and `tag/`, who sees a check's output, and the word commit in the API and `ch`. Until then the code stores the encoding of §Object encoding and says changeset.
+- **The removal of a lost swap's commit and folders** by collection (ADR 0083, ADR 0113).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098, ADR 0112).
 - **The ledger**: changes, versions, statements, work sessions, moves with evidence, attempt ids and the answers (ADR 0115). The code keeps `main`'s commits and refs alone, and authorises a landing once.
 - **Rules**: the ref `rules`, requirements, areas, requests, `trunk/1` and `review/1`, the trial and the key (ADR 0116). The code has one way of working.
 - **Checks by position, the daily full run, and a revert after a confirmed cause** (ADR 0118). The code writes an owed-checks entry with the swap and reverts at the first failure.
-- **The index apart from the landing** (ADR 0119). The code computes skip lists and file versions in it.
+- **The index apart from the landing**, its position, and search over content (ADR 0113, ADR 0119). The code computes file versions in the landing.
 - **A schema per system** (ADR 0114). The code has one, `public`.
 
 ## Rationale
@@ -270,12 +273,13 @@ The ports below follow from the decisions, named for the conversation and in the
 - Tenancy that scopes the log to a repository is ADR 0004.
 - Bundle-based export is ADR 0005.
 - Import from GitHub and a read-only Git export, over export only and a two-way bridge: ADR 0098.
-- Git objects as they are, because a mapping gave back 4.46 % of the names of 419,771 commits, over an encoding of codehub's own with the Git bytes beside it, refusing odd content at import, SHA-256 names for every repository and a recursive digest: ADR 0112.
+- Git objects as they are, because a mapping gave back 4.46 % of the names of 419,771 commits, over an encoding of codehub's own with the Git bytes beside it, refusing odd content at import, SHA-256 names for every repository and resting on the Git name alone for what is signed: ADR 0112.
 - An index apart from the bytes and one stored object each, because a client must be able to download exactly the files it may read and the store must check them, over Git packs, bundles, everything in one store and names stated by the client: ADR 0113.
+- The store confirmed before the ledger and no transaction over both, so that either can move to a server of its own: ADR 0113.
 - Changes, statements and moves, over Git trailers and notes, one ordered record and a table per feature: ADR 0115.
 - Requirements as data judged in the ledger, over switches, expressions, parts that move refs and rules in `main`'s own tree: ADR 0116.
 - A confirmed cause before a revert, over reverting at the first failure, a queue before landing and guessing what is affected: ADR 0118.
-- History outside the landing, with the position it has read: ADR 0119.
+- An index that says how far it has read, over computing all in the landing and over an answer that is silently late: ADR 0119.
 
 ## Open questions
 

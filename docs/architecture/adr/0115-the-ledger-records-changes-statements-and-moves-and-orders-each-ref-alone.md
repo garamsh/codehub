@@ -27,7 +27,7 @@ Alternatives not taken:
 
 - **A change is one piece of work, with a number** that stays through every rework: unique in its repository, never reused. Numbers may have gaps, and a larger number does not mean later.
 - **A version is a commit put forward for a change.** It records:
-  - its place among the change's versions, the commit's name and the commit's digest (ADR 0112's digest over a commit and everything below it);
+  - its place among the change's versions, the commit's name and the commit's digest (`digest-v1`, ADR 0112);
   - the digest of what it changes, which stays equal when the same edits are carried to another base;
   - how it was made: sealed from a workspace, carried by the server without a merge, carried with a merge, settled by hand, imported, or made as a revert, with the tool and its version;
   - the version it came from, where there is one;
@@ -35,6 +35,8 @@ Alternatives not taken:
 - **Sealing** turns a workspace's current content into a version. The store confirms the objects first. The first sealing opens the change. A workspace stays open until it lands or is discarded (ADR 0048, ADR 0075), and seals into one change; the ledger does not assume that.
 - **Only the change's owner, or someone the owner names, adds a version to it.** Otherwise anyone could undo an approval by adding one.
 - **A version made by the server while landing is a version of the same change.**
+- **A change is open until it lands, its owner gives it up, or it is idle as long as a workspace may be** (ADR 0075). A revert opens it again.
+- **The store keeps what the versions of an open change reach.** Those that did not land are let go after the grace (ADR 0083) once the change is closed. Their names and digests stay in the record.
 
 ### Statements
 
@@ -68,7 +70,8 @@ Alternatives not taken:
   - **the evidence**: the statement that filled each requirement, by its digest;
   - the version of the rules, the number of the permission copy, and the generation of each change it read;
   - the digest of the move before it on the same ref, and its own digest over all of this.
-- **Whether a commit is on `main`, and before which other, is answered from the moves' positions.** An import records its first move with the source's first-parent line.
+- **The move is the record of the checks it owes** (ADR 0113, ADR 0114).
+- **An import records one move**, to the source's newest commit. What came before it is in the commits.
 - **The digests make a change to the record visible** to anyone holding a later digest. They do not stop whoever controls the database.
 - **Every record names the version of its form.** Its digest is taken over one fixed byte form of the recorded fields.
 
@@ -81,12 +84,12 @@ Alternatives not taken:
 ### A landing
 
 1. Read, in one round trip: the ref, the change, its statements in force, the rules, the permission copy's number and age, and the grants that apply.
-2. Read from the store the folders not in memory, compute the new folders and the commit, and judge the rules.
-3. The store confirms the new objects and holds them until a stated time (ADR 0113).
+2. Compute the new folders and the commit from the folders in memory, reading from the store those that are not, and judge the rules.
+3. The store confirms the new objects in one batch and holds them, for an hour as the ledger counts it (ADR 0113).
 4. In one transaction and one round trip, before that time: check that the ref, the generation of each change, the rules and the permission copy are the ones judged; then write the version, the move with its evidence, and the ref.
 
-- **Anything different at step 4 means judging again.** Nothing of the attempt is recorded; its objects are collected later.
-- **Three round trips when the folders are in memory, four when not**, counted by a test. The gate per process stands (ADR 0039).
+- **Anything different at step 4 means judging again.** Nothing of the attempt is recorded, and its objects are collected later (ADR 0113).
+- **Three round trips where the folders are in memory**, counted by a test. A folder that is not costs what ADR 0113 says. The gate per process stands (ADR 0039).
 - **Batching is not decided.** Measured as above, one transaction for several landings gave 614 a second. The record allows it: each landing is still its own move.
 
 ### Answers
@@ -138,7 +141,7 @@ A prototype of about 1,070 lines ran changes, versions, statements, rules and mo
 | The generation catches a statement that arrives while a landing is judged | A test that adds a withdrawal between steps 1 and 4, for each kind |
 | Withdrawing by name, and naming what a result replaces, need no order | A property test that delivers the same statements in every order and gets one answer |
 | Work session fields are available from the agents in use | The first integration that fills them |
-| Three to four round trips, with statements and rules in them, keep up with 35 landings a second | The landing test of the gate stage: 1,000,000 files, 1 ms to the database |
+| Three round trips, with statements and rules in them and with the store apart, keep up with 35 landings a second | The landing test of the gate stage: 1,000,000 files, 1 ms to the database |
 | The record grows by 810,000 to 2,340,000 rows a day at the target | A calculation. The scale stage loads one day of it and measures landing beside it |
 
 ## Consequences
@@ -156,5 +159,5 @@ A prototype of about 1,070 lines ran changes, versions, statements, rules and mo
 - A field of who, of evidence or of a session is found missing after data has been kept.
 - Statements of one change are frequent enough that landings are judged again and again because of its generation.
 - Personal data or a secret is found in a skeleton.
-- A landing is measured at more than four round trips, or the ledger's transaction is the larger part of its time.
+- An ordinary landing is measured at more than three round trips, or the ledger's transaction is the larger part of its time.
 - Nobody fills in work sessions.
