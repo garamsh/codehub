@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::domain::access::actor::Actor;
 use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::check::{Command, Timeout};
 use crate::domain::checks::job::ProducedFile;
@@ -71,6 +72,9 @@ pub struct NewRun {
     pub repository: RepositoryId,
     /// The principal who started it and the only one who may read it.
     pub principal: PrincipalId,
+    /// The party that started it for the principal, a bot for a bot's token; `None` where the
+    /// principal started it itself (ADR 0101).
+    pub actor: Option<Actor>,
     /// The workspace's name.
     pub draft: DraftName,
     /// The opening of the workspace the run is of.

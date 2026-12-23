@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use app::domain::access::actor::Actor;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
@@ -60,14 +61,17 @@ fn change(kind: &str, content: Option<Vec<u8>>) -> Result<Change, String> {
     )?))
 }
 
-/// A draft's identity, version, base, description and time of last record, and one of its
-/// changes' path, kind and content; the change is null for a draft with none.
+/// A draft's identity, version, base, description, time of last record and actor's issuer and
+/// subject, and one of its changes' path, kind and content; the change is null for a draft with
+/// none.
 type Row = (
     i64,
     i64,
     Option<Vec<u8>>,
     String,
     i64,
+    Option<String>,
+    Option<String>,
     Option<Vec<u8>>,
     Option<String>,
     Option<Vec<u8>>,
@@ -80,18 +84,23 @@ impl DraftStore for PostgresDraftStore {
         repository: RepositoryId,
         draft: &DraftId,
         base: Option<Address>,
+        actor: Option<&Actor>,
     ) -> Result<Draft, DraftStoreError> {
-        // The no-op update keeps the base of a draft already held.
+        let (actor_issuer, actor_subject) = conversion::actor_columns(actor);
+        // The no-op update keeps the base and the actor of a draft already held.
         self.statements
             .query(
-                "insert into drafts (repository, principal, name, base) \
-             values ($1, $2::uuid, $3, $4) \
+                "insert into drafts (repository, principal, name, base, actor_issuer, \
+             actor_subject) \
+             values ($1, $2::uuid, $3, $4, $5, $6) \
              on conflict (repository, principal, name) do update set name = drafts.name",
             )
             .bind(repository_column(repository)?)
             .bind(conversion::principal_column(draft.principal))
             .bind(draft.name.as_str())
             .bind(base.as_ref().map(|base| base.digest().as_slice()))
+            .bind(actor_issuer)
+            .bind(actor_subject)
             .execute(&self.pool)
             .await
             .map_err(backend)?;
@@ -202,7 +211,8 @@ impl DraftStore for PostgresDraftStore {
             .statements
             .query_as::<Row>(
                 "select d.id, d.version, d.base, d.description, \
-             floor(extract(epoch from d.recorded_at))::bigint, c.path, c.kind, c.content \
+             floor(extract(epoch from d.recorded_at))::bigint, d.actor_issuer, d.actor_subject, \
+             c.path, c.kind, c.content \
              from drafts d \
              left join draft_changes c on c.draft = d.id \
              where d.repository = $1 and d.principal = $2::uuid and d.name = $3",
@@ -213,9 +223,13 @@ impl DraftStore for PostgresDraftStore {
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?;
-        let Some((id, version, base, description, recorded_at, ..)) = rows.first() else {
+        let Some((id, version, base, description, recorded_at, actor_issuer, actor_subject, ..)) =
+            rows.first()
+        else {
             return Err(DraftStoreError::NotFound(draft.clone()));
         };
+        let actor = conversion::actor(actor_issuer.clone(), actor_subject.clone())
+            .map_err(DraftStoreError::Backend)?;
         let base = base
             .clone()
             .map(conversion::address)
@@ -241,6 +255,7 @@ impl DraftStore for PostgresDraftStore {
             description,
             recorded_at,
             changes,
+            actor,
         })
     }
 

@@ -8,6 +8,7 @@
 )]
 
 pub mod access;
+pub mod actors;
 pub mod blame;
 pub mod cache_refs;
 pub mod checks;
@@ -36,6 +37,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::source::address::Address;
@@ -297,6 +299,32 @@ pub trait Deployment: Sized + Send + Sync {
                 .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
                 .authenticate(&Self::credential(name))
+                .await
+                .unwrap()
+        }
+    }
+
+    /// The bot `bot` acting for the principal `owner`: a token of the deployment's issuer with
+    /// `owner` as its `sub` and `bot` as its `act`, issued for the device
+    /// `grn:root/iam/device/d1` (ADR 0100), authenticated through the authentication port.
+    fn bot(&self, owner: &str, bot: &str) -> impl Future<Output = Caller> + Send {
+        async move {
+            let credential: Credential = format!("token-{owner}-bot-{bot}").parse().unwrap();
+            let identity = Self::identity_of(owner);
+            let act = Act::from_entries(
+                identity.issuer(),
+                [ActEntry {
+                    issuer: None,
+                    subject: bot,
+                }],
+                Some("grn:root/iam/device/d1".to_owned()),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            self.identity().register_acting(&credential, identity, act);
+            self.authentication()
+                .authenticate(&credential)
                 .await
                 .unwrap()
         }

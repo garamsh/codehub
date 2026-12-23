@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use adapter_oidc::OidcIdentityVerification;
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::Identity;
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use futures_util::future::join_all;
@@ -233,7 +235,8 @@ async fn verifies_a_dex_token_to_the_principal_of_its_user() {
         .await
         .unwrap();
 
-    assert_eq!(alice.issuer(), env("CODEHUB_TEST_OIDC_ISSUER"));
+    assert_eq!(alice.identity.issuer(), env("CODEHUB_TEST_OIDC_ISSUER"));
+    assert_eq!(alice.act, None);
     assert_eq!(alice, alice_again);
     assert_ne!(alice, bob);
 }
@@ -320,7 +323,10 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
         .verify(&credential(&key.sign(&good)))
         .await
         .unwrap();
-    assert_eq!(principal, Identity::new(&stub.issuer, "ada").unwrap());
+    assert_eq!(
+        principal,
+        Verified::identity(Identity::new(&stub.issuer, "ada").unwrap())
+    );
     for (name, change) in cases {
         let mut claims = good.clone();
         claims
@@ -336,7 +342,7 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
 }
 
 #[tokio::test]
-async fn verifies_a_bot_token_to_its_subject_and_not_its_actor() {
+async fn verifies_a_bot_token_to_its_subject_and_keeps_its_actor_beside_it() {
     const BOT: &str = "grn:acme/iam/bot/declaration-1";
     let key = TestKey::generate("k1");
     let stub = Stub::start(key_set(&[&key]), None).await;
@@ -352,12 +358,18 @@ async fn verifies_a_bot_token_to_its_subject_and_not_its_actor() {
         "exp": issued + 3600,
     });
 
-    let principal = verifier
+    let verified = verifier
         .verify(&credential(&key.sign(&claims)))
         .await
         .unwrap();
 
-    assert_eq!(principal, Identity::new(&stub.issuer, BOT).unwrap());
+    assert_eq!(verified.identity, Identity::new(&stub.issuer, BOT).unwrap());
+    // `act` names no issuer, so the actor's is the token's.
+    let act = verified.act.unwrap();
+    assert_eq!(act.actor().issuer(), stub.issuer);
+    assert_eq!(act.actor().subject(), "grn:acme/iam/project/site");
+    assert!(act.chain().is_empty());
+    assert_eq!(act.device(), None);
     for (name, claim, value) in [
         ("wrong audience", "aud", json!("elsewhere")),
         ("expired", "exp", json!(issued - 3600)),
@@ -366,6 +378,88 @@ async fn verifies_a_bot_token_to_its_subject_and_not_its_actor() {
         refused[claim] = value;
         assert_eq!(
             verifier.verify(&credential(&key.sign(&refused))).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn keeps_a_bot_tokens_outermost_act_chain_device_and_run() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    // The shape of ADR 0100: the owner in `sub`, the bot in `act`, an earlier bot nested, the
+    // device in `client_id`.
+    let mut claims = stub.claims("owner");
+    claims["client_id"] = json!("grn:acme/iam/device/d1");
+    claims["bot_run"] = json!("run-7");
+    claims["act"] = json!({
+        "iss": stub.issuer,
+        "sub": "grn:acme/iam/bot/b2",
+        "act": {"iss": "https://earlier.test", "sub": "grn:acme/iam/bot/b1"},
+    });
+
+    let verified = stub
+        .verifier()
+        .verify(&credential(&key.sign(&claims)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        verified.identity,
+        Identity::new(&stub.issuer, "owner").unwrap()
+    );
+    let act = verified.act.unwrap();
+    assert_eq!(act.actor().subject(), "grn:acme/iam/bot/b2");
+    assert_eq!(act.chain().len(), 1);
+    assert_eq!(act.chain()[0].issuer(), "https://earlier.test");
+    assert_eq!(act.chain()[0].subject(), "grn:acme/iam/bot/b1");
+    assert_eq!(act.device(), Some("grn:acme/iam/device/d1"));
+    assert_eq!(act.run(), Some("run-7"));
+}
+
+#[tokio::test]
+async fn rejects_a_token_whose_act_is_malformed_and_accepts_it_without_act() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    let mut good = stub.claims("owner");
+    // A client id that is no string is not recorded, and refuses nothing, as before.
+    good["client_id"] = json!(7);
+    // The control: the same claims without `act` verify, to no actor.
+    assert_eq!(
+        verifier
+            .verify(&credential(&key.sign(&good)))
+            .await
+            .unwrap()
+            .act,
+        None
+    );
+    for (name, act) in [
+        ("not an object", json!("grn:acme/iam/bot/b")),
+        ("null", Value::Null),
+        ("an array", json!([{"sub": "b"}])),
+        ("no sub", json!({"iss": stub.issuer})),
+        ("sub not a string", json!({"sub": 7})),
+        ("empty sub", json!({"sub": ""})),
+        ("iss not a string", json!({"sub": "b", "iss": 7})),
+        ("iss null", json!({"sub": "b", "iss": null})),
+        ("iss with whitespace", json!({"sub": "b", "iss": "a b"})),
+        ("sub with a line break", json!({"sub": "b\nforged"})),
+        (
+            "nested sub with a control character",
+            json!({"sub": "b", "act": {"sub": "a\u{0}"}}),
+        ),
+        ("nested null", json!({"sub": "b", "act": null})),
+        (
+            "nested without sub",
+            json!({"sub": "b", "act": {"iss": stub.issuer}}),
+        ),
+    ] {
+        let mut claims = good.clone();
+        claims["act"] = act;
+        assert_eq!(
+            verifier.verify(&credential(&key.sign(&claims))).await,
             Err(IdentityError::Rejected),
             "{name}"
         );
@@ -571,7 +665,12 @@ async fn verifies_every_token_that_arrives_during_the_first_key_set_fetch() {
     let results = join_all((0..8).map(|_| verifier.verify(&token))).await;
 
     for result in results {
-        assert_eq!(result, Ok(Identity::new(&stub.issuer, "ada").unwrap()));
+        assert_eq!(
+            result,
+            Ok(Verified::identity(
+                Identity::new(&stub.issuer, "ada").unwrap()
+            ))
+        );
     }
     assert_eq!(stub.requests(), 1);
 }

@@ -97,13 +97,12 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 - **`ch` as a release image, `codehub/ch`** (ADR 0086): `deploy/ch.Dockerfile`, pushed by the release workflow `.github/workflows/release.yml` with the server and runner images; `docs/guide/deployment.md` says how another image copies it.
 - **`actions-to-checks`** (ADR 0104): `crates/actions-to-checks`, at `/usr/local/bin/actions-to-checks` in the `codehub/ch` image beside `ch`.
 - **The HTTP API**: the routes of `crates/adapter-http/src/lib.rs`, `/v1/registry/token`, `/healthz`, `/readyz`, `/metrics` and `/.well-known/jwks.json` among them, described by `crates/api-spec/openapi.json` and `crates/api-spec/job.json`.
-- **`GET /v1/principal`** answers `id`, `issuer` and `subject` (`crates/adapter-http/src/principal.rs`); the member API, runner registration and the verbs `member` and `runner register` name a principal by its id (ADR 0091).
+- **`GET /v1/principal`** answers `id`, `issuer` and `subject`, and `actor` where the token names a bot acting for the principal (`crates/adapter-http/src/principal.rs`, ADR 0101); a workspace and a run answer the `actor` that opened or started them (`crates/adapter-http/src/workspace.rs`, `crates/adapter-http/src/runs.rs`), and `ch login` shows the caller as the principal's bot (`crates/ch/src/command.rs`); the member API, runner registration and the verbs `member` and `runner register` name a principal by its id (ADR 0091).
 - **The server's roles** `api`, `runner-api`, `worker`, `migrate`, `bundle` and `all` (`crates/codehub/src/settings.rs`).
 
 ## Decided, not built
 
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
-- **The `actor` in `GET /v1/principal`** and `ch` showing the caller as a principal's bot (ADR 0101).
 
 ## Rationale
 

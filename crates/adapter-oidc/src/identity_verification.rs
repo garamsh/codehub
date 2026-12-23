@@ -1,14 +1,18 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::Identity;
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 /// The signature algorithms a token may use. Everything else, `none` and the HMAC family
 /// included, is rejected before a key is looked up.
@@ -55,6 +59,51 @@ struct Discovery {
 struct Claims {
     iss: String,
     sub: String,
+    /// The party acting for `sub` (RFC 8693 §4.1), read whatever its shape so that a malformed
+    /// one is refused rather than taken for none.
+    #[serde(default, deserialize_with = "present")]
+    act: Option<Value>,
+    /// The device the token was obtained for (RFC 8693 §4.3), recorded where it is a string.
+    #[serde(default)]
+    client_id: Option<Value>,
+    /// The workspace or run the token was obtained for, recorded where it is a string.
+    #[serde(default)]
+    bot_run: Option<Value>,
+}
+
+/// A claim that is present, `null` included, as `Some`; an absent one takes the default, `None`.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+/// The text of a claim that is a string; any other claim is not recorded.
+fn text(claim: Option<Value>) -> Option<String> {
+    match claim {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// The `act` objects of `act`, outermost first: each an object with a string `sub` and, where it
+/// names one, a string `iss` (ADR 0101). Anything else is a malformed `act`, and its token is
+/// rejected.
+fn act_entries(act: &Value) -> Result<Vec<ActEntry<'_>>, IdentityError> {
+    let mut entries = Vec::new();
+    let mut next = Some(act);
+    while let Some(claim) = next {
+        let object = claim.as_object().ok_or(IdentityError::Rejected)?;
+        let subject = object
+            .get("sub")
+            .and_then(Value::as_str)
+            .ok_or(IdentityError::Rejected)?;
+        let issuer = match object.get("iss") {
+            None => None,
+            Some(issuer) => Some(issuer.as_str().ok_or(IdentityError::Rejected)?),
+        };
+        entries.push(ActEntry { issuer, subject });
+        next = object.get("act");
+    }
+    Ok(entries)
 }
 
 impl OidcIdentityVerification {
@@ -176,7 +225,7 @@ async fn get_json<T: DeserializeOwned>(
 
 #[async_trait::async_trait]
 impl IdentityVerification for OidcIdentityVerification {
-    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Verified, IdentityError> {
         let token = credential.as_str();
         let header = decode_header(token).map_err(|_| IdentityError::Rejected)?;
         if !ALGORITHMS.contains(&header.alg) {
@@ -192,9 +241,22 @@ impl IdentityVerification for OidcIdentityVerification {
         // already checked against the allow-list, is the only one it is given.
         let mut validation = self.validation.clone();
         validation.algorithms = vec![header.alg];
-        let data =
-            decode::<Claims>(token, &key, &validation).map_err(|_| IdentityError::Rejected)?;
-        Identity::new(&data.claims.iss, &data.claims.sub).map_err(|_| IdentityError::Rejected)
+        let claims = decode::<Claims>(token, &key, &validation)
+            .map_err(|_| IdentityError::Rejected)?
+            .claims;
+        let identity =
+            Identity::new(&claims.iss, &claims.sub).map_err(|_| IdentityError::Rejected)?;
+        let act = match &claims.act {
+            None => None,
+            Some(act) => Act::from_entries(
+                &claims.iss,
+                act_entries(act)?,
+                text(claims.client_id),
+                text(claims.bot_run),
+            )
+            .map_err(|_| IdentityError::Rejected)?,
+        };
+        Ok(Verified { identity, act })
     }
 }
 

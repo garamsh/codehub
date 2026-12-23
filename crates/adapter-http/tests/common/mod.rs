@@ -11,6 +11,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::principal::Identity;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::checks::job::JobId;
@@ -200,6 +201,32 @@ impl Api {
         self.stores
             .identity
             .register(&token.parse().unwrap(), Self::identity(name));
+        token
+    }
+
+    /// The bearer token of the bot `bot` acting for the principal `owner`: `owner` its `sub`
+    /// and `bot` its `act`, as the login module issues a bot's token (ADR 0100).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `owner` or `bot` is not a valid subject.
+    #[must_use]
+    pub fn bot_token(&self, owner: &str, bot: &str) -> String {
+        let token = format!("token-{owner}-bot");
+        let act = Act::from_entries(
+            "https://id.test",
+            [ActEntry {
+                issuer: None,
+                subject: bot,
+            }],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        self.stores
+            .identity
+            .register_acting(&token.parse().unwrap(), Self::identity(owner), act);
         token
     }
 

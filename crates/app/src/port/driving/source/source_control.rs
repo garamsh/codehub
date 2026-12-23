@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::domain::access::actor::Actor;
 use crate::domain::access::principal::Caller;
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
@@ -1008,6 +1009,9 @@ pub struct Workspace {
     /// The paths the workspace changes, in path order. A path whose change leaves the base's file
     /// as it is is not listed.
     pub changes: Vec<ChangedPath>,
+    /// The party that opened the workspace for its principal, a bot for a bot's token; `None`
+    /// where the principal opened it itself (ADR 0101).
+    pub actor: Option<Actor>,
 }
 
 /// One path a workspace changes.

@@ -119,6 +119,7 @@ async fn a_deleted_repository_is_pruned_and_a_purged_one_forgotten() {
             &Deletion {
                 at: NOW,
                 by: ada.principal().id(),
+                actor: None,
             },
         )
         .await
