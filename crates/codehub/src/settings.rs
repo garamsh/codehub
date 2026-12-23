@@ -1821,7 +1821,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 88, "{all:?}");
+        assert_eq!(all.len(), 98, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1887,6 +1887,18 @@ mod tests {
             "collection-interval-hours",
             "collection-grace-days",
         ];
+        let login = [
+            "login-listen",
+            "login-issuer",
+            "login-audience",
+            "login-postgres-url",
+            "login-postgres-pool-size",
+            "login-key-file",
+            "login-key-id",
+            "login-introspection-client-id",
+            "login-introspection-client-secret",
+            "login-access-token-lifetime",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -1900,6 +1912,7 @@ mod tests {
                 &purge,
                 &backup,
                 &collection,
+                &login,
             ]),
         );
         without(
@@ -1916,6 +1929,7 @@ mod tests {
                 &owed_checks,
                 &backup,
                 &collection,
+                &login,
             ]),
         );
         without(
@@ -1928,6 +1942,7 @@ mod tests {
                 &overload_settings,
                 &replica,
                 &migration,
+                &login,
             ]),
         );
         assert_eq!(
@@ -1935,6 +1950,7 @@ mod tests {
             [
                 "log-filter",
                 "log-format",
+                "login-issuer",
                 "postgres-acquire-timeout",
                 "postgres-migrate-url",
                 "postgres-pool-size",
@@ -1943,6 +1959,12 @@ mod tests {
                 "postgres-url"
             ]
         );
+        let mut login_role: Vec<&str> = ["log-filter", "log-format"]
+            .into_iter()
+            .chain(login)
+            .collect();
+        login_role.sort_unstable();
+        assert_eq!(options_of("login"), login_role);
     }
 
     #[test]
