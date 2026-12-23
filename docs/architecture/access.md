@@ -25,12 +25,13 @@ Who is calling the system and whether the call is allowed: the ports the core us
 
 ### The copy of permissions and passes (ADR 0117)
 
-- **Each system that decides keeps a numbered copy of permissions**, given out by the directory. A landing is judged by the newest one the ledger has, which its record names.
-- **Under codehub's own grants** the copy is the grants. The call that takes one away is answered when the ledger has the new copy, or says by when it will.
-- **Under an outside that only answers AuthZEN**, garam today, the copy is the answers received, each kept for one principal, bot, action and resource. What was never asked is not there when the outside stops. An outside that sends its grants is given a port when one can.
-- **Limits**: 60 seconds for moving a ref and for reading; a pass for one object 15 minutes, 5 once clients ask for a new one by themselves; a bot's token 600 seconds (ADR 0102). Past the first, a landing is answered `busy` and nothing moves.
-- **The longest that access taken away can still work**: 60 seconds for a landing or a read under an outside, at once under codehub's own grants when the call is answered, and the pass's lifetime more for an object already granted.
+- **Each system that decides keeps a numbered copy of permissions**, given out by the directory, which keeps what each number changed and by whom. A landing is judged by the newest one the ledger has, and its record says which permissions it used.
+- **Under codehub's own grants** the copy is the grants. The call that takes one away is answered when the ledger has the new copy. It has no age while all systems share one database.
+- **Under an outside asked by AuthZEN**, garam today, the copy is the answers received, each kept for its whole question: principal, action, resource, path and bot. So a landing on paths not just asked about always asks. An outside that can tell that something changed is given a port when one does.
+- **Limits**: 60 seconds for an outside's answer, counted from when it was asked; a pass for one object 15 minutes, 5 once clients ask for a new one by themselves; a bot's token 600 seconds (ADR 0102). Past the first, a landing is answered `busy` and nothing moves.
+- **The longest that access taken away can still work**: 60 seconds for a landing or a read under an outside, from when its policy service has the change, at once under codehub's own grants when the call is answered, and the pass's lifetime more for an object already granted.
 - **A pass covers one object**, given for a path the caller may read. One for many objects comes with the caches, for callers who may read the whole repository.
+- **A bot's request to land** is made with `write` within its scope, and carried out within its owner's permission, that scope and its narrowing at that moment (ADR 0116).
 - **The checks on a bot's token are made on every call** and never kept (ADR 0102).
 
 ### Ports

@@ -49,7 +49,25 @@ Alternatives not taken:
 - **Where the plan is not certain, more is run and never less:**
   - a changed file that no check claims runs every check of its area, and of the whole repository where it lies in none;
   - a planner that fails, or takes longer than its timeout, has every check of the changed areas run.
-- **A plan that leaves something out is found in three ways**: a job is given only the files its check declares, so an undeclared one is missing; the rule above for unclaimed files; and once a day every check runs at the newest `main` with no result reused.
+- **An undeclared file shows by not being there**: a job is given only the files its check declares, so a check that reads another one fails.
+- **Once a day every check runs at the newest `main` with no result reused.** This finds what changed outside the files, such as an image, a clock or a service, and checks that disagree with themselves. It does not find an undeclared file, since it is given the same files.
+
+### When a check passes
+
+The same rule holds for a requirement (ADR 0116), for `last-green` and for reusing a result:
+
+- **A check passes at a key where its last runs there passed: one if it never failed at that key, and three in a row for each time it failed.** After one failure three, after two six.
+- **Where a check fails, checks run it again by themselves** until it passes or fails a second time. A check that passes after failing is marked flaky at that key, and its owner is told.
+- **What this gives, calculated:**
+
+| A single run fails | Passes in the end, after a first failure | With one later pass being enough |
+|---|---|---|
+| 1 % of the time | nearly always | always |
+| 10 % | 98 % | always |
+| 50 % | 14 % | always |
+| 80 % | 1 % | always |
+
+- So a check that is rarely wrong never shuts a door for good, and one that mostly fails is not let through by asking often. Runs that were cancelled or could not run count as neither.
 
 ### When a result is reused
 
@@ -59,7 +77,7 @@ A result is reused where all of these hold. Otherwise the check runs.
 - The run was made by the checks system, on a runner the author of the change could not write to.
 - Only the checks system can write to the cache of results.
 - The check is not declared to read the clock or the network.
-- It passed, and not after failing with the same key.
+- It passes at that key, as above.
 
 ### When checks run
 
@@ -70,41 +88,47 @@ A result is reused where all of these hold. Otherwise the check runs.
 
 ### From a failure to a revert
 
-1. **Run the failed check again** at the same version. If it passes, the check is marked flaky at that key, nothing is reverted, and its owner is told.
-2. **Find the cause** among the landings since the check last passed whose changes the check reads, by halves. One landing needs no search.
-3. **Confirm it**: run the check twice at the version before the suspect and twice at the suspect. Only passes before and failures after confirm it.
-4. **Ask the ledger for a revert**, by a request that names the landing and carries the runs as its reason. It is judged and merged like any landing.
+1. **Run the failed check again** at the same version. If it passes as above, nothing is reverted.
+2. **Find a suspect** by halves: the first landing since the check last passed at which it fails, among those whose changes the check reads.
+3. **Try `main` as it is now without the suspect**, before asking for anything: the check twice at the newest `main`, and twice at the newest `main` with the suspect's edits taken out. Failing twice and then passing twice confirms it.
+4. **If it still fails without the suspect, set the suspect aside** and look again among the landings after it, each tried without those set aside. When `main` passes without all of them, each is put back in turn, and only those without which it fails are confirmed. After three suspects the search stops.
+5. **Ask the ledger for a revert** of each confirmed landing, by a request that names it and carries the runs as its reason. The right it is judged by is in ADR 0116.
 
+- **Step 3 takes the place of trying the version before the suspect and the suspect itself**, for the same four runs. It tries what will be on `main` afterwards. The older pair can both hold for a landing that was reverted or repaired since: with one landing breaking a check, a second breaking it otherwise and the first reverted, it blames the first for ever. Step 4 then finds the second.
+- **A landing already undone is no suspect to revert.** One whose edits do not come out without a conflict is not reverted, and its owner is told.
 - **Without a confirmed cause nothing is reverted.** `last-green` stays, the failure is shown, and the owners of the landings in question are told.
 - **A landing is reverted at most once, a revert is never reverted automatically, and a revert that conflicts is recorded and left** (ADR 0035). Landing the work again is a new landing and can be reverted again.
 - **The change is open again after its revert**, and the principal who answers for it is told, since the session that did the work is probably gone.
-- **A check that disagrees with itself in more than 5 % of its last 100 runs loses the power to revert**, and keeps showing its results. It gets it back below that.
+- **A check that disagrees with itself in more than 5 % of its last 200 runs loses the power to revert**, and keeps showing its results. It gets it back when it is below 3 % of 200. A run counts as disagreeing where another at the same key ended the other way.
+  - Calculated: a check with a true rate of 2.1 % is over the line in 0.4 % of such windows, and one with 4.5 % in 29 %. A window that moves with every run crosses it more often than one looked at once, and the lower line for getting it back keeps it from going to and fro.
+  - Losing the power undoes nothing and only waits for a person, so an error here is cheap.
 
 ### The first shape
 
-The first build has: following by position, conclusions as statements, the daily full run, and the four steps above with a search by halves. **Batches and the planner come with the scale stage.** Until then each landing's affected checks run, as now.
+The first build has: following by position, conclusions as statements, the daily full run, when a check passes, and the five steps above. **Batches and the planner come with the scale stage.** Until then each landing's affected checks run, as now.
 
 **What this supersedes**, statement by statement. What is not listed stands.
 
 | ADR | Superseded | Stands |
 |---|---|---|
-| 0035 | "Each landing on `main` queues one job per check of the landed changeset"; "When a blocking check of a changeset fails or times out, the server lands a new changeset on `main` that undoes that changeset's delta", now after the four steps | Blocking or not, when `last-green` moves, at most one revert, cancelled checks revert nothing |
-| 0049 | "A check whose key already passed is not run", for the daily run, checks declared to read the clock or the network, and passes after a failure | Declaration, `needs`, outputs, caches, order, planning; `inputs` as what a check is given |
+| 0035 | "Each landing on `main` queues one job per check of the landed changeset"; "When a blocking check of a changeset fails or times out, the server lands a new changeset on `main` that undoes that changeset's delta", now after the five steps | Blocking or not, when `last-green` moves, at most one revert, cancelled checks revert nothing |
+| 0049 | "A check whose key already passed is not run", for the daily run, checks declared to read the clock or the network, and passes too few after a failure | Declaration, `needs`, outputs, caches, order, planning; `inputs` as what a check is given |
 | 0076 | with ADR 0114: checks follow the moves in place of an owed entry | Queuing is idempotent |
 
 ### Not yet verified
 
 | Promise | What verifies it |
 |---|---|
-| The four steps leave no wrong revert at our rate of disagreement | The model gave none in ten days at the target. A run over our own repository with injected failures and injected flakiness, then the comparison with GitHub |
-| The confirming runs cost little | The model says about 36 machines at the target. The same run, with machine time counted |
+| The steps revert an innocent change less than once in a thousand | A run with failures and flakiness injected, at least 3,000 reverts long: none wrong in 3,000 puts the rate under 0.1 % with 95 % confidence. The comparison with GitHub is too short to show it: none in 200 says only under 1.5 % |
+| The search finds the cause that is still there | The same run, with landings already reverted, repaired by hand, and two causes at once. A model of the steps did it for all three. In 60,000 random histories it blamed no innocent change with 0 and 1 % of runs wrong, and 48 of 23,248 with 5 % |
+| The confirming runs cost little | An earlier model, with the older four runs, says about 36 machines at the target. The same run, with machine time counted |
 | The shares measured on three repositories hold elsewhere | The comparison, for ours only |
-| The daily run finds what a plan leaves out | A test repository with a file read and not declared |
-| 5 % of 100 runs is the right line | Watching it on our repositories |
+| An undeclared file is noticed at once | A test repository with a file read and not declared |
+| 5 % and 3 % of 200 are the right lines | Watching it on our repositories |
 
 ## Consequences
 
-- A broken change stays on `main` a little longer, for the time of a rerun, a search and four runs. Fewer good ones are undone.
+- A broken change stays on `main` a little longer, for the time of a rerun, a search and four runs, and longer where there is more than one cause. Fewer good ones are undone.
 - Deployment has to start from `last-green`, as before, and more so.
 - Not every version of `main` has results of its own.
 - Checks can stop, move or be replaced without a landing noticing, where the rules do not ask for one.
@@ -114,6 +138,6 @@ The first build has: following by position, conclusions as statements, the daily
 
 - A confirmed revert turns out to be of an innocent change more than once in a thousand.
 - Failures wait unreverted for want of confirmation, and `last-green` stands still for hours.
-- The daily run often finds failures the plans had left out.
+- A file that a check reads and does not declare goes unnoticed.
 - Owners do not act on checks marked flaky, and most of them lose the power to revert.
 - Confirming takes more machine time than checking.

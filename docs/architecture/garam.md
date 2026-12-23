@@ -24,7 +24,7 @@ What codehub holds of garam: the AuthZEN `grn` profile that speaks garam's contr
 ## Decided, not built
 
 - **`context.actor` on a bot's call in the `grn` profile** (ADR 0102), with the rest of ADR 0102's checks in `access.md`.
-- **garam's answers kept for up to 60 seconds** (ADR 0117): codehub goes on for that long when garam stops, and access taken away there can work that much longer. More takes garam sending its grants.
+- **garam's answers kept for up to 60 seconds** (ADR 0117), each for one principal, action, resource and whole context, `path` and `actor` included. codehub goes on that long for what was just asked; a landing on other paths asks garam each time. Access taken away works for up to 60 seconds after garam's policy service has the change, and how long a change takes to get there is garam's. garam sends no list of grants, since its policies do not reduce to one; a notice that an organisation's permissions changed has a place.
 
 ## Rationale
 

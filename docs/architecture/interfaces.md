@@ -54,7 +54,7 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
   - **run**: a command on a runner over the workspace, with nothing laid out for the caller (ADR 0051);
   - **seal**: turn the workspace into a version of a change, answered with the change's number and the version (ADR 0115). `land` does it by itself where the caller did not.
 - **Every answer from the index says how far it has read**, and a caller may ask for at least the position its own landing was given (ADR 0119).
-- **A landing is answered in ADR 0115's terms.** `moved` is 200. `missing`, `conflict`, `changed` and `expired` are 409, told apart by a field, and `missing` lists each requirement with why. `busy` is 503 with `Retry-After`. A caller may send an attempt id and ask again with it after a lost answer.
+- **A landing is answered in ADR 0115's terms.** `moved` is 200. `missing`, `conflict`, `changed` and `expired` are 409, told apart by a field, and `missing` lists each requirement with why, naming no check whose file the caller may not read (ADR 0112). `moved` also lists what did not arrive. `busy` is 503 with `Retry-After`. A caller may send an attempt id and ask again with it after a lost answer.
 - **Credentials are not decided here.** What the server accepts is in `access.md`; interfaces carry what it defines.
 
 ### `ch` verbs

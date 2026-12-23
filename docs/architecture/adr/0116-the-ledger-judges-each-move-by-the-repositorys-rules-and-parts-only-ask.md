@@ -39,21 +39,35 @@ Alternatives not taken:
 
 | Kind | Filled when |
 |---|---|
-| `check` | a result of the named check in force is a pass and none in force is anything else, all given by the checks system. `on = "asked"` takes the version that was asked for; `on = "result"` takes exactly what will land |
-| `approve` | the given number of principals who may write the area approved, none of them an author of it |
+| `check` | the named check passes at its key as ADR 0118 defines it, said by the checks system and by no one else. `on = "asked"` takes the version that was asked for; `on = "result"` takes exactly what will land |
+| `approve` | the given number of people approve, each holding `write` on the area both when they said it and now, none of them an author of it |
 
-- **An author is every principal who answers for a version of the change, for a version it came from, or for any version in the repository with the same edits.** So making the same work again as a new change does not make its author a reviewer.
-- **What is said about one version counts for a later one only where the edits are the same** and the server carried it without a merge. A version settled by hand, or merged, starts with nothing. What was said about the earlier one is shown apart, as said of the original.
-- **The answer names each requirement not met and why**: absent, failed, withdrawn, given by someone not entitled, or about other content. It says what would meet it.
+- **A failure is not undone by one later pass.** At the same key a check that failed passes again only after three passes in a row for each failure (ADR 0118). So running it until it passes once gains nothing, and a check marked flaky does not shut the door for good.
+- **Only a person's own approval counts in the first build.** A bot may state one, and it fills nothing: it would be its owner's second voice. To state an approval at all asks `read` on the whole of what is approved.
+- **An author is every principal who answers for a version of the change, for a version it came from, or for any version in the repository with the same edits** (`edits-v1`, ADR 0115). So making the same work again as a new change does not make its author a reviewer.
+- **What is said about one version counts for a later one only where the edits are the same**, which is so where the server carried it without a merge. A version settled by hand, or merged, starts with nothing. What was said about the earlier one is shown apart, as said of the original.
+- **The answer names each requirement not met and why**: absent, failed, withdrawn, given by someone not entitled, or about other content. It says what would meet it. A check whose file the caller may not read is not named (ADR 0112).
 - **A move that brings no change is allowed only where the rule for that ref says so.** "Everything that arrives is approved" is true of nothing.
-- **A move that takes changes away from a ref is refused**, unless the rule for that ref allows it. No rule can allow it for `main`.
+- **A move that goes back is refused**: one to a commit that does not hold the one the ref points at now, or to nothing. The rule for a ref may allow it, and no rule can for `main`.
+
+### Reverting
+
+- **A revert is not a move that goes back.** It is a new commit on `main` that takes a landing's edits out, and `main` goes forward.
+- **A person's or a bot's revert is a landing like any other**, with their `write` and the rules.
+- **An automatic one is made by the checks system's principal under a right of its own.** The right is given by the installation, by no grant and by no outside decision point, and lets it do this one thing. The ledger itself checks that:
+  - a cause was confirmed as ADR 0118 says, for a blocking check, and the statement names the landing;
+  - the landing is on `main`, was not undone before, and is not itself an automatic revert;
+  - the content is what the ledger's own merge makes by taking that landing out of `main`, and nothing else.
+- **It waits for no approval and no other requirement by default**, in `review/1` as in `trunk/1`: `main` is broken meanwhile, and what it goes back to had passed the rules. A rule may ask for approval of automatic reverts too, and they then wait as a request.
+- Today's server reverts without asking anyone either. This says what it may do.
 
 ### Landing by request
 
 - **A `request` statement asks for one exact version, by name and digest, on one ref.** While it is in force a part may carry it out.
-- **It counts as the requester landing it.** The move is judged by the requester's permission at that moment, not the part's and not as of the request. The record names both.
+- **Making one asks `write` on every path the version changes**, as landing does. For a bot that is judged under its owner's permission, its token's scope and its narrowing, and the scope is written into the request. A bot whose scope is only `repo.propose` cannot make one.
+- **It counts as the requester landing it.** The move is judged at that moment by what the requester may do, not by what the part may. For a bot that is its owner's permission now, within the scope written in the request, within its narrowing now. The record names both.
 - **It covers that version and nothing else.** The server may carry it onto a newer `main`; where that takes a merge, the requirements are judged on what the merge made. A conflict goes back to the requester.
-- **It ends** when it is withdrawn, when it is carried out, when the requester may no longer write, or after a day unless the rules give another time.
+- **It ends** when it is withdrawn, when the version lands by any way, when a newer version of the change is sealed, when the requester may no longer write, or after a day unless the rules give another time.
 - **A part cannot ask in a person's name.**
 
 ### Parts
@@ -83,7 +97,7 @@ A part is a program that watches the record and asks for moves: a queue, an auto
 
 - **New rules are tried before they are in force.** The server judges the last landings and the next change of `rules` by them, and shows what would have been refused. Rules under which nobody who exists could change `rules` again are refused.
 - **Rules that do not parse are refused**, and the ones in force stay.
-- **The key for emergencies is the operator's.** A command of the server binary, run where the database can be reached, puts `rules` back to an earlier position. It asks no outside service, it cannot move `main`, and it is recorded as a move made with the key and shown to every reader of the repository.
+- **The key for emergencies is the operator's.** A command of the server binary, run where the database can be reached, puts `rules` back to what it held at an earlier position, or to no rules at all, which is `trunk/1`; without that, first rules that lock everyone out would have nothing to go back to. It asks no outside service, it cannot move `main`, and it is recorded as a move made with the key, at the next position, and shown to every reader of the repository.
 
 ### The first shape
 
@@ -91,19 +105,31 @@ The first build has: the `rules` ref and `rules.toml`; the two kinds above; area
 
 ### The attacks are tests before the code is
 
-The 43 attacks and what the reviewers found are written as tests of the repository first, and shown to fail against a judge that allows everything. The ones the reviewers found:
+The prototype's attacks aim at rules the first judge does not have, on refs such as `area/*`, `best/*` and `won/*`. So the 43 go into three groups, by name:
+
+| Group | Attacks | What is done |
+|---|---|---|
+| **Said in the first build's rules**: 11 | a newer failed check of the same content; a check's pass stated by the lead; parts checked apart and never together; landing after the request was withdrawn; the version swapped after the request; only the lower part landed; a contributor asks in the manager's place; the manager of another area asks; a bot decides for a person; the lead changes the rules; the lead moves a ref by rules of its own | tests now |
+| **Rewritten as promises of the ledger**: 10 | `main` moved backwards; `main` moved directly past its rules; the same line landed twice; landing what is already on `main`; an accepted contribution dropped in silence; the upper part rewritten under the same change; the lead adds a version of its own to another's change; a bot adds one to a change that has won; files put in by going back sideways; files of another area slipped in | tests now, against moves, versions and areas |
+| **Left until their kind of rule exists**: 22 | an area's line moved by a contributor; or by another area's manager; a line landed that nobody asked for; a copied attempt; a near copy; publicly shown work claimed first; a score given to oneself; by someone with the same accountable person; by a second judge; after the deadline; a decision before the deadline; a worse attempt called the best; one chosen that is not the best; one that lost put on `main`; attempts stacked on each other, three ways; two attempts submitted; a wrong task's name; a second attempt at a finished task, two ways | named in the test file, skipped with the kind each waits for |
+
+- **Copying another's work and claiming it first has no sentence here that stops it.** The edits row of ADR 0115 keeps who had the edits first, so a later rule can ask.
+- Every test of the first two groups fails against a judge that allows everything, and has a control that is allowed.
+
+What the reviewers found is all in the first two groups:
 
 | Attack | Closed by |
 |---|---|
 | A checked version is carried with content settled by hand, and the old result lets the new content in | Results count only for the same edits, carried without a merge |
-| Reverted work is fixed on its old base and landed again, and most of it silently does not arrive | An older base is refused (ADR 0115) |
-| An approval is taken back while the landing is judged | The generation (ADR 0115) |
+| Reverted work is fixed on its old base and landed as a new change, and most of it silently does not arrive | A base that holds an undone landing on the same paths is refused (ADR 0115) |
+| An approval is taken back while the landing is judged | One snapshot, and rows held until the commit (ADR 0115) |
+| A bot that may only propose asks for a landing its owner may make | A request asks `write` within the bot's scope |
 | An approval is given, taken back, given and taken back again, and the last is dropped as a repeat | A repeat without an attempt id is a new statement (ADR 0115) |
-| The same edits are made again as a new change, and their author approves them | Authors are counted by the edits |
+| The same edits are made again as a new change, and their author approves them | Authors are counted by the edits, and the count is checked at the move (ADR 0115) |
 | Someone adds a useless version to another's change and voids its approvals | Only the owner adds versions (ADR 0115) |
 | A new ref is made where nothing arrives, so every approval is there | A move that brings nothing needs its own permission |
 | A change dropped by hand while settling counts as arrived | What arrives is told from the content, not the names |
-| A failed check is run until it passes once | A later result replaces the one it names, and flaky passes are marked (ADR 0118) |
+| A failed check is run until it passes once | Three passes in a row for each failure at a key (ADR 0118) |
 | Hundreds of notes on a change make its rule too costly to judge | Unknown kinds are not read by a requirement |
 
 **What this supersedes**, statement by statement. What is not listed stands.
@@ -128,6 +154,8 @@ The 43 attacks and what the reviewers found are written as tests of the reposito
 - A repository can ask for review or a fixed scan without a change to codehub.
 - Agents are told what is missing in a form they can act on.
 - A mistake in a queue delays landings and cannot let one through.
+- A bot's owner has to approve in person.
+- A revert can reach `main` without a person's approval in `review/1`, where the rules do not ask otherwise.
 - Some rules people will want cannot be said in the first form, and have to wait.
 - A branch-like ref now holds something other than source, and shows in the list of refs.
 

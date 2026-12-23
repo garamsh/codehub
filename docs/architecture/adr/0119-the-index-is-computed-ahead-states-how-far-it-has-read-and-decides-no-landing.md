@@ -29,6 +29,7 @@ Alternatives not taken:
 - **A caller may ask for at least a position**, such as that of its own landing. The index waits up to a limit, 10 seconds at first, and then answers `behind` with the position it has.
 - **It shows only what the caller may read.** Each result carries its paths and is left out with no trace where one is not readable (ADR 0064), and so are counts.
 - **The first search reads the files of the named version** under a path prefix, with a literal or a regular expression that runs in linear time, up to a limit of bytes, and says where to continue. It needs no index and is always right. An index of content takes its place behind the same route when a measurement asks for one.
+- **It needs the store.** Where the store has stopped, the first search has too (ADR 0114).
 
 **What this supersedes:** nothing. It adds to ADR 0011's one mechanism of derivation, ADR 0081's history and blame, and ADR 0113's index.
 

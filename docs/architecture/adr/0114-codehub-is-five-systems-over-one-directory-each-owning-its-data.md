@@ -9,13 +9,13 @@ Append-only: once merged, the body below is not rewritten. A fact later found wr
 
 codehub is built as one application over one PostgreSQL schema (ADR 0014, ADR 0022). Its parts will not grow together. Issue #499 sets the target at 30,000 landings and 25,000,000 checkouts a day, and ten times that. Those two figures are what Anthropic reports of its own repository (https://www.anthropic.com/engineering/redesigning-source-control).
 
-The load that follows, **calculated and not measured**, with a peak taken as ten times the mean:
+The load that follows, **calculated and not measured**, with a peak taken as ten times the mean. The bandwidth row is a mean, as it says:
 
 | Load | At the target, peak | At ten times it, peak |
 |---|---|---|
 | Landings | 3.5 a second | 35 a second |
 | Checkouts | 2,894 a second | 28,935 a second |
-| Bytes a regional cache serves on average, when 99 % is found on the machine (25 GB a checkout) | 72 GB/s | 723 GB/s |
+| **Mean** bytes a regional cache serves, when 99 % is found on the machine (25 GB a checkout) | 72 GB/s | 723 GB/s |
 | Saves of unfinished work | 2,430 a second | 24,300 a second |
 | Records of who said what | 271 a second | 2,708 a second |
 | Machines running every check on every landing, four cores each | 1,000 to 4,800 | 10,000 to 48,000 |
@@ -43,7 +43,7 @@ Alternatives not taken:
 | **Checks** | plans, jobs, runs, runners, logs, per-test results, the result cache, build caches (ADR 0118) | whether a landing is allowed |
 | **Index** | search, history, blame and what depends on what, all computed ahead (ADR 0119) | anything that cannot be rebuilt |
 
-- **The directory is none of the five. It is a small part they all use.** It owns organisations, repositories' names, ids and settings, principals and their identities, teams, members, grants, bots' narrowings, and later an organisation's own rules.
+- **The directory is none of the five. It is a small part they all use.** It owns organisations, repositories' names, ids and settings, principals and their identities, teams, members, grants, bots' narrowings, the installation's own id, the allowance of the rate limit, when each repository is next backed up, and later an organisation's own rules.
   - It is apart from the ledger because it spans repositories, and the ledger is to be divided by repository.
   - It changes seldom and is read on every request, so the others read a copy (ADR 0117), never its tables on the way to a landing.
 - **The registry and the login module stay beside the five** (ADR 0097, ADR 0108). They use the directory and the object store, and none of the five calls them.
@@ -55,14 +55,14 @@ A call is made through a port the caller declares. A pair not listed does not ca
 | Caller | May call | For |
 |---|---|---|
 | Ledger | Store | confirming that a commit and all it needs is stored |
-| Store | none | |
+| Store | none | it is given what is held, below |
 | Workspaces | Store, Ledger | content; the base, and sealing |
 | Checks | Ledger, Store, Workspaces | the moves of `main`, giving a conclusion, asking for a revert; content; a run's files and its write-back |
 | Index | Ledger, Store | the moves of refs; content |
 | Directory | none | it is read, and gives out its copy |
 
 - **Every system may read the directory's copy.**
-- **The API and `ch` call every system**, and compose an answer from several.
+- **The API and `ch` call every system**, and compose an answer from several. So do the background jobs of the `worker` role that span systems: collection, purge, backup.
 
 ### What crosses, and how
 
@@ -75,10 +75,10 @@ The two crossings meant to exist are **sealing** and **receiving the copy of per
 | A landing's checks | The move is the record of the checks it owes, as ADR 0113 asks. Checks read the moves from the last position they handled, and no other row is written for them |
 | A check's conclusion | A statement to the ledger, repeated safely by its attempt id |
 | A revert | Checks ask the ledger for a landing like any other caller |
-| Closing a workspace that landed | Workspaces close it when told, or when they read the move. Until then it is open and shows that it landed |
+| Closing a workspace that landed | Workspaces close it when told, or when they read the move, **and only where it is still at the version that landed**, as today. Work saved after that stays open, on a base that has landed |
 | A run's write-back | A call to workspaces at the version the run started from, as today (ADR 0051) |
-| Collection | The store asks each system which names it holds, workspaces first, then checks, then the ledger (ADR 0113), and then marks, waits and removes (ADR 0083). A system that does not answer stops the collection, not the others |
-| Deleting a repository | The directory hides it; each system then removes its own data and reports done; the name is freed last (ADR 0072) |
+| Collection | A job of the `worker` asks each system which names it holds, workspaces first, then checks, then the ledger (ADR 0113), and hands them to the store, which marks, waits and removes (ADR 0083). The store asks no one. A system that does not answer stops the collection, not the others |
+| Deleting a repository | The directory hides it; each system then closes the repository to writes, removes its data and looks once more after an hour, as the store does (ADR 0113), since no foreign key refuses a row written late; the name is freed last (ADR 0072) |
 | Export, backup and import | A reader of the ledger at one position and of the store. An import writes the store, then the ledger |
 | Events for the outside | Written by the ledger or the directory in the transaction of the change they tell (ADR 0044, ADR 0099) |
 
@@ -87,6 +87,7 @@ The two crossings meant to exist are **sealing** and **receiving the copy of per
 - **One PostgreSQL schema per system**: `ledger`, `store`, `workspaces`, `checks`, `index`, `directory`, beside `registry` and `login`. All organisations share them, with a repository's id on each row, as ADR 0022 says.
 - **No foreign key, join or transaction crosses a schema.** An id from another system is a plain value. What a foreign key removed by cascade is removed by the crossing above.
 - **A statement names its schema.** Nothing relies on a session's search path, which a transaction pooler does not keep (ADR 0054).
+- **The backup schedule keeps its row when its repository is purged**, as today, and no longer joins the repositories: the backup job asks the directory which exist.
 - **ADR 0113 sets this for the store and the ledger.** Here it holds for all.
 - **A new table goes into its system's schema from now on.** The existing ones move in the one migration that replaces the storage format, which already breaks with the server before it.
 
@@ -101,11 +102,12 @@ The two crossings meant to exist are **sealing** and **receiving the copy of per
 | Stopped | Still works | Does not |
 |---|---|---|
 | Ledger | reading a commit already known by name while its grant holds; editing; running checks, which keep their conclusions until it is back; search, as of its last position | landing, sealing, approving, learning where `main` is |
-| Store | refs, the record of who did what, search results | landing, sealing, new reads of content not in a cache, starting a check |
+| Store | refs, the record of who did what, history and blame already computed | landing, sealing, new reads of content not in a cache, starting a check, and the first search, which reads the files (ADR 0119) |
 | Workspaces | landing what is sealed, reading, checks | editing, sealing |
 | Checks | landing, wherever the rules ask for no check before it; everything else | new conclusions; a landing whose rule needs one waits; `last-green` stays |
 | Index | landing; everything by name | search, history and blame that are not computed yet. Affected checks are chosen more widely (ADR 0118) |
-| Directory, or an outside decision point | everything, until the copy's time limit | changing members and grants; after the limit, landing and new reads |
+| Directory | landing, which the ledger judges on its own copy | reading and editing at once, since codehub's own grants are read from it each time (ADR 0117); changing members and grants |
+| An outside decision point | what the same caller asked for on the same paths within the last 60 seconds (ADR 0117) | everything else at once, a landing on other paths included |
 
 - **With one database, PostgreSQL stopping stops all but cached content.** The table says what the boundaries give when a system's own part fails, and what separation gives later. Tests fail one system's adapters at a time and assert its row.
 

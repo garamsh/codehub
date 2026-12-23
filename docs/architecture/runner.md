@@ -121,7 +121,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 - **Who may read a check's name and output, and a job's content taken only from what it uploaded or was sent** (ADR 0112, ADR 0113).
 - **SPIFFE mTLS between a runner and the server** (ADR 0093).
-- **Checks as a system of their own** (ADR 0114, ADR 0118): its tables in a schema `checks`, planning from `main`'s moves by position, conclusions given to the ledger as statements by a principal of its own, the confirming runs before a revert, and a check that disagrees with itself too often losing the power to revert.
+- **Checks as a system of their own** (ADR 0114, ADR 0118): its tables in a schema `checks`, planning from `main`'s moves by position, conclusions given to the ledger as statements by a principal of its own, when a check that failed passes again, the confirming runs before a revert, and a check that disagrees with itself too often losing the power to revert.
 
 ## Rationale
 

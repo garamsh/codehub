@@ -24,6 +24,7 @@ flowchart TB
   checks -->|write-back| workspaces
   index -->|moves| ledger
   index -->|content| store
+  worker["Background jobs: collection, purge, backup"] --> store & ledger & workspaces & checks & directory
   directory -.->|copy of permissions| ledger & store & workspaces & checks & index
 ```
 
@@ -50,19 +51,21 @@ flowchart TB
 | Stopped | Landing | Reading a named version | Editing | Checks | Search and history |
 |---|---|---|---|---|---|
 | Ledger | no | yes, while its grant holds | yes, not sealing | running ones finish | as of the last position |
-| Store | no | from caches only | no new content | none start | yes |
+| Store | no | from caches only | no new content | none start | history already computed; no search |
 | Workspaces | what is sealed | yes | no | yes | yes |
 | Checks | where no rule asks for one first | yes | yes | no | yes |
 | Index | yes | yes | yes | yes, choosing more widely | what is already computed |
-| Directory, or the outside decision point | until the copy's limit | the same | the same | the same | the same |
+| Directory | yes, on the ledger's own copy | no | no | running ones finish | no |
+| An outside decision point | what was just asked, for 60 seconds | the same | the same | running ones finish | the same |
 
 While they share one database, PostgreSQL stopping stops all but cached content.
 
 ### Order and time
 
-- **Only the moves of one ref are in order** (ADR 0115). Nothing orders two refs, two changes or two statements.
+- **The moves of one ref are in order, and so is what is added to one change** (ADR 0115). Nothing orders two refs or two changes.
+- **A term tells one database from the one that took over from it**, and stands on every record (ADR 0115).
 - **Every follower reads a ref from the last position it handled**, and may be behind. The index says how far it has read (ADR 0119).
-- **Permissions are judged on a copy no older than its limit**, 60 seconds at first (ADR 0117).
+- **An outside's answer is used for 60 seconds at first**, counted from when it was asked. codehub's own grants have no age while all share one database (ADR 0117).
 
 ### Moving a system out (ADR 0114)
 
@@ -97,4 +100,4 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 ## Open questions
 
 - **A protocol between the store, its caches and clients.** Recommendation: a request names a repository and a SHA-256 and carries a pass, and every tier answers it alike. It is decided when the first cache is built, since only a measurement says where that is.
-- **How an outside decision point sends its grants** (ADR 0117). Options: a feed codehub reads; calls to codehub. No recommendation before garam says what it can send.
+- **A notice from an outside that permissions changed** (ADR 0117). Recommendation: a number for each organisation that says only that something changed, since policies do not reduce to a list of grants. It is decided when an outside can send one.
