@@ -792,7 +792,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 15);
+    assert_eq!(deletes, 16);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -2423,4 +2423,142 @@ async fn takes_a_runs_report_from_its_agent_and_answers_ended() {
         .await;
     assert_eq!(heartbeat.body, json!({"action": "ended"}));
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+}
+
+#[cfg(test)]
+const SECRETS: &str = "/v1/orgs/acme/repos/app/secrets";
+
+/// Gives `name` the `access` grant on the whole of `acme/app`, as `admin`.
+#[cfg(test)]
+async fn grant_whole(api: &Api, admin: &str, name: &str, access: &str) {
+    let reply = api
+        .put(
+            "/v1/orgs/acme/repos/app/grants",
+            admin,
+            json!({"principal": api.principal_id(name).await, "prefix": "", "access": access}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bob = api.token("bob");
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant_whole(&api, &ada, "bob", "read").await;
+    grant_whole(&api, &ada, "bob", "secrets").await;
+
+    let set = api
+        .put(
+            &format!("{SECRETS}/NPM_TOKEN"),
+            &bob,
+            json!({"value": "npm-value"}),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    assert_eq!(set.body, Value::Null);
+    let listed = api.get(SECRETS, &bob).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body, json!({"secrets": [{"name": "NPM_TOKEN"}]}));
+
+    let bad_name = api
+        .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))
+        .await;
+    assert_eq!(bad_name.status, StatusCode::BAD_REQUEST);
+    let bad_value = api
+        .put(&format!("{SECRETS}/EMPTY"), &bob, json!({"value": ""}))
+        .await;
+    assert_eq!(bad_value.status, StatusCode::BAD_REQUEST);
+    let quoted = api
+        .put(
+            &format!("{SECRETS}/NUMBER"),
+            &bob,
+            json!({"value": 123_456_789}),
+        )
+        .await;
+    assert_eq!(quoted.status, StatusCode::BAD_REQUEST);
+    assert!(
+        !quoted.body.to_string().contains("123456789"),
+        "{}",
+        quoted.body
+    );
+
+    let removed = delete(&api, &bob, &format!("{SECRETS}/NPM_TOKEN")).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    let again = delete(&api, &bob, &format!("{SECRETS}/NPM_TOKEN")).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
+    assert_eq!(api.get(SECRETS, &bob).await.body, json!({"secrets": []}));
+}
+
+#[tokio::test]
+async fn refuses_job_secrets_to_a_principal_without_the_secrets_action() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bob = api.token("bob");
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant_whole(&api, &ada, "bob", "write").await;
+    let uri = format!("{SECRETS}/TOKEN");
+
+    assert_eq!(api.get(SECRETS, &bob).await.status, StatusCode::FORBIDDEN);
+    let set = api.put(&uri, &bob, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::FORBIDDEN);
+    assert_eq!(delete(&api, &bob, &uri).await.status, StatusCode::FORBIDDEN);
+    // A prefix grant of `secrets` is refused, as for every whole-repository action.
+    let prefixed = api
+        .put(
+            "/v1/orgs/acme/repos/app/grants",
+            &ada,
+            json!({"principal": api.principal_id("bob").await, "prefix": "src", "access": "secrets"}),
+        )
+        .await;
+    assert_eq!(prefixed.status, StatusCode::BAD_REQUEST);
+
+    // The control: the same member with `secrets` is let through.
+    grant_whole(&api, &ada, "bob", "secrets").await;
+    let set = api.put(&uri, &bob, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+}
+
+#[tokio::test]
+async fn hands_a_check_job_its_secrets_uncached_and_refuses_a_run() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let set = api
+        .put(
+            &format!("{SECRETS}/DEPLOY_KEY"),
+            &ada,
+            json!({"value": "deploy-value"}),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let handed = api.get(&format!("/v1/job/{id}/secrets"), &token).await;
+    assert_eq!(handed.status, StatusCode::OK, "{}", handed.body);
+    assert_eq!(
+        handed.body,
+        json!({"secrets": [{"name": "DEPLOY_KEY", "value": "deploy-value"}]})
+    );
+    assert_eq!(handed.cache_control, "no-store");
+
+    api.stage(&ada, "acme", "work", "src/b.txt", "b\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let bot = register_runner(&api, &ada, "bot", &[]).await;
+    let (run, run_token) = claim_with_token(&api, &bot).await;
+    let refused = api.get(&format!("/v1/job/{run}/secrets"), &run_token).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(!refused.body.to_string().contains("deploy-value"));
 }

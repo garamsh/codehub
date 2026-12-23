@@ -6,9 +6,9 @@ use std::sync::Arc;
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
     MemoryCollectionMarks, MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox,
-    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryMembership,
-    MemoryObjectStore, MemoryOwedChecks, MemoryPrincipalDirectory, MemoryReleaseRefs,
-    MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets,
+    MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPrincipalDirectory,
+    MemoryReleaseRefs, MemoryRepositoryDirectory, MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
@@ -118,6 +118,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub principals: Arc<MemoryPrincipalDirectory>,
     /// The collection marks.
     pub marks: Arc<MemoryCollectionMarks>,
+    /// The job secrets.
+    pub job_secrets: Arc<MemoryJobSecrets>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -139,6 +141,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             identity: Arc::default(),
             principals: Arc::default(),
             marks: Arc::default(),
+            job_secrets: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
             registry: Arc::new(registry),
@@ -169,6 +172,7 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Definitions = K::Adapter;
     type Principals = MemoryPrincipalDirectory;
     type Marks = MemoryCollectionMarks;
+    type Secrets = MemoryJobSecrets;
 
     async fn start() -> Self {
         Self::default()
@@ -208,6 +212,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn marks(&self) -> &Arc<MemoryCollectionMarks> {
         &self.marks
+    }
+
+    fn job_secrets(&self) -> &Arc<MemoryJobSecrets> {
+        &self.job_secrets
     }
 
     fn membership(&self) -> &Arc<MemoryMembership> {

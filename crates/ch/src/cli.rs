@@ -600,6 +600,10 @@ pub enum MemberCommand {
         /// in a draft on the paths the member may read; for the whole repository only.
         #[arg(long)]
         propose: bool,
+        /// Grant the right to set, replace, remove and list the repository's job secrets, whose
+        /// values are never read back; for the whole repository only.
+        #[arg(long)]
+        secrets: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {

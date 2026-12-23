@@ -132,6 +132,7 @@ fn action_name(action: Action) -> Result<&'static str, AuthorisationError> {
         Action::DeleteRepository => "codehub:repo.delete",
         Action::Release => "codehub:repo.release",
         Action::Propose => "codehub:repo.propose",
+        Action::Secrets => "codehub:repo.secrets",
         Action::AdministerMembers => {
             return Err(AuthorisationError::Backend(
                 "the grn profile has no action for administering members".to_owned(),

@@ -204,6 +204,12 @@ pub enum JobsError {
     /// A run's report names changes to paths the run was neither sent nor allowed to add, or under
     /// one of its cache paths.
     UnboundChanges(Vec<Path>),
+    /// A job that is not trusted asked for what only a trusted job is given: one whose changeset
+    /// has not landed on `main` and whose ref is no release ref, such as a run's (ADR 0095).
+    Untrusted(JobId),
+    /// The repository's job secrets could not be read or opened; carries a description that
+    /// names no value.
+    Secrets(String),
 }
 
 impl fmt::Display for JobsError {
@@ -230,6 +236,8 @@ impl fmt::Display for JobsError {
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
             Self::WrongKind(job) => write!(f, "the report does not fit the kind of job {job}"),
+            Self::Untrusted(job) => write!(f, "job {job} is not trusted, so it is given no secret"),
+            Self::Secrets(description) => write!(f, "{description}"),
             Self::UnboundChanges(paths) => write!(
                 f,
                 "the report changes paths the run was not sent or allowed to add: {}",
@@ -252,6 +260,8 @@ impl std::error::Error for JobsError {
             | Self::Unstored
             | Self::Entropy
             | Self::WrongKind(_)
+            | Self::Untrusted(_)
+            | Self::Secrets(_)
             | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
             Self::CacheRefs(error) => Some(error),

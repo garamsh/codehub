@@ -7,9 +7,9 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobUploadGrants, JobUploads,
-    ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange, RunStream, TransferGrant,
-    Upload, describe_path, result_path, uploads_path,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobSecrets, JobUploadGrants,
+    JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange, RunStream,
+    TransferGrant, Upload, describe_path, result_path, secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -17,7 +17,9 @@ use serde::Serialize;
 use crate::Retry;
 use crate::description::{self, address};
 use crate::executor::{End, Execution, ExecutorError};
-use crate::job::{Address, Change, Job, JobId, Produced, ProducedFile, RunOutcome, Stream};
+use crate::job::{
+    Address, Change, Job, JobId, Produced, ProducedFile, RunOutcome, Secrets, Stream,
+};
 
 /// How long one call of the job API may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -126,6 +128,30 @@ impl JobApi {
             .await
             .map_err(|error| ApiError::Transport(error.without_url().to_string()))?;
         description::parse(&body)
+    }
+
+    /// The secrets of a trusted job's repository (ADR 0095). A server older than the route answers
+    /// 404 and keeps no secret, so that is none.
+    pub(crate) async fn secrets(&self) -> Result<Secrets, ApiError> {
+        let answer = self
+            .call(Method::GET, &secrets_path(self.job.value()), None::<&()>)
+            .await;
+        let response = match answer {
+            Err(ApiError::Status(404)) => return Ok(Secrets::default()),
+            answer => answer?,
+        };
+        // The body holds the values, so a parse error is not named.
+        let secrets: JobSecrets = response
+            .json()
+            .await
+            .map_err(|_| ApiError::Malformed("the secrets are not a JobSecrets".to_owned()))?;
+        Ok(Secrets::new(
+            secrets
+                .secrets
+                .into_iter()
+                .map(|secret| (secret.name, secret.value))
+                .collect(),
+        ))
     }
 
     async fn put(&self, grant: &TransferGrant, bytes: &[u8]) -> Result<(), ApiError> {

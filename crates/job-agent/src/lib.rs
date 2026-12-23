@@ -174,10 +174,17 @@ async fn agent(settings: &Settings, retry: Retry, stop: Stop) -> Result<u8, Stri
     let token = token(settings).await?;
     let http = reqwest::Client::new();
     let api = JobApi::new(http.clone(), server, JobId::new(job), token, retry);
-    let job = api
+    let mut job = api
         .describe()
         .await
         .map_err(|error| format!("describing the job failed: {error}"))?;
+    // A check's job runs against a landed changeset and is trusted; a run's job is given none.
+    if job.run.is_none() {
+        job.secrets = api
+            .secrets()
+            .await
+            .map_err(|error| format!("fetching the job's secrets failed: {error}"))?;
+    }
     let result = execute(settings, &job, http, retry, stop).await;
     if let Ok(Execution {
         objects: Some(counts),

@@ -88,7 +88,12 @@ impl MembersService {
     ) -> Result<Grant, MembersError> {
         let whole_only = matches!(
             access,
-            Access::Run | Access::ImagePull | Access::ImagePush | Access::Release | Access::Propose
+            Access::Run
+                | Access::ImagePull
+                | Access::ImagePush
+                | Access::Release
+                | Access::Propose
+                | Access::Secrets
         );
         if whole_only && prefix != Prefix::whole() {
             return Err(MembersError::WholeRepositoryGrantOnPrefix);

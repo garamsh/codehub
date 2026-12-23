@@ -251,6 +251,7 @@ fn has_the_values_of_the_enumerations() {
         Access::ImagePush,
         Access::Release,
         Access::Propose,
+        Access::Secrets,
     ];
     let access = &schemas["Grant"]["properties"]["access"];
     assert_eq!(allowed(access), written(&accesses));

@@ -30,6 +30,7 @@ use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
+use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
 use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
 use crate::use_case::source::kept_objects::KeptObjects;
@@ -236,6 +237,17 @@ impl Assembly {
         )
         .with_collection_marks(Arc::clone(&self.marks))
         .with_max_file_size(self.max_file_size)
+    }
+
+    /// The secrets port over `vault`, where the job secrets are kept and sealed (ADR 0111); the
+    /// jobs port hands the same vault's secrets to trusted jobs through
+    /// [`JobsService::with_secrets`].
+    pub fn secrets(&self, vault: JobSecretVault) -> SecretsService {
+        SecretsService::new(SecretsAdapters {
+            directory: Arc::clone(&self.directory),
+            authorisation: Arc::clone(&self.authorisation),
+            vault,
+        })
     }
 
     /// The checks port.

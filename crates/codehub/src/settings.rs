@@ -109,6 +109,40 @@ pub enum SignerKind {
     Transit,
 }
 
+/// What seals job secrets (ADR 0111, issue #447 item 23).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum SealerKind {
+    /// Nothing: job secrets are off, and none is stored in clear.
+    None,
+    /// A 256-bit key in a file.
+    File,
+    /// An OpenBao Transit key, which never leaves it.
+    Transit,
+}
+
+/// How job secrets are sealed at rest (ADR 0111), for the roles that serve the user API or the
+/// job API.
+#[derive(Args, Debug)]
+pub struct SecretsOptions {
+    /// What seals job secrets: `none`, which turns them off, `file`, the key of
+    /// `CODEHUB_SECRETS_KEY_FILE`, or `transit`, the OpenBao Transit key
+    /// `CODEHUB_SECRETS_TRANSIT_KEY`.
+    #[arg(long, env = "CODEHUB_SECRETS_SEALER", value_enum, default_value_t = SealerKind::None)]
+    pub secrets_sealer: SealerKind,
+    /// The file holding the standard base64 form of a 256-bit key; required with
+    /// `--secrets-sealer file`.
+    #[arg(long, env = "CODEHUB_SECRETS_KEY_FILE")]
+    pub secrets_key_file: Option<PathBuf>,
+    /// The name of the Transit key that seals job secrets, with the Transit settings every key
+    /// shares.
+    #[arg(
+        long,
+        env = "CODEHUB_SECRETS_TRANSIT_KEY",
+        default_value = "codehub-secrets"
+    )]
+    pub secrets_transit_key: String,
+}
+
 /// The ServiceAccount token a pod's Kubernetes mounts by default.
 const SERVICE_ACCOUNT_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
@@ -232,6 +266,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
@@ -268,6 +304,8 @@ pub struct RunnerApiOptions {
     pub(crate) authorisation: AuthorisationOptions,
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
+    #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
@@ -353,6 +391,8 @@ pub struct AllOptions {
     pub(crate) authorisation: AuthorisationOptions,
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
+    #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
@@ -1057,6 +1097,23 @@ pub(crate) struct Selection<'a> {
     pub(crate) authorisation: AuthorisationMode<'a>,
     /// Who administers members, which the authorisation decision selects.
     pub(crate) administration: Administration,
+    /// What seals job secrets.
+    pub(crate) sealer: SealerMode,
+}
+
+/// What seals job secrets, with the settings it needs (ADR 0111).
+pub(crate) enum SealerMode {
+    /// Nothing: job secrets are off.
+    None,
+    /// The key in the file at this path.
+    File(PathBuf),
+    /// A key in OpenBao Transit.
+    Transit {
+        settings: TransitSettings,
+        /// The only authorities OpenBao is trusted through, none for the system roots.
+        ca: Option<PinnedCa>,
+        key: String,
+    },
 }
 
 /// The identity verification selected, with the settings it needs.
@@ -1143,6 +1200,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) identity: &'a IdentityOptions,
     pub(crate) authorisation: &'a AuthorisationOptions,
     pub(crate) client: &'a AuthzenClientOptions,
+    /// How job secrets are sealed.
+    pub(crate) secrets: &'a SecretsOptions,
     /// Where changes are delivered, none for a role that delivers none.
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
@@ -1192,7 +1251,42 @@ impl<'a> Serving<'a> {
             identity,
             authorisation,
             administration,
+            sealer: self.select_sealer()?,
         })
+    }
+
+    /// What seals job secrets: a key file or a Transit key with the Transit settings every key
+    /// shares, or nothing.
+    fn select_sealer(&self) -> Result<SealerMode, Error> {
+        let secrets = self.secrets;
+        match secrets.secrets_sealer {
+            SealerKind::None => match secrets.secrets_key_file {
+                Some(_) => Err(Error::IncompatibleSettings(
+                    "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file",
+                )),
+                None => Ok(SealerMode::None),
+            },
+            SealerKind::File => secrets
+                .secrets_key_file
+                .clone()
+                .map(SealerMode::File)
+                .ok_or(Error::MissingSetting(
+                    "--secrets-key-file (CODEHUB_SECRETS_KEY_FILE)",
+                )),
+            SealerKind::Transit => {
+                if secrets.secrets_key_file.is_some() {
+                    return Err(Error::IncompatibleSettings(
+                        "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file, not transit",
+                    ));
+                }
+                let (settings, ca) = transit_session(&self.client.transit)?;
+                Ok(SealerMode::Transit {
+                    settings,
+                    ca,
+                    key: secrets.secrets_transit_key.clone(),
+                })
+            }
+        }
     }
 
     fn select_authzen(&self) -> Result<AuthzenMode<'a>, Error> {
@@ -1399,6 +1493,16 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
 fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+    let (settings, ca) = transit_session(transit)?;
+    Ok(SignerMode::Transit {
+        settings,
+        ca,
+        key: key.to_owned(),
+    })
+}
+
+/// The settings every Transit key shares, and the authorities OpenBao is trusted through.
+fn transit_session(transit: &TransitOptions) -> Result<(TransitSettings, Option<PinnedCa>), Error> {
     let settings = TransitSettings {
         address: require(
             &transit.transit_addr,
@@ -1415,11 +1519,7 @@ fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Err
         token_file: transit.transit_token_file.clone(),
     };
     let ca = read_ca(transit.transit_ca_file.as_ref(), "CODEHUB_TRANSIT_CA_FILE")?;
-    Ok(SignerMode::Transit {
-        settings,
-        ca,
-        key: key.to_owned(),
-    })
+    Ok((settings, ca))
 }
 
 /// The authorities in the PEM file a CA setting names, none where it is unset.
@@ -1459,6 +1559,7 @@ impl AllOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: Some(&self.directory),
             runner: Some(&self.runner),
         }
@@ -1472,6 +1573,7 @@ impl ApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: Some(&self.directory),
             runner: None,
         }
@@ -1485,6 +1587,7 @@ impl RunnerApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: None,
             runner: Some(&self.runner),
         }
@@ -1661,6 +1764,11 @@ mod tests {
                     transit_token_file: PathBuf::from(SERVICE_ACCOUNT_TOKEN),
                     transit_ca_file: None,
                 },
+            },
+            secrets: SecretsOptions {
+                secrets_sealer: SealerKind::None,
+                secrets_key_file: None,
+                secrets_transit_key: "codehub-secrets".to_owned(),
             },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
@@ -2422,6 +2530,45 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn selects_the_job_secrets_sealer_and_refuses_a_key_file_it_does_not_use() {
+        let sealer = |change: fn(&mut SecretsOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.secrets);
+            config.serving().select().map(|selection| selection.sealer)
+        };
+        assert!(matches!(sealer(|_| {}), Ok(SealerMode::None)));
+        assert!(matches!(
+            sealer(|secrets| {
+                secrets.secrets_sealer = SealerKind::File;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            Ok(SealerMode::File(path)) if path == PathBuf::from("/keys/secrets.key")
+        ));
+        assert!(matches!(
+            sealer(|secrets| secrets.secrets_sealer = SealerKind::Transit),
+            Ok(SealerMode::Transit { ref key, ref settings, .. })
+                if key == "codehub-secrets" && settings.role == "codehub-transit"
+        ));
+        for (case, change) in [
+            (
+                "file without a key file",
+                (|secrets: &mut SecretsOptions| {
+                    secrets.secrets_sealer = SealerKind::File;
+                }) as fn(&mut SecretsOptions),
+            ),
+            ("a key file with none", |secrets: &mut SecretsOptions| {
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            ("a key file with transit", |secrets: &mut SecretsOptions| {
+                secrets.secrets_sealer = SealerKind::Transit;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+        ] {
+            assert!(sealer(change).is_err(), "{case}");
         }
     }
 

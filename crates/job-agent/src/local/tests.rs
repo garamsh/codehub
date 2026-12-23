@@ -8,7 +8,7 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 
-use crate::job::{Download, JobId, RunCache, StopReason};
+use crate::job::{Download, JobId, RunCache, Secrets, StopReason};
 
 use super::*;
 
@@ -38,6 +38,7 @@ fn job(command: &str) -> Job {
         command: command.into(),
         files: Vec::new(),
         run: None,
+        secrets: Secrets::default(),
     }
 }
 
@@ -731,6 +732,28 @@ async fn a_run_keeps_stdout_and_stderr_apart_and_whole_beyond_the_check_limit() 
     assert!(!out.cut && !err.cut);
     assert_eq!(out.address, address_of(&out.bytes));
     std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[test]
+fn a_value_is_masked_out_of_the_tail_where_the_cut_falls_inside_it() {
+    let mut tail = Tail::with_margin(10, 6);
+    tail.push(b"aaaas3cr3tbbbbbbb");
+    assert_eq!(tail.masked(&["s3cr3t"]), "***bbbbbbb");
+    // The control: unmasked, the last ten bytes hold the value's end.
+    assert_eq!(tail.text(), "r3tbbbbbbb");
+}
+
+#[test]
+fn a_value_is_masked_whole_however_the_stream_was_cut_before_it() {
+    let mut stream = "x".repeat(1000).into_bytes();
+    stream.extend_from_slice(b"s3cr3tyyyyy");
+    for split in 1..=17 {
+        let mut tail = Tail::with_margin(10, 6);
+        for chunk in stream.chunks(split) {
+            tail.push(chunk);
+        }
+        assert_eq!(tail.masked(&["s3cr3t"]), "xx***yyyyy", "{split}");
+    }
 }
 
 #[test]

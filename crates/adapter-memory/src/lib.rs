@@ -15,6 +15,7 @@ mod directory_purge;
 mod draft_store;
 mod identity_verification;
 mod job_queue;
+mod job_secrets;
 mod membership;
 mod object_store;
 mod owed_checks;
@@ -24,6 +25,7 @@ mod registry_token_issuance;
 mod release_refs;
 mod repository_directory;
 mod runner_registry;
+mod secret_sealer;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -41,6 +43,7 @@ pub use directory_purge::MemoryDirectoryPurge;
 pub use draft_store::MemoryDraftStore;
 pub use identity_verification::MemoryIdentityVerification;
 pub use job_queue::MemoryJobQueue;
+pub use job_secrets::MemoryJobSecrets;
 pub use membership::MemoryMembership;
 pub use object_store::MemoryObjectStore;
 pub use owed_checks::MemoryOwedChecks;
@@ -50,6 +53,7 @@ pub use registry_token_issuance::{IssuedRecord, MemoryRegistryTokenIssuance};
 pub use release_refs::MemoryReleaseRefs;
 pub use repository_directory::MemoryRepositoryDirectory;
 pub use runner_registry::MemoryRunnerRegistry;
+pub use secret_sealer::MemorySecretSealer;
 
 /// Locks `state`; a panic while it was held leaves no write half-applied, since every write is a
 /// single map operation.
