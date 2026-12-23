@@ -80,13 +80,9 @@ impl Tail {
         }
     }
 
-    /// The kept bytes as text, cut so that it starts on a character boundary.
-    fn text(&self) -> String {
-        self.masked(&[])
-    }
-
-    /// The last `limit` bytes of the text, with each of `values` in it replaced by `***` first,
-    /// over the margin too, so that no part of a value as long as the margin is left.
+    /// The last `limit` bytes of the kept text, cut so that it starts on a character boundary,
+    /// with each of `values` in it replaced by `***` first, over the margin too, so that no part
+    /// of a value as long as the margin is left.
     fn masked(&self, values: &[&str]) -> String {
         let start = self.bytes.len().saturating_sub(self.limit + self.margin);
         let kept = self.bytes.get(start..).unwrap_or_default();

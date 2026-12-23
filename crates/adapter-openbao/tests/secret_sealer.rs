@@ -168,11 +168,9 @@ async fn a_transit_that_refuses_leaves_the_key_unavailable_naming_no_value() {
         .await;
     let opening = down.open(repository, &name("NPM_TOKEN"), &sealed).await;
     for refused in [sealing.map(|_| ()), opening.map(|_| ())] {
-        match refused {
-            Err(SealerError::Unavailable(description)) => {
-                assert!(!description.contains("npm-value"), "{description}");
-            }
-            other => panic!("{other:?}"),
-        }
+        let Err(SealerError::Unavailable(description)) = &refused else {
+            panic!("not refused as unavailable: {refused:?}");
+        };
+        assert!(!description.contains("npm-value"), "{description}");
     }
 }

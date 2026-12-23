@@ -440,7 +440,7 @@ fn the_kept_output_is_cut_at_a_character_boundary() {
     let mut tail = Tail::default();
     tail.push("é".repeat(OUTPUT_LIMIT).as_bytes());
     tail.push(b"a");
-    let kept = tail.text();
+    let kept = tail.masked(&[]);
     assert!(kept.len() <= OUTPUT_LIMIT);
     assert!(kept.len() >= OUTPUT_LIMIT - 2);
     assert!(kept.ends_with("éa"));
@@ -740,7 +740,7 @@ fn a_value_is_masked_out_of_the_tail_where_the_cut_falls_inside_it() {
     tail.push(b"aaaas3cr3tbbbbbbb");
     assert_eq!(tail.masked(&["s3cr3t"]), "***bbbbbbb");
     // The control: unmasked, the last ten bytes hold the value's end.
-    assert_eq!(tail.text(), "r3tbbbbbbb");
+    assert_eq!(tail.masked(&[]), "r3tbbbbbbb");
 }
 
 #[test]
