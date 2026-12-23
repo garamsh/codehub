@@ -1,6 +1,6 @@
 # ADR 0081: Skip lists are one eager jump pointer per changeset, history walks every previous version, and blame is derived per file version
 
-> Status: accepted
+> Status: accepted; the changeset address as a tie-break superseded by ADR-0112
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

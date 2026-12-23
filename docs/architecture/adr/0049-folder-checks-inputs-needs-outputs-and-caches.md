@@ -1,6 +1,6 @@
 # ADR 0049: Checks are declared per folder with file inputs, run in `needs` order, hand on their outputs, start from cache refs and are skipped when their result is cached
 
-> Status: accepted
+> Status: accepted; the content address in a check's key and the name `CODEHUB_CHANGESET` superseded by ADR-0112
 > Date: 2026-11-14
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

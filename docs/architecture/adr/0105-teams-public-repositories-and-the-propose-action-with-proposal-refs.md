@@ -1,6 +1,6 @@
 # ADR 0105: The self-managed authorisation adds teams, public repositories and a `propose` action with proposal refs
 
-> Status: accepted
+> Status: accepted; the changeset a proposal ref points at superseded by ADR-0112, and a bundle carrying no proposal ref by ADR-0113
 > Date: 2026-12-21
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

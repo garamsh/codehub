@@ -1,6 +1,6 @@
 # ADR 0023: Objects are keyed per repository, verified by checksum, and uploaded in one part
 
-> Status: accepted; the object key superseded by ADR-0088
+> Status: accepted; the object key superseded by ADR-0088; the SHA-256 in the key as a source object's address superseded by ADR-0113
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.
