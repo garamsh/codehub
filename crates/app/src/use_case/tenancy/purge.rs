@@ -1,9 +1,10 @@
 //! The purge: removes each deletion past its retention (ADR 0072), and each import abandoned
 //! before it revealed its repository (ADR 0071).
 //!
-//! One repository at a time, under a lease: its images, its objects, its rows, and last the row
-//! that holds its name. An organisation's own rows go after its last repository. Each step is safe
-//! to repeat, so a purge that fails or is stopped is claimed again once its lease lapses.
+//! One repository at a time, under a lease: its images, its objects, its package tarballs, its
+//! rows, and last the row that holds its name. An organisation's own rows go after its last
+//! repository. Each step is safe to repeat, so a purge that fails or is stopped is claimed again
+//! once its lease lapses.
 //!
 //! The images are the one step that goes by name in a store that knows no claim. So the holder also
 //! keeps its own deadline, counted from its last successful renewal, and removes no image past it.
@@ -14,6 +15,7 @@ use std::time::Duration;
 use crate::domain::tenancy::deletion::Retention;
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::registry::package_tarballs::PackageTarballs;
 use crate::port::driven::registry::repository_images::RepositoryImages;
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::directory_purge::{
@@ -56,6 +58,8 @@ pub struct Purger<E> {
     pub objects: Arc<dyn ObjectStore>,
     /// The repositories' images; `None` where the deployment runs no registry.
     pub images: Option<Arc<dyn RepositoryImages>>,
+    /// The repositories' package tarballs, every one of them, whether a row names it or not.
+    pub tarballs: Arc<dyn PackageTarballs>,
     /// How long a deletion can be undeleted.
     pub retention: Retention,
     /// How long an import can record no progress before it is abandoned.
@@ -179,7 +183,8 @@ where
         Ok(())
     }
 
-    /// Images, objects, rows, then the repository's row: what finds the others goes last.
+    /// Images, objects, package tarballs, rows, then the repository's row: what finds the others
+    /// goes last.
     async fn repository(
         &self,
         held: &Held,
@@ -195,6 +200,13 @@ where
         loop {
             self.renew(held).await?;
             let removed = self.objects.remove_batch(repository).await;
+            if removed.map_err(described)? == 0 {
+                break;
+            }
+        }
+        loop {
+            self.renew(held).await?;
+            let removed = self.tarballs.remove_batch(repository).await;
             if removed.map_err(described)? == 0 {
                 break;
             }
