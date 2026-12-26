@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use login::domain::passkey::relying_party::RelyingParty;
 use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
@@ -14,9 +15,12 @@ use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, Refr
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
+use login::port::driven::passkey::passkey_store::PasskeyStore;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
+use login::port::driving::people::accounts::People;
+use login::use_case::passkey::{PasskeySettings, Passkeys};
 use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
 use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
@@ -379,6 +383,48 @@ pub async fn people_over(
     }
 }
 
+/// The passkey use cases and the people's, over in-memory adapters sharing one people store, and
+/// the passkey store, to read what it keeps.
+pub struct PasskeyHarness {
+    /// The people's use cases.
+    pub accounts: Accounts,
+    /// The passkey use cases, for the relying party of [`ISSUER`].
+    pub passkeys: Passkeys,
+    /// The passkey store they keep passkeys in.
+    pub store: Arc<dyn PasskeyStore>,
+    /// The session of the admin, signed in with [`ADMIN_CODE`].
+    pub admin: String,
+}
+
+/// The passkey use cases with the default settings for the relying party of [`ISSUER`], over
+/// `store` and the people store of [`people`].
+///
+/// # Panics
+///
+/// Never: the issuer names a domain.
+#[cfg(test)]
+pub async fn passkeys_over(store: Arc<dyn PasskeyStore>) -> PasskeyHarness {
+    let people = people().await;
+    let relying_party = RelyingParty::of_issuer(&ISSUER.parse().unwrap()).unwrap();
+    let admin = people
+        .accounts
+        .recover(ADMIN_CODE, source("10.0.0.1"), NOW)
+        .await
+        .unwrap()
+        .as_str()
+        .to_owned();
+    PasskeyHarness {
+        passkeys: Passkeys::new(
+            store.clone(),
+            people.people,
+            PasskeySettings::new(relying_party),
+        ),
+        accounts: people.accounts,
+        store,
+        admin,
+    }
+}
+
 /// The people's use cases as in [`people`], over a store that holds a second admin, subject 8,
 /// who suspends subject 9 right after subject 9's session is first read.
 ///
@@ -447,6 +493,15 @@ impl PeopleStore for SuspendedOnReading {
         self.inner
             .redeem_recovery_code(code, session, attempt, now)
             .await
+    }
+
+    async fn start_session(
+        &self,
+        subject: &Subject,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.inner.start_session(subject, session, now).await
     }
 
     async fn replace_recovery_codes(
