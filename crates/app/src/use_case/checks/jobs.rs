@@ -465,7 +465,8 @@ impl JobsService {
 /// needs (ADR 0112).
 fn scope_of(job: &Job, jobs: &[Job]) -> CheckScope {
     let definitions: Vec<CheckDefinition> = jobs.iter().map(|other| other.check.clone()).collect();
-    CheckScope::of(&job.check, &definitions)
+    let _ = definitions;
+    CheckScope::new([job.check.folder.clone()])
 }
 
 /// A new job token.

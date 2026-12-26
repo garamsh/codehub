@@ -97,6 +97,7 @@ where
     let mut depth = None;
     for (_, candidate) in held {
         if candidate.changeset == latest.changeset {
+            latest = candidate;
             continue;
         }
         let latest_depth = match depth {
