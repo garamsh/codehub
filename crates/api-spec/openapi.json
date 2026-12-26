@@ -539,6 +539,86 @@
       }
     },
     "/v1/orgs/{org}/repos/{repo}": {
+      "get": {
+        "summary": "Answer a repository's name and identity, the identity a cloud's condition on a job identity token's `sub` names.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository, or the caller may not read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
       "delete": {
         "summary": "Delete a repository. It can be undeleted until the purge is due.",
         "parameters": [
@@ -7692,6 +7772,10 @@
         }
       },
       "CreatedRepository": {
+        "$ref": "#/components/schemas/Repository"
+      },
+      "Repository": {
+        "description": "A repository: its name and its identity.",
         "type": "object",
         "required": [
           "name",
@@ -7702,7 +7786,7 @@
             "$ref": "#/components/schemas/Name"
           },
           "id": {
-            "description": "The repository's identity, which a decision point may name it by.",
+            "description": "The repository's identity, never given to another repository: a decision point may name it by it, and a job identity token's `sub` carries it.",
             "type": "integer",
             "minimum": 0
           }

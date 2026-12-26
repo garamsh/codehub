@@ -286,6 +286,38 @@ async fn exits_3_without_a_token_and_when_the_server_refuses_it() {
 }
 
 #[tokio::test]
+async fn prints_a_repositorys_identity_to_a_reader_and_hides_it_from_others() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let bob = server.user("bob");
+    let org = unique("org");
+    let repo = format!("{org}/app");
+    ada.ok(&["org", "create", &org]).await;
+    let created = ada.ok(&["repo", "create", &repo]).await;
+    let id = created
+        .strip_prefix(&format!("created repository {repo}, id "))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{created}"));
+    assert!(id.parse::<u64>().is_ok(), "{created}");
+
+    assert_eq!(
+        ada.ok(&["repo", "show", &repo]).await,
+        format!("repository {repo}, id {id}\n")
+    );
+    let shown: Value =
+        serde_json::from_str(&ada.ok(&["repo", "show", &repo, "--json"]).await).unwrap();
+    assert_eq!(
+        shown,
+        json!({"name": "app", "id": id.parse::<u64>().unwrap()})
+    );
+    // A principal with no read finds it as it finds a repository that does not exist.
+    let hidden = bob.ch(&["repo", "show", &repo]).await;
+    let missing = bob.ch(&["repo", "show", &format!("{org}/ghost")]).await;
+    assert_eq!(hidden.code, Some(5), "{}", hidden.stderr);
+    assert_eq!(missing.code, Some(5), "{}", missing.stderr);
+}
+
+#[tokio::test]
 async fn deletes_and_undeletes_a_repository_and_an_organisation() {
     let server = serve().await;
     let ada = server.user("ada");

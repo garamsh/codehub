@@ -448,6 +448,34 @@ async fn answers_the_identity_of_a_repository_it_creates_and_none_for_an_organis
 }
 
 #[tokio::test]
+async fn answers_a_repositorys_identity_to_a_reader_and_404_to_others_as_for_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let carol = api.token("carol");
+    api.post("/v1/orgs", &ada, json!({"name": "acme"})).await;
+    let created = api
+        .post("/v1/orgs/acme/repos", &ada, json!({"name": "app"}))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let found = api.get("/v1/orgs/acme/repos/app", &ada).await;
+    assert_eq!(found.status, StatusCode::OK);
+    assert_eq!(found.body, created.body);
+
+    let hidden = api.get("/v1/orgs/acme/repos/app", &carol).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &carol).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        hidden.body["detail"]
+            .as_str()
+            .map(|d| d.replace("app", "ghost")),
+        missing.body["detail"].as_str().map(str::to_owned),
+        "a hidden repository reads as a missing one"
+    );
+}
+
+#[tokio::test]
 async fn adds_and_removes_members_named_by_principal_id() {
     let api = Api::new();
     let ada = api.token("ada");

@@ -1,4 +1,4 @@
-//! Organisations and repositories: creating, deleting and undeleting them.
+//! Organisations and repositories: creating, finding, deleting and undeleting them.
 
 use std::sync::Arc;
 
@@ -23,10 +23,11 @@ pub struct Created {
     name: String,
 }
 
+/// A repository: its name and its identity, which a decision point may name it by and a job
+/// identity token's `sub` carries (ADR 0122).
 #[derive(Serialize)]
-pub struct CreatedRepository {
+pub struct Repository {
     name: String,
-    /// The repository's identity, which a decision point may name it by.
     id: u64,
 }
 
@@ -63,7 +64,7 @@ pub async fn create_repository(
     Authenticated(caller): Authenticated,
     Params(organisation): Params<String>,
     Body(new): Body<NewName>,
-) -> Result<(StatusCode, Json<CreatedRepository>), Problem> {
+) -> Result<(StatusCode, Json<Repository>), Problem> {
     let organisation = parse("organisation name", &organisation)?;
     let name = parse("repository name", &new.name)?;
     let id = ports
@@ -72,11 +73,29 @@ pub async fn create_repository(
         .await?;
     Ok((
         StatusCode::CREATED,
-        Json(CreatedRepository {
+        Json(Repository {
             name: new.name,
             id: id.value(),
         }),
     ))
+}
+
+/// Answers a repository the caller may read; one it may not read is answered 404, as a missing one is.
+pub async fn repository(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+) -> Result<Json<Repository>, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let name = parse("repository name", &repository)?;
+    let id = ports
+        .repositories
+        .find_repository(&caller, &organisation, &name)
+        .await?;
+    Ok(Json(Repository {
+        name: repository,
+        id: id.value(),
+    }))
 }
 
 pub async fn delete_organisation(
@@ -123,14 +142,14 @@ pub async fn undelete_repository(
     State(ports): State<Arc<ApiState>>,
     Authenticated(caller): Authenticated,
     Params((organisation, repository)): Params<(String, String)>,
-) -> Result<Json<CreatedRepository>, Problem> {
+) -> Result<Json<Repository>, Problem> {
     let organisation = parse("organisation name", &organisation)?;
     let name = parse("repository name", &repository)?;
     let id = ports
         .repositories
         .undelete_repository(&caller, &organisation, &name)
         .await?;
-    Ok(Json(CreatedRepository {
+    Ok(Json(Repository {
         name: repository,
         id: id.value(),
     }))

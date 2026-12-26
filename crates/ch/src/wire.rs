@@ -24,12 +24,12 @@ pub struct Deleted {
     pub purge_at: String,
 }
 
-/// A repository the server created.
+/// A repository as the server answers it: created, found or undeleted.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct CreatedRepository {
+pub struct Repository {
     /// The name.
     pub name: String,
-    /// The repository's identity.
+    /// The repository's identity, which a job identity token's `sub` carries (ADR 0122).
     pub id: u64,
 }
 
