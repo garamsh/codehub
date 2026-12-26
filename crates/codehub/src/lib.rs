@@ -523,6 +523,9 @@ struct Http<'a> {
     /// Where migrations are applied, for the role that migrates.
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
+    /// The address clients of the user API reach the object store at, for a role that serves the
+    /// user API and was given one (issue #495).
+    public_objects: Option<&'a str>,
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
@@ -577,6 +580,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: options.public_objects.s3_public_endpoint.as_deref(),
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: options.expiry.idle(),
@@ -603,6 +607,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: None,
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: None,
@@ -629,6 +634,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
                 objects: &options.objects,
+                public_objects: options.public_objects.s3_public_endpoint.as_deref(),
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
@@ -920,6 +926,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         read_url,
         migration,
         objects: object_options,
+        public_objects,
         landing,
         idle_expiry,
         owed_checks,
@@ -997,7 +1004,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )?,
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || object_store(object_options, &overload.objects);
+    // The grants the user API answers are signed for the address its clients reach the store at,
+    // where it has one; the job API's and the server's own requests stay at the endpoint.
+    let store = || {
+        let store = object_store(object_options, &overload.objects)?;
+        match public_objects {
+            Some(endpoint) => store
+                .with_public_endpoint(endpoint)
+                .map_err(Error::ObjectStore),
+            None => Ok(store),
+        }
+    };
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
