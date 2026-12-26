@@ -333,8 +333,13 @@ impl JobQueue for RecordRefusingQueue {
         self.0.instances(registrations).await
     }
 
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
-        self.0.release(job, runners).await
+    async fn release(
+        &self,
+        job: JobId,
+        runners: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        self.0.release(job, runners, now).await
     }
 
     async fn held_among(

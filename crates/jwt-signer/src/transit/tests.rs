@@ -392,3 +392,108 @@ fn the_publication_delay_covers_a_refresh_and_a_cached_set() {
     assert_eq!(at(REFRESH + MAX_AGE - Duration::from_secs(1)), Some(1));
     assert_eq!(at(REFRESH + MAX_AGE), Some(2));
 }
+
+/// The stand-in's encryption: the plaintext's bytes reversed behind a version prefix, which
+/// decrypts only for the key it was made under.
+async fn encrypt(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !authorised(&fake.lock().unwrap(), &headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({})));
+    }
+    let mut bytes = STANDARD
+        .decode(body["plaintext"].as_str().unwrap())
+        .unwrap();
+    bytes.reverse();
+    let ciphertext = format!("vault:v1:{}", STANDARD.encode(bytes));
+    (
+        StatusCode::OK,
+        Json(json!({ "data": { "ciphertext": ciphertext } })),
+    )
+}
+
+async fn decrypt(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !authorised(&fake.lock().unwrap(), &headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({})));
+    }
+    let Some(text) = body["ciphertext"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("vault:v1:")
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "errors": ["invalid ciphertext"] })),
+        );
+    };
+    let mut bytes = STANDARD.decode(text).unwrap();
+    bytes.reverse();
+    let plaintext = STANDARD.encode(bytes);
+    (
+        StatusCode::OK,
+        Json(json!({ "data": { "plaintext": plaintext } })),
+    )
+}
+
+/// A Transit session with the stand-in serving login, encryption and decryption under the key
+/// `codehub-secrets`.
+async fn start_encrypting() -> Arc<Transit> {
+    let fake: Shared = Arc::new(StdMutex::new(Fake::default()));
+    let router = Router::new()
+        .route("/v1/auth/kubernetes/login", post(login))
+        .route("/v1/transit/encrypt/codehub-secrets", post(encrypt))
+        .route("/v1/transit/decrypt/codehub-secrets", post(decrypt))
+        .with_state(fake);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let token_file = std::env::temp_dir().join(format!(
+        "jwt-signer-encrypt-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
+    std::fs::write(&token_file, format!("{SERVICE_ACCOUNT_TOKEN}\n")).unwrap();
+    Transit::new(
+        reqwest::Client::new(),
+        TransitSettings {
+            address: format!("http://{address}/"),
+            mount: "transit".to_owned(),
+            auth_path: "kubernetes".to_owned(),
+            role: ROLE.to_owned(),
+            token_file,
+        },
+    )
+}
+
+#[tokio::test]
+async fn encrypts_and_decrypts_through_transit_naming_neither_text_in_an_error() {
+    let transit = start_encrypting().await;
+
+    let ciphertext = transit
+        .encrypt("codehub-secrets", b"npm-value")
+        .await
+        .unwrap();
+    assert!(ciphertext.starts_with("vault:v1:"), "{ciphertext}");
+    assert!(!ciphertext.contains("npm-value"));
+    assert_eq!(
+        transit
+            .decrypt("codehub-secrets", &ciphertext)
+            .await
+            .unwrap(),
+        b"npm-value"
+    );
+
+    let refused = transit
+        .decrypt("codehub-secrets", "other:npm-value")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("400"), "{refused}");
+    assert!(!refused.contains("npm-value"), "{refused}");
+}

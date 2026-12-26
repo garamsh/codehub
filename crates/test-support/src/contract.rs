@@ -31,12 +31,15 @@ pub mod runner_deployment;
 pub mod runners;
 pub mod runs;
 pub mod scoping;
+pub mod secrets;
 pub mod workspace;
 
 use std::future::Future;
 use std::sync::Arc;
 
-use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
+use adapter_memory::{
+    MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs, MemorySecretSealer,
+};
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
@@ -54,6 +57,7 @@ use app::port::driven::access::principal_directory::PrincipalDirectory;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::registry::package_index::PackageIndex;
@@ -76,6 +80,7 @@ use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::access::administration::Administration;
 use app::use_case::access::authentication::AuthenticationService;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
@@ -138,6 +143,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Packages: PackageIndex + 'static;
     /// The collection marks.
     type Marks: CollectionMarks + 'static;
+    /// The job secrets.
+    type Secrets: JobSecrets + 'static;
 
     /// A deployment of its own, with no repository.
     fn start() -> impl Future<Output = Self> + Send;
@@ -199,6 +206,17 @@ pub trait Deployment: Sized + Send + Sync {
     }
     /// The collection marks.
     fn marks(&self) -> &Arc<Self::Marks>;
+    /// The job secrets.
+    fn job_secrets(&self) -> &Arc<Self::Secrets>;
+
+    /// Where the job secrets are kept, sealed by the in-memory sealer.
+    fn vault(&self) -> JobSecretVault {
+        let store: Arc<dyn JobSecrets> = self.job_secrets().clone();
+        JobSecretVault {
+            store,
+            sealer: Some(Arc::new(MemorySecretSealer)),
+        }
+    }
 
     /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
     /// it.

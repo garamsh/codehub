@@ -17,17 +17,19 @@ use adapter_http::{ApiState, NpmRegistry, Pause, Publishing, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
+use adapter_filesystem::FileKeySecretSealer;
 #[cfg(feature = "garam")]
 use adapter_garam::{GaramDirectoryChanges, GrnAuthorisationDecision};
 use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
+use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
-    PostgresInstallation, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
-    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresInstallation, PostgresJobQueue, PostgresJobSecrets, PostgresMembership,
+    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::access::spiffe::SpiffeGrants;
@@ -39,6 +41,7 @@ use app::port::driven::access::authorisation_decision::{
 };
 use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::checks::backlog::Backlog;
+use app::port::driven::checks::secret_sealer::SecretSealer;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
 use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
@@ -49,6 +52,7 @@ use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
+use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::collection::{CollectionPorts, Collections};
@@ -89,11 +93,11 @@ pub use settings::{
     CollectionOptions, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
     ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
     ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
-    SignerKind, TransitOptions, WorkerOptions,
+    SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
-    SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, SealerMode, Serving,
+    SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -130,6 +134,8 @@ pub enum Error {
     Client(InvalidClient),
     /// The signer of the AuthZEN client's assertions could not be built; carries a description.
     Signer(String),
+    /// The job secrets' sealer could not be built; carries a description that holds no key.
+    Sealer(String),
     /// The check definitions reader could not be built.
     Definitions(PathError),
     /// The garam directory adapter could not be built; carries a description.
@@ -214,6 +220,11 @@ impl fmt::Display for Error {
                 f,
                 "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
                  CODEHUB_TRANSIT_*) are invalid: {description}"
+            ),
+            Self::Sealer(description) => write!(
+                f,
+                "the job secrets' sealer settings (CODEHUB_SECRETS_*, CODEHUB_TRANSIT_*) are \
+                 invalid: {description}"
             ),
             Self::Definitions(error) => {
                 write!(f, "configuring the check definitions failed: {error}")
@@ -420,6 +431,23 @@ fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Err
                 Transit::new(http, settings),
                 key,
             )))
+        }
+    }
+}
+
+/// Builds the job secrets' sealer `mode` selects, none where they are off (ADR 0111).
+fn sealer_of(mode: SealerMode, timeout: Duration) -> Result<Option<Arc<dyn SecretSealer>>, Error> {
+    match mode {
+        SealerMode::None => Ok(None),
+        SealerMode::File(path) => FileKeySecretSealer::read(&path)
+            .map(|sealer| Some(Arc::new(sealer) as Arc<dyn SecretSealer>))
+            .map_err(Error::Sealer),
+        SealerMode::Transit { settings, ca, key } => {
+            let http = oauth_client::http_client(ca.as_ref(), timeout).map_err(Error::Sealer)?;
+            Ok(Some(Arc::new(TransitSecretSealer::new(
+                Transit::new(http, settings),
+                key,
+            ))))
         }
     }
 }
@@ -1095,6 +1123,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .flatten();
     let selection = serving.select()?;
     let administration = selection.administration;
+    let sealer = sealer_of(selection.sealer, timing.authzen_timeout())?;
     let identity = verifier(
         selection.identity,
         Duration::from_secs(serving.identity.jwks_min_refetch_seconds),
@@ -1237,6 +1266,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             owed,
         )
     });
+    let vault = JobSecretVault {
+        store: Arc::new(PostgresJobSecrets::new(&database)),
+        sealer,
+    };
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -1244,9 +1277,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(vault.clone())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(vault)),
         registry_token: registry.map(|registry| {
             Arc::new(assembly.registry_token(registry.issuance, registry.service, unix_now))
                 as Arc<dyn RegistryToken>

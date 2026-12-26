@@ -24,6 +24,10 @@ struct Stub {
     failing_reports: usize,
     /// The bytes served as the one file.
     file: Vec<u8>,
+    /// The job's secrets, as the job API answers them; none answers 404, as an older server does.
+    secrets: Option<Value>,
+    /// Whether the secrets route answers 503, as where the key that opens them cannot be reached.
+    secrets_unavailable: bool,
     /// Every request: its method, path and body.
     seen: Vec<(Method, String, Vec<u8>)>,
 }
@@ -49,6 +53,13 @@ async fn answer(
             ),
         },
         ("GET", "/file") => (StatusCode::OK, stub.file.clone()),
+        ("GET", "/v1/job/7/secrets") if stub.secrets_unavailable => {
+            (StatusCode::SERVICE_UNAVAILABLE, Vec::new())
+        }
+        ("GET", "/v1/job/7/secrets") => match &stub.secrets {
+            Some(secrets) => (StatusCode::OK, serde_json::to_vec(secrets).unwrap()),
+            None => (StatusCode::NOT_FOUND, Vec::new()),
+        },
         ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let grants: Vec<Value> = request["files"]
@@ -190,6 +201,44 @@ async fn the_command_runs_its_outputs_are_uploaded_and_its_end_is_reported() {
         json!([{"path": "out/copy", "address": address_of(b"input bytes"), "executable": false, "chunked": false}])
     );
     assert_eq!(report["output_tail"], "done\n");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_check_job_passes_its_secrets_to_the_command_and_masks_them_out_of_the_tail() {
+    let (stub, settings, directory) = serve(
+        "secrets",
+        "test \"$NPM_TOKEN\" = npm-value && echo \"token=$NPM_TOKEN\"",
+    )
+    .await;
+    stub.lock().unwrap().secrets =
+        Some(json!({"secrets": [{"name": "NPM_TOKEN", "value": "npm-value"}]}));
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    let report = reported(&stub);
+    assert_eq!(report["end"], json!({"kind": "exited", "code": 0}));
+    assert_eq!(report["output_tail"], "token=***\n");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_job_whose_secrets_cannot_be_fetched_is_given_back_unreported_and_not_run() {
+    let (stub, settings, directory) = serve("secrets-down", "touch ran").await;
+    stub.lock().unwrap().secrets_unavailable = true;
+    assert_eq!(agent(&settings, QUICK).await, Ok(75));
+    // Asked again through the retry window, then given back before any file is fetched.
+    assert!(requests(&stub, "GET", "/v1/job/7/secrets").len() > 1);
+    assert!(requests(&stub, "GET", "/file").is_empty());
+    assert!(requests(&stub, "POST", "/v1/job/7/result").is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_server_without_the_secrets_route_gives_the_command_none() {
+    let (stub, settings, directory) =
+        serve("no-secrets", "test -z \"${NPM_TOKEN+set}\" && echo none").await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(requests(&stub, "GET", "/v1/job/7/secrets").len(), 1);
+    assert_eq!(reported(&stub)["output_tail"], "none\n");
     std::fs::remove_dir_all(directory).unwrap();
 }
 

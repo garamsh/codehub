@@ -13,6 +13,7 @@ use crate::domain::checks::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{RunId, RunOutcome, RunReport};
 use crate::domain::checks::runner::{Registration, RegistrationId};
+use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::encoding::DecodeError;
@@ -41,6 +42,7 @@ use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
+use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::stored_file::{self, chunk_downloads, first_defect};
@@ -84,6 +86,7 @@ pub struct JobsService {
     marks: Arc<dyn CollectionMarks>,
     lease: i64,
     max_file_size: u64,
+    secrets: Option<JobSecretVault>,
 }
 
 impl JobsService {
@@ -153,6 +156,17 @@ impl JobsService {
             marks: Arc::new(Unmarked),
             lease,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
+            secrets: None,
+        }
+    }
+
+    /// These jobs handing a trusted job its repository's secrets from `vault` (ADR 0095). Until
+    /// this is called a trusted job is handed none.
+    #[must_use]
+    pub fn with_secrets(self, vault: JobSecretVault) -> Self {
+        Self {
+            secrets: Some(vault),
+            ..self
         }
     }
 }
@@ -583,7 +597,7 @@ impl Jobs for JobsService {
     async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
         let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
-        Ok(self.queue.release(job, &ids(&registrations)).await?)
+        Ok(self.queue.release(job, &ids(&registrations), now).await?)
     }
 
     async fn held(
@@ -743,6 +757,44 @@ impl JobApi for JobsService {
             (JobKind::Check, AgentReport::Run { .. })
             | (JobKind::Run, AgentReport::Check { .. }) => Err(JobsError::WrongKind(job)),
         }
+    }
+
+    async fn secrets(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Vec<(SecretName, SecretValue)>, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        // A check's job runs against a changeset landed on `main`, so it is trusted; a run's job
+        // runs against a workspace, which has not landed (ADR 0095).
+        let repository = match claim.kind {
+            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Run => return Err(JobsError::Untrusted(job)),
+        };
+        let Some(vault) = &self.secrets else {
+            return Ok(Vec::new());
+        };
+        let sealed = vault
+            .store
+            .sealed(repository)
+            .await
+            .map_err(|error| JobsError::Secrets(error.to_string()))?;
+        if sealed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sealer = vault.sealer.as_ref().ok_or_else(|| {
+            JobsError::Secrets("no key to open job secrets with is configured".to_owned())
+        })?;
+        let mut opened = Vec::with_capacity(sealed.len());
+        for (name, sealed) in sealed {
+            let value = sealer
+                .open(repository, &name, &sealed)
+                .await
+                .map_err(|error| JobsError::Secrets(format!("secret {name}: {error}")))?;
+            opened.push((name, value));
+        }
+        Ok(opened)
     }
 }
 

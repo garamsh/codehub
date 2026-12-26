@@ -52,6 +52,8 @@ pub struct Reply {
     pub content_type: String,
     /// The `Retry-After` header, empty where absent.
     pub retry_after: String,
+    /// The `Cache-Control` header, empty where absent.
+    pub cache_control: String,
     /// The JSON body, `null` where empty.
     pub body: Value,
 }
@@ -74,6 +76,7 @@ fn assembly(stores: &MemoryDeployment<Taught>, administration: Administration) -
 /// dependency answering.
 pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) -> ApiState {
     let assembly = assembly(stores, administration);
+    let vault = stores.vault();
     ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -81,9 +84,10 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(vault.clone())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(vault)),
         registry_token: Some(Arc::new(assembly.registry_token(
             Arc::new(MemoryRegistryTokenIssuance::default()),
             REGISTRY_SERVICE.to_owned(),
@@ -460,6 +464,11 @@ pub async fn send(
         .get(header::RETRY_AFTER)
         .map(|value| value.to_str().unwrap().to_owned())
         .unwrap_or_default();
+    let cache_control = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .map(|value| value.to_str().unwrap().to_owned())
+        .unwrap_or_default();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = if bytes.is_empty() {
         Value::Null
@@ -470,6 +479,7 @@ pub async fn send(
         status,
         content_type,
         retry_after,
+        cache_control,
         body,
     }
 }

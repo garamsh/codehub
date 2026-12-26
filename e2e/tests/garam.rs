@@ -323,7 +323,8 @@ async fn garam_answers_every_action_codehub_asks_it() {
             | Action::ImagePush
             | Action::DeleteRepository
             | Action::Release
-            | Action::Propose => &on_repository,
+            | Action::Propose
+            | Action::Secrets => &on_repository,
         };
         if let Err(error) = decision_point.decide(&subject, action, resource).await {
             refused.push(format!("{action:?}: {error}"));

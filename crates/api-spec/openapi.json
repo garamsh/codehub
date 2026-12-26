@@ -897,7 +897,7 @@
             "description": "The grant was given."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1009,7 +1009,8 @@
                 "image_pull",
                 "image_push",
                 "release",
-                "propose"
+                "propose",
+                "secrets"
               ]
             }
           }
@@ -1471,7 +1472,7 @@
             "description": "The grant is held."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1580,7 +1581,8 @@
                 "image_pull",
                 "image_push",
                 "release",
-                "propose"
+                "propose",
+                "secrets"
               ]
             }
           }
@@ -1590,7 +1592,7 @@
             "description": "The grant is not held."
           },
           "400": {
-            "description": "A name, path, address or query parameter is malformed or missing, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or query parameter is malformed or missing, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6415,6 +6417,328 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/secrets": {
+      "get": {
+        "summary": "List the repository's job secrets by name; no value is answered.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secrets' names, in name order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSecretNames"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/secrets/{name}": {
+      "put": {
+        "summary": "Set or replace a job secret; its value is sealed and never answered (ADR 0111).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetJobSecret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The secret is set."
+          },
+          "400": {
+            "description": "A name or the body is malformed; the problem quotes no part of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository would hold more than 100 job secrets, or more than 524288 bytes of them together, each its name, `=`, its value and a NUL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "No key to seal job secrets with is configured, so job secrets are off.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The key that seals job secrets cannot be reached now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove a job secret.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The secret is removed."
+          },
+          "400": {
+            "description": "A name is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, or it holds no secret of that name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/npm/{org}/{package}": {
       "get": {
         "summary": "The package's document (packument) that `npm install` and `npm view` read (ADR 0109): every version's manifest with the `dist` naming its tarball and its `sha512` integrity, and the dist-tags. It is read with `image_pull` on the repository the package belongs to.",
@@ -7380,9 +7704,10 @@
               "image_pull",
               "image_push",
               "release",
-              "propose"
+              "propose",
+              "secrets"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release`, `propose` and `secrets` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105); `secrets` governs the repository's job secrets, whose values it never reads back (ADR 0111)."
           }
         }
       },
@@ -9630,9 +9955,10 @@
               "image_pull",
               "image_push",
               "release",
-              "propose"
+              "propose",
+              "secrets"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release`, `propose` and `secrets` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105); `secrets` governs the repository's job secrets, whose values it never reads back (ADR 0111)."
           }
         }
       },
@@ -9653,6 +9979,43 @@
           "message": {
             "type": "string",
             "description": "The changeset's message; empty or absent takes the draft's description."
+          }
+        }
+      },
+      "SetJobSecret": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The secret's value: UTF-8 text of at most 65536 bytes with no NUL."
+          }
+        }
+      },
+      "JobSecretNames": {
+        "type": "object",
+        "required": [
+          "secrets"
+        ],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The secret's name."
+                }
+              }
+            }
           }
         }
       },
