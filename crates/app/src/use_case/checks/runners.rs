@@ -5,14 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
-use crate::domain::access::spiffe::SpiffeId;
+use crate::domain::access::spiffe::{SpiffeGrants, SpiffeId, is_trust_domain_issuer};
 use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use crate::domain::tenancy::name::{Label, OrganisationName};
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Resource,
 };
-use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::port::driven::access::principal_directory::{
+    PrincipalDirectory, PrincipalDirectoryError,
+};
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
@@ -20,7 +22,6 @@ use crate::port::driving::checks::runners::{
     PoolRequest, PoolRunner, Runners, RunnersError, Scope,
 };
 use crate::use_case::access::authentication::new_principal_id;
-use crate::use_case::access::principals::known_principal;
 use crate::use_case::access::require;
 
 /// The driven ports the runners are built over.
@@ -35,6 +36,8 @@ pub struct RunnersAdapters {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Keeps the principals a registration may name.
     pub principals: Arc<dyn PrincipalDirectory>,
+    /// Which SPIFFE IDs each organisation may register a runner by.
+    pub spiffe: SpiffeGrants,
 }
 
 /// Runners kept in the registry the composition site passes to it, administered by the callers
@@ -45,6 +48,7 @@ pub struct RunnersService {
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     principals: Arc<dyn PrincipalDirectory>,
+    spiffe: SpiffeGrants,
 }
 
 impl RunnersService {
@@ -56,6 +60,7 @@ impl RunnersService {
             directory,
             authorisation,
             principals,
+            spiffe,
         } = adapters;
         Self {
             registry,
@@ -63,6 +68,7 @@ impl RunnersService {
             directory,
             authorisation,
             principals,
+            spiffe,
         }
     }
 }
@@ -133,8 +139,26 @@ impl Runners for RunnersService {
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
+        // Every identity linked, not the first alone: a principal a workload registration made is
+        // registered by its id only where each of its SPIFFE IDs is granted the organisation, as
+        // it would be by them, whether it was granted another organisation or no longer is.
+        let identities = self.principals.identities(principal).await?;
+        let granted = identities
+            .iter()
+            .filter(|identity| is_trust_domain_issuer(identity.issuer()))
+            .all(|identity| {
+                identity
+                    .subject()
+                    .parse::<SpiffeId>()
+                    .is_ok_and(|id| self.spiffe.allows(&id, organisation))
+            });
+        if !granted {
+            return Err(RunnersError::NotGranted);
+        }
         let placement = self.placement(organisation, scope).await?;
-        known_principal(&*self.principals, principal).await?;
+        if identities.is_empty() {
+            return Err(PrincipalDirectoryError::UnknownPrincipal(principal).into());
+        }
         Ok(self
             .registry
             .register(NewRegistration {
@@ -155,6 +179,11 @@ impl Runners for RunnersService {
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
+        // Checked before the principal is found or made, so that a refusal says nothing of
+        // whether the SPIFFE ID is already registered, and leaves no principal behind.
+        if !self.spiffe.allows(id, organisation) {
+            return Err(RunnersError::NotGranted);
+        }
         let placement = self.placement(organisation, scope).await?;
         // Checked before the principal is made, so that a registration the registry would refuse
         // for its pool leaves no principal behind.

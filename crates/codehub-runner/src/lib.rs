@@ -96,6 +96,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         config.server_spiffe_id,
     ) {
         (Some(certificate), Some(key), Some(bundle), Some(server)) => {
+            https_server(config.server.as_deref())?;
             let svid = Svid::load(SvidFiles {
                 certificate,
                 key,
@@ -205,8 +206,25 @@ fn presenting(svid: &Arc<Svid>, server: &str) -> Result<reqwest::Client, Error> 
         spiffe_tls::client_config(svid, server).map_err(|error| Error::Svid(error.to_string()))?;
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
+        // A redirect to plain HTTP would send the call with no SVID and no check of the server.
+        .https_only(true)
         .build()
         .map_err(|error| Error::Svid(error.to_string()))
+}
+
+/// Refuses `server` unless it is an `https://` URL: a runner presenting an SVID calls the mTLS
+/// listener, and over plain HTTP it would present no SVID and check no server's.
+fn https_server(server: Option<&str>) -> Result<(), Error> {
+    let https = server
+        .and_then(|server| reqwest::Url::parse(server).ok())
+        .is_some_and(|url| url.scheme() == "https");
+    if https {
+        Ok(())
+    } else {
+        Err(Error::Svid(
+            "--server must be an https:// URL where the runner presents an SVID".to_owned(),
+        ))
+    }
 }
 
 /// Reads `svid`'s files again every [`SVID_RELOAD_INTERVAL`] until dropped. Where they cannot be
@@ -354,6 +372,26 @@ mod tests {
         assert_eq!(url("10.0.0.1").as_deref(), Some("https://10.0.0.1:443"));
         assert_eq!(url("fd00::1").as_deref(), Some("https://[fd00::1]:443"));
         assert_eq!(in_cluster(None, Some("443".to_owned())), None);
+    }
+
+    #[test]
+    fn a_runner_presenting_an_svid_takes_only_an_https_server() {
+        for server in [
+            Some("http://runner-api:8443"),
+            Some("HTTP://runner-api:8443"),
+            Some("runner-api:8443"),
+            Some(""),
+            None,
+        ] {
+            assert!(
+                matches!(https_server(server), Err(Error::Svid(_))),
+                "{server:?}"
+            );
+        }
+        // The control: the mTLS listener's URL, whatever the case of its scheme.
+        for server in ["https://runner-api:8443", "HTTPS://runner-api:8443"] {
+            assert!(https_server(Some(server)).is_ok(), "{server}");
+        }
     }
 
     #[test]

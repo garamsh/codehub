@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -224,6 +225,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -237,6 +240,8 @@ pub struct ApiOptions {
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -350,6 +355,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -369,6 +376,8 @@ pub struct AllOptions {
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -589,6 +598,27 @@ pub struct ObjectOptions {
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
+}
+
+/// Where the clients of the user API reach the object store (issue #495).
+#[derive(Args, Debug, Default)]
+pub struct PublicObjectOptions {
+    /// The URL of the object store as clients of the user API reach it, such as `ch` outside the
+    /// cluster; `https`, or `http` for a loopback host only. Where given, the upload and download
+    /// grants the user API answers are signed for it, and the job API's grants and the server's
+    /// own requests stay at `--s3-endpoint`.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_ENDPOINT")]
+    pub s3_public_endpoint: Option<String>,
+}
+
+impl PublicObjectOptions {
+    /// The public endpoint, where one is given: an empty value is none, as where the variable is
+    /// set to nothing.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.s3_public_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.is_empty())
+    }
 }
 
 /// How callers are verified.
@@ -932,6 +962,17 @@ pub struct RunnerMtlsOptions {
     /// chains to; read again when it changes.
     #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
     pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Which SPIFFE IDs each organisation may register a runner by (issue #537), for a role that
+/// serves the user API.
+#[derive(Args, Debug, Default)]
+pub struct RunnerRegistrationOptions {
+    /// The SPIFFE IDs each organisation may register a runner by, as
+    /// `<SPIFFE ID or prefix ending in '/'>=<organisation>` entries separated by commas; empty
+    /// refuses every registration by a SPIFFE ID.
+    #[arg(long, env = "CODEHUB_RUNNER_SPIFFE_ORGS", default_value = "")]
+    pub runner_spiffe_orgs: SpiffeGrants,
 }
 
 /// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
@@ -1645,6 +1686,7 @@ mod tests {
                     postgres_statement_cache: 100,
                 },
             },
+            public_objects: PublicObjectOptions::default(),
             replica: ReplicaOptions {
                 postgres_read_url: Some(
                     "postgres://reader:replica-secret-value@replica.example/db".to_owned(),
@@ -1673,6 +1715,7 @@ mod tests {
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
             runner_mtls: Box::default(),
+            runner_registration: RunnerRegistrationOptions::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1788,6 +1831,34 @@ mod tests {
     }
 
     #[test]
+    fn takes_an_empty_public_endpoint_of_the_object_store_as_none() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let unset = parse(&required);
+        let empty = parse(&[&required[..], &["--s3-public-endpoint="]].concat());
+        let given = parse(
+            &[
+                &required[..],
+                &["--s3-public-endpoint=https://objects.example"],
+            ]
+            .concat(),
+        );
+
+        assert_eq!(unset.public_objects.endpoint(), None);
+        assert_eq!(empty.public_objects.endpoint(), None);
+        assert_eq!(
+            given.public_objects.endpoint(),
+            Some("https://objects.example")
+        );
+    }
+
+    #[test]
     fn leaves_access_evaluations_off_by_default_and_turns_them_on_by_flag() {
         let required = [
             "--postgres-url=postgres://db.example/codehub",
@@ -1859,7 +1930,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 97, "{all:?}");
+        assert_eq!(all.len(), 99, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1893,6 +1964,7 @@ mod tests {
             "spiffe-bundle",
         ];
         let directory_settings = ["directory-changes", "directory-garam-url"];
+        let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
         let registry_settings = [
             "registry-issuer",
@@ -1905,6 +1977,7 @@ mod tests {
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
+        let public_objects = ["s3-public-endpoint"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
         let overload_settings = [
@@ -1951,6 +2024,7 @@ mod tests {
             "runner-api",
             &concat(&[
                 &directory_settings,
+                &runner_registration,
                 &creation_wait,
                 &registry_settings,
                 &purge,
@@ -1962,6 +2036,7 @@ mod tests {
                 &owed_checks,
                 &backup,
                 &collection,
+                &public_objects,
             ]),
         );
         without(
@@ -1970,11 +2045,13 @@ mod tests {
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
+                &runner_registration,
                 &creation_wait,
                 &overload_settings,
                 &replica,
                 &migration,
                 &npm,
+                &public_objects,
             ]),
         );
         assert_eq!(
@@ -2042,6 +2119,14 @@ mod tests {
             Some(clap::error::ErrorKind::UnknownArgument)
         );
         assert!(controls("api", "--directory-changes=none"));
+        assert_eq!(
+            refused("runner-api", "--s3-public-endpoint=https://objects.example"),
+            Some(clap::error::ErrorKind::UnknownArgument)
+        );
+        assert!(controls(
+            "api",
+            "--s3-public-endpoint=https://objects.example"
+        ));
     }
 
     #[test]

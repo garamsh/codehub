@@ -44,6 +44,12 @@ impl ReleaseRefs for MemoryReleaseRefs {
                 current: Some(held.target),
             });
         }
+        if let Some((_, held)) = refs
+            .keys()
+            .find(|(held, name)| *held == repository && name.nests_with(&created.name))
+        {
+            return Err(ReleaseRefsError::Nested(held.clone()));
+        }
         refs.insert(key, created.clone());
         Ok(())
     }

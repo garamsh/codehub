@@ -15,6 +15,7 @@ runnerApi:
     trustDomain: example.org
     svidSecret: {name: runner-api-svid}
     bundleConfigMap: {name: spiffe-bundle}
+    orgs: ["spiffe://example.org/runner/=acme", "spiffe://example.org/shared=globex"]
 runner:
   enabled: true
   spiffe:

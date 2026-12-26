@@ -4030,7 +4030,7 @@
             }
           },
           "403": {
-            "description": "The caller may not administer the organisation's runners.",
+            "description": "The caller may not administer the organisation's runners, or the operator did not grant the organisation the SPIFFE ID named.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5050,7 +5050,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The release ref's name, after `release/`; may hold `/`.",
+            "description": "The release ref's name, after `release/`; may hold `/`. A new ref's name must also pass `git check-ref-format` as `refs/tags/<name>`: no `..`, no segment that starts with `.` or ends in `.lock`, and no `.` at the end. A name stored before that rule is still moved.",
             "schema": {
               "type": "string",
               "maxLength": 100
@@ -5119,7 +5119,7 @@
             }
           },
           "409": {
-            "description": "The ref is not as expected, or the target is behind it or not on `main` at or before the bounding last-green.",
+            "description": "The ref is not as expected, the target is behind it or not on `main` at or before the bounding last-green, or a release ref is a folder of the new name or lies under it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5284,7 +5284,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The proposal ref's name, after `proposal/`; may hold `/`.",
+            "description": "The proposal ref's name, after `proposal/`; may hold `/`. A new ref's name must also pass `git check-ref-format` as a release's does. A name stored before that rule is still moved.",
             "schema": {
               "type": "string",
               "maxLength": 100

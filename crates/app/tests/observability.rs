@@ -15,7 +15,9 @@ use app::port::driven::access::identity_verification::{
 use app::port::driven::checks::backlog::{
     Backlog, BacklogError, BacklogReading, PoolBacklog, QueueBacklog,
 };
-use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
+use app::port::driven::source::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use app::port::driven::tenancy::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
 };
@@ -118,10 +120,16 @@ impl ObjectStore for FailingStore {
         _: RepositoryId,
         _: Address,
         _: u64,
+        _: Holder,
     ) -> Result<Grant, ObjectStoreError> {
         Err(self.0.clone())
     }
-    async fn download_grant(&self, _: RepositoryId, _: Address) -> Result<Grant, ObjectStoreError> {
+    async fn download_grant(
+        &self,
+        _: RepositoryId,
+        _: Address,
+        _: Holder,
+    ) -> Result<Grant, ObjectStoreError> {
         Err(self.0.clone())
     }
     async fn remove_batch(&self, _: RepositoryId) -> Result<u64, ObjectStoreError> {
@@ -155,7 +163,12 @@ async fn an_object_store_backend_failure_counts_and_a_missing_object_does_not() 
     );
 
     // A grant is signed here and sent nowhere: it is not a call to the store.
-    assert!(failing.upload_grant(repository, address, 1).await.is_err());
+    assert!(
+        failing
+            .upload_grant(repository, address, 1, Holder::Client)
+            .await
+            .is_err()
+    );
     let text = handle.render();
     assert!(
         text.contains(&format!("{ERRORS}{{dependency=\"object_store\"}} 1")),

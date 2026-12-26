@@ -10,14 +10,19 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ResolvesClientCert, verify_server_cert_signed_by_trust_anchor};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::server::{ClientHello, ParsedCertificate, ResolvesServerCert, WebPkiClientVerifier};
+use rustls::server::{
+    ClientHello, NoServerSessionStorage, ParsedCertificate, ResolvesServerCert,
+    WebPkiClientVerifier,
+};
 use rustls::sign::CertifiedKey;
+use rustls::time_provider::{DefaultTimeProvider, TimeProvider};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, RootCertStore,
     ServerConfig, SignatureScheme,
@@ -459,15 +464,30 @@ impl ServerCertVerifier for OneServer {
 ///
 /// [`rustls::Error`] where the cryptography offers no protocol version rustls deems safe.
 pub fn server_config(svid: &Arc<Svid>, trust_domain: &str) -> Result<ServerConfig, rustls::Error> {
-    Ok(
-        ServerConfig::builder_with_provider(Arc::clone(&svid.provider))
-            .with_safe_default_protocol_versions()?
-            .with_client_cert_verifier(Arc::new(TrustDomainClients {
-                svid: Arc::clone(svid),
-                trust_domain: trust_domain.to_owned(),
-            }))
-            .with_cert_resolver(Arc::new(Presenting(Arc::clone(svid)))),
-    )
+    server_config_at(svid, trust_domain, Arc::new(DefaultTimeProvider))
+}
+
+/// [`server_config`] on the clock `time`.
+fn server_config_at(
+    svid: &Arc<Svid>,
+    trust_domain: &str,
+    time: Arc<dyn TimeProvider>,
+) -> Result<ServerConfig, rustls::Error> {
+    ServerConfig::builder_with_details(Arc::clone(&svid.provider), time)
+        .with_safe_default_protocol_versions()
+        .map(|builder| {
+            let mut config = builder
+                .with_client_cert_verifier(Arc::new(TrustDomainClients {
+                    svid: Arc::clone(svid),
+                    trust_domain: trust_domain.to_owned(),
+                }))
+                .with_cert_resolver(Arc::new(Presenting(Arc::clone(svid))));
+            // A resumed session skips the client's certificate, so it would outlive its expiry
+            // and the bundle it chained to: every connection is a full handshake.
+            config.session_storage = Arc::new(NoServerSessionStorage {});
+            config.send_tls13_tickets = 0;
+            config
+        })
 }
 
 /// The configuration of a client that presents `svid` and takes only a server presenting the
@@ -477,16 +497,17 @@ pub fn server_config(svid: &Arc<Svid>, trust_domain: &str) -> Result<ServerConfi
 ///
 /// [`rustls::Error`] where the cryptography offers no protocol version rustls deems safe.
 pub fn client_config(svid: &Arc<Svid>, server: &str) -> Result<ClientConfig, rustls::Error> {
-    Ok(
-        ClientConfig::builder_with_provider(Arc::clone(&svid.provider))
-            .with_safe_default_protocol_versions()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(OneServer {
-                svid: Arc::clone(svid),
-                id: server.to_owned(),
-            }))
-            .with_client_cert_resolver(Arc::new(Presenting(Arc::clone(svid)))),
-    )
+    let mut config = ClientConfig::builder_with_provider(Arc::clone(&svid.provider))
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(OneServer {
+            svid: Arc::clone(svid),
+            id: server.to_owned(),
+        }))
+        .with_client_cert_resolver(Arc::new(Presenting(Arc::clone(svid))));
+    // As the server's: a resumed session would skip the server's certificate.
+    config.resumption = Resumption::disabled();
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -784,6 +805,68 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(ended(&mut reports).await, Ok(RUNNER.to_owned()));
+    }
+
+    /// A clock that stands where it is set.
+    #[derive(Debug)]
+    struct Set(std::sync::atomic::AtomicU64);
+
+    impl rustls::time_provider::TimeProvider for Set {
+        fn current_time(&self) -> Option<UnixTime> {
+            Some(UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+                self.0.load(Ordering::Relaxed),
+            )))
+        }
+    }
+
+    /// A connection to `address` with the configuration `config`, shared with earlier ones.
+    async fn reconnect(address: &str, config: &Arc<ClientConfig>) -> Result<String, String> {
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut stream = TlsConnector::from(Arc::clone(config))
+            .connect(ServerName::try_from("localhost").unwrap(), socket)
+            .await
+            .map_err(|error| error.to_string())?;
+        line(&mut stream).await
+    }
+
+    #[tokio::test]
+    async fn a_client_whose_certificate_expired_is_refused_on_its_next_connection() {
+        let authority = Authority::new("prod.example");
+        let server = svid(&authority.svid(&[SERVER]), &authority);
+        let runner = svid(&authority.svid(&[RUNNER]), &authority);
+        let clock = Arc::new(Set(std::sync::atomic::AtomicU64::new(
+            UnixTime::now().as_secs(),
+        )));
+        let config = server_config_at(&server, "prod.example", clock.clone()).unwrap();
+        let (address, mut reports) = serve(config).await;
+        let client = Arc::new(client_config(&runner, SERVER).unwrap());
+        assert_eq!(reconnect(&address, &client).await, Ok(RUNNER.to_owned()));
+        ended(&mut reports).await.unwrap();
+
+        // Past the certificate's validity, which ends in 4096.
+        clock.0.store(70_000_000_000, Ordering::Relaxed);
+
+        assert!(reconnect(&address, &client).await.is_err());
+        ended(&mut reports).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn a_client_of_the_authority_rotated_away_is_refused_on_its_next_connection() {
+        let first = Authority::new("prod.example");
+        let directory = directory();
+        let server = Svid::load(write(&directory, &first.svid(&[SERVER]), &first)).unwrap();
+        let runner = svid(&first.svid(&[RUNNER]), &first);
+        let (address, mut reports) = serve(server_config(&server, "prod.example").unwrap()).await;
+        let client = Arc::new(client_config(&runner, SERVER).unwrap());
+        assert_eq!(reconnect(&address, &client).await, Ok(RUNNER.to_owned()));
+        ended(&mut reports).await.unwrap();
+
+        let second = Authority::new("prod.example");
+        write(&directory, &second.svid(&[SERVER]), &second);
+        assert!(server.reload().unwrap());
+
+        assert!(reconnect(&address, &client).await.is_err());
+        ended(&mut reports).await.unwrap_err();
     }
 
     #[test]

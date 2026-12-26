@@ -7,7 +7,7 @@ use crate::domain::source::tree::Entry;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::source::object_store::{Holder, ObjectStore};
 use crate::port::driving::source::source_control::{FileContent, ReadFileError};
 use crate::use_case::source::stored_file::chunk_downloads;
 
@@ -36,8 +36,10 @@ pub async fn read_file(
     Ok(FileContent {
         kind: file.kind,
         chunked: file.chunked,
-        download: objects.download_grant(repository, file.content).await?,
-        chunks: chunk_downloads(objects, repository, file).await?,
+        download: objects
+            .download_grant(repository, file.content, Holder::Client)
+            .await?,
+        chunks: chunk_downloads(objects, repository, file, Holder::Client).await?,
     })
 }
 

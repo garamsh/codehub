@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use app::domain::access::principal::{Identity, PrincipalId};
+use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::access::spiffe::SpiffeId;
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::identity_verification::IdentityError;
@@ -262,6 +262,155 @@ pub async fn a_workload_registered_by_its_spiffe_id_authenticates_as_its_princip
             .any(|registration| registration.id == again && registration.principal == principal),
         "{listed:?}"
     );
+}
+
+/// A SPIFFE ID the operator did not grant the organisation is refused before any principal is
+/// found or made (issue #537): another organisation's administrator may not register a runner by
+/// a workload granted to `acme`, the answer is the same whether or not that workload is already
+/// registered, and a prefix covers only the IDs below it.
+pub async fn a_spiffe_id_not_granted_to_the_organisation_is_refused_and_leaves_no_principal<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    let globex: OrganisationName = "globex".parse().unwrap();
+    let repositories = harness.repositories();
+    repositories.create_organisation(&ada, &acme).await.unwrap();
+    repositories
+        .create_organisation(&bob, &globex)
+        .await
+        .unwrap();
+    let assembly = harness.assembly();
+    let linux = workload("runner/linux");
+    let register = |caller: &Caller, organisation: &OrganisationName, id: &SpiffeId| {
+        let runners = assembly.runners();
+        let (caller, organisation, id) = (caller.clone(), organisation.clone(), id.clone());
+        async move {
+            runners
+                .register_workload(
+                    &caller,
+                    &organisation,
+                    &Scope::Organisation,
+                    &id,
+                    Default::default(),
+                )
+                .await
+        }
+    };
+
+    assert_eq!(
+        register(&bob, &globex, &linux).await,
+        Err(RunnersError::NotGranted)
+    );
+    assert_eq!(
+        harness.principals().find(linux.identity()).await.unwrap(),
+        None
+    );
+    // `runner/` grants the IDs below it, not one that only begins with the same letters.
+    let beside = workload("runner-other/linux");
+    assert_eq!(
+        register(&ada, &acme, &beside).await,
+        Err(RunnersError::NotGranted)
+    );
+    assert_eq!(
+        harness.principals().find(beside.identity()).await.unwrap(),
+        None
+    );
+
+    // The control: acme, which it is granted to, registers it.
+    register(&ada, &acme, &linux).await.unwrap();
+    // Registered or not, globex is answered the same, and is given no registration.
+    assert_eq!(
+        register(&bob, &globex, &linux).await,
+        Err(RunnersError::NotGranted)
+    );
+    assert!(
+        assembly
+            .runners()
+            .list(&bob, &globex)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A principal a workload registration made is registered by its id only where its SPIFFE IDs are
+/// granted the organisation (issue #537): another organisation's administrator who learnt the id,
+/// from a registration or `ch runner list`, is refused as by the SPIFFE ID, and given nothing. A
+/// principal no SPIFFE ID is linked to is registered as before.
+pub async fn a_principal_linked_to_a_spiffe_id_not_granted_is_refused_by_its_id<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    let globex: OrganisationName = "globex".parse().unwrap();
+    let repositories = harness.repositories();
+    repositories.create_organisation(&ada, &acme).await.unwrap();
+    repositories
+        .create_organisation(&bob, &globex)
+        .await
+        .unwrap();
+    let assembly = harness.assembly();
+    let runners = assembly.runners();
+    let linux = workload("runner/linux");
+    let registered = runners
+        .register_workload(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &linux,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let principal = runners
+        .list(&ada, &acme)
+        .await
+        .unwrap()
+        .iter()
+        .find(|registration| registration.id == registered)
+        .map(|registration| registration.principal)
+        .unwrap();
+
+    assert_eq!(
+        runners
+            .register(
+                &bob,
+                &globex,
+                &Scope::Organisation,
+                principal,
+                Default::default()
+            )
+            .await,
+        Err(RunnersError::NotGranted)
+    );
+    assert!(runners.list(&bob, &globex).await.unwrap().is_empty());
+
+    // The control: acme, which its SPIFFE ID is granted to, registers it by its id.
+    runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            principal,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    // A principal no SPIFFE ID is linked to is registered by any organisation's administrator.
+    runners
+        .register(
+            &bob,
+            &globex,
+            &Scope::Organisation,
+            ada.principal().id(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(runners.list(&bob, &globex).await.unwrap().len(), 1);
 }
 
 /// A SPIFFE ID no registration linked is refused, and neither authenticating it nor a

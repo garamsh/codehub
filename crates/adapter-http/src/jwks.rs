@@ -22,10 +22,9 @@ pub(crate) async fn keys(State(signer): State<Arc<dyn Signer>>) -> Response {
             Json(keys),
         )
             .into_response(),
-        Err(error) => {
-            // The reason names where the keys are kept, which is no business of a public caller.
-            tracing::warn!(%error, "the signing keys cannot be read");
-            Problem::unavailable("the signing keys cannot be read").into_response()
-        }
+        // The reason names where the keys are kept, which is no business of a public caller.
+        Err(error) => Problem::unavailable("the signing keys cannot be read")
+            .because(&error)
+            .into_response(),
     }
 }

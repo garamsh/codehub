@@ -44,6 +44,11 @@ postgres:
 
 s3:
   endpoint: ""
+  # The store's URL as clients outside the cluster reach it, such as `ch` on a person's computer,
+  # over https (issue #495). Where set, the api signs the upload and download grants it answers for
+  # it; the job API's grants and the server's own requests stay at `endpoint`. Empty signs every
+  # grant for `endpoint`.
+  publicEndpoint: ""
   region: ""
   bucket: ""
   accessKey: ""
@@ -112,6 +117,10 @@ runnerApi:
     trustDomain: ""
     svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
     bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE IDs each organisation may register a runner by, each entry
+    # `<SPIFFE ID or prefix ending in '/'>=<organisation>`, as `spiffe://example.org/ci/acme/=acme`.
+    # The api role refuses a registration by any other SPIFFE ID; empty refuses every one.
+    orgs: []
     # A Gateway API TLSRoute to the port, for runners outside the cluster. Its parent must be a
     # listener of protocol TLS in mode Passthrough, so that runner-api terminates the TLS; the
     # runner then calls https://<one of hostnames>, its SNI choosing the route.

@@ -30,6 +30,7 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs};
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
@@ -532,6 +533,9 @@ struct Http<'a> {
     /// Where migrations are applied, for the role that migrates.
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
+    /// The address clients of the user API reach the object store at, for a role that serves the
+    /// user API and was given one (issue #495).
+    public_objects: Option<&'a str>,
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
@@ -557,6 +561,9 @@ struct Http<'a> {
     backup: Option<&'a BackupOptions>,
     /// The collection's options, for the role that runs the background work.
     collection: Option<&'a CollectionOptions>,
+    /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
+    /// no user API.
+    spiffe: SpiffeGrants,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -586,6 +593,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: options.public_objects.endpoint(),
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: options.expiry.idle(),
@@ -601,6 +609,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: None,
                 collection: None,
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -612,6 +621,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: None,
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: None,
@@ -627,6 +637,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: None,
                 backup: None,
                 collection: None,
+                spiffe: SpiffeGrants::default(),
             })
             .await
         }
@@ -638,6 +649,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
                 objects: &options.objects,
+                public_objects: options.public_objects.endpoint(),
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
@@ -653,6 +665,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -930,6 +943,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         read_url,
         migration,
         objects: object_options,
+        public_objects,
         landing,
         idle_expiry,
         owed_checks,
@@ -945,6 +959,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         backup,
         collection,
+        spiffe,
     } = http;
     let npm = npm
         .map(NpmOptions::configure)
@@ -1007,7 +1022,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )?,
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || object_store(object_options, &overload.objects);
+    // The grants the user API answers are signed for the address its clients reach the store at,
+    // where it has one; the job API's and the server's own requests stay at the endpoint.
+    let store = || {
+        let store = object_store(object_options, &overload.objects)?;
+        match public_objects {
+            Some(endpoint) => store
+                .with_public_endpoint(endpoint)
+                .map_err(Error::ObjectStore),
+            None => Ok(store),
+        }
+    };
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
@@ -1085,6 +1110,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
+        spiffe,
     };
     let owed_relay = owed_checks.map(|owed| {
         owed_checks_relay(

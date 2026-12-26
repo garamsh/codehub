@@ -59,7 +59,8 @@ pub trait Runners: Send + Sync {
     /// `organisation` holds no such repository, [`RunnersError::Registry`] with
     /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`], and
     /// [`RunnersError::Principals`] with [`PrincipalDirectoryError::UnknownPrincipal`] where no
-    /// principal has the id `principal`.
+    /// principal has the id `principal`, and [`RunnersError::NotGranted`] where a SPIFFE ID linked
+    /// to `principal` is not one the operator granted `organisation`.
     async fn register(
         &self,
         caller: &Caller,
@@ -194,6 +195,8 @@ pub enum RunnersError {
     Principals(PrincipalDirectoryError),
     /// The system's random number generator failed to draw a new principal's id.
     Entropy,
+    /// The SPIFFE ID is not one the operator granted the organisation.
+    NotGranted,
 }
 
 impl fmt::Display for RunnersError {
@@ -205,6 +208,9 @@ impl fmt::Display for RunnersError {
             Self::Queue(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
             Self::Entropy => f.write_str("no random bytes for a new principal's id"),
+            Self::NotGranted => {
+                f.write_str("the organisation may not register a runner by this SPIFFE ID")
+            }
         }
     }
 }
@@ -217,7 +223,7 @@ impl std::error::Error for RunnersError {
             Self::Registry(error) => Some(error),
             Self::Queue(error) => Some(error),
             Self::Principals(error) => Some(error),
-            Self::Entropy => None,
+            Self::Entropy | Self::NotGranted => None,
         }
     }
 }
