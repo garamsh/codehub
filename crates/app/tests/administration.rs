@@ -7,7 +7,7 @@ pub mod common;
 use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
-use app::domain::access::principal::{Caller, Principal, PrincipalId};
+use app::domain::access::principal::{Caller, PrincipalId};
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::deletion::{Deletion, Retention};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -72,7 +72,7 @@ async fn may_create_repositories(harness: &Harness, caller: &Caller, name: &str)
     harness
         .authorisation
         .decide(
-            caller.principal(),
+            caller,
             Action::CreateRepository,
             &Resource::Organisation(organisation(name)),
         )
@@ -89,7 +89,7 @@ struct Unreachable;
 impl AuthorisationDecision for Unreachable {
     async fn decide(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -116,7 +116,7 @@ impl Recording {
 impl AuthorisationDecision for Recording {
     async fn decide(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {

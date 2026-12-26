@@ -56,6 +56,14 @@ pub struct Evaluation {
     pub context: Option<Value>,
 }
 
+/// The party acting for the subject as both profiles send it in an evaluation's context, under
+/// `actor`: `{"type": "bot", "id": <subject>, "properties": {"iss": <issuer>}}`, the actor's
+/// subject and issuer as its token's outermost `act` names them (ADR 0102).
+#[must_use]
+pub fn actor(subject: &str, issuer: &str) -> Value {
+    json!({"type": "bot", "id": subject, "properties": {"iss": issuer}})
+}
+
 /// One resource of a call: the organisation whose token asks for it, and what is asked. Where
 /// the token client holds one token for every organisation, the organisation is not read.
 pub struct Asked<'a> {

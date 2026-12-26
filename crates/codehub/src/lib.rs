@@ -1082,6 +1082,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             owed,
         )
     });
+    // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
+    // proof names (ADR 0102).
+    let public_url = npm.as_ref().map(|registry| registry.public_url.clone());
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -1111,6 +1114,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
         limits: overload.limits(rate_allowance),
         npm,
+        public_url,
     };
     let (router, background) = match routes {
         Routes::Api => (adapter_http::api_router(state), Vec::new()),

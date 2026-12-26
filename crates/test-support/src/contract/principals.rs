@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::principal::{Identity, PrincipalId};
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::membership::Role;
@@ -52,11 +53,11 @@ pub async fn a_second_identity_linked_to_a_principal_authenticates_as_it<H: Depl
 
     harness.principals().link(id, &elsewhere).await.unwrap();
 
-    let credential = "token-ada-elsewhere".parse().unwrap();
+    let credential: Credential = "token-ada-elsewhere".parse().unwrap();
     harness.identity().register(&credential, elsewhere.clone());
     let linked = harness
         .authentication()
-        .authenticate(&credential)
+        .authenticate(&Presentation::bearer(credential))
         .await
         .unwrap();
     assert_eq!(linked.principal().id(), id);

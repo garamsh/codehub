@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::principal::Caller;
 use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driving::access::authentication::AuthenticationError;
@@ -68,10 +68,12 @@ impl FromRequestParts<Arc<ApiState>> for Registered {
 
     async fn from_request_parts(parts: &mut Parts, ports: &Arc<ApiState>) -> Result<Self, Problem> {
         let service = ports.registry_token.clone().ok_or_else(unconfigured)?;
-        let credential = credential(parts)?;
+        // A token bound to a key is refused here, since neither Basic nor the registry's clients
+        // send a proof of it (ADR 0102).
+        let presented = Presentation::bearer(credential(parts)?);
         let caller = ports
             .authentication
-            .authenticate(&credential)
+            .authenticate(&presented)
             .await
             .map_err(|error| match error {
                 AuthenticationError::Identity(IdentityError::Rejected) => {

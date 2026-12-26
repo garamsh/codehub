@@ -169,7 +169,7 @@ impl RunsService {
             let tree = tree_files(&*self.adapters.derived, repository, root).await?;
             require_paths(
                 &*self.adapters.authorisation,
-                caller.principal(),
+                caller,
                 organisation,
                 name,
                 repository,
@@ -202,7 +202,7 @@ impl RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
@@ -236,13 +236,13 @@ impl Runs for RunsService {
         let (organisation, name) = readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
         require(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             Action::Run,
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -279,7 +279,7 @@ impl Runs for RunsService {
             .map(|_| self.adapters.definitions.run_file().clone());
         require_paths(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -343,7 +343,7 @@ impl Runs for RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;

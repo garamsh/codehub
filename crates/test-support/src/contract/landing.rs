@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Changeset;
 use app::domain::source::merge::FileConflict;
@@ -278,7 +278,7 @@ struct CountsDecisions {
 impl AuthorisationDecision for CountsDecisions {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {

@@ -3,6 +3,7 @@
 //! configuration.
 
 mod checks;
+mod dpop;
 mod extract;
 mod health;
 mod job_api;
@@ -123,6 +124,10 @@ pub struct ApiState {
     /// Serves the organisations' npm registries (ADR 0109); `None` where the server is not
     /// configured to, and every npm route answers 404 to a caller it identifies.
     pub npm: Option<Arc<NpmRegistry>>,
+    /// The URL clients reach the server at, such as `https://codehub.example.com`, with no
+    /// trailing `/`: a DPoP proof must name it followed by the request's path (RFC 9449 §4.3).
+    /// `None` where it is not configured, and every request with a DPoP proof is refused.
+    pub public_url: Option<String>,
 }
 
 /// Declares a router's routes once, as both the router and its list of routes, so the two cannot

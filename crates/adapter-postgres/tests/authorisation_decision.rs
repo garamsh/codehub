@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::principal::Caller;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -31,8 +31,8 @@ fn app() -> RepositoryName {
 
 /// The principal of the identity `subject`, which authenticating gives it.
 #[cfg(test)]
-async fn principal(harness: &Harness, subject: &str) -> Principal {
-    harness.caller(subject).await.principal().clone()
+async fn principal(harness: &Harness, subject: &str) -> Caller {
+    harness.caller(subject).await
 }
 
 /// `ada`, an admin; `bob`, a member with write on `src`, read on `docs` and run on the whole

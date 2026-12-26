@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use app::domain::access::principal::{Principal, PrincipalId};
+use app::domain::access::principal::{Caller, PrincipalId};
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -154,7 +154,7 @@ fn allows(
 impl AuthorisationDecision for MemoryAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -179,7 +179,7 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
         let allowed = allows(
             &lock(&self.state),
             organisation,
-            subject.id(),
+            subject.principal().id(),
             action,
             resource,
         );

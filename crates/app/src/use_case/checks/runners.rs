@@ -74,7 +74,7 @@ impl RunnersService {
         let resource = Resource::Organisation(organisation.clone());
         Ok(require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::AdministerRunners,
             &resource,
         )

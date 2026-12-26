@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::principal::{Caller, Principal};
 use app::domain::source::path::Prefix;
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::authorisation_decision::{
@@ -223,7 +223,7 @@ impl PostgresAuthorisationDecision {
 impl AuthorisationDecision for PostgresAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -231,7 +231,9 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
             return Ok(decision);
         }
         let (organisation, repository) = scope(resource);
-        let held = self.held(subject, organisation, repository).await?;
+        let held = self
+            .held(subject.principal(), organisation, repository)
+            .await?;
         Ok(verdict(&held, action, resource))
     }
 
@@ -239,7 +241,7 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
     /// one repository costs one query however many paths it carries.
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -254,9 +256,10 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
             let key = (organisation.as_str(), repository);
             let held = match read.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    entry.insert(self.held(subject, organisation, repository).await?)
-                }
+                Entry::Vacant(entry) => entry.insert(
+                    self.held(subject.principal(), organisation, repository)
+                        .await?,
+                ),
             };
             decisions.push(verdict(held, action, resource));
         }

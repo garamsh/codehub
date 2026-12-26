@@ -9,7 +9,7 @@ pub(super) mod principals;
 
 use std::collections::BTreeSet;
 
-use crate::domain::access::principal::Principal;
+use crate::domain::access::principal::Caller;
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
@@ -32,19 +32,61 @@ const fn action(access: Access) -> Action {
     }
 }
 
+/// Whether what `subject`'s token delegates covers `action`: always for a caller none acts for,
+/// and for a caller an actor acts for only where its token's scope names the action (ADR 0102).
+fn delegated(subject: &Caller, action: Action) -> bool {
+    subject.act().is_none_or(|act| {
+        act.delegation()
+            .zip(action.scope_name())
+            .is_some_and(|(delegation, name)| delegation.scope().names(name))
+    })
+}
+
+/// Whether `subject` may take `action` on `resource`: denied without asking the decision port
+/// where its token does not delegate the action (ADR 0102). Every decision of the use cases is
+/// asked through this or [`decide_all`].
+pub(crate) async fn decide(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Caller,
+    action: Action,
+    resource: &Resource,
+) -> Result<Decision, AuthorisationError> {
+    if delegated(subject, action) {
+        authorisation.decide(subject, action, resource).await
+    } else {
+        Ok(Decision::Deny)
+    }
+}
+
+/// Whether `subject` may take `action` on each of `resources`, one decision per resource in order:
+/// all denied without asking the decision port where its token does not delegate the action
+/// (ADR 0102).
+pub(crate) async fn decide_all(
+    authorisation: &dyn AuthorisationDecision,
+    subject: &Caller,
+    action: Action,
+    resources: &[Resource],
+) -> Result<Vec<Decision>, AuthorisationError> {
+    if delegated(subject, action) {
+        authorisation.decide_all(subject, action, resources).await
+    } else {
+        Ok(vec![Decision::Deny; resources.len()])
+    }
+}
+
 pub(crate) async fn allowed(
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     action: Action,
     resource: &Resource,
 ) -> Result<bool, AuthorisationError> {
-    Ok(authorisation.decide(subject, action, resource).await? == Decision::Allow)
+    Ok(decide(authorisation, subject, action, resource).await? == Decision::Allow)
 }
 
 /// Requires that `subject` may take `action` on `resource`.
 pub(crate) async fn require(
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     action: Action,
     resource: &Resource,
 ) -> Result<(), AccessError> {
@@ -59,7 +101,7 @@ pub(crate) async fn require(
 pub(crate) async fn readable_repository(
     directory: &dyn RepositoryDirectory,
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     repository: RepositoryId,
 ) -> Result<(OrganisationName, RepositoryName), AccessError> {
     let not_found = AccessError::RepositoryNotFound(repository);
@@ -82,7 +124,7 @@ pub(crate) async fn readable_repository(
 /// decision port once.
 async fn decide_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     organisation: &OrganisationName,
     name: &RepositoryName,
     repository: RepositoryId,
@@ -99,9 +141,7 @@ async fn decide_paths<'p>(
             path: (*path).clone(),
         })
         .collect();
-    let decisions = authorisation
-        .decide_all(subject, action(access), &resources)
-        .await?;
+    let decisions = decide_all(authorisation, subject, action(access), &resources).await?;
     if decisions.len() != paths.len() {
         return Err(AuthorisationError::Backend(format!(
             "{} decisions for {} resources",
@@ -116,7 +156,7 @@ async fn decide_paths<'p>(
 /// that it does not, asking the decision port once.
 pub(crate) async fn require_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     organisation: &OrganisationName,
     name: &RepositoryName,
     repository: RepositoryId,
@@ -151,7 +191,7 @@ pub(crate) async fn require_paths<'p>(
 /// once. A denial leaves its path out; a decision that fails is an error (ADR 0064).
 pub(crate) async fn allowed_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     organisation: &OrganisationName,
     name: &RepositoryName,
     repository: RepositoryId,
@@ -179,7 +219,7 @@ pub(crate) async fn allowed_paths<'p>(
 pub(crate) async fn require_drafting(
     authorisation: &dyn AuthorisationDecision,
     under_propose: bool,
-    subject: &Principal,
+    subject: &Caller,
     resource: &Resource,
 ) -> Result<(), AccessError> {
     if allowed(authorisation, subject, Action::Write, resource).await?
@@ -198,7 +238,7 @@ pub(crate) async fn require_drafting(
 pub(crate) async fn require_draft_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
     under_propose: bool,
-    subject: &Principal,
+    subject: &Caller,
     organisation: &OrganisationName,
     name: &RepositoryName,
     repository: RepositoryId,

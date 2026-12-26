@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_oidc::OidcIdentityVerification;
 use app::domain::access::credential::Credential;
+use app::domain::access::delegation::Binding;
 use app::domain::access::principal::Identity;
 use app::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
@@ -23,6 +24,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const AUDIENCE: &str = "codehub";
+/// The thumbprint of the key a bot's token is bound to; the verifier reads it and proves nothing.
+const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
 const REFETCH_INTERVAL: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
@@ -203,6 +206,23 @@ impl Stub {
             .unwrap()
     }
 
+    /// Claims of a bot's token this stub issued for `owner` in the shape of ADR 0100: codehub's
+    /// audience alone, ten minutes, a scope and a DPoP key, with the bot `grn:acme/iam/bot/b`
+    /// acting.
+    fn bot_claims(&self, owner: &str) -> Value {
+        let issued = now();
+        json!({
+            "iss": self.issuer,
+            "sub": owner,
+            "aud": AUDIENCE,
+            "iat": issued,
+            "exp": issued + 600,
+            "scope": "codehub:repo.read codehub:repo.write",
+            "cnf": {"jkt": JKT},
+            "act": {"sub": "grn:acme/iam/bot/b"},
+        })
+    }
+
     /// Claims of a token this stub issued for `subject`, valid for an hour.
     fn claims(&self, subject: &str) -> Value {
         json!({
@@ -342,14 +362,86 @@ async fn verifies_a_stub_token_and_rejects_the_same_token_when_one_claim_is_wron
 }
 
 #[tokio::test]
-async fn verifies_a_bot_token_to_its_subject_and_keeps_its_actor_beside_it() {
+async fn verifies_a_bot_token_to_its_owner_with_its_actor_scope_and_key() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let claims = stub.bot_claims("owner");
+
+    let verified = stub
+        .verifier()
+        .verify(&credential(&key.sign(&claims)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        verified.identity,
+        Identity::new(&stub.issuer, "owner").unwrap()
+    );
+    assert_eq!(verified.binding, Some(Binding::Key(JKT.to_owned())));
+    // `act` names no issuer, so the actor's is the token's.
+    let act = verified.act.unwrap();
+    assert_eq!(act.actor().issuer(), stub.issuer);
+    assert_eq!(act.actor().subject(), "grn:acme/iam/bot/b");
+    let delegation = act.delegation().unwrap();
+    assert!(delegation.scope().names("codehub:repo.read"));
+    assert!(delegation.scope().names("codehub:repo.write"));
+    assert!(!delegation.scope().names("codehub:repo.release"));
+    assert_eq!(Some(delegation.expires_at()), claims["exp"].as_u64());
+}
+
+#[tokio::test]
+async fn refuses_a_bot_token_breaking_each_rule_of_adr_0102_and_verifies_it_keeping_them() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    let good = stub.bot_claims("owner");
+    let issued = good["iat"].as_u64().unwrap();
+    // The control: the token keeping every rule verifies.
+    assert!(verifier.verify(&credential(&key.sign(&good))).await.is_ok());
+
+    for (name, change) in [
+        (
+            "an audience beside codehub's",
+            json!({"aud": [AUDIENCE, "other"]}),
+        ),
+        ("codehub's audience in an array", json!({"aud": [AUDIENCE]})),
+        ("601 seconds", json!({"exp": issued + 601})),
+        ("no iat", json!({"iat": null})),
+        ("no scope", json!({"scope": null})),
+        ("no cnf", json!({"cnf": null})),
+        ("a cnf naming no key", json!({"cnf": {}})),
+        (
+            "a cnf naming a key and a certificate",
+            json!({"cnf": {"jkt": JKT, "x5t#S256": JKT}}),
+        ),
+        ("a cnf whose jkt is no string", json!({"cnf": {"jkt": 7}})),
+    ] {
+        let mut claims = good.clone();
+        for (claim, value) in change.as_object().unwrap() {
+            if value.is_null() {
+                claims.as_object_mut().unwrap().remove(claim);
+            } else {
+                claims[claim] = value.clone();
+            }
+        }
+        assert_eq!(
+            verifier.verify(&credential(&key.sign(&claims))).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refuses_the_old_service_token_with_act_and_no_scope_or_cnf_for_an_hour() {
     const BOT: &str = "grn:acme/iam/bot/declaration-1";
     let key = TestKey::generate("k1");
     let stub = Stub::start(key_set(&[&key]), None).await;
     let verifier = stub.verifier();
-    // The shape of a garam bot's workspace token: one audience, `act`, no `cnf`, one hour.
+    // The shape of a garam bot's workspace token (garam-bot ADR 0054): one audience, `act`, no
+    // `scope` or `cnf`, one hour.
     let issued = now();
-    let claims = json!({
+    let service = json!({
         "iss": stub.issuer,
         "sub": BOT,
         "aud": AUDIENCE,
@@ -357,31 +449,45 @@ async fn verifies_a_bot_token_to_its_subject_and_keeps_its_actor_beside_it() {
         "iat": issued,
         "exp": issued + 3600,
     });
+    let mut without_act = service.clone();
+    without_act.as_object_mut().unwrap().remove("act");
 
-    let verified = verifier
-        .verify(&credential(&key.sign(&claims)))
-        .await
-        .unwrap();
+    assert_eq!(
+        verifier.verify(&credential(&key.sign(&service))).await,
+        Err(IdentityError::Rejected)
+    );
+    // The control: the same token without `act` is a bearer token, checked as before.
+    assert_eq!(
+        verifier
+            .verify(&credential(&key.sign(&without_act)))
+            .await
+            .unwrap(),
+        Verified::identity(Identity::new(&stub.issuer, BOT).unwrap())
+    );
+}
 
-    assert_eq!(verified.identity, Identity::new(&stub.issuer, BOT).unwrap());
-    // `act` names no issuer, so the actor's is the token's.
-    let act = verified.act.unwrap();
-    assert_eq!(act.actor().issuer(), stub.issuer);
-    assert_eq!(act.actor().subject(), "grn:acme/iam/project/site");
-    assert!(act.chain().is_empty());
-    assert_eq!(act.device(), None);
-    for (name, claim, value) in [
-        ("wrong audience", "aud", json!("elsewhere")),
-        ("expired", "exp", json!(issued - 3600)),
-    ] {
-        let mut refused = claims.clone();
-        refused[claim] = value;
-        assert_eq!(
-            verifier.verify(&credential(&key.sign(&refused))).await,
-            Err(IdentityError::Rejected),
-            "{name}"
-        );
-    }
+#[tokio::test]
+async fn reads_the_key_a_token_without_act_is_bound_to_and_refuses_a_cnf_naming_none() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    let mut bound = stub.claims("ada");
+    bound["cnf"] = json!({"x5t#S256": "certificate-thumbprint"});
+    let mut unprovable = stub.claims("ada");
+    unprovable["cnf"] = json!({"jwk": {"kty": "EC"}});
+
+    assert_eq!(
+        verifier
+            .verify(&credential(&key.sign(&bound)))
+            .await
+            .unwrap()
+            .binding,
+        Some(Binding::Certificate("certificate-thumbprint".to_owned()))
+    );
+    assert_eq!(
+        verifier.verify(&credential(&key.sign(&unprovable))).await,
+        Err(IdentityError::Rejected)
+    );
 }
 
 #[tokio::test]
@@ -390,7 +496,7 @@ async fn keeps_a_bot_tokens_outermost_act_chain_device_and_run() {
     let stub = Stub::start(key_set(&[&key]), None).await;
     // The shape of ADR 0100: the owner in `sub`, the bot in `act`, an earlier bot nested, the
     // device in `client_id`.
-    let mut claims = stub.claims("owner");
+    let mut claims = stub.bot_claims("owner");
     claims["client_id"] = json!("grn:acme/iam/device/d1");
     claims["bot_run"] = json!("run-7");
     claims["act"] = json!({
@@ -423,13 +529,24 @@ async fn rejects_a_token_whose_act_is_malformed_and_accepts_it_without_act() {
     let key = TestKey::generate("k1");
     let stub = Stub::start(key_set(&[&key]), None).await;
     let verifier = stub.verifier();
-    let mut good = stub.claims("owner");
+    let mut good = stub.bot_claims("owner");
     // A client id that is no string is not recorded, and refuses nothing, as before.
     good["client_id"] = json!(7);
-    // The control: the same claims without `act` verify, to no actor.
-    assert_eq!(
+    // The controls: the claims verify with a well-formed `act`, to its actor, and without one, to
+    // no actor.
+    assert!(
         verifier
             .verify(&credential(&key.sign(&good)))
+            .await
+            .unwrap()
+            .act
+            .is_some()
+    );
+    let mut without_act = good.clone();
+    without_act.as_object_mut().unwrap().remove("act");
+    assert_eq!(
+        verifier
+            .verify(&credential(&key.sign(&without_act)))
             .await
             .unwrap()
             .act,

@@ -31,12 +31,13 @@ The registry of images and packages: what holds them, how a client is authorised
 - **The signing key** is ES256. zot trusts it through a JWKS file of that one key that the deployment derives from the key (zot's `http.auth.bearer.cert` takes a JWKS of exactly one key, a certificate or a public key), and checks a token's signature, `aud` against its service, `iss` against its issuer, `exp` and `iat`. Since zot trusts one key, a key is rotated by switching zot's key and the signer together; a token signed before the switch fails until its client asks for another.
 - **The check environment** runs zot as the compose profile `registry` (`make e2e`), pinned by digest, storing under `oci/` of `CODEHUB_TEST_S3_BUCKET` in the check object store, configured by the compose config `registry`, trusting the JWKS the e2e harness `e2e-stack` (`e2e/src/main.rs`) writes with the signing key. Its test (`e2e/tests/registry.rs`) also starts zot again in a new container and pulls what it held, and checks that a purged repository's tagged manifest and a manifest stored by digest alone are gone by digest.
 
+- **A bot's call at the token endpoint** (ADR 0102): its scope narrows `image_pull` and `image_push` before the decision is asked, and the registry token ends no later than the bot's token (`crates/app/src/use_case/registry/registry_token.rs`).
 - **The npm registries**: the routes under `/v1/npm/{org}/` (`crates/adapter-http/src/npm.rs`), the use case and its domain (`crates/app/src/use_case/registry/packages.rs`, `crates/app/src/domain/registry/package.rs`), the rows in `npm_packages`, `npm_versions` and `npm_dist_tags` (`crates/adapter-postgres/src/package_index.rs`), the tarballs in the bucket (`crates/adapter-s3/src/package_tarballs.rs`) and their settings (`crates/codehub/src/npm.rs`); the chart sets them from `npm.publicUrl` and `npm.publishLimit`. The end-to-end test (`e2e/tests/npm.rs`) publishes and installs with npm's own client.
 
 ## Decided, not built
 
 - **The proxy of outside registries** (ADR 0097, issue #447 item 14).
-- **A bot at the token endpoint** (ADR 0102): a token with `act` is taken only when bound by mutual TLS, since a registry client sends no DPoP proof; its scope narrows `image_pull` and `image_push`, and the registry token lasts no longer than the bot's token has left.
+- **A bot's token at the token endpoint, bound by mutual TLS** (ADR 0102): a registry client sends no DPoP proof, and no client certificate reaches the server, so the endpoint refuses every bot's token.
 
 ## Rationale
 

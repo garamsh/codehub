@@ -335,7 +335,7 @@ pub async fn release_is_its_own_action_on_the_whole_repository<H: Deployment>() 
     let decide = async |action| {
         harness
             .authorisation()
-            .decide(bob.principal(), action, &resource)
+            .decide(&bob, action, &resource)
             .await
             .unwrap()
     };
@@ -368,14 +368,14 @@ pub async fn release_is_its_own_action_on_the_whole_repository<H: Deployment>() 
     for action in others {
         let decision = harness
             .authorisation()
-            .decide(carol.principal(), action, &resource)
+            .decide(&carol, action, &resource)
             .await
             .unwrap();
         assert_eq!(decision, Decision::Deny, "{action:?}");
     }
     let decision = harness
         .authorisation()
-        .decide(carol.principal(), Action::Release, &resource)
+        .decide(&carol, Action::Release, &resource)
         .await
         .unwrap();
     assert_eq!(decision, Decision::Allow);

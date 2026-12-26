@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::actor::Actor;
+use app::domain::access::principal::Caller;
 use app::domain::source::path::Path;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -50,7 +51,7 @@ impl AuthzenAuthorisationDecision {
     /// organisation's token is refused as `unauthorized_client`, is denied.
     async fn decide_resources(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
         batch: bool,
@@ -59,7 +60,7 @@ impl AuthzenAuthorisationDecision {
         let asked = resources
             .iter()
             .map(|resource| {
-                evaluation(resource).map(|evaluation| Asked {
+                evaluation(resource, subject.actor()).map(|evaluation| Asked {
                     organisation: organisation_of(resource),
                     evaluation,
                 })
@@ -87,7 +88,7 @@ impl AuthzenAuthorisationDecision {
 impl AuthorisationDecision for AuthzenAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -99,7 +100,7 @@ impl AuthorisationDecision for AuthzenAuthorisationDecision {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -111,8 +112,8 @@ impl AuthorisationDecision for AuthzenAuthorisationDecision {
 /// The subject: the identity the principal is known by, as before principals had ids. What an
 /// AuthZEN subject's id is, now that principals have ids, is open on issue #437, so the id is not
 /// sent yet.
-fn subject_value(subject: &Principal) -> Value {
-    let identity = subject.identity();
+fn subject_value(subject: &Caller) -> Value {
+    let identity = subject.principal().identity();
     json!({
         "type": "principal",
         "id": identity.subject(),
@@ -140,15 +141,17 @@ const fn action_name(action: Action) -> &'static str {
 }
 
 /// What to ask of `resource`, or `None` where its path is not valid UTF-8, which is denied
-/// without asking (ADR 0043).
-fn evaluation(resource: &Resource) -> Option<Evaluation> {
+/// without asking (ADR 0043). The party acting for the subject goes as `context.actor`
+/// (ADR 0102).
+fn evaluation(resource: &Resource, actor: Option<&Actor>) -> Option<Evaluation> {
     let path = match resource {
         Resource::Path { path, .. } => Some(utf8_path(path)?),
         Resource::Organisation(_) | Resource::Repository { .. } => None,
     };
     Some(Evaluation {
         resource: resource_value(resource, path),
-        context: None,
+        context: actor
+            .map(|actor| json!({"actor": authzen_client::actor(actor.subject(), actor.issuer())})),
     })
 }
 
