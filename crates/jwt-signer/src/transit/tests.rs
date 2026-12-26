@@ -300,6 +300,33 @@ async fn a_new_version_signs_only_once_it_is_published() {
 }
 
 #[tokio::test]
+async fn a_token_signed_before_a_rotation_and_one_after_both_verify_with_the_published_keys() {
+    let (fake, mut signer) = start(vec![held(1, OLD, Pair::es())]).await;
+    signer.refresh = Duration::ZERO;
+    let claims = json!({ "sub": "s" });
+    let before = signer.sign("JWT", &claims).await.unwrap();
+
+    // The key is rotated, and the new version is past the publication delay.
+    fake.lock()
+        .unwrap()
+        .versions
+        .push(held(2, PUBLISHED, Pair::es()));
+    let after = signer.sign("JWT", &claims).await.unwrap();
+
+    assert_eq!(fake.lock().unwrap().signed, vec![1, 2]);
+    let keys = signer.public_keys().await.unwrap();
+    assert_eq!(keys.keys.len(), 2);
+    assert_eq!(verified(&keys, &before), claims);
+    assert_eq!(verified(&keys, &after), claims);
+    // The control: a third version leaves the first out, and its token with it.
+    fake.lock().unwrap().versions.push(held(3, NEW, Pair::es()));
+    let keys = signer.public_keys().await.unwrap();
+    let kid = jsonwebtoken::decode_header(&before).unwrap().kid.unwrap();
+    assert!(keys.keys.iter().all(|jwk| jwk.kid != kid));
+    assert_eq!(verified(&keys, &after), claims);
+}
+
+#[tokio::test]
 async fn a_key_of_one_version_signs_at_once() {
     let (fake, signer) = start(vec![held(1, NEW, Pair::es())]).await;
     let claims = json!({ "sub": "s" });

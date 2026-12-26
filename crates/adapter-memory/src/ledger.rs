@@ -175,6 +175,7 @@ impl Ledger for MemoryLedger {
         attempt: Option<Attempt>,
         change: NewChange,
     ) -> Result<Recorded<ChangeRecord>, LedgerError> {
+        change.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(change.header.at)?;
         let request = change.request(&[]);
@@ -210,6 +211,7 @@ impl Ledger for MemoryLedger {
         attempt: Option<Attempt>,
         version: NewVersion,
     ) -> Result<Recorded<VersionRecord>, LedgerError> {
+        version.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(version.header.at)?;
         let request = version.request(&[]);
@@ -273,6 +275,7 @@ impl Ledger for MemoryLedger {
         statement: NewStatement,
         bodies: Vec<Body>,
     ) -> Result<Recorded<StatementRecord>, LedgerError> {
+        statement.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(statement.header.at)?;
         if !named_exactly(&[statement.body, statement.used], &bodies) {
@@ -347,6 +350,7 @@ impl Ledger for MemoryLedger {
         attempt: Option<Attempt>,
         session: NewSession,
     ) -> Result<Recorded<SessionRecord>, LedgerError> {
+        session.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(session.header.at)?;
         let request = session.request(&[]);
@@ -375,6 +379,7 @@ impl Ledger for MemoryLedger {
         movement: NewMove,
         bodies: Vec<Body>,
     ) -> Result<Recorded<MoveRecord>, LedgerError> {
+        movement.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(movement.header.at)?;
         if !named_exactly(&[movement.used], &bodies) {
@@ -425,6 +430,7 @@ impl Ledger for MemoryLedger {
         &self,
         removal: NewRemoval,
     ) -> Result<Recorded<RemovalRecord>, LedgerError> {
+        removal.spelled()?;
         let mut state = lock(&self.state);
         let term = state.term(removal.header.at)?;
         let key = (removal.header.repository, removal.of);
@@ -453,6 +459,7 @@ impl Ledger for MemoryLedger {
         &self,
         takeover: NewTakeover,
     ) -> Result<Recorded<TakeoverRecord>, LedgerError> {
+        takeover.spelled()?;
         let mut state = lock(&self.state);
         state.term(takeover.at)?;
         state.take_over(takeover)

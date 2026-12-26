@@ -12,10 +12,11 @@ use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Prefix};
+use app::domain::source::path::Component;
 use app::domain::source::tree::{Entry, Tree};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::collection_marks::{CollectionMarks, Mark};
 use app::port::driven::source::draft_store::DraftStore;
@@ -35,10 +36,10 @@ use app::use_case::tenancy::bundle_writing::Unstopped;
 use chunking::{Chunk, ChunkList, MAX_CHUNK};
 
 use crate::contract::runner_deployment::{
-    RunnerDeployment, Spec, check, land_checks_with, organisation, runner,
+    RunnerDeployment, Spec, check, definitions, land_checks_with, organisation, runner, text,
 };
 use crate::contract::uploads::{accepted, draft_of, upload};
-use crate::contract::{Deployment, RealTime, draft};
+use crate::contract::{Deployment, RealTime, draft, root_cache_key};
 
 /// The grace of the sweeps, in seconds.
 const GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -130,12 +131,12 @@ pub async fn nothing_reachable_is_marked<D: Deployment>() {
         .cache_refs()
         .advance_cache_ref(
             repo.id,
-            &Prefix::whole(),
-            &"cache".parse().unwrap(),
+            &root_cache_key("build", "cache"),
             None,
             CacheRef {
                 tree,
                 changeset: repo.main().await.unwrap(),
+                declared: Address::of(b"declared"),
             },
         )
         .await
@@ -387,12 +388,12 @@ async fn cache_ref<D: Deployment>(
         .cache_refs()
         .advance_cache_ref(
             repository,
-            &Prefix::whole(),
-            &"target".parse().unwrap(),
+            &root_cache_key("build", "target"),
             from,
             CacheRef {
                 tree,
                 changeset: Address::of(b"a changeset"),
+                declared: definitions(&[check("build")])[0].declared_digest(),
             },
         )
         .await
@@ -764,6 +765,14 @@ pub async fn what_a_run_was_sent_and_reported_is_kept<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
+    // `main` defines the root check `build`, whose cache a run seeds from.
+    let build = [check("build")];
+    let checks = text(&build);
+    harness.teach(&checks, Ok(definitions(&build)));
+    let file = harness.definitions().file().to_string();
+    repo.stage(&ada, &draft("checks"), &[(file.as_str(), checks.as_str())])
+        .await;
+    repo.land(&ada, &draft("checks"), "checks").await.unwrap();
     let cached = repo.upload("cached").await;
     let tree = put_tree(&harness, repo.id, vec![("c", Entry::File(regular(cached)))]).await;
     cache_ref(&harness, repo.id, None, tree).await;

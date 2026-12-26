@@ -88,11 +88,14 @@ async fn removing_a_claimed_import_frees_its_name() {
     while purge.remove_rows(id, token).await.unwrap() > 0 {}
     purge.remove_repository(id, token).await.unwrap();
 
-    harness
+    let again = harness
         .directory
         .create_hidden_repository(&organisation, &name)
         .await
         .unwrap();
+    // The name's next repository is told apart from the purged one by its identifier, which a
+    // job identity token's `sub` carries (ADR 0122).
+    assert_ne!(again, id);
 }
 
 #[tokio::test]
@@ -155,8 +158,9 @@ const ROWS: &str = "
         values ($r, $h, 'a', $h);
     insert into blames (repository, node, origins, lines) values ($r, $h, '{}', '{}');
     insert into owed_checks (repository, changeset, written_at) values ($r, $h, 0);
-    insert into cache_refs (repository, folder, cache_path, tree, changeset)
-        values ($r, '', 'c', $h, $h);
+    insert into cache_refs
+        (repository, folder, check_name, scope, scope_digest, cache_path, tree, changeset, declared)
+        values ($r, '', 'build', array[''::bytea], $h, 'c', $h, $h, $h);
     insert into workspace_cache_refs (repository, instance, cache_path, tree)
         values ($r, 1, 'c', $h);
     insert into public_repositories (repository) values ($r);
