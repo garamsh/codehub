@@ -26,13 +26,13 @@ use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::derived_data::DerivedData;
-use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::source::object_store::{Holder, ObjectStore};
 use app::port::driving::access::members::Members;
 use app::port::driving::checks::jobs::{Claimed, Jobs, Upload};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
-use app::port::driving::source::source_control::LandError;
+use app::port::driving::source::source_control::{LandError, SourceControl};
 use app::use_case::access::administration::Administration;
 use app::use_case::access::members::{MembersAdapters, MembersService};
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
@@ -1556,6 +1556,52 @@ pub async fn a_check_is_rekeyed_when_the_output_of_a_check_it_needs_changes<H: R
     let again = jobs(&harness, &ada, &repo, third, 4).await;
     assert_eq!(job_of(&again, "b:use").state, JobState::Cached);
     assert_eq!(job_of(&again, "b:use").key, job_of(&after, "b:use").key);
+}
+
+/// A job's grants are signed for the address a job reaches the store at, and a client's for the
+/// address a client of the user API does (issue #495): the store in memory names the holder in
+/// each grant's host, as a store with two addresses would.
+pub async fn a_jobs_grants_are_signed_for_a_job_and_a_clients_for_a_client<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("web", &[check("unit").reading(&["src/**"])])];
+    land_checks_with(&repo, &ada, "first", folders, &[("web/src/a", "1\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    let objects = harness.objects();
+
+    let file = claimed.files.first().unwrap();
+    let signed = |holder| objects.download_grant(repo.id, file.address, holder);
+    assert_eq!(file.download.url, signed(Holder::Job).await.unwrap().url);
+    assert_ne!(file.download.url, signed(Holder::Client).await.unwrap().url);
+
+    let lacking = Upload {
+        address: Address::of(b"lacking\n"),
+        size: 8,
+    };
+    let uploads = harness
+        .jobs()
+        .upload_grants(&bot, claimed.job.id, vec![lacking], 0)
+        .await
+        .unwrap();
+    let signed = |holder| objects.upload_grant(repo.id, lacking.address, lacking.size, holder);
+    let job = signed(Holder::Job).await.unwrap().url;
+    assert_eq!(
+        uploads
+            .iter()
+            .map(|upload| &upload.grant.url)
+            .collect::<Vec<_>>(),
+        [&job]
+    );
+
+    let client = harness
+        .source_control()
+        .request_upload(&ada, repo.id, lacking.address, lacking.size)
+        .await
+        .unwrap();
+    assert_eq!(client.url, signed(Holder::Client).await.unwrap().url);
+    assert_ne!(client.url, job);
 }
 
 /// A passed report whose files the object store lacks ends the job as failed, and the grants for

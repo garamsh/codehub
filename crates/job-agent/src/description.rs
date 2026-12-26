@@ -5,7 +5,7 @@ use api_spec::job::{JobDescription, JobFile as WireFile, RunCache as WireRunCach
 
 use crate::api::ApiError;
 use crate::job::{
-    Address, Download, Job, JobChunk, JobFile, JobId, RelativePath, RunCache, RunWork,
+    Address, Download, Job, JobChunk, JobFile, JobId, RelativePath, RunCache, RunWork, Secrets,
 };
 
 /// The job the description `bytes` holds. Its timeout is not read: the runner enforces it.
@@ -29,6 +29,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Job, ApiError> {
             command,
             files: files_of(files)?,
             run: None,
+            secrets: Secrets::default(),
         }),
         JobDescription::Run {
             id,
@@ -52,6 +53,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Job, ApiError> {
                     add: paths(add)?,
                     caches,
                 }),
+                secrets: Secrets::default(),
             })
         }
     }

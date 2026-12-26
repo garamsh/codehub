@@ -17,19 +17,22 @@ use adapter_http::{ApiState, NpmRegistry, Pause, Publishing, RunnerSettings};
 use adapter_toml::TomlCheckDefinitions;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
+use adapter_filesystem::FileKeySecretSealer;
 #[cfg(feature = "garam")]
 use adapter_garam::{GaramDirectoryChanges, GrnAuthorisationDecision};
 use adapter_introspection::IntrospectionIdentityVerification;
 use adapter_oidc::OidcIdentityVerification;
+use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresInstallation, PostgresJobQueue, PostgresJobSecrets, PostgresMembership,
+    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
-use adapter_s3::{S3ObjectStore, S3PackageTarballs};
+use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
@@ -38,15 +41,18 @@ use app::port::driven::access::authorisation_decision::{
 };
 use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::checks::backlog::Backlog;
+use app::port::driven::checks::secret_sealer::SecretSealer;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
 use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::bundle_store::BundleStoreError;
 use app::port::driven::tenancy::directory_changes::DirectoryChanges;
+use app::port::driven::tenancy::ownership::OwnershipError;
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
+use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::collection::{CollectionPorts, Collections};
@@ -55,6 +61,7 @@ use app::use_case::source::landing_attempts::LandingAttempts;
 use app::use_case::tenancy::backups::Backups;
 use app::use_case::tenancy::export_bundle::ExportError;
 use app::use_case::tenancy::import_bundle::ImportError;
+use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
 use app::use_case::tenancy::purge::Purger;
 use app::use_case::tenancy::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
@@ -64,6 +71,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 mod bundle;
 mod database_timing;
+mod mtls;
 mod npm;
 mod overload;
 mod postgres;
@@ -79,16 +87,17 @@ use readiness::Probe;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, BackupOptions, BundleBackupOptions, BundleCommand,
-    BundleDeploymentOptions, BundleDestination, BundleDestinationOptions, BundleExportOptions,
-    BundleImportOptions, BundleOptions, Cli, CollectionOptions, DatabaseOptions, DeliveryOptions,
-    DirectoryChangesMode, DirectoryOptions, ExpiryOptions, Identity, IdentityOptions,
-    LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, OwedChecksOptions, PurgeOptions,
-    Role, RunnerApiOptions, RunnerOptions, SignerKind, TransitOptions, WorkerOptions,
+    AuthzenClientOptions, AuthzenProfile, BackupOptions, BucketClaimOptions, BucketCommand,
+    BucketOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
+    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions, Cli,
+    CollectionOptions, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
+    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
+    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
+    SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
-    UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, SealerMode, Serving,
+    SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -125,6 +134,8 @@ pub enum Error {
     Client(InvalidClient),
     /// The signer of the AuthZEN client's assertions could not be built; carries a description.
     Signer(String),
+    /// The job secrets' sealer could not be built; carries a description that holds no key.
+    Sealer(String),
     /// The check definitions reader could not be built.
     Definitions(PathError),
     /// The garam directory adapter could not be built; carries a description.
@@ -144,6 +155,10 @@ pub enum Error {
     Npm(NpmError),
     /// The store of the npm registries' tarballs could not be configured.
     PackageTarballs(PackageTarballsError),
+    /// The object store's mark could not be configured.
+    StoreMarker(OwnershipError),
+    /// The bucket could not be marked as this installation's.
+    NotOwned(NotOwned),
     /// The listening address could not be bound.
     Bind(SocketAddr, std::io::Error),
     /// Signal handlers could not be installed, the address read, the server run or a command's
@@ -159,6 +174,9 @@ pub enum Error {
     NoBackupDestination,
     /// The repository could not be backed up; carries a description.
     Backup(String),
+    /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
+    /// used; carries a description.
+    Spiffe(String),
 }
 
 impl fmt::Display for Error {
@@ -203,6 +221,11 @@ impl fmt::Display for Error {
                 "the AuthZEN signer settings (CODEHUB_AUTHZEN_SIGNER, CODEHUB_AUTHZEN_KEY_FILE, \
                  CODEHUB_TRANSIT_*) are invalid: {description}"
             ),
+            Self::Sealer(description) => write!(
+                f,
+                "the job secrets' sealer settings (CODEHUB_SECRETS_*, CODEHUB_TRANSIT_*) are \
+                 invalid: {description}"
+            ),
             Self::Definitions(error) => {
                 write!(f, "configuring the check definitions failed: {error}")
             }
@@ -222,6 +245,10 @@ impl fmt::Display for Error {
             Self::PackageTarballs(error) => {
                 write!(f, "configuring the store of npm tarballs failed: {error}")
             }
+            Self::StoreMarker(error) => {
+                write!(f, "configuring the object store's mark failed: {error}")
+            }
+            Self::NotOwned(error) => write!(f, "the bucket was not marked: {error}"),
             Self::Bind(address, error) => write!(f, "binding {address} failed: {error}"),
             Self::Serve(error) => write!(f, "serving failed: {error}"),
             Self::BundleStore(error) => {
@@ -239,6 +266,11 @@ impl fmt::Display for Error {
                  CODEHUB_BACKUP_DESTINATION"
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
+            Self::Spiffe(description) => write!(
+                f,
+                "the runner API's SPIFFE mTLS (CODEHUB_SPIFFE_*) cannot be configured: \
+                 {description}"
+            ),
         }
     }
 }
@@ -403,6 +435,23 @@ fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Err
     }
 }
 
+/// Builds the job secrets' sealer `mode` selects, none where they are off (ADR 0111).
+fn sealer_of(mode: SealerMode, timeout: Duration) -> Result<Option<Arc<dyn SecretSealer>>, Error> {
+    match mode {
+        SealerMode::None => Ok(None),
+        SealerMode::File(path) => FileKeySecretSealer::read(&path)
+            .map(|sealer| Some(Arc::new(sealer) as Arc<dyn SecretSealer>))
+            .map_err(Error::Sealer),
+        SealerMode::Transit { settings, ca, key } => {
+            let http = oauth_client::http_client(ca.as_ref(), timeout).map_err(Error::Sealer)?;
+            Ok(Some(Arc::new(TransitSecretSealer::new(
+                Transit::new(http, settings),
+                key,
+            ))))
+        }
+    }
+}
+
 /// What a codehub built without its `garam` feature answers a setting that needs garam's
 /// adapters (ADR 0106).
 #[cfg(not(feature = "garam"))]
@@ -523,6 +572,9 @@ struct Http<'a> {
     /// Where migrations are applied, for the role that migrates.
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
+    /// The address clients of the user API reach the object store at, for a role that serves the
+    /// user API and was given one (issue #495).
+    public_objects: Option<&'a str>,
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
@@ -541,13 +593,16 @@ struct Http<'a> {
     /// The registry token endpoint, for a role that serves the user API.
     registry: Option<&'a RegistryOptions>,
     /// The purge's options, for the role that runs the background work.
-    purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions)>,
+    purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions, &'a SpiffeOptions)>,
     /// The npm registries, for a role that serves the user API.
     npm: Option<&'a NpmOptions>,
     /// The backups' options, for the role that runs the background work.
     backup: Option<&'a BackupOptions>,
     /// The collection's options, for the role that runs the background work.
     collection: Option<&'a CollectionOptions>,
+    /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
+    /// no user API.
+    spiffe: SpiffeGrants,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -569,6 +624,9 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::Migrate(options) => migrate(&options.database, &options.migration).await,
         Role::Worker(options) => work(&options, telemetry).await,
         Role::Bundle(options) => bundle::run(&options).await,
+        Role::Bucket(options) => match &options.command {
+            BucketCommand::Claim(options) => claim_bucket(options).await,
+        },
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
@@ -577,6 +635,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: options.public_objects.endpoint(),
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: options.expiry.idle(),
@@ -592,6 +651,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: None,
                 collection: None,
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -603,6 +663,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
+                public_objects: None,
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: None,
@@ -618,6 +679,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: None,
                 backup: None,
                 collection: None,
+                spiffe: SpiffeGrants::default(),
             })
             .await
         }
@@ -629,6 +691,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
                 objects: &options.objects,
+                public_objects: options.public_objects.endpoint(),
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
@@ -640,10 +703,15 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 telemetry,
                 backlog: Some(options.backlog.backlog_interval),
                 registry: Some(&options.registry),
-                purge: Some((&options.purge, &options.image_removal)),
+                purge: Some((
+                    &options.purge,
+                    &options.image_removal,
+                    &options.runner_mtls.spiffe,
+                )),
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -694,6 +762,50 @@ fn object_store(
     )
     .map(|store| store.with_expiry(Duration::from_secs(options.grant_expiry_seconds)))
     .map_err(Error::ObjectStore)
+}
+
+/// Marks the bucket as this installation's, or takes it over, and says on the standard output how
+/// it ended.
+async fn claim_bucket(options: &BucketClaimOptions) -> Result<(), Error> {
+    let deployment = &options.deployment;
+    let database = connect(&deployment.database).await?;
+    let ownership = ownership(&database, &deployment.objects, &deployment.timeouts)?;
+    let claimed = if options.take_over {
+        ownership.take_over().await
+    } else {
+        ownership.claim().await
+    }
+    .map_err(Error::NotOwned)?;
+    let said = match claimed {
+        Claimed::Marked => "the bucket is marked as this installation's",
+        Claimed::Already => "the bucket was already marked as this installation's",
+        Claimed::TakenOver => {
+            "the bucket is taken over: the next repositories are numbered past its mark's"
+        }
+    };
+    println!("{said}");
+    Ok(())
+}
+
+/// Whether the bucket `options` names is the installation's own, as `database` records it.
+pub(crate) fn ownership(
+    database: &Database,
+    options: &ObjectOptions,
+    timeouts: &ObjectTimeoutOptions,
+) -> Result<Arc<Ownership>, Error> {
+    let marker = S3StoreMarker::new(
+        &options.s3_endpoint,
+        &options.s3_region,
+        &options.s3_bucket,
+        &options.s3_access_key,
+        &options.s3_secret_key,
+        timeouts.object_timeouts(),
+    )
+    .map_err(Error::StoreMarker)?;
+    Ok(Arc::new(Ownership {
+        installation: Arc::new(PostgresInstallation::new(database)),
+        marker: Arc::new(marker),
+    }))
 }
 
 /// The store of the npm registries' tarballs, beside the objects in the bucket `options` names.
@@ -757,6 +869,7 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
 fn purging(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
+    ownership: Arc<Ownership>,
     tarballs: Arc<dyn PackageTarballs>,
     images: Option<Arc<dyn RepositoryImages>>,
     retention: Retention,
@@ -765,6 +878,7 @@ fn purging(
     let purger = Purger {
         directory: Arc::new(PostgresDirectoryPurge::new(database)),
         objects,
+        ownership,
         tarballs,
         images,
         retention,
@@ -780,9 +894,38 @@ fn backing_up(backups: Backups<ServerEnvironment>) -> Background {
 }
 
 /// The collection of the objects nothing references (ADR 0083), as a background task.
+/// How long the mark made as the installation starts waits before asking a store that did not
+/// answer again.
+const MARK_RETRY: Duration = Duration::from_secs(30);
+
+/// Marks the bucket where it holds nothing at all, as the installation starts, so that the objects
+/// written before the purge's or the collection's first check are in a store already marked
+/// (issue #468). A store that does not answer is asked again, without holding the start back.
+fn marking(ownership: Arc<Ownership>) -> Background {
+    Box::pin(async move {
+        loop {
+            match ownership.mark_if_empty().await {
+                Ok(true) => {
+                    tracing::info!("the bucket held nothing, and is marked as this installation's");
+                    return;
+                }
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "the bucket could not be marked as this installation starts; asking again"
+                    );
+                    tokio::time::sleep(MARK_RETRY).await;
+                }
+            }
+        }
+    })
+}
+
 fn collecting(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
+    ownership: Arc<Ownership>,
     options: &CollectionOptions,
 ) -> Background {
     let collections = Collections {
@@ -796,6 +939,7 @@ fn collecting(
             queue: Arc::new(PostgresJobQueue::new(database)),
         },
         settings: options.settings(),
+        ownership,
         environment: Arc::new(ServerEnvironment::new("collection")),
     };
     Box::pin(async move { collections.run().await })
@@ -807,15 +951,18 @@ fn collecting(
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
     let timeouts = options.object_timeouts.object_timeouts();
-    let images = options
+    let removal = options
         .image_removal
         .configure(
             &options.registry,
             &options.objects,
+            &options.spiffe,
             timeouts.connect,
             timeouts.read,
         )
         .map_err(Error::Registry)?;
+    let (images, svid) =
+        removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
     let database = connect(&options.database).await?;
     let changes: Arc<dyn DirectoryChanges> = match delivery {
         None => Arc::new(()),
@@ -870,6 +1017,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         );
     }
     let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    background.extend(svid.map(mtls::reloading));
     background.extend(
         bundle::backups(
             &database,
@@ -880,12 +1028,20 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         )?
         .map(backing_up),
     );
+    let ownership = ownership(&database, &options.objects, &options.object_timeouts)?;
+    background.push(marking(Arc::clone(&ownership)));
     if options.collection.collection_enabled {
-        background.push(collecting(&database, objects.clone(), &options.collection));
+        background.push(collecting(
+            &database,
+            objects.clone(),
+            Arc::clone(&ownership),
+            &options.collection,
+        ));
     }
     background.push(purging(
         &database,
         objects,
+        ownership,
         Arc::new(package_tarballs(
             &options.objects,
             &options.object_timeouts,
@@ -905,6 +1061,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     listen_and_serve(
         options.listen.listen,
         router,
+        None,
         background,
         options.timing.shutdown_deadline(),
     )
@@ -920,6 +1077,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         read_url,
         migration,
         objects: object_options,
+        public_objects,
         landing,
         idle_expiry,
         owed_checks,
@@ -935,6 +1093,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         backup,
         collection,
+        spiffe,
     } = http;
     let npm = npm
         .map(NpmOptions::configure)
@@ -943,11 +1102,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .flatten();
     let purge = purge
         .zip(registry)
-        .map(|((purge, removal), tokens)| {
+        .map(|((purge, removal, spiffe), tokens)| {
             let timeouts = overload.objects.object_timeouts();
             removal
-                .configure(tokens, object_options, timeouts.connect, timeouts.read)
-                .map(|images| (purge, images))
+                .configure(
+                    tokens,
+                    object_options,
+                    spiffe,
+                    timeouts.connect,
+                    timeouts.read,
+                )
+                .map(|removal| (purge, removal))
         })
         .transpose()
         .map_err(Error::Registry)?;
@@ -958,6 +1123,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .flatten();
     let selection = serving.select()?;
     let administration = selection.administration;
+    let sealer = sealer_of(selection.sealer, timing.authzen_timeout())?;
     let identity = verifier(
         selection.identity,
         Duration::from_secs(serving.identity.jwks_min_refetch_seconds),
@@ -997,25 +1163,41 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             )?,
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
-    let store = || object_store(object_options, &overload.objects);
+    // The grants the user API answers are signed for the address its clients reach the store at,
+    // where it has one; the job API's and the server's own requests stay at the endpoint.
+    let store = || {
+        let store = object_store(object_options, &overload.objects)?;
+        match public_objects {
+            Some(endpoint) => store
+                .with_public_endpoint(endpoint)
+                .map_err(Error::ObjectStore),
+            None => Ok(store),
+        }
+    };
     // The readiness probe asks the store itself, not the observed one: a probe every few seconds
     // would be a trace of its own and skew the store's latency.
     let probed = Arc::new(store()?);
     let objects = Arc::new(Observed::new("object_store", store()?));
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
+    let runner_mtls = serving.runner_mtls;
     // Built here, before the readiness probe takes the database; only `all` runs it.
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let tarballs: Arc<dyn PackageTarballs> =
         Arc::new(package_tarballs(object_options, &overload.objects)?);
-    let purge = purge.map(|(options, images)| {
-        purging(
+    let ownership = ownership(&database, object_options, &overload.objects)?;
+    let (purge, purge_svid) = purge.map_or((None, None), |(options, removal)| {
+        let (images, svid) =
+            removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
+        let purge = purging(
             &database,
             objects.clone(),
+            Arc::clone(&ownership),
             Arc::clone(&tarballs),
             images,
             retention,
             options,
-        )
+        );
+        (Some(purge), svid)
     });
     let backups = match backup {
         Some(backup) => bundle::backups(
@@ -1028,9 +1210,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         None => None,
     }
     .map(backing_up);
+    let marked = marking(Arc::clone(&ownership));
     let collection = collection
         .filter(|options| options.collection_enabled)
-        .map(|options| collecting(&database, objects.clone(), options));
+        .map(|options| collecting(&database, objects.clone(), ownership, options));
     let npm = npm.map(|npm| {
         Arc::new(NpmRegistry {
             packages: Arc::new(PackagesService::new(
@@ -1074,6 +1257,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
+        spiffe,
     };
     let owed_relay = owed_checks.map(|owed| {
         owed_checks_relay(
@@ -1085,6 +1269,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
     // proof names (ADR 0102).
     let public_url = npm.as_ref().map(|registry| registry.public_url.clone());
+    let vault = JobSecretVault {
+        store: Arc::new(PostgresJobSecrets::new(&database)),
+        sealer,
+    };
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -1092,9 +1280,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(vault.clone())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(vault)),
         registry_token: registry.map(|registry| {
             Arc::new(assembly.registry_token(registry.issuance, registry.service, unix_now))
                 as Arc<dyn RegistryToken>
@@ -1106,6 +1295,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 runner.runner_heartbeat_interval.get(),
             )),
             pause,
+            bearer: !runner_mtls.is_some_and(|mtls| mtls.runner_mtls_only),
         },
         readiness: Arc::new(Probe {
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -1116,18 +1306,43 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         public_url,
     };
-    let (router, background) = match routes {
-        Routes::Api => (adapter_http::api_router(state), Vec::new()),
-        Routes::RunnerApi => (adapter_http::runner_router(state), Vec::new()),
-        Routes::All => {
-            let mut background = vec![delivering(relay)];
+    let mtls = match runner_mtls {
+        Some(options) => mtls::bind(options).await?,
+        None => None,
+    };
+    let (router, runner_mtls, mut background) = match (routes, mtls.is_some()) {
+        (Routes::Api, _) => (adapter_http::api_router(state), None, vec![marked]),
+        (Routes::RunnerApi, false) => (adapter_http::runner_router(state), None, Vec::new()),
+        (Routes::RunnerApi, true) => {
+            let routers = adapter_http::runner_router_with_runner_mtls(state);
+            (routers.router, Some(routers.runner_mtls), Vec::new())
+        }
+        (Routes::All, with_mtls) => {
+            let mut background = vec![marked, delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);
+            background.extend(purge_svid.map(mtls::reloading));
             background.extend(backups);
             background.extend(collection);
-            (adapter_http::router(state), background)
+            if with_mtls {
+                let routers = adapter_http::router_with_runner_mtls(state);
+                (routers.router, Some(routers.runner_mtls), background)
+            } else {
+                (adapter_http::router(state), None, background)
+            }
         }
+    };
+    let runner_mtls = match (mtls, runner_mtls) {
+        (Some(mtls), Some(router)) => {
+            background.push(mtls.reloading);
+            Some(Served {
+                listen: mtls.listen,
+                listener: mtls.listener,
+                router: router.layer(axum::middleware::from_fn(mtls::workload)),
+            })
+        }
+        _ => None,
     };
     // The roles that serve the user API publish the keys garam verifies the AuthZEN client's
     // assertions with (ADR 0068).
@@ -1138,15 +1353,30 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         _ => router,
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
-    listen_and_serve(listen, router, background, timing.shutdown_deadline()).await
+    listen_and_serve(
+        listen,
+        router,
+        runner_mtls,
+        background,
+        timing.shutdown_deadline(),
+    )
+    .await
 }
 
-/// Binds `listen` and serves `router`, with the `background` tasks running alongside, until
-/// SIGTERM or SIGINT; then lets the requests in flight finish for up to `deadline` and returns,
-/// dropping any still open.
+/// The runner API's mTLS listener, bound, and what it serves.
+struct Served {
+    listen: SocketAddr,
+    listener: mtls::MtlsListener,
+    router: axum::Router,
+}
+
+/// Binds `listen` and serves `router`, and the runner API on its mTLS listener where it has one,
+/// with the `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests
+/// in flight finish for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
     listen: SocketAddr,
     router: axum::Router,
+    runner_mtls: Option<Served>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
@@ -1158,20 +1388,40 @@ async fn listen_and_serve(
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
     let _ = writeln!(std::io::stderr(), "codehub listening on {address}");
-    let background: Vec<_> = background.into_iter().map(tokio::spawn).collect();
-    let served = serve_until(
-        listener,
-        router,
+    if let Some(served) = &runner_mtls {
+        let _ = writeln!(
+            std::io::stderr(),
+            "codehub serving the runner API over SPIFFE mTLS on {}",
+            served.listen
+        );
+    }
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let stopped = move || {
+        let mut stopping = stopping.clone();
         async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-        },
-        deadline,
-    )
-    .await
+            // Ends with `true` sent, or with the sender gone, either of which is a stop.
+            let _ = stopping.wait_for(|stopped| *stopped).await;
+        }
+    };
+    let background: Vec<_> = background.into_iter().map(tokio::spawn).collect();
+    let signalled = tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        let _ = stop.send(true);
+    });
+    let http = serve_until(listener, router, stopped(), deadline);
+    let served = match runner_mtls {
+        Some(served) => {
+            let mtls = serve_until(served.listener, served.router, stopped(), deadline);
+            let (http, mtls) = tokio::join!(http, mtls);
+            http.and(mtls)
+        }
+        None => http.await,
+    }
     .map_err(Error::Serve);
+    signalled.abort();
     for task in background {
         task.abort();
     }
@@ -1186,27 +1436,39 @@ const DRAIN_NOTICE: Duration = Duration::from_secs(5);
 /// but at most [`DRAIN_NOTICE`], answers `/readyz` with 503 and serves on, then stops accepting,
 /// waits for the requests in flight and returns at `deadline` from `stop` at the latest, leaving
 /// any still open to be dropped with the runtime (ADR 0055).
-async fn serve_until(
-    listener: TcpListener,
+async fn serve_until<L>(
+    listener: L,
     router: axum::Router,
     stop: impl Future<Output = ()> + Send + 'static,
     deadline: Duration,
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: for<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>
+        + Clone
+        + std::fmt::Debug
+        + Send
+        + Sync
+        + 'static,
+{
     let (stopped, stopping) = tokio::sync::oneshot::channel();
     let draining = Arc::new(AtomicBool::new(false));
     let router = router.layer(axum::middleware::from_fn_with_state(
         Arc::clone(&draining),
         not_ready_while_draining,
     ));
-    let serving = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            stop.await;
-            draining.store(true, Ordering::Release);
-            // The receiver outlives the server, which is waiting for this.
-            let _ = stopped.send(());
-            tokio::time::sleep((deadline / 5).min(DRAIN_NOTICE)).await;
-        })
-        .into_future();
+    let serving = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<L::Addr>(),
+    )
+    .with_graceful_shutdown(async move {
+        stop.await;
+        draining.store(true, Ordering::Release);
+        // The receiver outlives the server, which is waiting for this.
+        let _ = stopped.send(());
+        tokio::time::sleep((deadline / 5).min(DRAIN_NOTICE)).await;
+    })
+    .into_future();
     tokio::pin!(serving);
     tokio::select! {
         served = &mut serving => served,

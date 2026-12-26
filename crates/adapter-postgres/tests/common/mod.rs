@@ -9,9 +9,9 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackag
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -48,6 +48,8 @@ pub struct Harness {
     pub principals: Arc<PostgresPrincipalDirectory>,
     /// The collection marks.
     pub marks: Arc<PostgresCollectionMarks>,
+    /// The job secrets.
+    pub job_secrets: Arc<PostgresJobSecrets>,
     /// Organisation membership and grants.
     pub membership: Arc<PostgresMembership>,
     /// The authorisation decision.
@@ -101,6 +103,7 @@ impl Harness {
             identity: Arc::new(MemoryIdentityVerification::default()),
             principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
             marks: Arc::new(PostgresCollectionMarks::new(&database)),
+            job_secrets: Arc::new(PostgresJobSecrets::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
@@ -142,6 +145,7 @@ impl Deployment for Harness {
     type Principals = PostgresPrincipalDirectory;
     type Packages = PostgresPackageIndex;
     type Marks = PostgresCollectionMarks;
+    type Secrets = PostgresJobSecrets;
 
     async fn start() -> Self {
         Self::new().await
@@ -189,6 +193,10 @@ impl Deployment for Harness {
 
     fn marks(&self) -> &Arc<PostgresCollectionMarks> {
         &self.marks
+    }
+
+    fn job_secrets(&self) -> &Arc<PostgresJobSecrets> {
+        &self.job_secrets
     }
 
     fn membership(&self) -> &Arc<PostgresMembership> {

@@ -279,7 +279,7 @@ impl Garam {
         let session = format!("garam_session={cookie}");
 
         let org: Value = self
-            .api(self.http.post(format!("{}/orgs", self.issuer)))
+            .api(self.http.post(format!("{}/v1/orgs", self.issuer)))
             .header("Cookie", &session)
             .json(&json!({"name": format!("e2e {suffix}")}))
             .send()
@@ -295,7 +295,7 @@ impl Garam {
 
         let device: Value = self
             .http
-            .post(format!("{}/auth/device", self.issuer))
+            .post(format!("{}/v1/auth/device", self.issuer))
             .form(&[("client_id", "garam-cli")])
             .send()
             .await
@@ -306,7 +306,7 @@ impl Garam {
         let approved = self
             .api(
                 self.http
-                    .post(format!("{}/auth/device/approval", self.issuer)),
+                    .post(format!("{}/v1/auth/device/approval", self.issuer)),
             )
             .header("Cookie", &session)
             .json(&json!({"userCode": device["user_code"], "approve": true}))
@@ -320,7 +320,7 @@ impl Garam {
         .await;
         let session_token = self
             .token(
-                "/auth/device/token",
+                "/v1/auth/device/token",
                 &[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("client_id", "garam-cli"),

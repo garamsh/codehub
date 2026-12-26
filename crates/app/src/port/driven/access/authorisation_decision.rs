@@ -45,6 +45,10 @@ pub enum Action {
     /// paths the principal may read (ADR 0105); asked of a [`Resource::Repository`]. It includes
     /// no other action and none includes it.
     Propose,
+    /// Set, replace, remove and list the job secrets of the repository, whose values no caller
+    /// reads back (ADR 0111); asked of a [`Resource::Repository`]. It includes no other action and
+    /// none includes it.
+    Secrets,
 }
 
 impl Action {
@@ -84,6 +88,7 @@ impl Action {
             Self::DeleteRepository => "codehub:repo.delete",
             Self::Release => "codehub:repo.release",
             Self::Propose => "codehub:repo.propose",
+            Self::Secrets => "codehub:repo.secrets",
             Self::AdministerMembers => return None,
         })
     }

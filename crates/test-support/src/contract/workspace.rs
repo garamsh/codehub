@@ -24,7 +24,7 @@ use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driven::source::derived_data::DerivedDataError;
 use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
-use app::port::driven::source::object_store::{GrantMethod, ObjectStore};
+use app::port::driven::source::object_store::{GrantMethod, Holder, ObjectStore};
 use app::port::driving::access::AccessError;
 use app::port::driving::source::file_refusal::{FileRefusal, ListError, TargetError};
 use app::port::driving::source::source_control::{
@@ -275,7 +275,7 @@ pub async fn a_snapshot_of_an_add_a_modify_and_a_delete_answers_those_three_stat
         a_download.url,
         harness
             .objects()
-            .download_grant(repo.id, Address::of(b"a2\n"))
+            .download_grant(repo.id, Address::of(b"a2\n"), Holder::Client)
             .await
             .unwrap()
             .url
@@ -564,7 +564,7 @@ pub async fn the_file_listing_returns_every_file_the_caller_may_read_and_omits_t
         a.download.url,
         harness
             .objects()
-            .download_grant(repo.id, a.content)
+            .download_grant(repo.id, a.content, Holder::Client)
             .await
             .unwrap()
             .url

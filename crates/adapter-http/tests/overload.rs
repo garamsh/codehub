@@ -12,6 +12,7 @@ use adapter_http::{Admission, InFlight, Limits};
 use adapter_memory::MemoryRateAllowance;
 use app::domain::access::credential::Presentation;
 use app::domain::access::principal::{Caller, PrincipalId};
+use app::domain::access::spiffe::SpiffeId;
 use app::port::driven::access::rate_allowance::{
     BucketShape, RateAllowance, RateAllowanceError, Share,
 };
@@ -44,6 +45,10 @@ impl Authentication for Stalling {
             std::future::pending::<()>().await;
         }
         self.inner.authenticate(presented).await
+    }
+
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError> {
+        self.inner.authenticate_workload(id).await
     }
 }
 

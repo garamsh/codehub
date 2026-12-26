@@ -296,7 +296,7 @@ async fn a_claimed_job_keeps_only_the_hash_of_its_token_until_it_stops_running()
     assert_eq!(stored, Some(token.hash().bytes().to_vec()));
     harness
         .queue
-        .release(job.id, &[registration.id])
+        .release(job.id, &[registration.id], 0)
         .await
         .unwrap();
     let stored: Option<Vec<u8>> = sqlx::query_scalar(query)

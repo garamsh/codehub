@@ -199,8 +199,10 @@ impl HttpJobSource {
         let mut request = self
             .http
             .post(format!("{}{path}", self.server))
-            .bearer_auth(token)
             .timeout(timeout);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
         // The call's span, so that the server's span for it is its child.
         let span = tracing::info_span!(
             "call",

@@ -9,6 +9,7 @@ use crate::domain::access::actor::Act;
 use crate::domain::access::credential::{KeyProof, Presentation};
 use crate::domain::access::delegation::Binding;
 use crate::domain::access::principal::{Caller, PRINCIPAL_ID_RANDOM_BYTES, Principal, PrincipalId};
+use crate::domain::access::spiffe::{SpiffeId, is_trust_domain_issuer};
 use crate::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
@@ -88,7 +89,11 @@ fn unix_now() -> u64 {
 }
 
 /// A new principal's id, issued now.
-fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
+///
+/// # Errors
+///
+/// [`AuthenticationError::Entropy`] where the system's random number generator fails.
+pub(crate) fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
     let mut random = [0; PRINCIPAL_ID_RANDOM_BYTES];
     aws_lc_rs::rand::fill(&mut random).map_err(|_| AuthenticationError::Entropy)?;
     // A clock set before 1970 issues ids at the epoch; ids stay unique by their random bits.
@@ -125,6 +130,9 @@ impl Authentication for AuthenticationService {
             act,
             binding,
         } = self.identity.verify(presented.credential()).await?;
+        if is_trust_domain_issuer(identity.issuer()) {
+            return Err(AuthenticationError::Identity(IdentityError::Rejected));
+        }
         if !self.proves(binding.as_ref(), presented, unix_now()) {
             return Err(IdentityError::Rejected.into());
         }
@@ -136,5 +144,18 @@ impl Authentication for AuthenticationService {
             audit_act(id, act);
         }
         Ok(Caller::new(Principal::new(id, identity), act))
+    }
+
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError> {
+        let identity = id.identity();
+        let principal = self
+            .principals
+            .find(identity)
+            .await?
+            .ok_or(AuthenticationError::Identity(IdentityError::Rejected))?;
+        Ok(Caller::new(
+            Principal::new(principal, identity.clone()),
+            None,
+        ))
     }
 }

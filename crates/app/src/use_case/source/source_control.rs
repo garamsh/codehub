@@ -30,7 +30,7 @@ use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::object_store::{Grant, ObjectStore};
+use crate::port::driven::source::object_store::{Grant, Holder, ObjectStore};
 use crate::port::driven::source::release_refs::ReleaseRefs;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
@@ -818,10 +818,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 content: file.content,
                 download: self
                     .objects
-                    .download_grant(repository, file.content)
+                    .download_grant(repository, file.content, Holder::Client)
                     .await
                     .map_err(ListFilesError::from)?,
-                chunks: chunk_downloads(&*self.objects, repository, file)
+                chunks: chunk_downloads(&*self.objects, repository, file, Holder::Client)
                     .await
                     .map_err(ListFilesError::from)?,
             });

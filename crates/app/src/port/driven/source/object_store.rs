@@ -15,6 +15,17 @@ pub enum GrantMethod {
     Put,
 }
 
+/// Who sends a grant's request, which decides the address of the store the grant is signed for:
+/// SigV4 signs the host, so a URL cannot be moved to another address once signed (issue #495).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Holder {
+    /// A client of the user API, such as `ch` on a person's computer, which may be outside the
+    /// network the server is in.
+    Client,
+    /// A job's agent or a runner, which reaches the store at the address the server does.
+    Job,
+}
+
 /// Permission, until it expires, to move one object's bytes directly to or from the store.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Grant {
@@ -75,8 +86,8 @@ pub trait ObjectStore: Send + Sync {
         address: Address,
     ) -> Result<bool, ObjectStoreError>;
 
-    /// A grant to upload the `size` bytes stored under `address`. The store takes bytes only of
-    /// that size.
+    /// A grant to upload the `size` bytes stored under `address`, for `holder` to send. The store
+    /// takes bytes only of that size.
     ///
     /// # Errors
     ///
@@ -86,9 +97,11 @@ pub trait ObjectStore: Send + Sync {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError>;
 
-    /// A grant to download the bytes stored under `address`. It does not check that they exist.
+    /// A grant to download the bytes stored under `address`, for `holder` to send. It does not
+    /// check that they exist.
     ///
     /// # Errors
     ///
@@ -97,6 +110,7 @@ pub trait ObjectStore: Send + Sync {
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError>;
 
     /// Removes a bounded number of the repository's objects, for its purge, and returns how

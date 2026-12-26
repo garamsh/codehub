@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod revert;
 pub mod runners;
 pub mod runs;
+pub mod secrets;
 
 use std::fmt;
 

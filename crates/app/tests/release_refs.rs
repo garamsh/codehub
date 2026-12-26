@@ -45,3 +45,28 @@ async fn release_is_its_own_action_on_the_whole_repository() {
 async fn a_folder_reader_lists_no_other_folders_refs() {
     release_refs::a_folder_reader_lists_no_other_folders_refs::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_new_release_takes_a_name_git_accepts() {
+    release_refs::a_new_release_takes_a_name_git_accepts::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_new_proposal_takes_a_name_git_accepts() {
+    release_refs::a_new_proposal_takes_a_name_git_accepts::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_release_is_not_a_folder_of_another() {
+    release_refs::a_release_is_not_a_folder_of_another::<Harness>().await;
+}
+
+#[tokio::test]
+async fn of_two_nesting_releases_asked_for_at_once_one_is_created() {
+    release_refs::of_two_nesting_releases_asked_for_at_once_one_is_created::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_release_stored_before_the_rule_is_listed_and_deleted() {
+    release_refs::a_release_stored_before_the_rule_is_listed_and_deleted::<Harness>().await;
+}

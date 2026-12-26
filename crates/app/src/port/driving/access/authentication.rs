@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::domain::access::credential::Presentation;
 use crate::domain::access::principal::Caller;
+use crate::domain::access::spiffe::SpiffeId;
 use crate::port::driven::access::identity_verification::IdentityError;
 use crate::port::driven::access::principal_directory::PrincipalDirectoryError;
 
@@ -19,8 +20,21 @@ pub trait Authentication: Send + Sync {
     /// [`AuthenticationError::Identity`] with [`IdentityError::Rejected`] where the credential
     /// does not identify anyone or its binding is not proved, [`AuthenticationError::Principal`]
     /// where the principal directory fails, and [`AuthenticationError::Entropy`] where no new id
-    /// could be drawn.
+    /// could be drawn. A credential whose verified identity's issuer has the form of a SPIFFE
+    /// trust domain's is rejected: only [`Authentication::authenticate_workload`] is linked as one
+    /// (issue #436).
     async fn authenticate(&self, presented: &Presentation) -> Result<Caller, AuthenticationError>;
+
+    /// The caller that presented an X.509-SVID naming `id` over mTLS, whose certificate the
+    /// server has verified: the principal the SPIFFE ID is linked to (ADR 0093). A SPIFFE ID
+    /// linked to no principal is refused, and none is made for it; registering it as a runner
+    /// links it (issue #436).
+    ///
+    /// # Errors
+    ///
+    /// [`AuthenticationError::Identity`] with [`IdentityError::Rejected`] where `id` is linked to
+    /// no principal, and [`AuthenticationError::Principal`] where the principal directory fails.
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError>;
 }
 
 /// Why no caller was established.

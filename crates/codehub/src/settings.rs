@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -107,6 +108,40 @@ pub enum SignerKind {
     File,
     /// A key in OpenBao Transit, which never leaves it.
     Transit,
+}
+
+/// What seals job secrets (ADR 0111, issue #447 item 23).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum SealerKind {
+    /// Nothing: job secrets are off, and none is stored in clear.
+    None,
+    /// A 256-bit key in a file.
+    File,
+    /// An OpenBao Transit key, which never leaves it.
+    Transit,
+}
+
+/// How job secrets are sealed at rest (ADR 0111), for the roles that serve the user API or the
+/// job API.
+#[derive(Args, Debug)]
+pub struct SecretsOptions {
+    /// What seals job secrets: `none`, which turns them off, `file`, the key of
+    /// `CODEHUB_SECRETS_KEY_FILE`, or `transit`, the OpenBao Transit key
+    /// `CODEHUB_SECRETS_TRANSIT_KEY`.
+    #[arg(long, env = "CODEHUB_SECRETS_SEALER", value_enum, default_value_t = SealerKind::None)]
+    pub secrets_sealer: SealerKind,
+    /// The file holding the standard base64 form of a 256-bit key; required with
+    /// `--secrets-sealer file`.
+    #[arg(long, env = "CODEHUB_SECRETS_KEY_FILE")]
+    pub secrets_key_file: Option<PathBuf>,
+    /// The name of the Transit key that seals job secrets, with the Transit settings every key
+    /// shares.
+    #[arg(
+        long,
+        env = "CODEHUB_SECRETS_TRANSIT_KEY",
+        default_value = "codehub-secrets"
+    )]
+    pub secrets_transit_key: String,
 }
 
 /// The ServiceAccount token a pod's Kubernetes mounts by default.
@@ -210,6 +245,8 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
+    /// Mark the object store as this installation's, and exit.
+    Bucket(BucketOptions),
 }
 
 /// The options of `api`.
@@ -224,6 +261,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -232,11 +271,15 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -271,9 +314,13 @@ pub struct RunnerApiOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
@@ -318,6 +365,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
+    pub(crate) spiffe: SpiffeOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -348,6 +397,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -356,15 +407,21 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
+    #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -404,6 +461,37 @@ impl BundleOptions {
             BundleCommand::Backup(options) => &options.deployment.telemetry,
         }
     }
+}
+
+/// The options of `bucket`.
+#[derive(Args, Debug)]
+pub struct BucketOptions {
+    /// What to do with the bucket.
+    #[command(subcommand)]
+    pub(crate) command: BucketCommand,
+}
+
+/// The operator's commands on the object store's bucket (issue #468).
+#[derive(Subcommand, Debug)]
+pub enum BucketCommand {
+    /// Mark the bucket as this installation's, though it holds objects and no mark: the step
+    /// after checking that its objects are this installation's. The purge and the collection
+    /// delete nothing from a bucket that holds objects and no mark, nor from one whose mark the
+    /// database does not agree with until it is taken over.
+    Claim(BucketClaimOptions),
+}
+
+/// The options of `bucket claim`.
+#[derive(Args, Debug)]
+pub struct BucketClaimOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// Take over a bucket marked as this installation's that the database does not agree with:
+    /// the database was restored to an earlier point, or a copy of it used the bucket. The step
+    /// after stopping every other installation using the bucket. Numbers the next repositories
+    /// past the highest id the mark records, and writes the mark again.
+    #[arg(long)]
+    pub(crate) take_over: bool,
 }
 
 /// The operator's bundle commands (ADR 0071).
@@ -550,8 +638,14 @@ pub struct DatabaseOptions {
     pub postgres_url: String,
     /// The most connections this server process holds open to PostgreSQL. The sum over all server
     /// processes must stay below PostgreSQL's `max_connections`, less the connections other
-    /// clients use (ADR 0037).
-    #[arg(long, env = "CODEHUB_POSTGRES_POOL_SIZE", default_value_t = 40)]
+    /// clients use (ADR 0037). At least 2: a check of the object store's mark holds one
+    /// connection for its lock while it writes on another (issue #468).
+    #[arg(
+        long,
+        env = "CODEHUB_POSTGRES_POOL_SIZE",
+        default_value_t = 40,
+        value_parser = clap::value_parser!(u32).range(2..)
+    )]
     pub postgres_pool_size: u32,
     #[command(flatten)]
     /// How the pool to the primary behaves (ADR 0054).
@@ -585,6 +679,27 @@ pub struct ObjectOptions {
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
+}
+
+/// Where the clients of the user API reach the object store (issue #495).
+#[derive(Args, Debug, Default)]
+pub struct PublicObjectOptions {
+    /// The URL of the object store as clients of the user API reach it, such as `ch` outside the
+    /// cluster; `https`, or `http` for a loopback host only. Where given, the upload and download
+    /// grants the user API answers are signed for it, and the job API's grants and the server's
+    /// own requests stay at `--s3-endpoint`.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_ENDPOINT")]
+    pub s3_public_endpoint: Option<String>,
+}
+
+impl PublicObjectOptions {
+    /// The public endpoint, where one is given: an empty value is none, as where the variable is
+    /// set to nothing.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.s3_public_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.is_empty())
+    }
 }
 
 /// How callers are verified.
@@ -843,10 +958,15 @@ impl BackupOptions {
 /// The collection of the objects nothing references (ADR 0083), which every repository has.
 #[derive(Args, Debug)]
 pub struct CollectionOptions {
-    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
-    /// Two installations that share one object store would delete each other's objects, so it is
-    /// off until each installation can tell that the store is its own.
-    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    /// Sweeps the repositories' objects and deletes those nothing references; on unless given
+    /// `false`. A sweep deletes nothing from an object store not marked as this installation's.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     pub collection_enabled: bool,
     /// The hours from one sweep of a repository's objects to its next.
     #[arg(
@@ -891,6 +1011,72 @@ pub struct RunnerOptions {
     /// heartbeat interval, or a runner loses its job between two heartbeats.
     #[arg(long, env = "CODEHUB_RUNNER_LEASE", default_value_t = DEFAULT_LEASE)]
     pub runner_lease: NonZeroU32,
+}
+
+/// The runner API over SPIFFE mTLS (ADR 0093, issue #436): a listener of its own that answers only
+/// `/v1/runner/`, to runners presenting an X.509-SVID of one trust domain, and the files the
+/// deployment writes this process's own SVID to. Off unless its listener is given.
+#[derive(Args, Debug, Default)]
+pub struct RunnerMtlsOptions {
+    /// The address of the runner API's mTLS listener, which answers only `/v1/runner/`, to a
+    /// runner presenting an X.509-SVID of `--spiffe-trust-domain`; none where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_LISTEN",
+        requires_all = ["spiffe_trust_domain", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub runner_mtls_listen: Option<SocketAddr>,
+    /// Refuses a runner's bearer token on the HTTP listener, so that a runner calls over the mTLS
+    /// listener alone. The job API's routes still take a job token there.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_ONLY",
+        requires = "runner_mtls_listen"
+    )]
+    pub runner_mtls_only: bool,
+    /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
+    #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
+    pub spiffe_trust_domain: Option<String>,
+    #[command(flatten)]
+    /// The SVID the listener presents.
+    pub spiffe: SpiffeOptions,
+}
+
+/// This process's X.509-SVID (ADR 0093), which it presents to the peers it calls or serves over
+/// SPIFFE mTLS: the runner API's mTLS listener, and the purge's calls to zot.
+#[derive(Args, Clone, Debug, Default)]
+pub struct SpiffeOptions {
+    /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
+    /// again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
+    pub spiffe_certificate: Option<PathBuf>,
+    /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
+    pub spiffe_key: Option<PathBuf>,
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which the SVIDs of
+    /// the peers chain to; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
+    pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Which SPIFFE IDs each organisation may register a runner by (issue #537), for a role that
+/// serves the user API.
+#[derive(Args, Debug, Default)]
+pub struct RunnerRegistrationOptions {
+    /// The SPIFFE IDs each organisation may register a runner by, as
+    /// `<SPIFFE ID or prefix ending in '/'>=<organisation>` entries separated by commas; empty
+    /// refuses every registration by a SPIFFE ID.
+    #[arg(long, env = "CODEHUB_RUNNER_SPIFFE_ORGS", default_value = "")]
+    pub runner_spiffe_orgs: SpiffeGrants,
+}
+
+/// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
+fn trust_domain(text: &str) -> Result<String, String> {
+    if spiffe_tls::trust_domain(&format!("spiffe://{text}")) == Some(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("a trust domain holds only lowercase letters, digits, '.', '-' and '_'".to_owned())
+    }
 }
 
 /// Where repository and organisation changes are delivered.
@@ -1061,6 +1247,23 @@ pub(crate) struct Selection<'a> {
     pub(crate) authorisation: AuthorisationMode<'a>,
     /// Who administers members, which the authorisation decision selects.
     pub(crate) administration: Administration,
+    /// What seals job secrets.
+    pub(crate) sealer: SealerMode,
+}
+
+/// What seals job secrets, with the settings it needs (ADR 0111).
+pub(crate) enum SealerMode {
+    /// Nothing: job secrets are off.
+    None,
+    /// The key in the file at this path.
+    File(PathBuf),
+    /// A key in OpenBao Transit.
+    Transit {
+        settings: TransitSettings,
+        /// The only authorities OpenBao is trusted through, none for the system roots.
+        ca: Option<PinnedCa>,
+        key: String,
+    },
 }
 
 /// The identity verification selected, with the settings it needs.
@@ -1147,10 +1350,14 @@ pub(crate) struct Serving<'a> {
     pub(crate) identity: &'a IdentityOptions,
     pub(crate) authorisation: &'a AuthorisationOptions,
     pub(crate) client: &'a AuthzenClientOptions,
+    /// How job secrets are sealed.
+    pub(crate) secrets: &'a SecretsOptions,
     /// Where changes are delivered, none for a role that delivers none.
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
     pub(crate) runner: Option<&'a RunnerOptions>,
+    /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
+    pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1196,7 +1403,42 @@ impl<'a> Serving<'a> {
             identity,
             authorisation,
             administration,
+            sealer: self.select_sealer()?,
         })
+    }
+
+    /// What seals job secrets: a key file or a Transit key with the Transit settings every key
+    /// shares, or nothing.
+    fn select_sealer(&self) -> Result<SealerMode, Error> {
+        let secrets = self.secrets;
+        match secrets.secrets_sealer {
+            SealerKind::None => match secrets.secrets_key_file {
+                Some(_) => Err(Error::IncompatibleSettings(
+                    "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file",
+                )),
+                None => Ok(SealerMode::None),
+            },
+            SealerKind::File => secrets
+                .secrets_key_file
+                .clone()
+                .map(SealerMode::File)
+                .ok_or(Error::MissingSetting(
+                    "--secrets-key-file (CODEHUB_SECRETS_KEY_FILE)",
+                )),
+            SealerKind::Transit => {
+                if secrets.secrets_key_file.is_some() {
+                    return Err(Error::IncompatibleSettings(
+                        "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file, not transit",
+                    ));
+                }
+                let (settings, ca) = transit_session(&self.client.transit)?;
+                Ok(SealerMode::Transit {
+                    settings,
+                    ca,
+                    key: secrets.secrets_transit_key.clone(),
+                })
+            }
+        }
     }
 
     fn select_authzen(&self) -> Result<AuthzenMode<'a>, Error> {
@@ -1403,6 +1645,16 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
 fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+    let (settings, ca) = transit_session(transit)?;
+    Ok(SignerMode::Transit {
+        settings,
+        ca,
+        key: key.to_owned(),
+    })
+}
+
+/// The settings every Transit key shares, and the authorities OpenBao is trusted through.
+fn transit_session(transit: &TransitOptions) -> Result<(TransitSettings, Option<PinnedCa>), Error> {
     let settings = TransitSettings {
         address: require(
             &transit.transit_addr,
@@ -1419,11 +1671,7 @@ fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Err
         token_file: transit.transit_token_file.clone(),
     };
     let ca = read_ca(transit.transit_ca_file.as_ref(), "CODEHUB_TRANSIT_CA_FILE")?;
-    Ok(SignerMode::Transit {
-        settings,
-        ca,
-        key: key.to_owned(),
-    })
+    Ok((settings, ca))
 }
 
 /// The authorities in the PEM file a CA setting names, none where it is unset.
@@ -1463,8 +1711,10 @@ impl AllOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: Some(&self.directory),
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1476,8 +1726,10 @@ impl ApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: Some(&self.directory),
             runner: None,
+            runner_mtls: None,
         }
     }
 }
@@ -1489,8 +1741,10 @@ impl RunnerApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
             directory: None,
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1590,6 +1844,7 @@ mod tests {
                     postgres_statement_cache: 100,
                 },
             },
+            public_objects: PublicObjectOptions::default(),
             replica: ReplicaOptions {
                 postgres_read_url: Some(
                     "postgres://reader:replica-secret-value@replica.example/db".to_owned(),
@@ -1617,6 +1872,8 @@ mod tests {
                 runner_heartbeat_interval: NonZeroU32::MIN,
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
+            runner_mtls: Box::default(),
+            runner_registration: RunnerRegistrationOptions::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1666,6 +1923,11 @@ mod tests {
                     transit_ca_file: None,
                 },
             },
+            secrets: SecretsOptions {
+                secrets_sealer: SealerKind::None,
+                secrets_key_file: None,
+                secrets_transit_key: "codehub-secrets".to_owned(),
+            },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
                 directory_garam_url: Some("http://garam-visible.example".to_owned()),
@@ -1691,7 +1953,7 @@ mod tests {
                 },
             }),
             collection: CollectionOptions {
-                collection_enabled: false,
+                collection_enabled: true,
                 collection_interval_hours: 24,
                 collection_grace_days: 7,
             },
@@ -1725,10 +1987,39 @@ mod tests {
             | Role::RunnerApi(_)
             | Role::Worker(_)
             | Role::Migrate(_)
-            | Role::Bundle(_)) => {
+            | Role::Bundle(_)
+            | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn takes_an_empty_public_endpoint_of_the_object_store_as_none() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let unset = parse(&required);
+        let empty = parse(&[&required[..], &["--s3-public-endpoint="]].concat());
+        let given = parse(
+            &[
+                &required[..],
+                &["--s3-public-endpoint=https://objects.example"],
+            ]
+            .concat(),
+        );
+
+        assert_eq!(unset.public_objects.endpoint(), None);
+        assert_eq!(empty.public_objects.endpoint(), None);
+        assert_eq!(
+            given.public_objects.endpoint(),
+            Some("https://objects.example")
+        );
     }
 
     #[test]
@@ -1747,6 +2038,92 @@ mod tests {
 
         assert!(!default.authorisation.authzen_evaluations);
         assert!(on.authorisation.authzen_evaluations);
+    }
+
+    #[test]
+    fn collects_by_default_and_stops_where_given_false() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+
+        let default = parse(&required);
+        let off = parse(&[&required[..], &["--collection-enabled=false"]].concat());
+        let on = parse(&[&required[..], &["--collection-enabled", "true"]].concat());
+
+        assert!(default.collection.collection_enabled);
+        assert!(!off.collection.collection_enabled);
+        assert!(on.collection.collection_enabled);
+    }
+
+    #[test]
+    fn claims_the_bucket_with_the_database_and_the_object_stores_settings() {
+        let line = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(options),
+        }) = Cli::try_from_args(line).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert_eq!(options.deployment.objects.s3_bucket, "bucket");
+        assert_eq!(
+            options.deployment.database.postgres_url,
+            "postgres://db.example/codehub"
+        );
+        assert!(!options.take_over);
+        let taking = command_line(&[
+            "bucket",
+            "claim",
+            "--take-over",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(taking),
+        }) = Cli::try_from_args(taking).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert!(taking.take_over);
+
+        // Without the object store's settings it is refused.
+        let missing = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+        ]);
+        assert!(Cli::try_from_args(missing).is_err());
+    }
+
+    #[test]
+    fn refuses_a_pool_of_one_connection_on_which_a_check_of_the_mark_cannot_run() {
+        let pool = |size: &str| {
+            command_line(&[
+                "migrate",
+                "--postgres-url=postgres://db.example/codehub",
+                &format!("--postgres-pool-size={size}"),
+            ])
+        };
+        assert!(Cli::try_from_args(pool("1")).is_err());
+        // The control: two connections are enough.
+        assert!(Cli::try_from_args(pool("2")).is_ok());
     }
 
     /// The command line of `words`, after the program's name.
@@ -1803,7 +2180,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 91, "{all:?}");
+        assert_eq!(all.len(), 103, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1829,8 +2206,14 @@ mod tests {
             "runner-claim-hold",
             "runner-heartbeat-interval",
             "runner-lease",
+            "runner-mtls-listen",
+            "runner-mtls-only",
+            "spiffe-trust-domain",
         ];
+        // The SVID: the runner API's mTLS listener presents it, and the purge to zot.
+        let svid = ["spiffe-certificate", "spiffe-key", "spiffe-bundle"];
         let directory_settings = ["directory-changes", "directory-garam-url"];
+        let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
         let registry_settings = [
             "registry-issuer",
@@ -1838,11 +2221,16 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let purge = ["abandoned-import-days", "registry-url"];
+        let purge = [
+            "abandoned-import-days",
+            "registry-url",
+            "registry-spiffe-id",
+        ];
         let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
+        let public_objects = ["s3-public-endpoint"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
         let overload_settings = [
@@ -1870,6 +2258,7 @@ mod tests {
             "collection-interval-hours",
             "collection-grace-days",
         ];
+        let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -1877,6 +2266,7 @@ mod tests {
             "api",
             &concat(&[
                 &runner_settings,
+                &svid,
                 &backlog,
                 &migration,
                 &owed_checks,
@@ -1889,6 +2279,7 @@ mod tests {
             "runner-api",
             &concat(&[
                 &directory_settings,
+                &runner_registration,
                 &creation_wait,
                 &registry_settings,
                 &purge,
@@ -1900,6 +2291,7 @@ mod tests {
                 &owed_checks,
                 &backup,
                 &collection,
+                &public_objects,
             ]),
         );
         without(
@@ -1908,11 +2300,14 @@ mod tests {
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
+                &runner_registration,
                 &creation_wait,
                 &overload_settings,
                 &replica,
                 &migration,
+                &secrets,
                 &npm,
+                &public_objects,
             ]),
         );
         assert_eq!(
@@ -1928,6 +2323,39 @@ mod tests {
                 "postgres-url"
             ]
         );
+    }
+
+    #[test]
+    fn takes_zots_spiffe_id_only_beside_the_registry_url_and_the_svids_files() {
+        let worker = |id: &str, extra: &[&str]| {
+            let id = format!("--registry-spiffe-id={id}");
+            let mut words = vec![
+                "worker",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+                &id,
+            ];
+            words.extend(extra);
+            Cli::try_from_args(command_line(&words)).is_ok()
+        };
+        let zot = "spiffe://example.org/zot";
+        let url = "--registry-url=https://zot.example";
+        let all = [
+            url,
+            "--spiffe-certificate=/svid.pem",
+            "--spiffe-key=/key.pem",
+            "--spiffe-bundle=/bundle.pem",
+        ];
+        assert!(!worker(zot, &all[1..]));
+        assert!(!worker(zot, &all[..1]));
+        assert!(!worker(zot, &all[..2]));
+        assert!(!worker("https://zot.example", &all));
+        // The control: all of them, with a SPIFFE ID.
+        assert!(worker(zot, &all));
     }
 
     #[test]
@@ -1980,6 +2408,14 @@ mod tests {
             Some(clap::error::ErrorKind::UnknownArgument)
         );
         assert!(controls("api", "--directory-changes=none"));
+        assert_eq!(
+            refused("runner-api", "--s3-public-endpoint=https://objects.example"),
+            Some(clap::error::ErrorKind::UnknownArgument)
+        );
+        assert!(controls(
+            "api",
+            "--s3-public-endpoint=https://objects.example"
+        ));
     }
 
     #[test]
@@ -2038,7 +2474,8 @@ mod tests {
                 | Role::RunnerApi(_)
                 | Role::Migrate(_)
                 | Role::All(_)
-                | Role::Bundle(_)) => {
+                | Role::Bundle(_)
+                | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -2430,6 +2867,45 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn selects_the_job_secrets_sealer_and_refuses_a_key_file_it_does_not_use() {
+        let sealer = |change: fn(&mut SecretsOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.secrets);
+            config.serving().select().map(|selection| selection.sealer)
+        };
+        assert!(matches!(sealer(|_| {}), Ok(SealerMode::None)));
+        assert!(matches!(
+            sealer(|secrets| {
+                secrets.secrets_sealer = SealerKind::File;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            Ok(SealerMode::File(path)) if path.as_path() == std::path::Path::new("/keys/secrets.key")
+        ));
+        assert!(matches!(
+            sealer(|secrets| secrets.secrets_sealer = SealerKind::Transit),
+            Ok(SealerMode::Transit { ref key, ref settings, .. })
+                if key == "codehub-secrets" && settings.role == "codehub-transit"
+        ));
+        for (case, change) in [
+            (
+                "file without a key file",
+                (|secrets: &mut SecretsOptions| {
+                    secrets.secrets_sealer = SealerKind::File;
+                }) as fn(&mut SecretsOptions),
+            ),
+            ("a key file with none", |secrets: &mut SecretsOptions| {
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            ("a key file with transit", |secrets: &mut SecretsOptions| {
+                secrets.secrets_sealer = SealerKind::Transit;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+        ] {
+            assert!(sealer(change).is_err(), "{case}");
         }
     }
 
