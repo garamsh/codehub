@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::access::spiffe::SpiffeId;
 use crate::domain::checks::pool::{InstanceRecord, Isolation, Pool, PoolKinds, PoolName};
 use crate::domain::checks::runner::{Registration, RegistrationId};
 use crate::domain::tenancy::name::{Label, OrganisationName, RepositoryName};
@@ -58,13 +59,33 @@ pub trait Runners: Send + Sync {
     /// `organisation` holds no such repository, [`RunnersError::Registry`] with
     /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`], and
     /// [`RunnersError::Principals`] with [`PrincipalDirectoryError::UnknownPrincipal`] where no
-    /// principal has the id `principal`.
+    /// principal has the id `principal`, and [`RunnersError::NotGranted`] where a SPIFFE ID linked
+    /// to `principal` is not one the operator granted `organisation`.
     async fn register(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
         scope: &Scope,
         principal: PrincipalId,
+        labels: BTreeSet<Label>,
+    ) -> Result<RegistrationId, RunnersError>;
+
+    /// Registers the principal the SPIFFE ID `id` is linked to as a runner, as
+    /// [`Runners::register`] does, for a runner that has not yet called and so has no principal's
+    /// id: where `id` is linked to none, a new principal is made with `id` as its one linked
+    /// identity (issue #436). No principal is made where the caller may not register, or where
+    /// the scope names a repository or a pool the organisation lacks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runners::register`], with [`RunnersError::Principals`] where the principal directory
+    /// fails, and [`RunnersError::Entropy`] where no new principal's id could be drawn.
+    async fn register_workload(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        scope: &Scope,
+        id: &SpiffeId,
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError>;
 
@@ -172,6 +193,10 @@ pub enum RunnersError {
     Queue(JobQueueError),
     /// The principal directory refused or failed.
     Principals(PrincipalDirectoryError),
+    /// The system's random number generator failed to draw a new principal's id.
+    Entropy,
+    /// The SPIFFE ID is not one the operator granted the organisation.
+    NotGranted,
 }
 
 impl fmt::Display for RunnersError {
@@ -182,6 +207,10 @@ impl fmt::Display for RunnersError {
             Self::Registry(error) => write!(f, "{error}"),
             Self::Queue(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
+            Self::Entropy => f.write_str("no random bytes for a new principal's id"),
+            Self::NotGranted => {
+                f.write_str("the organisation may not register a runner by this SPIFFE ID")
+            }
         }
     }
 }
@@ -194,6 +223,7 @@ impl std::error::Error for RunnersError {
             Self::Registry(error) => Some(error),
             Self::Queue(error) => Some(error),
             Self::Principals(error) => Some(error),
+            Self::Entropy | Self::NotGranted => None,
         }
     }
 }

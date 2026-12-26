@@ -1,0 +1,13 @@
+[package]
+name = "git-object"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+layout-rule = { path = "../layout-rule" }
+sha1-checked.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

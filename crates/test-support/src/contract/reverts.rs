@@ -9,7 +9,7 @@ use crate::contract::runner_deployment::{
 use crate::contract::{Repo, draft};
 use app::domain::access::principal::Caller;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason,
+    FIRST_RELEASE_WAIT, Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::RunnerStatement;
@@ -545,7 +545,8 @@ pub async fn a_failing_non_blocking_check_reverts_nothing<H: RunnerDeployment>()
 }
 
 /// A blocking check's job its runner gives back, as where its agent could not fetch the job's
-/// secrets (ADR 0111), reverts nothing: the job is queued again, and the next runner takes it.
+/// secrets (ADR 0111), reverts nothing: the job is queued again, and a runner takes it once its
+/// wait has passed.
 pub async fn a_released_blocking_check_reverts_nothing_and_is_queued_again<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
@@ -568,8 +569,10 @@ pub async fn a_released_blocking_check_reverts_nothing_and_is_queued_again<H: Ru
     let released = job_of(&repo, &ada, sound, "unit").await;
     assert_eq!(released.state, JobState::Queued);
     assert_eq!(released.revert, None);
-    let again = harness.jobs().claim(&bot, 3).await.unwrap().unwrap().job;
-    assert_eq!(again.id, claimed.id);
+    assert!(harness.jobs().claim(&bot, 3).await.unwrap().is_none());
+    let after_its_wait = 2 + FIRST_RELEASE_WAIT;
+    let again = harness.jobs().claim(&bot, after_its_wait).await.unwrap();
+    assert_eq!(again.unwrap().job.id, claimed.id);
 }
 
 /// A cancelled check reverts nothing.

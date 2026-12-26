@@ -71,6 +71,7 @@ impl Releasing<'_> {
         repository: RepositoryId,
         created: ReleaseRef,
     ) -> Result<ReleaseRef, ReleaseError> {
+        created.name.check_new().map_err(ReleaseError::Name)?;
         if let Some(held) = self.releases.get(repository, &created.name).await? {
             return Err(ReleaseError::Moved {
                 current: Some(held.target),

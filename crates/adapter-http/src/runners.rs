@@ -7,6 +7,7 @@ use app::domain::checks::job::JobId;
 use app::domain::checks::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
 use app::domain::checks::runner::{Registration, RegistrationId};
 use app::domain::tenancy::name::{Label, RepositoryName};
+use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driving::checks::runners::{PoolRequest, PoolRunner, Scope};
 use axum::Json;
 use axum::extract::State;
@@ -14,13 +15,15 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Body, Params, PrincipalBody, parse};
+use crate::extract::{Authenticated, Body, Params, parse};
 use crate::problem::Problem;
 
+/// A registration as a request asks for it: the runner is named by its principal's id, or by the
+/// SPIFFE ID of the X.509-SVID it presents, for a runner that has not yet called (issue #436).
 #[derive(Deserialize)]
 pub struct NewRunner {
-    #[serde(flatten)]
-    principal: PrincipalBody,
+    principal: Option<String>,
+    spiffe_id: Option<String>,
     labels: Vec<String>,
     repository: Option<String>,
     pool: Option<String>,
@@ -198,12 +201,28 @@ pub async fn register(
         .iter()
         .map(|label| parse::<Label>("label", label))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    let principal = new.principal.principal()?;
     let scope = scope(new.pool.as_deref(), new.repository.as_deref())?;
-    let id = ports
-        .runners
-        .register(&caller, &name, &scope, principal, labels)
-        .await?;
+    let id = match (new.principal.as_deref(), new.spiffe_id.as_deref()) {
+        (Some(principal), None) => {
+            let principal = parse("principal id", principal)?;
+            ports
+                .runners
+                .register(&caller, &name, &scope, principal, labels)
+                .await?
+        }
+        (None, Some(spiffe_id)) => {
+            let spiffe_id = parse("SPIFFE ID", spiffe_id)?;
+            ports
+                .runners
+                .register_workload(&caller, &name, &scope, &spiffe_id, labels)
+                .await?
+        }
+        (Some(_), Some(_)) | (None, None) => {
+            return Err(Problem::bad_request(
+                "a runner is named by exactly one of principal and spiffe_id",
+            ));
+        }
+    };
     let registration = ports
         .runners
         .list(&caller, &name)
@@ -211,7 +230,7 @@ pub async fn register(
         .into_iter()
         .find(|registration| registration.id == id)
         // Removed between the two calls.
-        .ok_or_else(Problem::internal)?;
+        .ok_or_else(|| Problem::failed(&RunnerRegistryError::NotFound(id)))?;
     Ok((StatusCode::CREATED, Json(registration.into())))
 }
 

@@ -13,7 +13,7 @@ TEST_ARGS ?=
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 BIN := $(CARGO_TARGET_DIR)/debug
 
-.PHONY: lint format test without-garam e2e e2e-garam test-pg-modes loadtest loadtest-smoke build images ci mutants services services-down
+.PHONY: lint format test without-garam e2e e2e-garam test-pg-modes loadtest loadtest-smoke loadtest-rate build images ci mutants services services-down
 
 lint:
 	CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
@@ -83,6 +83,7 @@ test-pg-modes: build services
 # loadtest and codehub binaries are the ones `build` produced.
 loadtest-smoke: build services
 	"$(BIN)/loadtest" --scenario all --agents 4 --duration 5
+	"$(BIN)/loadtest" --scenario landing-rate --files 200 --rate 5 --duration 5 --database-delay-ms 1
 
 # The full run for the scale baseline: release binaries, 200 agents, LOADTEST_DURATION seconds per
 # scenario; the figures are also written to target/loadtest.json.
@@ -91,6 +92,18 @@ LOADTEST_DURATION ?= 60
 loadtest: services
 	cargo build --locked --release -p codehub -p loadtest
 	cargo run --locked --release -p loadtest -- --scenario all --agents 200 --duration $(LOADTEST_DURATION) --json target/loadtest.json
+
+# The scenario landing-rate in the release build: LOADTEST_RATE landings a second for
+# LOADTEST_DURATION seconds against a repository of LOADTEST_FILES files, with LOADTEST_DELAY_MS
+# added to each round trip to the database; the figures are also written to
+# target/loadtest-rate-<files>-<rate>-<delay>.json.
+LOADTEST_FILES ?= 10000
+LOADTEST_RATE ?= 3.5
+LOADTEST_DELAY_MS ?= 0
+
+loadtest-rate: services
+	cargo build --locked --release -p codehub -p loadtest
+	cargo run --locked --release -p loadtest -- --scenario landing-rate --files $(LOADTEST_FILES) --rate $(LOADTEST_RATE) --database-delay-ms $(LOADTEST_DELAY_MS) --duration $(LOADTEST_DURATION) --json target/loadtest-rate-$(LOADTEST_FILES)-$(LOADTEST_RATE)-$(LOADTEST_DELAY_MS).json
 
 build:
 	cargo build --workspace --all-targets --locked

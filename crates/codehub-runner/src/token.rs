@@ -124,15 +124,17 @@ pub enum TokenSource {
     File(PathBuf),
     /// The client-credentials grant.
     Credentials(ClientCredentials),
+    /// No token: the X.509-SVID the connection presents names the runner (ADR 0093).
+    Svid,
 }
 
 impl TokenSource {
-    /// A token to send now.
+    /// A token to send now, none where the connection's SVID stands for one.
     ///
     /// # Errors
     ///
     /// A [`TokenError`] where the file cannot be read or the endpoint gives none.
-    pub async fn token(&self) -> Result<String, TokenError> {
+    pub async fn token(&self) -> Result<Option<String>, TokenError> {
         match self {
             Self::File(path) => {
                 let text = tokio::fs::read_to_string(path).await.map_err(|error| {
@@ -148,9 +150,10 @@ impl TokenSource {
                         path.display()
                     )));
                 }
-                Ok(token.to_owned())
+                Ok(Some(token.to_owned()))
             }
-            Self::Credentials(source) => source.token().await,
+            Self::Credentials(source) => source.token().await.map(Some),
+            Self::Svid => Ok(None),
         }
     }
 }
@@ -202,9 +205,9 @@ mod tests {
         let source = TokenSource::File(path.clone());
         assert!(source.token().await.is_err());
         tokio::fs::write(&path, "one\n").await.unwrap();
-        assert_eq!(source.token().await.unwrap(), "one");
+        assert_eq!(source.token().await.unwrap().as_deref(), Some("one"));
         tokio::fs::write(&path, "two\n").await.unwrap();
-        assert_eq!(source.token().await.unwrap(), "two");
+        assert_eq!(source.token().await.unwrap().as_deref(), Some("two"));
         tokio::fs::write(&path, "\n").await.unwrap();
         assert!(source.token().await.is_err());
         tokio::fs::remove_dir_all(&dir).await.unwrap();

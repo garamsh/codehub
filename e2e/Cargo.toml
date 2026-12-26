@@ -19,9 +19,17 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "signal"] }
 
 [dev-dependencies]
+adapter-distribution-token = { path = "../crates/adapter-distribution-token" }
+adapter-garam = { path = "../crates/adapter-garam" }
+adapter-s3 = { path = "../crates/adapter-s3" }
+app = { path = "../crates/app" }
+jwt-signer = { path = "../crates/jwt-signer" }
+oauth-client = { path = "../crates/oauth-client" }
 oci-client.workspace = true
 reqwest = { workspace = true, features = ["cookies", "form", "json", "rustls"] }
+rusty-s3.workspace = true
 serde = { workspace = true, features = ["derive"] }
+spiffe-tls = { path = "../crates/spiffe-tls" }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
 test-support = { path = "../crates/test-support" }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
