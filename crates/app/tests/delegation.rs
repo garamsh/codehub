@@ -5,7 +5,7 @@
 #[cfg(test)]
 pub mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adapter_memory::{MemoryIdentityVerification, MemoryPrincipalDirectory};
@@ -87,7 +87,10 @@ impl AuthorisationDecision for AllowingAll {
         action: Action,
         _resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
-        self.asked.lock().unwrap().push(action);
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(action);
         Ok(Decision::Allow)
     }
 }

@@ -243,7 +243,10 @@ async fn decides_a_path_by_whole_components_of_the_granted_prefix() {
 #[tokio::test]
 async fn decides_for_the_principal_of_its_issuer_and_subject_together() {
     let adapter = real_adapter().await;
-    let elsewhere = principal_of("https://elsewhere.example", alice().identity().subject());
+    let elsewhere = principal_of(
+        "https://elsewhere.example",
+        alice().principal().identity().subject(),
+    );
 
     assert_eq!(
         decide(&adapter, &alice(), Action::Read, &repository("acme", "app")).await,

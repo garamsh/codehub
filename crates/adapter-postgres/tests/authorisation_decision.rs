@@ -172,8 +172,18 @@ async fn deciding_many_paths_answers_each_as_a_single_call_does() {
                     .unwrap(),
             );
         }
-        assert_eq!(batch, singles, "{} {action:?}", subject.identity());
-        assert_eq!(batch, expected, "{} {action:?}", subject.identity());
+        assert_eq!(
+            batch,
+            singles,
+            "{} {action:?}",
+            subject.principal().identity()
+        );
+        assert_eq!(
+            batch,
+            expected,
+            "{} {action:?}",
+            subject.principal().identity()
+        );
     }
 }
 
