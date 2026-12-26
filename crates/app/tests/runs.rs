@@ -47,6 +47,16 @@ async fn cancelling_ends_a_run_and_the_latest_is_the_latest_ended() {
 }
 
 #[tokio::test]
+async fn a_bots_run_writes_back_only_where_its_scope_names_write() {
+    runs::a_bots_run_writes_back_only_where_its_scope_names_write::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_bot_cancels_a_run_only_where_its_scope_names_run() {
+    runs::a_bot_cancels_a_run_only_where_its_scope_names_run::<Harness>().await;
+}
+
+#[tokio::test]
 async fn an_exited_run_writes_its_changes_to_the_workspace() {
     runs::an_exited_run_writes_its_changes_to_the_workspace::<Harness>().await;
 }

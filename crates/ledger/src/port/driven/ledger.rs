@@ -183,7 +183,9 @@ pub trait Ledger: Send + Sync {
         bodies: Vec<Body>,
     ) -> Result<Recorded<MoveRecord>, LedgerError>;
 
-    /// Removes a body, keeping its digest and this record of who removed it.
+    /// Removes a body, keeping its digest and this record of who removed it, and empties the
+    /// request kept for the attempt whose statement named it, which held the body by its bytes;
+    /// that attempt id is then refused, not recorded again.
     ///
     /// # Errors
     ///

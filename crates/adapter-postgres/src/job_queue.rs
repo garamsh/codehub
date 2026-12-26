@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason,
+    Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason, release_wait,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
@@ -383,11 +383,13 @@ impl JobQueue for PostgresJobQueue {
                          on p.id = r.pool and p.kinds <> 'runs' and p.isolation = any($2) \
                          and (p.repositories is null or j.repository = any(p.repositories)) \
                      where j.state = 'queued' \
+                     and (j.claimable_from is null or j.claimable_from <= $3) \
                      and not exists (select 1 from repositories d \
                          where d.id = j.repository and d.deleted_at is not null))",
                 )
                 .bind(&ids)
                 .bind(&reached)
+                .bind(now)
                 .fetch_one(&self.pool)
                 .await
         })
@@ -411,6 +413,7 @@ impl JobQueue for PostgresJobQueue {
                      on p.id = r.pool and p.kinds <> 'runs' and p.isolation = any($5) \
                      and (p.repositories is null or j.repository = any(p.repositories)) \
                  where j.state = 'queued' \
+                     and (j.claimable_from is null or j.claimable_from <= $2) \
                      and not exists (select 1 from repositories d \
                          where d.id = j.repository and d.deleted_at is not null) \
                  order by j.id, r.id \
@@ -836,31 +839,55 @@ impl JobQueue for PostgresJobQueue {
             .collect()
     }
 
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
+    async fn release(
+        &self,
+        job: JobId,
+        runners: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
         let id = number(job)?;
         let runners = numbers(runners)?;
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        let mut released = 0;
-        for statement in [
-            "update jobs set state = 'queued', runner = null, lease_expires_at = null, \
-             deadline = null, updated_at = now() \
-             where id = $1 and state = 'running' and runner = any($2)",
-            "update runs set state = 'queued', runner = null, lease_expires_at = null, \
-             deadline = null, updated_at = now() \
-             where id = $1 and state = 'running' and runner = any($2)",
-        ] {
-            released += self
-                .statements
-                .query(statement)
+        let releases = self
+            .statements
+            .query_scalar::<i32>(
+                "update jobs set state = 'queued', runner = null, lease_expires_at = null, \
+                 deadline = null, updated_at = now(), releases = releases + 1 \
+                 where id = $1 and state = 'running' and runner = any($2) \
+                 returning releases",
+            )
+            .bind(id)
+            .bind(&runners)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        let released = if let Some(releases) = releases {
+            let wait = release_wait(u32::try_from(releases).unwrap_or(u32::MAX));
+            self.statements
+                .query("update jobs set claimable_from = $2 where id = $1")
+                .bind(id)
+                .bind(now.saturating_add(wait))
+                .execute(&mut *transaction)
+                .await
+                .map_err(backend)?;
+            true
+        } else {
+            self.statements
+                .query(
+                    "update runs set state = 'queued', runner = null, lease_expires_at = null, \
+                     deadline = null, updated_at = now() \
+                     where id = $1 and state = 'running' and runner = any($2)",
+                )
                 .bind(id)
                 .bind(&runners)
                 .execute(&mut *transaction)
                 .await
                 .map_err(backend)?
-                .rows_affected();
-        }
+                .rows_affected()
+                > 0
+        };
         transaction.commit().await.map_err(backend)?;
-        if released == 0 {
+        if !released {
             return Err(JobQueueError::NotFound(job));
         }
         Ok(())

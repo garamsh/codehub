@@ -1030,12 +1030,14 @@ impl<R: Record> Recorded<R> {
 /// The digest that tells one request from another under an attempt id, taken over what its caller
 /// sent and nothing the server fills in, so that the same request sent again after a broken
 /// connection gives the same digest (ADR 0115, "asks again with the same attempt id"). Left out
-/// are the term and a number, a generation or a position the ledger gives; when the server saw it
-/// and when it verified who it was; the id the server gave a statement or a session; the
+/// are the term and a number, a generation or a position the ledger gives; when the server saw it,
+/// when it verified who it was, and when they last signed in and whether for this, since they may
+/// have signed in again before asking again; the id the server gave a statement or a session; the
 /// permissions it used, which may have changed between the two; and for a move what it was judged
 /// by and what carried it out. A body counts by the SHA-256 of its bytes, since its digest holds
-/// random bytes drawn again for each request. Who it is by counts: the principal, the bot, the
-/// session, how they were verified but for when, and the scope.
+/// random bytes drawn again for each request; the ledger empties the digest when the body is
+/// removed, so a removed body cannot be guessed from it. Who it is by counts: the principal, the
+/// bot, the session, the method and issuer they were verified by, and the scope.
 pub trait Request {
     /// The request's digest, with `bodies` the bodies sent with it.
     fn request(&self, bodies: &[Body]) -> RecordDigest;
@@ -1052,7 +1054,9 @@ fn request(record: Value, own: &[&str], body: Option<&Body>) -> RecordDigest {
         if let Some(Value::Object(who)) = object.get_mut("who")
             && let Some(Value::Object(proof)) = who.get_mut("proof")
         {
-            proof.remove("verified_at");
+            for name in ["verified_at", "signed_in_at", "for_this"] {
+                proof.remove(name);
+            }
         }
         if let Some(body) = body {
             object.set("body", Bytes(sha256(&[body.bytes()]).to_vec()).value());
@@ -1257,14 +1261,17 @@ mod tests {
         assert_ne!(other.request(&[]), statement.given.request(&[]));
     }
 
-    /// The vector's approval sent again: the server saw it and verified who it was later, gave
-    /// it another id, drew other random bytes for its body, and found other permissions.
+    /// The vector's approval sent again after signing in afresh for it: the server saw it and
+    /// verified who it was later, gave it another id, drew other random bytes for its body, and
+    /// found other permissions.
     fn sent_again(first: &NewStatement) -> (NewStatement, Body) {
         let body = Body::new([0x33; 32], b"Looks right.".to_vec());
         let mut again = first.clone();
         again.header.at = "2026-01-02T03:04:06.000007Z".parse().unwrap();
         if let Some(proof) = &mut again.header.who.proof {
             proof.verified_at = "2026-01-02T03:04:06.000006Z".parse().unwrap();
+            proof.signed_in_at = Some("2026-01-02T03:04:06.000005Z".parse().unwrap());
+            proof.for_this = true;
         }
         again.id = "01890a5d-ac96-774b-bcce-b302099a8059".parse().unwrap();
         again.body = Some(body.digest());

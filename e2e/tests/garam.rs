@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_garam::GrnAuthorisationDecision;
-use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::authorisation_decision::{
@@ -108,41 +108,24 @@ async fn garam_refuses_a_key_it_does_not_hold_and_the_request_allows_nothing() {
 }
 
 #[tokio::test]
-async fn garam_signed_bot_token_reads_and_lands_through_ch_from_its_environment() {
+async fn garam_signed_workspace_token_with_act_and_no_scope_or_cnf_is_refused() {
     const BOT: &str = "grn:acme/iam/bot/declaration-1";
     const PLACE: &str = "grn:acme/iam/project/site";
     let garam = Garam::running();
     let database = TestDatabase::new().await;
-    // The built-in grants decide here, so the test needs no bot registered in garam; the `grn`
-    // subject codehub sends for a bot is the AuthZEN adapter's own test.
+    // The built-in grants decide here, so the test needs no bot registered in garam.
     let server = garam.server_with_built_in_grants(&database);
-    let bot = TokenUser::with_token(&server, "bot", &garam.bot_token(BOT, PLACE, -600));
-    let ok = async |arguments: &[&str]| {
-        let run = bot.ch_from_environment(arguments).await;
-        assert_eq!(run.code, Some(0), "ch {arguments:?}: {}", run.stderr);
-        run.out()
-    };
+    // garam-bot's workspace token: `act`, no `scope` or `cnf`, an hour (ADR 0102).
+    let bot = TokenUser::with_token(&server, "bot", &garam.bot_token(BOT, PLACE, 3600));
 
-    // The control for the renewal: the expired token in the file is refused.
-    let expired = bot.ch_from_environment(&["org", "create", "acme"]).await;
-    assert_eq!(expired.code, Some(3), "{}", expired.stderr);
-    bot.renew(&garam.bot_token(BOT, PLACE, 3600));
+    let refused = bot.ch_from_environment(&["org", "create", "acme"]).await;
+    assert_eq!(refused.code, Some(3), "{}", refused.stderr);
 
-    ok(&["org", "create", "acme"]).await;
-    ok(&["repo", "create", "acme/app"]).await;
-    ok(&["use", "acme/app"]).await;
-    let file = bot.home().join("a.txt");
-    std::fs::write(&file, "a\n").unwrap();
-    ok(&[
-        "put",
-        "docs/a.txt",
-        file.to_str().unwrap(),
-        "--draft",
-        "work",
-    ])
-    .await;
-    ok(&["land", "-m", "a", "--draft", "work"]).await;
-    assert_eq!(ok(&["read", "docs/a.txt"]).await, "a\n");
+    // The control: the same signer's token for the same subject without `act` is a bearer token,
+    // accepted as before.
+    bot.renew(&garam.bearer_token(BOT, 3600));
+    let accepted = bot.ch_from_environment(&["org", "create", "acme"]).await;
+    assert_eq!(accepted.code, Some(0), "{}", accepted.stderr);
 }
 
 #[tokio::test]
@@ -293,10 +276,10 @@ async fn garam_answers_every_action_codehub_asks_it() {
     owner.ok(&["org", "create", &person.org]).await;
     let id = garam.create_repository(&owner, &person.org, "app").await;
     let decision_point = decision_point(&garam);
-    let subject = Principal::new(
+    let subject = Caller::from(Principal::new(
         PrincipalId::new_v7(1, [0; 10]),
         Identity::new(&env("CODEHUB_GARAM_E2E_ISSUER"), &person.grn).unwrap(),
-    );
+    ));
     let organisation: OrganisationName = person.org.parse().unwrap();
     let on_organisation = Resource::Organisation(organisation.clone());
     let on_repository = Resource::Repository {
@@ -323,7 +306,8 @@ async fn garam_answers_every_action_codehub_asks_it() {
             | Action::ImagePush
             | Action::DeleteRepository
             | Action::Release
-            | Action::Propose => &on_repository,
+            | Action::Propose
+            | Action::Secrets => &on_repository,
         };
         if let Err(error) = decision_point.decide(&subject, action, resource).await {
             refused.push(format!("{action:?}: {error}"));

@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use adapter_postgres::{Database, PostgresLedger};
+use ledger::domain::body::Body;
 use ledger::domain::chain::{Broken, breaks};
 use ledger::domain::digest::{CommitName, ContentDigest};
 use ledger::domain::field::{Count, Id, Spelled, Text, Time};
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::{
-    About, Cause, Commit, Content, Header, Kind, NewChange, NewMove, NewStatement, NewTakeover,
-    Recorded,
+    About, Cause, Commit, Content, Header, Kind, NewChange, NewMove, NewRemoval, NewStatement,
+    NewTakeover, Reason, Recorded,
 };
 use ledger::domain::who::Who;
-use ledger::port::driven::ledger::{Ledger, LedgerError};
+use ledger::port::driven::ledger::{Attempt, Ledger, LedgerError};
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::ledger::{self as contract, LedgerHarness};
@@ -296,6 +297,70 @@ async fn a_conclusion_its_kind_does_not_take_yet_is_read_as_it_was_and_keeps_the
     let kept = ledger.change(Count::ONE, change).await.unwrap().unwrap();
     assert_eq!(kept.statements, vec![newer]);
     assert!(kept.statements[0].holds());
+}
+
+#[tokio::test]
+async fn removing_a_body_empties_the_request_its_attempt_kept_and_keeps_the_row() {
+    let harness = Postgres::start().await;
+    let ledger = harness.ledger();
+    let change = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(0),
+                owner: principal(),
+            },
+        )
+        .await
+        .unwrap()
+        .record
+        .change;
+    let body = Body::new([1; 32], b"Mine to take back.".to_vec());
+    let statement = NewStatement {
+        header: header(1),
+        id: "01890a5d-ac96-774b-bcce-b302099a8060".parse().unwrap(),
+        change,
+        about: About::Change(change),
+        kind: Kind::Approve,
+        content: Content {
+            conclusion: Some("yes".parse().unwrap()),
+        },
+        replaces: None,
+        body: Some(body.digest()),
+        used: None,
+        signature: None,
+        timestamp: None,
+    };
+    let attempt = Attempt {
+        principal: principal(),
+        id: "01890a5d-ac96-774b-bcce-b302099a8061".parse().unwrap(),
+    };
+    ledger
+        .add_statement(Some(attempt), statement, vec![body.clone()])
+        .await
+        .unwrap();
+    let mut connection = harness.connection().await;
+    let requests = "select request from ledger.attempts";
+    // The control: the request is kept while the body is.
+    let kept: Vec<Option<Vec<u8>>> = sqlx::query_scalar(requests)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(kept.as_slice(), [Some(_)]));
+
+    ledger
+        .remove_body(NewRemoval {
+            header: header(2),
+            of: body.digest(),
+            reason: Reason::Personal,
+        })
+        .await
+        .unwrap();
+    let emptied: Vec<Option<Vec<u8>>> = sqlx::query_scalar(requests)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(emptied, vec![None]);
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 //! configuration.
 
 mod checks;
+mod dpop;
 mod extract;
 mod health;
 mod job_api;
@@ -20,6 +21,7 @@ mod releases;
 mod repositories;
 mod runners;
 mod runs;
+mod secrets;
 mod source_control;
 mod workspace;
 
@@ -34,6 +36,7 @@ use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runs::Runs;
+use app::port::driving::checks::secrets::Secrets;
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::port::driving::source::source_control::SourceControl;
 use app::port::driving::tenancy::repositories::Repositories;
@@ -115,6 +118,8 @@ pub struct ApiState {
     pub checks: Arc<dyn Checks>,
     /// Starts, reads and cancels the runs of a workspace.
     pub runs: Arc<dyn Runs>,
+    /// Administers the job secrets of a repository.
+    pub secrets: Arc<dyn Secrets>,
     /// Issues the registry's tokens; `None` where the server is not configured to, and the token
     /// endpoint answers 404.
     pub registry_token: Option<Arc<dyn RegistryToken>>,
@@ -127,6 +132,10 @@ pub struct ApiState {
     /// Serves the organisations' npm registries (ADR 0109); `None` where the server is not
     /// configured to, and every npm route answers 404 to a caller it identifies.
     pub npm: Option<Arc<NpmRegistry>>,
+    /// The URL clients reach the server at, such as `https://codehub.example.com`, with no
+    /// trailing `/`: a DPoP proof must name it followed by the request's path (RFC 9449 §4.3).
+    /// `None` where it is not configured, and every request with a DPoP proof is refused.
+    pub public_url: Option<String>,
 }
 
 /// Declares a router's routes once, as both the router and its list of routes, so the two cannot
@@ -206,6 +215,8 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/runs/{id}" => get(runs::get);
     "/v1/orgs/{org}/repos/{repo}/runs/{id}/cancel" => post(runs::cancel);
     "/v1/orgs/{org}/repos/{repo}/runs/{id}/files" => get(runs::files);
+    "/v1/orgs/{org}/repos/{repo}/secrets" => get(secrets::list);
+    "/v1/orgs/{org}/repos/{repo}/secrets/{name}" => put(secrets::put), delete(secrets::delete);
 }
 
 /// Every route of the registry's token endpoint, which [`router`] and [`api_router`] serve beside
@@ -252,6 +263,7 @@ routes! {
     "/v1/job/{id}" => get(job_api::describe);
     "/v1/job/{id}/uploads" => post(job_api::uploads);
     "/v1/job/{id}/result" => post(job_api::report);
+    "/v1/job/{id}/secrets" => get(secrets::job_secrets);
 }
 
 routes! {

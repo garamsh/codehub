@@ -9,7 +9,7 @@ use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
 use app::domain::access::actor::Actor;
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::diff::{ContentDiff, KindChange};
@@ -624,7 +624,7 @@ struct FailsMany {
 impl AuthorisationDecision for FailsMany {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -633,7 +633,7 @@ impl AuthorisationDecision for FailsMany {
 
     async fn decide_all(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -657,6 +657,7 @@ fn deciding_by<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation,
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )
@@ -1480,6 +1481,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
                 edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
                 fired: AtomicBool::new(false),
             }),
+            definitions: assembly.definitions.clone(),
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
             releases: assembly.releases,
@@ -1920,6 +1922,7 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
                     edits,
                     fired: AtomicBool::new(false),
                 }),
+                definitions: assembly.definitions.clone(),
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
                 directory: assembly.directory,

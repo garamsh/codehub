@@ -182,6 +182,7 @@ async fn queue_a_job_and_a_run(harness: &Harness, ada: &Caller) {
         repository: repo.id,
         principal: ada.principal().id(),
         actor: None,
+        scope: None,
         draft: "work".parse().unwrap(),
         instance: Instance::new(1),
         version: 0,

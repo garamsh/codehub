@@ -114,6 +114,7 @@ const ROWS: &str = "
     insert into workspace_cache_refs (repository, instance, cache_path, tree)
         values ($r, 1, 'c', $h);
     insert into public_repositories (repository) values ($r);
+    insert into job_secrets (repository, name, sealed, size) values ($r, 'TOKEN', decode('00', 'hex'), 8);
     insert into team_grants (organisation, team, repository, prefix, access)
         values ('acme', 'crew', $r, '', 'propose');
     insert into grants (organisation, principal, repository, prefix, access)

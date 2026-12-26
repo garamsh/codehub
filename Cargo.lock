@@ -47,6 +47,8 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "tokio",
 ]
 
@@ -101,6 +103,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "futures-util",
+ "jsonwebtoken",
  "jwt-signer",
  "metrics",
  "metrics-exporter-prometheus",
@@ -108,6 +111,7 @@ dependencies = [
  "opentelemetry-http",
  "serde",
  "serde_json",
+ "sha2",
  "test-support",
  "tokio",
  "tower",
@@ -164,6 +168,20 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "adapter-openbao"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "jwt-signer",
+ "reqwest",
  "serde_json",
  "tokio",
 ]
@@ -679,6 +697,7 @@ dependencies = [
  "adapter-memory",
  "adapter-oci-layout",
  "adapter-oidc",
+ "adapter-openbao",
  "adapter-postgres",
  "adapter-s3",
  "adapter-toml",

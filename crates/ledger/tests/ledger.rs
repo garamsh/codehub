@@ -72,6 +72,11 @@ async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_filled_
 }
 
 #[tokio::test]
+async fn a_removed_body_takes_the_request_of_its_statement_with_it() {
+    contract::a_removed_body_takes_the_request_of_its_statement_with_it::<Memory>().await;
+}
+
+#[tokio::test]
 async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
     contract::a_scope_that_is_not_utf8_is_kept_as_it_came::<Memory>().await;
 }

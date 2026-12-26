@@ -19,6 +19,7 @@ use app::port::driving::access::members::MembersError;
 use app::port::driving::checks::jobs::JobsError;
 use app::port::driving::checks::runners::RunnersError;
 use app::port::driving::checks::runs::RunsError;
+use app::port::driving::checks::secrets::SecretsError;
 use app::port::driving::checks::{ChecksError, PlanError};
 use app::port::driving::registry::registry_token::RegistryTokenError;
 use app::port::driving::source::source_control::BlameError;
@@ -386,6 +387,7 @@ impl From<AccessError> for Problem {
                     Access::ImagePush => "image_push",
                     Access::Release => "release",
                     Access::Propose => "propose",
+                    Access::Secrets => "secrets",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,
@@ -624,6 +626,22 @@ impl From<ProposalError> for Problem {
     }
 }
 
+impl From<SecretsError> for Problem {
+    fn from(error: SecretsError) -> Self {
+        match error {
+            SecretsError::Access(error) => error.into(),
+            SecretsError::Full => Self::conflict(error.to_string()),
+            SecretsError::Disabled => Self::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "job secrets are off: no key to seal them with is configured",
+            ),
+            SecretsError::NotFound(_) => Self::not_found(error.to_string()),
+            SecretsError::Sealer(_) => Self::unavailable("the job secrets' key cannot be reached"),
+            SecretsError::Store(_) => Self::failed(&error),
+        }
+    }
+}
+
 impl From<ReleaseError> for Problem {
     fn from(error: ReleaseError) -> Self {
         match error {
@@ -687,6 +705,7 @@ impl From<RunnersError> for Problem {
 impl From<JobsError> for Problem {
     fn from(error: JobsError) -> Self {
         match error {
+            JobsError::Acting => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::NotRegistered => Self::new(
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
@@ -712,6 +731,8 @@ impl From<JobsError> for Problem {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
+            JobsError::Untrusted(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
+            JobsError::Secrets(_) => Self::unavailable("the job secrets cannot be read now"),
             JobsError::Entropy
             | JobsError::CacheRefs(_)
             | JobsError::Objects(_)
@@ -731,6 +752,7 @@ impl From<ChecksError> for Problem {
             ChecksError::Log(error) => error.into(),
             ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
+            ChecksError::Derived(error) => error.into(),
         }
     }
 }
@@ -748,6 +770,9 @@ impl From<PlanError> for Problem {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("{file}: {reason}"),
             ),
+            hidden @ PlanError::HiddenDefinitions => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, hidden.to_string())
+            }
         }
     }
 }
