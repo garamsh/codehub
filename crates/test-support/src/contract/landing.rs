@@ -351,6 +351,7 @@ async fn land_through<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: authorisation.clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )
@@ -677,6 +678,7 @@ async fn most_landing_at_once<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
@@ -732,6 +734,7 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )

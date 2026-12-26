@@ -657,6 +657,7 @@ fn deciding_by<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation,
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )
@@ -1480,6 +1481,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
                 edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
                 fired: AtomicBool::new(false),
             }),
+            definitions: assembly.definitions.clone(),
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
             releases: assembly.releases,
@@ -1920,6 +1922,7 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
                     edits,
                     fired: AtomicBool::new(false),
                 }),
+                definitions: assembly.definitions.clone(),
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
                 directory: assembly.directory,

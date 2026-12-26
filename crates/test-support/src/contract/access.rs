@@ -554,6 +554,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::new(Down),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
@@ -635,6 +636,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );

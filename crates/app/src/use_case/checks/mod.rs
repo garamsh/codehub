@@ -15,6 +15,7 @@ pub mod runners;
 pub mod runs;
 pub mod secrets;
 pub mod tree_checks;
+pub(crate) mod visibility;
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::{Job, JobId};
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::DraftId;
+use crate::domain::source::path::{Path, Prefix};
 use crate::domain::tenancy::name::DraftName;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
@@ -35,10 +37,12 @@ use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use crate::port::driving::checks::{Checks, ChecksError, Plan};
+use crate::port::driving::checks::{Checks, ChecksError, Plan, PlanError};
 use crate::use_case::access::{readable_repository, require, require_paths};
 use crate::use_case::checks::plan::{PlanPorts, plan};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
+use crate::use_case::checks::tree_checks::tree_files;
+use crate::use_case::checks::visibility::{Reader, holds_whole, visible_jobs, visible_plan};
 
 /// The driven ports the checks are built over.
 pub struct ChecksAdapters {
@@ -110,9 +114,38 @@ impl Checks for ChecksService {
         changeset: Address,
         now: i64,
     ) -> Result<Vec<Job>, ChecksError> {
-        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         self.checks.expire(now).await?;
-        Ok(self.queue.of_changeset(repository, changeset).await?)
+        let jobs = self.queue.of_changeset(repository, changeset).await?;
+        let reader = Reader::new(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        );
+        let fixed: Vec<Prefix> = jobs
+            .iter()
+            .flat_map(|job| {
+                job.check
+                    .inputs
+                    .iter()
+                    .map(move |pattern| pattern.fixed_part(&job.check.folder))
+            })
+            .collect();
+        let everything = if holds_whole(fixed.iter()) {
+            let root = self.derived.root(repository, changeset).await?;
+            Some(
+                tree_files(&*self.derived, repository, root)
+                    .await?
+                    .into_keys()
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(visible_jobs(&reader, self.definitions.file(), jobs, everything.as_ref()).await?)
     }
 
     async fn reference(
@@ -167,7 +200,8 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         draft: &DraftName,
     ) -> Result<Plan, ChecksError> {
-        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         let draft = DraftId {
             principal: caller.principal().id(),
             name: draft.clone(),
@@ -180,6 +214,59 @@ impl Checks for ChecksService {
             definitions: Arc::clone(&self.definitions),
             drafts: Arc::clone(&self.drafts),
         };
-        Ok(plan(&ports, repository, &draft).await?)
+        let reader = Reader::new(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        );
+        let file = self.definitions.file();
+        // A check file that cannot be read is named only to who may read it.
+        let made = match plan(&ports, repository, &draft).await {
+            Err(PlanError::Definitions {
+                file: named,
+                reason,
+            }) => {
+                let shown = match named.parse::<Path>() {
+                    Ok(path) => reader.read([path.clone()], [], None).await?.path(&path),
+                    Err(_) => false,
+                };
+                return Err(if shown {
+                    PlanError::Definitions {
+                        file: named,
+                        reason,
+                    }
+                } else {
+                    PlanError::HiddenDefinitions
+                }
+                .into());
+            }
+            made => made?,
+        };
+        let fixed: Vec<Prefix> = made
+            .checks
+            .iter()
+            .flat_map(|planned| {
+                planned
+                    .inputs
+                    .iter()
+                    .map(move |pattern| pattern.fixed_part(&planned.check.folder))
+            })
+            .collect();
+        let everything = if holds_whole(fixed.iter())
+            && let Some(main) = self.log.read_ref(repository, Ref::Main).await?
+        {
+            let root = self.derived.root(repository, main).await?;
+            Some(
+                tree_files(&*self.derived, repository, root)
+                    .await?
+                    .into_keys()
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(visible_plan(&reader, file, made, everything.as_ref()).await?)
     }
 }

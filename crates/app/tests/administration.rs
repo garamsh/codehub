@@ -637,6 +637,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
                 releases: harness.releases.clone(),
                 directory: harness.directory.clone(),
                 authorisation: recording.clone(),
+                definitions: harness.definitions.clone(),
             },
             MAX_UPLOAD_SIZE,
         )

@@ -21,6 +21,7 @@ mod merged;
 pub mod npm;
 pub mod object_store;
 pub mod outbox;
+pub mod partial_reader;
 pub mod permissions;
 pub mod principals;
 mod recorded_derived;
@@ -293,6 +294,7 @@ pub trait Deployment: Sized + Send + Sync {
                 releases: assembly.releases,
                 directory: assembly.directory,
                 authorisation: assembly.authorisation,
+                definitions: assembly.definitions.clone(),
             },
             assembly.max_upload_size,
         )

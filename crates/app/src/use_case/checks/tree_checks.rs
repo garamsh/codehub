@@ -4,7 +4,7 @@
 //! and the plan of a draft and the queueing of a landing both key through [`Dependencies::key`],
 //! so they compute one key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use crate::domain::checks::check::{CheckDefinition, CheckKey, needs_fault};
@@ -191,6 +191,38 @@ impl From<ObjectStoreError> for DefinitionsError {
 pub(crate) struct Unreadable {
     pub folder: Prefix,
     pub reason: String,
+}
+
+/// The checks each check file of the tree `files` defines, by its folder, each file read on its
+/// own: a file that cannot be parsed defines none and is left out, and no check's needs are
+/// resolved. Where `only` is given, only the files of those folders are read.
+///
+/// # Errors
+///
+/// The failure of the object store.
+pub(crate) async fn definitions_by_folder(
+    objects: &dyn ObjectStore,
+    reader: &dyn CheckDefinitions,
+    repository: RepositoryId,
+    files: &BTreeMap<Path, File>,
+    only: Option<&BTreeSet<Prefix>>,
+) -> Result<BTreeMap<Prefix, Vec<CheckDefinition>>, ObjectStoreError> {
+    let file = reader.file();
+    let mut definitions = BTreeMap::new();
+    for (path, found) in files {
+        let Some(folder) = path.components().strip_suffix(file.components()) else {
+            continue;
+        };
+        let folder = Prefix::new(folder.to_vec());
+        if only.is_some_and(|only| !only.contains(&folder)) {
+            continue;
+        }
+        let bytes = objects.get(repository, found.content).await?;
+        if let Ok(read) = reader.parse(&folder, &bytes) {
+            definitions.insert(folder, read);
+        }
+    }
+    Ok(definitions)
 }
 
 /// The checks the tree `files` defines, read from the check file of every folder, a folder before

@@ -599,6 +599,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         releases: assembly.releases.clone(),
         directory: assembly.directory.clone(),
         authorisation: Arc::new(KnowsNoPropose(assembly.authorisation.clone())),
+        definitions: assembly.definitions.clone(),
     };
     let content = repo.upload("b\n").await;
     let change = Change::File(File {
