@@ -1,6 +1,6 @@
 # ADR 0036: The server retries a landing that lost the compare-and-swap on `main`
 
-> Status: accepted
+> Status: accepted; authorisation once before the first attempt superseded by ADR-0115
 > Date: 2026-11-12
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

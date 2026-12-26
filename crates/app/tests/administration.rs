@@ -174,6 +174,13 @@ impl RepositoryDirectory for Racing {
         self.inner.find_repository(organisation, repository).await
     }
 
+    async fn repositories_of(
+        &self,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError> {
+        self.inner.repositories_of(organisation).await
+    }
+
     async fn names_of(
         &self,
         repository: RepositoryId,

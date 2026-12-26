@@ -90,6 +90,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "futures-util",
  "jwt-signer",
  "metrics",
  "metrics-exporter-prometheus",
@@ -102,6 +103,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-opentelemetry",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -269,6 +271,7 @@ dependencies = [
  "test-support",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

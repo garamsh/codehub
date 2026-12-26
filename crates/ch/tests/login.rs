@@ -69,6 +69,51 @@ async fn logs_in_with_an_opaque_access_token() {
 }
 
 #[tokio::test]
+async fn shows_a_bots_login_as_the_owners_bot() {
+    const BOT: &str = "grn:root/iam/bot/0193f1d4-7c4e-7b2a-9d61-3f0c2a8e5b17";
+    let server = serve().await;
+    let id = server.principal_id("ada").await;
+    let owner = User::logged_out();
+    let bot = User::logged_out();
+
+    let own_issuer = issuer(server.token("ada")).await;
+    let bot_issuer = issuer(server.bot_token("ada", BOT)).await;
+
+    // The control: the owner's own login names the owner alone, as before `act` was read.
+    let own = owner
+        .ok(&["login", server.url(), "--issuer", &own_issuer])
+        .await;
+    let as_bot = bot
+        .ok(&["login", server.url(), "--issuer", &bot_issuer])
+        .await;
+    let as_json = User::logged_out()
+        .ok(&["--json", "login", server.url(), "--issuer", &bot_issuer])
+        .await;
+
+    assert_eq!(
+        own.trim_end(),
+        format!("logged in as ada at {}, principal {id}", Server::ISSUER)
+    );
+    assert_eq!(
+        as_bot.trim_end(),
+        format!(
+            "logged in as the bot {BOT} of ada at {}, principal {id}",
+            Server::ISSUER
+        )
+    );
+    let printed: Value = serde_json::from_str(&as_json).unwrap();
+    assert_eq!(
+        printed,
+        json!({
+            "id": id,
+            "issuer": Server::ISSUER,
+            "subject": "ada",
+            "actor": {"issuer": Server::ISSUER, "subject": BOT},
+        })
+    );
+}
+
+#[tokio::test]
 async fn stores_nothing_where_the_server_cannot_say_who_logged_in() {
     let server = serve().await;
     // The control of the test above: the same grant, with a token the server does not know.

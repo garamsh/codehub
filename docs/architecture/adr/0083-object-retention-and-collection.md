@@ -1,6 +1,6 @@
 # ADR 0083: Objects reachable from history are kept forever, and others are collected after a grace period by a two-pass sweep
 
-> Status: accepted
+> Status: accepted; how rows are marked superseded by ADR-0113; what is kept extended by ADR-0115 with the versions of an open change
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

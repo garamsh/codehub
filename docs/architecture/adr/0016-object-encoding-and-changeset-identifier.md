@@ -1,6 +1,6 @@
 # ADR 0016: Objects use a project-defined binary encoding, and a changeset is identified by its address
 
-> Status: accepted
+> Status: accepted; the encoding, the address and the changeset identifier superseded by ADR-0112 for source; the tree encoding stands for output and cache trees
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

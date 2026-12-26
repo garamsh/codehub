@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse, parse_prefix};
 use crate::jobs::text;
+use crate::principal::ActorBody;
 use crate::problem::Problem;
 use crate::source_control::{ChunkBody, GrantBody, chunk_bodies};
 
@@ -204,6 +205,8 @@ pub struct RunBody {
     lease_expires_at: Option<i64>,
     deadline: Option<i64>,
     result: Option<ResultBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<ActorBody>,
 }
 
 impl RunBody {
@@ -232,6 +235,7 @@ impl RunBody {
             lease_expires_at,
             deadline,
             result,
+            actor: request.actor.as_ref().map(ActorBody::from),
         }
     }
 }

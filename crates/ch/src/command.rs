@@ -203,11 +203,18 @@ async fn log_in(
     if json {
         print_json(out, &principal)
     } else {
-        writeln!(
-            out,
-            "logged in as {} at {}, principal {}",
-            principal.subject, principal.issuer, principal.id
-        )?;
+        match &principal.actor {
+            None => writeln!(
+                out,
+                "logged in as {} at {}, principal {}",
+                principal.subject, principal.issuer, principal.id
+            )?,
+            Some(actor) => writeln!(
+                out,
+                "logged in as the bot {} of {} at {}, principal {}",
+                actor.subject, principal.subject, principal.issuer, principal.id
+            )?,
+        }
         Ok(())
     }
 }

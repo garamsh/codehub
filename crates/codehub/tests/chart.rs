@@ -314,6 +314,27 @@ fn sets_every_setting_the_grn_profile_with_private_key_jwt_requires() {
 }
 
 #[test]
+fn serves_the_npm_registries_where_the_public_url_is_given() {
+    let objects = render(&[]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert_eq!(config["CODEHUB_PUBLIC_URL"], "https://codehub.garam.sh");
+    assert_eq!(config["CODEHUB_NPM_PUBLISH_LIMIT"], "67108864");
+    assert_eq!(config["CODEHUB_NPM_PUBLISH_CONCURRENCY"], "2");
+
+    let objects = render(&["--set", "npm.publicUrl="]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert!(config.get("CODEHUB_PUBLIC_URL").is_none(), "{config:?}");
+    assert!(
+        config.get("CODEHUB_NPM_PUBLISH_LIMIT").is_none(),
+        "{config:?}"
+    );
+    assert!(
+        config.get("CODEHUB_NPM_PUBLISH_CONCURRENCY").is_none(),
+        "{config:?}"
+    );
+}
+
+#[test]
 fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
     // The control: the values render.
     assert!(helm(&[]).is_ok());

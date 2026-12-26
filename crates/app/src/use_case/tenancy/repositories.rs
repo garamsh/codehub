@@ -287,6 +287,7 @@ impl Repositories for RepositoriesService {
         let deletion = Deletion {
             at: now,
             by: caller.principal().id(),
+            actor: caller.actor().cloned(),
         };
         let id = self
             .directory
@@ -326,6 +327,7 @@ impl Repositories for RepositoriesService {
         let deletion = Deletion {
             at: now,
             by: caller.principal().id(),
+            actor: caller.actor().cloned(),
         };
         let deleted = self.directory.delete_organisation(name, &deletion).await?;
         // The repositories' deletions are reported before the organisation's (ADR 0067).

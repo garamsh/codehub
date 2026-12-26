@@ -724,6 +724,75 @@ async fn answers_the_principal_its_token_identifies() {
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 }
 
+#[cfg(test)]
+const BOT: &str = "grn:root/iam/bot/0193f1d4-7c4e-7b2a-9d61-3f0c2a8e5b17";
+
+#[tokio::test]
+async fn answers_the_owners_principal_and_the_bot_acting_for_it() {
+    let api = Api::new();
+    let own = api.get("/v1/principal", &api.token("ada")).await;
+
+    let reply = api.get("/v1/principal", &api.bot_token("ada", BOT)).await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.body,
+        json!({
+            "id": own.body["id"],
+            "issuer": "https://id.test",
+            "subject": "ada",
+            "actor": {"issuer": "https://id.test", "subject": BOT},
+        })
+    );
+    // The control: the owner's own token answers no actor, as before `act` was read.
+    assert_eq!(own.body.get("actor"), None);
+}
+
+#[tokio::test]
+async fn answers_the_bot_that_opened_a_workspace_and_started_a_run() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bot = api.bot_token("ada", BOT);
+    api.repository(&ada, "acme").await;
+    let actor = json!({"issuer": "https://id.test", "subject": BOT});
+
+    let opened = api.send(Method::PUT, WORK, Some(&bot), None).await;
+    api.stage(&bot, "acme", "work", "src/a.txt", "a\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &bot,
+            json!({"command": "make"}),
+        )
+        .await;
+
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    assert_eq!(opened.body["actor"], actor);
+    assert_eq!(api.get(WORK, &ada).await.body["actor"], actor);
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    assert_eq!(started.body["actor"], actor);
+    let id = started.body["id"].as_u64().unwrap();
+    assert_eq!(
+        api.get(&format!("{RUNS}/runs/{id}"), &ada).await.body["actor"],
+        actor
+    );
+    // The control: the owner's own workspace and run answer no actor.
+    let own = "/v1/orgs/acme/repos/app/drafts/own";
+    let opened = api.send(Method::PUT, own, Some(&ada), None).await;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    assert_eq!(opened.body.get("actor"), None);
+    api.stage(&ada, "acme", "own", "src/a.txt", "a\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/own/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    assert_eq!(started.body.get("actor"), None);
+}
+
 #[tokio::test]
 async fn serves_the_committed_openapi_document() {
     let api = Api::new();
@@ -792,7 +861,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 15);
+    assert_eq!(deletes, 18);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -801,6 +870,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
     let routed: BTreeSet<(String, String)> = adapter_http::ROUTES
         .iter()
         .chain(adapter_http::REGISTRY_ROUTES)
+        .chain(adapter_http::NPM_ROUTES)
         .chain(adapter_http::RUNNER_ROUTES)
         .chain(adapter_http::HEALTH_ROUTES)
         .chain(adapter_http::METRICS_ROUTES)

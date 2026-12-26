@@ -212,6 +212,7 @@ mod tests {
             organisation: organisation.parse().unwrap(),
             repository: RepositoryId::new(repository),
             principal: PrincipalId::new_v7(1, [2; 10]),
+            actor: None,
             draft: "work".parse().unwrap(),
             instance: crate::domain::source::draft::Instance::new(1),
             version: 0,

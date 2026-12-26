@@ -2,12 +2,16 @@
 //!
 //! Every helper panics when a reply is not the one expected, as a failed assertion does.
 
-use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, Readiness, RunnerSettings};
+use adapter_http::{
+    Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
+    RunnerSettings,
+};
 use adapter_memory::MemoryRegistryTokenIssuance;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::principal::Identity;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::checks::job::JobId;
@@ -27,7 +31,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, NPM_URL};
 use test_support::{MemoryDeployment, Taught};
 use tower::ServiceExt;
 
@@ -88,8 +92,20 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
         settings: settings(),
         readiness: Arc::new(()),
         limits: limits(),
+        npm: Some(Arc::new(NpmRegistry {
+            packages: Arc::new(stores.npm()),
+            public_url: NPM_URL.to_owned(),
+            publish_limit: NPM_PUBLISH_LIMIT,
+            publishing: Publishing::new(NPM_PUBLISH_CONCURRENCY),
+        })),
     }
 }
+
+/// The largest publication the fixture's npm registries read, in bytes.
+pub const NPM_PUBLISH_LIMIT: usize = 4 << 20;
+
+/// The publications the test router reads at once.
+pub const NPM_PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 /// Limits no test but the ones of the limits reaches: a thousand requests a second a principal,
 /// ten thousand in flight, a minute a request and a mebibyte a body.
@@ -188,6 +204,32 @@ impl Api {
         token
     }
 
+    /// The bearer token of the bot `bot` acting for the principal `owner`: `owner` its `sub`
+    /// and `bot` its `act`, as the login module issues a bot's token (ADR 0100).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `owner` or `bot` is not a valid subject.
+    #[must_use]
+    pub fn bot_token(&self, owner: &str, bot: &str) -> String {
+        let token = format!("token-{owner}-bot");
+        let act = Act::from_entries(
+            "https://id.test",
+            [ActEntry {
+                issuer: None,
+                subject: bot,
+            }],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        self.stores
+            .identity
+            .register_acting(&token.parse().unwrap(), Self::identity(owner), act);
+        token
+    }
+
     /// The identity the fixture names `name`.
     ///
     /// # Panics
@@ -219,6 +261,11 @@ impl Api {
         body: Option<Value>,
     ) -> Reply {
         send(self.router.clone(), method, uri, token, body).await
+    }
+
+    /// The router the fixture sends to, for a request it builds itself.
+    pub fn router(&self) -> Router {
+        self.router.clone()
     }
 
     /// Sends a `GET` with `token`.

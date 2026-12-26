@@ -378,6 +378,23 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
             })
     }
 
+    async fn repositories_of(
+        &self,
+        organisation: &OrganisationName,
+    ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError> {
+        let directory = lock(&self.directory);
+        Ok(directory
+            .organisations
+            .get(organisation)
+            .into_iter()
+            .flatten()
+            .filter(|(_, id)| {
+                !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
+            })
+            .map(|(name, id)| (name.clone(), *id))
+            .collect())
+    }
+
     async fn names_of(
         &self,
         repository: RepositoryId,

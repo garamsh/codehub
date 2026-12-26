@@ -27,6 +27,7 @@ async fn land_on(harness: &Harness, base: Option<Address>) -> Result<Address, La
         description: String::new(),
         recorded_at: 0,
         changes: BTreeMap::new(),
+        actor: None,
     };
     let landing = Landing {
         message: "land".to_owned(),

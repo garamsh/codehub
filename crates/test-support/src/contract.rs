@@ -8,6 +8,7 @@
 )]
 
 pub mod access;
+pub mod actors;
 pub mod blame;
 pub mod cache_refs;
 pub mod checks;
@@ -17,6 +18,7 @@ pub mod history;
 pub mod job_api;
 pub mod landing;
 mod merged;
+pub mod npm;
 pub mod object_store;
 pub mod outbox;
 pub mod permissions;
@@ -34,7 +36,8 @@ pub mod workspace;
 use std::future::Future;
 use std::sync::Arc;
 
-use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore};
+use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::source::address::Address;
@@ -53,6 +56,7 @@ use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
+use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::collection_marks::CollectionMarks;
 use app::port::driven::source::derived_data::DerivedData;
@@ -73,6 +77,7 @@ use app::use_case::access::administration::Administration;
 use app::use_case::access::authentication::AuthenticationService;
 use app::use_case::assembly::Assembly;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
 use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
@@ -80,6 +85,12 @@ use app::use_case::tenancy::relay::{Delivery, DirectoryRelay};
 use app::use_case::tenancy::repositories::RepositoriesService;
 
 use self::runner_deployment::LEASE;
+
+/// The URL the deployment's npm registries are reached at.
+pub const NPM_URL: &str = "https://codehub.test";
+
+/// The second the deployment's npm registries publish at.
+pub const NPM_NOW: i64 = 1_700_000_000;
 
 /// The largest upload the deployment's source control grants.
 pub const MAX_UPLOAD_SIZE: u64 = 1024;
@@ -119,6 +130,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Definitions: CheckDefinitions + 'static;
     /// The principal directory.
     type Principals: PrincipalDirectory + 'static;
+    /// The npm registries' rows.
+    type Packages: PackageIndex + 'static;
     /// The collection marks.
     type Marks: CollectionMarks + 'static;
 
@@ -161,6 +174,25 @@ pub trait Deployment: Sized + Send + Sync {
     fn definitions(&self) -> &Arc<Self::Definitions>;
     /// The principal directory.
     fn principals(&self) -> &Arc<Self::Principals>;
+    /// The npm registries' rows.
+    fn packages(&self) -> &Arc<Self::Packages>;
+    /// The npm registries' tarballs, in memory in every deployment.
+    fn tarballs(&self) -> &Arc<MemoryPackageTarballs>;
+
+    /// The npm registries over this deployment's adapters, reached at [`NPM_URL`] and publishing
+    /// at [`NPM_NOW`].
+    fn npm(&self) -> PackagesService {
+        PackagesService::new(
+            PackagesAdapters {
+                directory: self.directory().clone(),
+                authorisation: self.authorisation().clone(),
+                index: self.packages().clone(),
+                tarballs: self.tarballs().clone(),
+            },
+            NPM_URL.parse().unwrap(),
+            || NPM_NOW,
+        )
+    }
     /// The collection marks.
     fn marks(&self) -> &Arc<Self::Marks>;
 
@@ -267,6 +299,32 @@ pub trait Deployment: Sized + Send + Sync {
                 .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
                 .authenticate(&Self::credential(name))
+                .await
+                .unwrap()
+        }
+    }
+
+    /// The bot `bot` acting for the principal `owner`: a token of the deployment's issuer with
+    /// `owner` as its `sub` and `bot` as its `act`, issued for the device
+    /// `grn:root/iam/device/d1` (ADR 0100), authenticated through the authentication port.
+    fn bot(&self, owner: &str, bot: &str) -> impl Future<Output = Caller> + Send {
+        async move {
+            let credential: Credential = format!("token-{owner}-bot-{bot}").parse().unwrap();
+            let identity = Self::identity_of(owner);
+            let act = Act::from_entries(
+                identity.issuer(),
+                [ActEntry {
+                    issuer: None,
+                    subject: bot,
+                }],
+                Some("grn:root/iam/device/d1".to_owned()),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            self.identity().register_acting(&credential, identity, act);
+            self.authentication()
+                .authenticate(&credential)
                 .await
                 .unwrap()
         }
