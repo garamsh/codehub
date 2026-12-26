@@ -70,6 +70,33 @@ pub trait ChangesetLog: Send + Sync {
         limit: usize,
     ) -> Result<Option<Vec<Changeset>>, ChangesetLogError>;
 
+    /// `head` and its first parents after it, newest first, each with its identifier: at most
+    /// `limit` of them, fewer where the chain ends first. Reading the next part of the chain is
+    /// asking again with the first parent of the last one returned.
+    ///
+    /// The default reads them one at a time through [`ChangesetLog::get`]; a log that can read a
+    /// chain at once overrides it.
+    ///
+    /// # Errors
+    ///
+    /// [`ChangesetLogError::NotFound`] where the log lacks `head` or a changeset the chain passes
+    /// through.
+    async fn first_parents(
+        &self,
+        repository: RepositoryId,
+        head: Address,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        let mut chain = Vec::new();
+        let mut next = Some(head);
+        while let Some(id) = next.filter(|_| chain.len() < limit) {
+            let changeset = self.get(repository, id).await?;
+            next = changeset.parents.first().copied();
+            chain.push((id, changeset));
+        }
+        Ok(chain)
+    }
+
     /// The changeset `name` points at; `None` before it is first set.
     ///
     /// # Errors

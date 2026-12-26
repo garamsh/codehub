@@ -4871,6 +4871,430 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/changesets": {
+      "get": {
+        "summary": "List changesets newest first along first parents, from `main` or a named changeset, a page at a time.",
+        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "description": "A changeset address to start from; `main` where absent.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "A file or folder path, components separated by `/`; only changesets that change it or a path under it. Every changeset where absent or empty.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the page before, which this page starts at in place of `at`. Opaque: a client passes it on as given.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most changesets the page holds, from 1 to 100; 50 where absent.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page; empty while `main` is unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangesetPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the changeset does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}": {
+      "get": {
+        "summary": "Read a changeset: its parents, who made it, when and why, and where its checks stand.",
+        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The changeset's address.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The changeset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changeset"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the changeset does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/tree": {
+      "get": {
+        "summary": "List one folder of a changeset, each entry with the changeset that last changed it.",
+        "description": "A file is listed where the caller may read it, and a folder where it may read the folder's path or a file under it; the rest are omitted with nothing to tell they exist. A path that names a file, nothing or nothing the caller is shown is answered with no entries. An entry's `last` is the newest changeset along first parents, among 10,000, that changed a path at or under it which the caller may read.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The changeset's address.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "A folder, components separated by `/`; the root where absent or empty.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries, in name order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Folder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the changeset does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/diff": {
+      "get": {
+        "summary": "Read what a changeset changed against its first parent, or against a base, with the lines each file adds and removes.",
+        "description": "Only the files the caller may read are answered; the rest are omitted with nothing to tell they exist. A moved file is a deletion and an addition. Beyond 300 files or 1 MiB of difference, and without `path`, each file's difference is `omitted` and its counts kept; asking with `path` answers that file whole.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The changeset's address.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "A file path, components separated by `/`; that file alone.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": false,
+            "description": "The changeset to compare with; the changeset's first parent where absent, and nothing for a first changeset.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The difference, in path order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangesetDiff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the changeset does not exist, or the caller may not read the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/checks": {
       "get": {
         "summary": "List the checks of a changeset.",
@@ -8304,6 +8728,8 @@
           "kind",
           "content",
           "previous",
+          "author",
+          "timestamp",
           "message",
           "chunked"
         ],
@@ -8325,6 +8751,14 @@
             "items": {
               "$ref": "#/components/schemas/Address"
             }
+          },
+          "author": {
+            "type": "string",
+            "description": "The author text of the changeset that introduced this version."
+          },
+          "timestamp": {
+            "type": "integer",
+            "description": "When that changeset was made, in seconds since 1970-01-01T00:00:00Z."
           },
           "message": {
             "type": "string",
@@ -10721,6 +11155,336 @@
             "description": "The file's chunks, in file order: FastCDC boundaries of ADR 0082, each at most 8 MiB and each but the last at least 512 KiB.",
             "items": {
               "$ref": "#/components/schemas/Upload"
+            }
+          }
+        }
+      },
+      "ChangesetChecks": {
+        "type": "object",
+        "required": [
+          "state",
+          "reverted"
+        ],
+        "properties": {
+          "state": {
+            "enum": [
+              "passed",
+              "failed",
+              "running",
+              "none"
+            ],
+            "description": "`running` while a check has not ended; `failed` where every check ended and one did not pass, a cancelled, skipped or timed-out one included; `passed` where each passed, by a run or from the cache; `none` where the changeset has no checks."
+          },
+          "reverted": {
+            "type": "boolean",
+            "description": "Whether a revert of the changeset landed on `main`."
+          }
+        },
+        "description": "Where a changeset's checks stand together, told to every reader of the repository."
+      },
+      "Changeset": {
+        "type": "object",
+        "required": [
+          "id",
+          "parents",
+          "author",
+          "actor",
+          "timestamp",
+          "message",
+          "checks"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Address"
+            },
+            "description": "The first first; empty for a first changeset."
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author text, as blame and history show it."
+          },
+          "actor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "subject"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "description": "The subject of the bot the author text names."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+          },
+          "timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Seconds since 1970-01-01T00:00:00Z."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ChangesetChecks"
+          }
+        },
+        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes."
+      },
+      "ChangesetPage": {
+        "type": "object",
+        "required": [
+          "changesets",
+          "next"
+        ],
+        "properties": {
+          "changesets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Changeset"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `cursor` of the next page; `null` where the history ends."
+          }
+        }
+      },
+      "FolderEntry": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "last"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "regular",
+              "executable",
+              "symlink"
+            ]
+          },
+          "last": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "author",
+                  "actor",
+                  "timestamp",
+                  "message"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/Address"
+                  },
+                  "author": {
+                    "type": "string"
+                  },
+                  "actor": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "subject"
+                        ],
+                        "properties": {
+                          "subject": {
+                            "type": "string",
+                            "description": "The subject of the bot the author text names."
+                          }
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+                  },
+                  "timestamp": {
+                    "type": "integer"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The changeset that last changed the entry; `null` where none of the 10,000 changesets read did."
+          }
+        }
+      },
+      "Folder": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderEntry"
+            }
+          }
+        }
+      },
+      "ChangesetFileDiff": {
+        "type": "object",
+        "required": [
+          "path",
+          "status",
+          "diff",
+          "added",
+          "removed"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "diff": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "type",
+                  "unified"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "lines"
+                  },
+                  "unified": {
+                    "type": "string",
+                    "description": "A unified diff with three lines of context."
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "binary"
+                  }
+                },
+                "description": "A side is not text (ADR 0017)."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "kind"
+                  }
+                },
+                "description": "Only the file mode changed."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "omitted"
+                  }
+                },
+                "description": "Left out for the size of the whole difference; asking with `path` answers it."
+              }
+            ]
+          },
+          "kind_change": {
+            "type": "object",
+            "required": [
+              "before",
+              "after"
+            ],
+            "properties": {
+              "before": {
+                "$ref": "#/components/schemas/Kind"
+              },
+              "after": {
+                "$ref": "#/components/schemas/Kind"
+              }
+            },
+            "description": "Present where the path is on both sides and its file kind differs, whatever the content does."
+          },
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The lines added; `null` where a side is not text."
+          },
+          "removed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The lines removed; `null` where a side is not text."
+          }
+        }
+      },
+      "ChangesetDiff": {
+        "type": "object",
+        "required": [
+          "base",
+          "diffs"
+        ],
+        "properties": {
+          "base": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Address"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The changeset compared with; `null` for nothing, before a first changeset."
+          },
+          "diffs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangesetFileDiff"
             }
           }
         }

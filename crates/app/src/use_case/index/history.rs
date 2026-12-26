@@ -16,7 +16,7 @@ use crate::port::driving::workspaces::source_control::{HistoryError, Version, Wa
 /// first, following the previous versions `walk` names; none where `main` is unset.
 ///
 /// Derives and stores the file-version nodes of `at` and of each ancestor that lacks them, and reads
-/// each version's message from its changeset.
+/// each version's author, timestamp and message from its changeset.
 ///
 /// # Errors
 ///
@@ -40,7 +40,7 @@ pub async fn history(
     let head = version_at(log, derived, repository, at, path).await?;
 
     let mut nodes = BTreeMap::new();
-    // The timestamp and message of each node's changeset.
+    // The author, timestamp and message of each node's changeset.
     let mut changesets = BTreeMap::new();
     let mut pending: Vec<Address> = head.into_iter().collect();
     while let Some(address) = pending.pop() {
@@ -49,7 +49,7 @@ pub async fn history(
         }
         let node = derived.file_version_node(repository, address).await?;
         let changeset = log.get(repository, node.changeset).await?;
-        changesets.insert(node.changeset, (changeset.timestamp, changeset.message));
+        changesets.insert(node.changeset, changeset);
         match walk {
             Walk::Every => pending.extend(node.previous.iter().copied()),
             Walk::FirstPrevious => pending.extend(node.previous.first()),
@@ -60,19 +60,22 @@ pub async fn history(
     let order = file_version::newest_first(&nodes, |changeset| {
         changesets
             .get(&changeset)
-            .map_or(0, |(timestamp, _)| *timestamp)
+            .map_or(0, |changeset| changeset.timestamp)
     });
     Ok(order
         .into_iter()
         .filter_map(|address| nodes.remove(&address))
-        .map(|node| Version {
-            changeset: node.changeset,
-            message: changesets
-                .get(&node.changeset)
-                .map_or_else(String::new, |(_, message)| message.clone()),
-            path: node.path,
-            file: node.file,
-            previous: node.previous,
+        .filter_map(|node| {
+            let changeset = changesets.get(&node.changeset)?;
+            Some(Version {
+                changeset: node.changeset,
+                author: changeset.author.clone(),
+                timestamp: changeset.timestamp,
+                message: changeset.message.clone(),
+                path: node.path,
+                file: node.file,
+                previous: node.previous,
+            })
         })
         .collect())
 }

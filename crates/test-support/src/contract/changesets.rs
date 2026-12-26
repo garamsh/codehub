@@ -1,0 +1,910 @@
+//! Browsing a repository's changesets: one changeset, a page of a first-parent history, a folder's
+//! entries with the changeset that last changed each, and what a changeset changed, as a reader
+//! of the whole repository and as one of part of it is shown them (ADR 0064, ADR 0112).
+
+use std::collections::BTreeMap;
+
+use crate::contract::merged::merged;
+use crate::contract::runner_deployment::{RunnerDeployment, check, land_checks, organisation};
+use crate::contract::{Deployment, Repo, draft, runner_deployment};
+use app::domain::checks::job::{JobResult, Outcome, Produced};
+use app::domain::checks::summary::{ChecksState, ChecksSummary};
+use app::domain::index::browsing::{ChangesetInfo, EntryKind, FolderEntry, WALK_LIMIT};
+use app::domain::ledger::changeset::{Change, Changeset};
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
+use app::domain::store::derivation::{DerivationError, derive};
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Path, Prefix};
+use app::domain::store::tree::{DeriveError, Trees};
+use app::domain::workspaces::diff::ContentDiff;
+use app::domain::workspaces::draft::ChangeStatus;
+use app::port::driven::index::derived_data::DerivedData;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driving::checks::Checks;
+use app::port::driving::checks::jobs::Jobs;
+use app::port::driving::organisation::members::Members;
+use app::port::driving::workspaces::source_control::{
+    ChangesetDiff, FileDiff, LineCounts, MAX_DIFF_FILES, SourceControl,
+};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
+
+fn path(text: &str) -> Path {
+    text.parse().unwrap()
+}
+
+fn prefix(text: &str) -> Prefix {
+    if text.is_empty() {
+        Prefix::whole()
+    } else {
+        Prefix::from(path(text))
+    }
+}
+
+fn regular(content: Address) -> Change {
+    Change::File(File {
+        chunked: false,
+        kind: FileKind::Regular,
+        content,
+    })
+}
+
+/// Appends to the log a changeset of `parents` by `author` at `timestamp` whose message is
+/// `message` and that makes `changes`, with its trees derived as a landing derives them, and
+/// returns it. Merges, chunked files and bots' author texts are made this way, which a landing of
+/// the harness does not make.
+pub(crate) async fn commit<H: Deployment>(
+    repo: &Repo<'_, H>,
+    parents: &[Address],
+    author: &str,
+    message: &str,
+    changes: BTreeMap<Path, Change>,
+) -> Address {
+    let changeset = Changeset {
+        parents: parents.to_vec(),
+        author: author.to_owned(),
+        timestamp: 100,
+        message: message.to_owned(),
+        changes,
+    };
+    let derived = repo.harness.derived();
+    let mut roots = Vec::new();
+    for parent in parents {
+        roots.push(derived.root(repo.id, *parent).await.unwrap());
+    }
+    let mut known = BTreeMap::new();
+    let step = loop {
+        match derive(&Trees { known: &known }, &changeset, &roots) {
+            Ok(step) => break step,
+            Err(DerivationError::Step(DeriveError::MissingTree(address))) => {
+                known.insert(address, derived.tree(repo.id, address).await.unwrap());
+            }
+            Err(error) => panic!("the trees of the changeset do not derive: {error}"),
+        }
+    };
+    let id = changeset.id().unwrap();
+    derived
+        .put_trees(repo.id, id, step.value, step.objects)
+        .await
+        .unwrap();
+    repo.harness.log().append(repo.id, changeset).await.unwrap()
+}
+
+/// Stages `files` in `caller`'s draft `message` and lands it with that message.
+async fn land<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    message: &str,
+    files: &[(&str, &str)],
+) -> Address {
+    let name = draft(&message.replace(' ', "-"));
+    repo.stage(caller, &name, files).await;
+    repo.land(caller, &name, message).await.unwrap()
+}
+
+/// Makes `name` a member of `acme` holding `read` on each of `prefixes` of its repository `app`,
+/// as `admin` grants it, and returns its caller.
+async fn reader<H: Deployment>(
+    harness: &H,
+    admin: &Caller,
+    name: &str,
+    prefixes: &[&str],
+) -> Caller {
+    let caller = harness.caller(name).await;
+    let members = MembersService::new(
+        MembersAdapters {
+            directory: harness.directory().clone(),
+            authorisation: harness.authorisation().clone(),
+            membership: harness.membership().clone(),
+            principals: harness.principals().clone(),
+        },
+        Administration::BuiltIn,
+    );
+    let acme = "acme".parse().unwrap();
+    members
+        .add_member(admin, &acme, caller.principal().id(), Role::Member)
+        .await
+        .unwrap();
+    for granted in prefixes {
+        members
+            .add_grant(
+                admin,
+                &acme,
+                caller.principal().id(),
+                &"app".parse().unwrap(),
+                prefix(granted),
+                Access::Read,
+            )
+            .await
+            .unwrap();
+    }
+    caller
+}
+
+/// The messages of `infos`, `-` for one told without its message.
+fn messages(infos: &[ChangesetInfo]) -> Vec<String> {
+    infos
+        .iter()
+        .map(|info| {
+            info.about
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |about| about.message.clone())
+        })
+        .collect()
+}
+
+/// Each entry of `entries` as its name, its kind and the message of its last change, `-` for none.
+fn listed(entries: &[FolderEntry]) -> Vec<(String, EntryKind, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                String::from_utf8(entry.name.as_bytes().to_vec()).unwrap(),
+                entry.kind,
+                entry
+                    .last
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), |last| last.about.message.clone()),
+            )
+        })
+        .collect()
+}
+
+async fn folder<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    at: Address,
+    under: &str,
+) -> Vec<(String, EntryKind, String)> {
+    let entries = repo
+        .harness
+        .source_control()
+        .folder(caller, repo.id, at, &prefix(under))
+        .await
+        .unwrap();
+    listed(&entries)
+}
+
+async fn diff<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    at: Address,
+    base: Option<Address>,
+    only: Option<&str>,
+) -> ChangesetDiff {
+    repo.harness
+        .source_control()
+        .changeset_diff(caller, repo.id, at, base, only.map(path).as_ref())
+        .await
+        .unwrap()
+}
+
+/// Each file of `diff` as its path, its status and its counts.
+fn files(diff: &ChangesetDiff) -> Vec<(String, ChangeStatus, Option<LineCounts>)> {
+    diff.files
+        .iter()
+        .map(|file| (file.path.to_string(), file.status, file.lines))
+        .collect()
+}
+
+const fn counts(added: u64, removed: u64) -> Option<LineCounts> {
+    Some(LineCounts { added, removed })
+}
+
+const FOLDER: EntryKind = EntryKind::Folder;
+const REGULAR: EntryKind = EntryKind::File(FileKind::Regular);
+
+/// A changeset is answered with its parents and who made it, when and why; a bot's author text
+/// names the bot apart, and the owner's own names none.
+pub async fn a_changeset_is_answered_with_its_parents_author_time_message_and_bot<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let first = land(&repo, &ada, "first", &[("a", "1\n")]).await;
+    let content = repo.upload("2\n").await;
+    let by_bot = commit(
+        &repo,
+        &[first],
+        "https://id.test ada (bot grn:acme/iam/bot/b)",
+        "by the bot",
+        BTreeMap::from([(path("a"), regular(content))]),
+    )
+    .await;
+    let source_control = harness.source_control();
+
+    let bot = source_control
+        .changeset(&ada, repo.id, by_bot)
+        .await
+        .unwrap();
+    assert_eq!(bot.id, by_bot);
+    assert_eq!(bot.parents, [first]);
+    let about = bot.about.unwrap();
+    assert_eq!(about.author, "https://id.test ada (bot grn:acme/iam/bot/b)");
+    assert_eq!(about.actor.as_deref(), Some("grn:acme/iam/bot/b"));
+    assert_eq!(about.timestamp, 100);
+    assert_eq!(about.message, "by the bot");
+
+    let own = source_control
+        .changeset(&ada, repo.id, first)
+        .await
+        .unwrap();
+    assert!(own.parents.is_empty());
+    let about = own.about.unwrap();
+    assert_eq!(about.author, "https://id.test ada");
+    assert_eq!(about.actor, None);
+    assert_eq!(about.message, "first");
+
+    // An address the log does not hold is no changeset.
+    assert!(
+        source_control
+            .changeset(&ada, repo.id, Address::of(b"nothing"))
+            .await
+            .is_err()
+    );
+}
+
+/// A page of history starts at `main`, follows first parents newest first and says where the
+/// next starts, which the last page does not; with `main` unset it is empty.
+pub async fn a_history_page_follows_first_parents_from_main_and_goes_on_from_next<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let source_control = harness.source_control();
+    let empty = source_control
+        .changesets(&ada, repo.id, None, &Prefix::whole(), 2)
+        .await
+        .unwrap();
+    assert!(empty.changesets.is_empty());
+    assert_eq!(empty.next, None);
+
+    let mut landed = Vec::new();
+    for message in ["1", "2", "3", "4", "5"] {
+        landed.push(land(&repo, &ada, message, &[("a", message)]).await);
+    }
+    let first = source_control
+        .changesets(&ada, repo.id, None, &Prefix::whole(), 2)
+        .await
+        .unwrap();
+    assert_eq!(messages(&first.changesets), ["5", "4"]);
+    assert_eq!(first.next, Some(landed[2]));
+    let second = source_control
+        .changesets(&ada, repo.id, first.next, &Prefix::whole(), 2)
+        .await
+        .unwrap();
+    assert_eq!(messages(&second.changesets), ["3", "2"]);
+    let last = source_control
+        .changesets(&ada, repo.id, second.next, &Prefix::whole(), 2)
+        .await
+        .unwrap();
+    assert_eq!(messages(&last.changesets), ["1"]);
+    assert_eq!(last.next, None);
+    assert_eq!(last.changesets[0].id, landed[0]);
+}
+
+/// A history through a merge follows its first parent alone.
+pub async fn a_history_through_a_merge_follows_first_parents<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let history = merged(&repo, 20, 30).await;
+
+    let page = harness
+        .source_control()
+        .changesets(&ada, repo.id, Some(history.merge), &Prefix::whole(), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.changesets
+            .iter()
+            .map(|info| info.id)
+            .collect::<Vec<_>>(),
+        [history.merge, history.left, history.base]
+    );
+    assert_eq!(page.changesets[0].parents, [history.left, history.right]);
+}
+
+/// A history filtered by a path lists the changesets that change it or a path under it, and a
+/// prefix that only shares its first letters does not match.
+pub async fn a_history_filtered_by_a_path_lists_the_changesets_that_change_at_or_under_it<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "both", &[("src/a", "1"), ("docs/a", "1")]).await;
+    land(&repo, &ada, "src", &[("src/b", "1")]).await;
+    land(&repo, &ada, "srcx", &[("srcx/a", "1")]).await;
+    land(&repo, &ada, "docs", &[("docs/a", "2")]).await;
+    let page = |under: &'static str| {
+        let source_control = harness.source_control();
+        let ada = &ada;
+        let repo = &repo;
+        async move {
+            source_control
+                .changesets(ada, repo.id, None, &prefix(under), 10)
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(messages(&page("src").await.changesets), ["src", "both"]);
+    assert_eq!(messages(&page("src/b").await.changesets), ["src"]);
+    assert_eq!(messages(&page("docs").await.changesets), ["docs", "both"]);
+    assert!(page("nothing").await.changesets.is_empty());
+    assert_eq!(
+        messages(&page("").await.changesets),
+        ["docs", "srcx", "src", "both"]
+    );
+}
+
+/// A folder lists its entries in name order, each a folder or a file of its mode, with the
+/// newest changeset that changed it or a path under it; a path that names a file or nothing has
+/// no entries.
+pub async fn a_folder_lists_its_entries_with_the_changeset_that_last_changed_each<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(
+        &repo,
+        &ada,
+        "one",
+        &[("README", "r"), ("src/a", "1"), ("src/lib/b", "1")],
+    )
+    .await;
+    land(&repo, &ada, "two", &[("src/a", "2")]).await;
+    let three = land(&repo, &ada, "three", &[("docs/x", "1")]).await;
+    let script = repo.upload("#!/bin/sh\n").await;
+    let four = commit(
+        &repo,
+        &[three],
+        "https://id.test ada",
+        "four",
+        BTreeMap::from([(
+            path("src/run"),
+            Change::File(File {
+                chunked: false,
+                kind: FileKind::Executable,
+                content: script,
+            }),
+        )]),
+    )
+    .await;
+
+    assert_eq!(
+        folder(&repo, &ada, three, "").await,
+        [
+            ("README".to_owned(), REGULAR, "one".to_owned()),
+            ("docs".to_owned(), FOLDER, "three".to_owned()),
+            ("src".to_owned(), FOLDER, "two".to_owned()),
+        ]
+    );
+    assert_eq!(
+        folder(&repo, &ada, four, "src").await,
+        [
+            ("a".to_owned(), REGULAR, "two".to_owned()),
+            ("lib".to_owned(), FOLDER, "one".to_owned()),
+            (
+                "run".to_owned(),
+                EntryKind::File(FileKind::Executable),
+                "four".to_owned()
+            ),
+        ]
+    );
+    let entries = harness
+        .source_control()
+        .folder(&ada, repo.id, four, &prefix("src"))
+        .await
+        .unwrap();
+    assert_eq!(entries[2].last.as_ref().unwrap().changeset, four);
+    assert!(folder(&repo, &ada, three, "README").await.is_empty());
+    assert!(folder(&repo, &ada, three, "nothing").await.is_empty());
+    assert!(folder(&repo, &ada, three, "src/a/deeper").await.is_empty());
+}
+
+/// A reader of part of a repository is shown no entry, changeset text, history, difference or
+/// count of what it may not read: a folder it may not read is shown where a file under it may be
+/// read, a last change and a history count only the paths it may read, and a changeset that
+/// changes none of them is told without who made it, when or why. Who may read everything is shown
+/// it all.
+pub async fn a_partial_reader_learns_nothing_of_the_paths_it_may_not_read<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(
+        &repo,
+        &ada,
+        "one",
+        &[
+            ("open/a", "1\n"),
+            ("secret/s", "1\n"),
+            ("mixed/ok", "1\n"),
+            ("mixed/hidden", "1\n"),
+        ],
+    )
+    .await;
+    let two = land(&repo, &ada, "secret change", &[("secret/s", "2\n")]).await;
+    let three = land(&repo, &ada, "hidden change", &[("mixed/hidden", "2\n")]).await;
+    let bea = reader(&harness, &ada, "bea", &["open", "mixed/ok"]).await;
+    let source_control = harness.source_control();
+
+    assert_eq!(
+        folder(&repo, &bea, three, "").await,
+        [
+            ("mixed".to_owned(), FOLDER, "one".to_owned()),
+            ("open".to_owned(), FOLDER, "one".to_owned()),
+        ]
+    );
+    assert_eq!(
+        folder(&repo, &bea, three, "mixed").await,
+        [("ok".to_owned(), REGULAR, "one".to_owned())]
+    );
+    assert!(folder(&repo, &bea, three, "secret").await.is_empty());
+
+    let page = source_control
+        .changesets(&bea, repo.id, None, &Prefix::whole(), 10)
+        .await
+        .unwrap();
+    assert_eq!(messages(&page.changesets), ["one"]);
+    let under_secret = source_control
+        .changesets(&bea, repo.id, None, &prefix("secret"), 10)
+        .await
+        .unwrap();
+    assert!(under_secret.changesets.is_empty());
+    let hidden = source_control.changeset(&bea, repo.id, two).await.unwrap();
+    assert_eq!(hidden.about, None);
+    assert_eq!(hidden.parents, [one]);
+
+    assert!(diff(&repo, &bea, three, None, None).await.files.is_empty());
+    assert!(
+        diff(&repo, &bea, one, None, Some("secret/s"))
+            .await
+            .files
+            .is_empty()
+    );
+    assert_eq!(
+        files(&diff(&repo, &bea, one, None, None).await),
+        [
+            ("mixed/ok".to_owned(), ChangeStatus::Added, counts(1, 0)),
+            ("open/a".to_owned(), ChangeStatus::Added, counts(1, 0)),
+        ]
+    );
+
+    // The control: the owner, who may read everything, is shown all of it.
+    assert_eq!(
+        folder(&repo, &ada, three, "").await,
+        [
+            ("mixed".to_owned(), FOLDER, "hidden change".to_owned()),
+            ("open".to_owned(), FOLDER, "one".to_owned()),
+            ("secret".to_owned(), FOLDER, "secret change".to_owned()),
+        ]
+    );
+    let all = source_control
+        .changesets(&ada, repo.id, None, &Prefix::whole(), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages(&all.changesets),
+        ["hidden change", "secret change", "one"]
+    );
+    assert_eq!(diff(&repo, &ada, one, None, None).await.files.len(), 4);
+}
+
+/// A first changeset differs from nothing, each of its files added with its lines counted.
+pub async fn a_first_changeset_differs_from_nothing<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(&repo, &ada, "one", &[("a", "1\n2\n"), ("b/c", "x\n")]).await;
+
+    let diff = diff(&repo, &ada, one, None, None).await;
+    assert_eq!(diff.base, None);
+    assert_eq!(
+        files(&diff),
+        [
+            ("a".to_owned(), ChangeStatus::Added, counts(2, 0)),
+            ("b/c".to_owned(), ChangeStatus::Added, counts(1, 0)),
+        ]
+    );
+    assert_eq!(
+        diff.files[0].diff,
+        Some(ContentDiff::Lines(
+            "--- /dev/null\n+++ b/a\n@@ -1,0 +1,2 @@\n+1\n+2\n".to_owned()
+        ))
+    );
+}
+
+/// A changeset differs from its first parent by default and from the base it is given otherwise;
+/// a path narrows it to that file, and a moved file is a deletion and an addition.
+pub async fn a_changeset_differs_from_its_first_parent_or_the_base_given<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(&repo, &ada, "one", &[("a", "1\n2\n3\n"), ("old/f", "x\n")]).await;
+    let two = land(&repo, &ada, "two", &[("a", "1\ntwo\n3\n")]).await;
+    let moved = repo.upload("x\n").await;
+    let three = commit(
+        &repo,
+        &[two],
+        "https://id.test ada",
+        "move",
+        BTreeMap::from([
+            (path("old/f"), Change::Deletion),
+            (path("new/f"), regular(moved)),
+        ]),
+    )
+    .await;
+
+    let from_parent = diff(&repo, &ada, two, None, None).await;
+    assert_eq!(from_parent.base, Some(one));
+    assert_eq!(
+        files(&from_parent),
+        [("a".to_owned(), ChangeStatus::Modified, counts(1, 1))]
+    );
+    assert_eq!(
+        files(&diff(&repo, &ada, three, None, None).await),
+        [
+            ("new/f".to_owned(), ChangeStatus::Added, counts(1, 0)),
+            ("old/f".to_owned(), ChangeStatus::Deleted, counts(0, 1)),
+        ]
+    );
+    let from_one = diff(&repo, &ada, three, Some(one), None).await;
+    assert_eq!(from_one.base, Some(one));
+    assert_eq!(
+        files(&from_one),
+        [
+            ("a".to_owned(), ChangeStatus::Modified, counts(1, 1)),
+            ("new/f".to_owned(), ChangeStatus::Added, counts(1, 0)),
+            ("old/f".to_owned(), ChangeStatus::Deleted, counts(0, 1)),
+        ]
+    );
+    assert_eq!(
+        files(&diff(&repo, &ada, three, Some(one), Some("a")).await),
+        [("a".to_owned(), ChangeStatus::Modified, counts(1, 1))]
+    );
+}
+
+/// A merge differs from its first parent: what the second side brought shows as changed.
+pub async fn a_merge_differs_from_its_first_parent<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let base = commit(
+        &repo,
+        &[],
+        "base",
+        "base",
+        BTreeMap::from([(path("f"), regular(repo.upload("a\nb\n").await))]),
+    )
+    .await;
+    let left = commit(
+        &repo,
+        &[base],
+        "left",
+        "left",
+        BTreeMap::from([(path("f"), regular(repo.upload("A\nb\n").await))]),
+    )
+    .await;
+    let right = commit(
+        &repo,
+        &[base],
+        "right",
+        "right",
+        BTreeMap::from([(path("g"), regular(repo.upload("g\n").await))]),
+    )
+    .await;
+    let merge = commit(
+        &repo,
+        &[left, right],
+        "merge",
+        "merge",
+        BTreeMap::from([(path("g"), regular(repo.upload("g\n").await))]),
+    )
+    .await;
+
+    let diff = diff(&repo, &ada, merge, None, None).await;
+    assert_eq!(diff.base, Some(left));
+    assert_eq!(
+        files(&diff),
+        [("g".to_owned(), ChangeStatus::Added, counts(1, 0))]
+    );
+}
+
+/// A binary file and a file kept as chunks differ as binary with no line counts, the chunked one
+/// without its bytes being read, and a change of mode alone differs in kind with none counted.
+pub async fn binary_large_and_mode_changes_are_marked_and_not_counted<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(&repo, &ada, "one", &[("bin", "a\0b"), ("tool", "echo\n")]).await;
+    let tool = repo.upload("echo\n").await;
+    let two = commit(
+        &repo,
+        &[one],
+        "https://id.test ada",
+        "two",
+        BTreeMap::from([
+            (
+                path("big"),
+                Change::File(File {
+                    chunked: true,
+                    kind: FileKind::Regular,
+                    // The store holds no such chunk list: a chunked side is never read.
+                    content: Address::of(b"a chunk list the store does not hold"),
+                }),
+            ),
+            (
+                path("tool"),
+                Change::File(File {
+                    chunked: false,
+                    kind: FileKind::Executable,
+                    content: tool,
+                }),
+            ),
+        ]),
+    )
+    .await;
+
+    let first = diff(&repo, &ada, one, None, Some("bin")).await;
+    assert_eq!(first.files[0].diff, Some(ContentDiff::Binary));
+    assert_eq!(first.files[0].lines, None);
+    let second = diff(&repo, &ada, two, None, None).await;
+    let by_path: BTreeMap<String, &FileDiff> = second
+        .files
+        .iter()
+        .map(|file| (file.path.to_string(), file))
+        .collect();
+    assert_eq!(by_path["big"].diff, Some(ContentDiff::Binary));
+    assert_eq!(by_path["big"].lines, None);
+    assert_eq!(by_path["tool"].diff, Some(ContentDiff::KindOnly));
+    assert_eq!(by_path["tool"].lines, counts(0, 0));
+    assert!(by_path["tool"].kind_change.is_some());
+}
+
+/// Beyond the most files a difference answers whole, each file's difference is left out and its
+/// counts kept, and asking for one path answers it whole.
+pub async fn a_difference_of_too_many_files_answers_only_their_counts<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let names: Vec<String> = (0..=MAX_DIFF_FILES).map(|n| format!("f/{n:04}")).collect();
+    let content = repo.upload("x\n").await;
+    let changes = names
+        .iter()
+        .map(|name| (path(name), regular(content)))
+        .collect();
+    let wide = commit(&repo, &[], "https://id.test ada", "wide", changes).await;
+    let narrow = commit(
+        &repo,
+        &[],
+        "https://id.test ada",
+        "narrow",
+        names
+            .iter()
+            .take(MAX_DIFF_FILES)
+            .map(|name| (path(name), regular(content)))
+            .collect(),
+    )
+    .await;
+
+    let whole = diff(&repo, &ada, wide, None, None).await;
+    assert_eq!(whole.files.len(), MAX_DIFF_FILES + 1);
+    assert!(whole.files.iter().all(|file| file.diff.is_none()));
+    assert!(whole.files.iter().all(|file| file.lines == counts(1, 0)));
+    let one = diff(&repo, &ada, wide, None, Some("f/0007")).await;
+    assert!(matches!(one.files[0].diff, Some(ContentDiff::Lines(_))));
+    // The control: at the most files, each difference is answered.
+    let answered = diff(&repo, &ada, narrow, None, None).await;
+    assert_eq!(answered.files.len(), MAX_DIFF_FILES);
+    assert!(answered.files.iter().all(|file| file.diff.is_some()));
+}
+
+/// A folder entry last changed further back than the walk reads has no last change, and a
+/// history page filtered by a path that no changeset within the walk changes ends there with where
+/// to go on. Memory deployments only: it appends that many changesets.
+pub async fn the_walk_along_first_parents_stops_at_its_limit<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let old = repo.upload("old").await;
+    let mut head = commit(
+        &repo,
+        &[],
+        "https://id.test ada",
+        "old",
+        BTreeMap::from([(path("old"), regular(old)), (path("busy"), regular(old))]),
+    )
+    .await;
+    for n in 0..WALK_LIMIT {
+        let content = repo.upload(&n.to_string()).await;
+        head = commit(
+            &repo,
+            &[head],
+            "https://id.test ada",
+            "busy",
+            BTreeMap::from([(path("busy"), regular(content))]),
+        )
+        .await;
+    }
+
+    let entries = folder(&repo, &ada, head, "").await;
+    assert_eq!(
+        entries,
+        [
+            ("busy".to_owned(), REGULAR, "busy".to_owned()),
+            ("old".to_owned(), REGULAR, "-".to_owned()),
+        ]
+    );
+    let page = harness
+        .source_control()
+        .changesets(&ada, repo.id, Some(head), &prefix("old"), 10)
+        .await
+        .unwrap();
+    assert!(page.changesets.is_empty());
+    let next = page.next.unwrap();
+    let rest = harness
+        .source_control()
+        .changesets(&ada, repo.id, Some(next), &prefix("old"), 10)
+        .await
+        .unwrap();
+    assert_eq!(messages(&rest.changesets), ["old"]);
+    assert_eq!(rest.next, None);
+}
+
+/// A changeset's checks are running until each has ended, then passed where each passed; one
+/// whose blocking check fails is failed and, once its revert lands, reverted; one with no checks
+/// has none.
+pub async fn a_changesets_checks_are_summarised_with_whether_it_was_reverted<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner_deployment::runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let plain = land(&repo, &ada, "plain", &[("a", "1\n")]).await;
+    let good = land_checks(&repo, &ada, "good", &[check("unit")]).await;
+    let summary = |changeset: Address| {
+        let checks = harness.checks();
+        let ada = &ada;
+        let repo = &repo;
+        async move {
+            checks
+                .summaries(ada, repo.id, &[changeset], 0)
+                .await
+                .unwrap()
+                .remove(0)
+        }
+    };
+    let report = |outcome: Outcome| {
+        let jobs = harness.jobs();
+        let bot = &bot;
+        async move {
+            let claimed = jobs.claim(bot, 0).await.unwrap().unwrap();
+            jobs.report(
+                bot,
+                claimed.job.id,
+                JobResult {
+                    outcome,
+                    exit_code: Some(i32::from(outcome != Outcome::Passed)),
+                    output: Vec::new(),
+                },
+                Produced::default(),
+                1,
+            )
+            .await
+            .unwrap();
+        }
+    };
+
+    assert_eq!(
+        summary(plain).await,
+        ChecksSummary {
+            state: ChecksState::None,
+            reverted: false
+        }
+    );
+    assert_eq!(summary(good).await.state, ChecksState::Running);
+    report(Outcome::Passed).await;
+    assert_eq!(
+        summary(good).await,
+        ChecksSummary {
+            state: ChecksState::Passed,
+            reverted: false
+        }
+    );
+
+    let bad = runner_deployment::land(&repo, &ada, "bad", &[("a", "2\n")])
+        .await
+        .unwrap();
+    report(Outcome::Failed).await;
+    assert_eq!(
+        summary(bad).await,
+        ChecksSummary {
+            state: ChecksState::Failed,
+            reverted: true
+        }
+    );
+    assert_ne!(
+        repo.harness
+            .log()
+            .read_ref(repo.id, Ref::Main)
+            .await
+            .unwrap(),
+        Some(bad)
+    );
+}
+
+/// The log reads a first-parent chain a part at a time: `head` and its first parents up to the
+/// most asked, fewer where the chain ends, each with its identifier; and an unknown head is no
+/// changeset.
+pub async fn the_log_reads_a_first_parent_chain_a_part_at_a_time<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let mut chain = Vec::new();
+    for n in 0..5 {
+        let content = repo.upload(&n.to_string()).await;
+        let parents: Vec<Address> = chain.last().copied().into_iter().collect();
+        chain.push(
+            commit(
+                &repo,
+                &parents,
+                "https://id.test ada",
+                &n.to_string(),
+                BTreeMap::from([(path("a"), regular(content))]),
+            )
+            .await,
+        );
+    }
+    let log = harness.log();
+    let ids = |part: &[(Address, Changeset)]| -> Vec<Address> {
+        part.iter().map(|(id, _)| *id).collect()
+    };
+
+    let first = log.first_parents(repo.id, chain[4], 2).await.unwrap();
+    assert_eq!(ids(&first), [chain[4], chain[3]]);
+    assert_eq!(first[1].1.message, "3");
+    let next = first[1].1.parents[0];
+    let second = log.first_parents(repo.id, next, 2).await.unwrap();
+    assert_eq!(ids(&second), [chain[2], chain[1]]);
+    let last = log
+        .first_parents(repo.id, second[1].1.parents[0], 2)
+        .await
+        .unwrap();
+    assert_eq!(ids(&last), [chain[0]]);
+    assert!(
+        log.first_parents(repo.id, chain[4], 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        log.first_parents(repo.id, Address::of(b"nothing"), 3).await,
+        Err(
+            app::port::driven::ledger::changeset_log::ChangesetLogError::NotFound(Address::of(
+                b"nothing"
+            ))
+        )
+    );
+}

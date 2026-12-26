@@ -26,6 +26,7 @@ use app::port::driving::organisation::repositories::RepositoriesError;
 use app::port::driving::registry::registry_token::RegistryTokenError;
 use app::port::driving::store::upload::UploadsError;
 use app::port::driving::workspaces::source_control::BlameError;
+use app::port::driving::workspaces::source_control::ChangesetsError;
 use app::port::driving::workspaces::source_control::HistoryError;
 use app::port::driving::workspaces::source_control::LandError;
 use app::port::driving::workspaces::source_control::ListFilesError;
@@ -624,6 +625,16 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Discard(_) => Self::failed(&error),
             SourceControlError::Release(error) => error.into(),
             SourceControlError::Proposal(error) => error.into(),
+            SourceControlError::Changesets(error) => error.into(),
+        }
+    }
+}
+
+impl From<ChangesetsError> for Problem {
+    fn from(error: ChangesetsError) -> Self {
+        match error {
+            ChangesetsError::Log(error) => error.into(),
+            ChangesetsError::Derived(error) => error.into(),
         }
     }
 }

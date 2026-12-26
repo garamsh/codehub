@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::checks::check::CheckScope;
+use crate::domain::index::browsing::{ChangesetInfo, ChangesetPage, FolderEntry};
 use crate::domain::ledger::changeset::Change;
 use crate::domain::ledger::proposal::ProposalName;
 use crate::domain::ledger::release::{ReleaseName, ReleaseRef};
@@ -20,7 +21,8 @@ use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
 use crate::domain::store::path::{Path, Prefix};
 use crate::domain::store::upload::{HeldBy, RegisteredFileId, UploadId};
-use crate::domain::workspaces::draft::{Draft, DraftId, Edit, Precondition};
+use crate::domain::workspaces::diff::ContentDiff;
+use crate::domain::workspaces::draft::{ChangeStatus, Draft, DraftId, Edit, Precondition};
 use crate::observability;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
@@ -43,13 +45,17 @@ use crate::port::driving::organisation::AccessError;
 use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
-    DiscardError, FileBlame, FileContent, LandError, Landing, ListFilesError, ListedFile, PathDiff,
-    ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
-    Walk, Workspace, WorkspaceError,
+    ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landing, LineCounts,
+    ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff, ProposalError, Refs,
+    ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
+    WorkspaceError,
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
 use crate::use_case::index::blame::file_blame;
+use crate::use_case::index::browsing::{
+    Readable, changed_files, changeset_info, changesets, folder as folder_entries,
+};
 use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
 use crate::use_case::index::read_file::read_file;
@@ -68,7 +74,8 @@ use crate::use_case::store::stored_file::chunk_downloads;
 use crate::use_case::store::upload::{UploadPorts, accept, grant_uploads};
 use crate::use_case::workspaces::close::{CloseError, close};
 use crate::use_case::workspaces::workspace::{
-    Recording, changed, diffs, readable_at, record_if, record_now, require_uploaded, workspace,
+    Changed, Recording, changed, diffs, readable_at, record_if, record_now, require_uploaded,
+    workspace,
 };
 
 /// The driven ports source control is built over.
@@ -1234,6 +1241,151 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             path,
         )
         .await?)
+    }
+
+    async fn changeset(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+    ) -> Result<ChangesetInfo, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        changeset_info(&*self.log, &readable, repository, id).await
+    }
+
+    async fn changesets(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        from: Option<Address>,
+        under: &Prefix,
+        limit: usize,
+    ) -> Result<ChangesetPage, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let from = match from {
+            Some(from) => from,
+            None => match self.log.read_ref(repository, Ref::Main).await? {
+                Some(main) => main,
+                None => {
+                    return Ok(ChangesetPage {
+                        changesets: Vec::new(),
+                        next: None,
+                    });
+                }
+            },
+        };
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        changesets(&*self.log, &readable, repository, from, under, limit).await
+    }
+
+    async fn folder(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        folder: &Prefix,
+    ) -> Result<Vec<FolderEntry>, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        folder_entries(
+            &*self.log,
+            &*self.derived,
+            &readable,
+            repository,
+            id,
+            folder,
+        )
+        .await
+    }
+
+    async fn changeset_diff(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        base: Option<Address>,
+        path: Option<&Path>,
+    ) -> Result<ChangesetDiff, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        let base = match base {
+            Some(base) => Some(base),
+            None => self.log.get(repository, id).await?.parents.first().copied(),
+        };
+        let before = match base {
+            Some(base) => Some(self.derived.root(repository, base).await?),
+            None => None,
+        };
+        let after = self.derived.root(repository, id).await?;
+        let mut files = changed_files(&*self.derived, repository, before, after).await?;
+        files.retain(|file| path.is_none_or(|path| file.path == *path));
+        let readable_paths = readable
+            .filter(files.iter().map(|file| file.path.clone()).collect())
+            .await?;
+        files.retain(|file| readable_paths.binary_search(&file.path).is_ok());
+        let changed: Vec<Changed<'_>> = files
+            .iter()
+            .filter_map(|file| {
+                let change = file.after.map_or(Change::Deletion, Change::File);
+                Some(Changed {
+                    path: &file.path,
+                    status: ChangeStatus::of(file.before, change)?,
+                    before: file.before,
+                    change,
+                })
+            })
+            .collect();
+        let diffs = diffs(&*self.objects, repository, &changed).await?;
+        let bytes: usize = diffs
+            .iter()
+            .map(|one| match &one.diff {
+                ContentDiff::Lines(unified) => unified.len(),
+                ContentDiff::Binary | ContentDiff::KindOnly => 0,
+            })
+            .sum();
+        let whole = path.is_some() || (diffs.len() <= MAX_DIFF_FILES && bytes <= MAX_DIFF_BYTES);
+        Ok(ChangesetDiff {
+            base,
+            files: diffs
+                .into_iter()
+                .map(|one| FileDiff {
+                    lines: LineCounts::of(&one.diff),
+                    path: one.path,
+                    status: one.status,
+                    diff: whole.then_some(one.diff),
+                    kind_change: one.kind_change,
+                })
+                .collect(),
+        })
     }
 
     async fn refs(

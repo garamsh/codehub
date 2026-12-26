@@ -198,11 +198,42 @@ impl fmt::Display for Author<'_> {
     }
 }
 
+/// The actor subject an author text names in the form [`Author`] writes, ` (bot <subject>)` at its
+/// end; `None` where the text does not end so.
+#[must_use]
+pub fn bot_in(author: &str) -> Option<&str> {
+    let inner = author.strip_suffix(')')?;
+    let at = inner.rfind(" (bot ")?;
+    let subject = inner.get(at + " (bot ".len()..)?;
+    (!subject.is_empty() && at > 0).then_some(subject)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ISSUER: &str = "https://login.test";
+
+    #[test]
+    fn the_bot_an_author_text_names_is_read_back_from_its_end() {
+        let identity = Identity::new(ISSUER, "ada").unwrap();
+        let actor = Actor::new(ISSUER, "grn:acme/iam/bot/b").unwrap();
+        let text = Author {
+            identity: &identity,
+            actor: Some(&actor),
+        }
+        .to_string();
+        assert_eq!(bot_in(&text), Some("grn:acme/iam/bot/b"));
+        // The control: the owner's own author text names no bot.
+        let own = Author {
+            identity: &identity,
+            actor: None,
+        }
+        .to_string();
+        assert_eq!(bot_in(&own), None);
+        assert_eq!(bot_in("ada (bot )"), None);
+        assert_eq!(bot_in(" (bot b)"), None);
+    }
 
     fn entry<'a>(issuer: Option<&'a str>, subject: &'a str) -> ActEntry<'a> {
         ActEntry { issuer, subject }

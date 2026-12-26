@@ -11,6 +11,7 @@ pub mod access;
 pub mod actors;
 pub mod blame;
 pub mod cache_refs;
+pub mod changesets;
 pub mod check_planning;
 pub mod checks;
 pub mod collection;
