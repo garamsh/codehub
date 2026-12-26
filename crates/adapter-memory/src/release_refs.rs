@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::source::address::Address;
-use app::domain::source::release::{ReleaseName, ReleaseRef};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::release_refs::{ReleaseRefs, ReleaseRefsError};
+use app::domain::ledger::release::{ReleaseName, ReleaseRef};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::ledger::release_refs::{ReleaseRefs, ReleaseRefsError};
 
 use crate::lock;
 

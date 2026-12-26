@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use app::domain::access::principal::PrincipalId;
+use app::domain::organisation::principal::PrincipalId;
 
 /// The publications a process reads at once.
 pub struct Publishing {

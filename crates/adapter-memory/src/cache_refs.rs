@@ -3,10 +3,10 @@ use std::collections::btree_map::Entry;
 use std::sync::Mutex;
 
 use app::domain::checks::job::{CacheKey, CacheRef};
-use app::domain::source::address::Address;
-use app::domain::source::draft::Instance;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
+use app::domain::workspaces::draft::Instance;
 use app::port::driven::checks::cache_refs::{CacheRefs, CacheRefsError};
 
 use crate::lock;

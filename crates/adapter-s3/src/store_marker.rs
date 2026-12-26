@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
-use app::port::driven::tenancy::ownership::{
+use app::port::driven::organisation::ownership::{
     MarkVersion, Marked, OwnershipError, StoreMark, StoreMarker,
 };
 use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};

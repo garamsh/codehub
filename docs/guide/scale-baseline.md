@@ -77,11 +77,12 @@ The scenario `landing-rate` (`make loadtest-rate`) measures landing at the rates
 - **A delay to the database.** The two replicas reach PostgreSQL through a relay in the harness, which holds what a replica sends for `--database-delay-ms` before passing it on, so each round trip takes that much longer. The answers are not held, and the seed runs before the delay starts.
 - **Round trips.** The relay counts a round trip each time a replica writes after an answer. Before the run, 10 landings are landed one at a time and the round trips of each land request alone are counted: the least, the median and the most are printed. Every round trip of the run, staging and the replicas' background work included, is also divided by the landings that succeeded.
 - **Its own window.** A landing that starts in the window runs to its end; none is cut at the deadline. A run fails where any landing does not succeed.
-- `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds and 1 ms of delay, in the debug build.
+- **One seed, several measurements.** `--rate` and `--database-delay-ms` take comma-separated lists, and each rate is measured at each delay, rate by rate, on the one seed. Each measurement starts once every landing of the one before has ended, counts its own round trips first, and changes files the ones before did not. Each prints its table and writes its own JSON; one that fails does not stop the rest, and the exit code says so at the end. The harness fetches its tokens again every minute, so a seed of hours keeps a valid one.
+- `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds, with no delay and then 1 ms on one seed, in the debug build, and checks that it wrote the two files.
 
 ### The runs for the figures
 
-Each run seeds a fresh database, prints how long the seed took, and writes its figures to `target/loadtest-rate-<files>-<rate>-<delay>.json`.
+Each run seeds a fresh database, prints how long the seed took, and writes the figures of each rate and delay to `target/loadtest-rate-<files>-<rate>-<delay>.json`. The four runs of 1,000,000 files are one command, which seeds once and measures the four in turn.
 
 | Files | Landings a second | Delay (ms) | Command |
 |---|---|---|---|
@@ -89,10 +90,7 @@ Each run seeds a fresh database, prints how long the seed took, and writes its f
 | 100,000 | 3.5 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=1` |
 | 100,000 | 35 | 0 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=0` |
 | 100,000 | 35 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=1` |
-| 1,000,000 | 3.5 | 0 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=0` |
-| 1,000,000 | 3.5 | 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=1` |
-| 1,000,000 | 35 | 0 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=0` |
-| 1,000,000 | 35 | 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=1` |
+| 1,000,000 | 3.5, 35 | 0, 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5,35 LOADTEST_DELAY_MS=0,1` |
 
 - Each runs for `LOADTEST_DURATION` seconds, 60 unless given. The issue's own command, `cargo run --release -p loadtest -- --scenario landing-rate`, is the same run at 10,000 files, 3.5 a second and no delay, with the variables of `dev/test.env` set.
 - The table of figures records, for each run: landings started and succeeded, the most running at once, landing p50 / p95 / p99 from the scheduled start, land-request p50 / p95 / p99, the round trips of one land request alone (least, median, most) and per landing over the run, and the PostgreSQL CPU.

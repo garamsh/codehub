@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryIdentityVerification, MemoryPrincipalDirectory};
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::{Credential, Presentation};
-use app::domain::access::principal::Identity;
-use app::port::driving::access::authentication::Authentication;
-use app::use_case::access::authentication::AuthenticationService;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::credential::{Credential, Presentation};
+use app::domain::organisation::principal::Identity;
+use app::port::driving::organisation::authentication::Authentication;
+use app::use_case::organisation::authentication::AuthenticationService;
 use test_support::contract::actors;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};

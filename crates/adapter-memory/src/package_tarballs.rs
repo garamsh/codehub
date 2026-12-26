@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::TarballDigest;
-use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 
 use crate::lock;

@@ -8,17 +8,17 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::job::{Heartbeat, Job, JobId, JobResult};
 use crate::domain::checks::job_token::JobTokenHash;
 use crate::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use crate::domain::checks::run::{NewRun, Run, RunId, RunResult};
 use crate::domain::checks::runner::RegistrationId;
-use crate::domain::source::address::Address;
-use crate::domain::source::draft::Instance;
-use crate::domain::source::file::File;
-use crate::domain::tenancy::name::{DraftName, OrganisationName};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::{DraftName, OrganisationName};
+use crate::domain::organisation::principal::PrincipalId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::File;
+use crate::domain::workspaces::draft::Instance;
 
 /// Which of the two kinds of job a number names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

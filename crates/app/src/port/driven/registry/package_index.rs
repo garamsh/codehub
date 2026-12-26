@@ -4,8 +4,8 @@
 
 use std::fmt;
 
+use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::registry::package::{DistTag, PackageName, PackageVersion, TarballDigest};
-use crate::domain::tenancy::repository::RepositoryId;
 
 /// One published version.
 #[derive(Clone, PartialEq, Eq, Debug)]

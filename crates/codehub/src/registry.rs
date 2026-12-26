@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use adapter_distribution_token::Es256RegistryTokenIssuance;
 use adapter_zot::{InvalidSettings, Settings, Store, ZotImages};
-use app::domain::access::spiffe::SpiffeId;
+use app::domain::organisation::spiffe::SpiffeId;
 use app::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use app::port::driven::registry::repository_images::RepositoryImages;
 use clap::Args;

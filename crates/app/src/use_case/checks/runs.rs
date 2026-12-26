@@ -4,36 +4,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::domain::access::actor::Act;
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::empty_output_tree;
 use crate::domain::checks::run::{NewRun, Run, RunId, RunSettings, RunStream};
-use crate::domain::source::changeset::Change;
-use crate::domain::source::draft::{Draft, DraftId};
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::{CheckName, DraftName};
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::{
-    Action, AuthorisationDecision, Resource,
-};
-use crate::port::driven::access::membership::Access;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::organisation::actor::Act;
+use crate::domain::organisation::name::{CheckName, DraftName};
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::workspaces::draft::{Draft, DraftId};
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
-use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::object_store::{Holder, ObjectStore};
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::organisation::authorisation_decision::{
+    Action, AuthorisationDecision, Resource,
+};
+use crate::port::driven::organisation::membership::Access;
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::object_store::{Holder, ObjectStore};
+use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::runs::{OutputFile, Runs, RunsError, StartRun, StreamDownloads};
-use crate::use_case::access::{allowed, readable_repository, require, require_paths};
+use crate::port::driving::organisation::AccessError;
 use crate::use_case::checks::cache_refs::{SeedPorts, create_workspace_cache_ref, main_cache_ref};
 use crate::use_case::checks::jobs::walk_tree;
-use crate::use_case::source::list_files::files_under;
-use crate::use_case::source::read_file::file_at;
-use crate::use_case::source::stored_file::chunk_downloads;
+use crate::use_case::index::list_files::files_under;
+use crate::use_case::index::read_file::file_at;
+use crate::use_case::organisation::{allowed, readable_repository, require, require_paths};
+use crate::use_case::store::stored_file::chunk_downloads;
 
 /// The driven ports the runs are built over.
 pub struct RunsAdapters {
@@ -140,7 +140,7 @@ impl RunsService {
     async fn root_declared(
         &self,
         repository: RepositoryId,
-    ) -> Result<BTreeMap<CheckName, crate::domain::source::address::Address>, RunsError> {
+    ) -> Result<BTreeMap<CheckName, crate::domain::store::address::Address>, RunsError> {
         let Some(main) = self.adapters.log.read_ref(repository, Ref::Main).await? else {
             return Ok(BTreeMap::new());
         };
@@ -171,12 +171,12 @@ impl RunsService {
     async fn cache_trees(
         &self,
         caller: &Caller,
-        organisation: &crate::domain::tenancy::name::OrganisationName,
-        name: &crate::domain::tenancy::name::RepositoryName,
+        organisation: &crate::domain::organisation::name::OrganisationName,
+        name: &crate::domain::organisation::name::RepositoryName,
         repository: RepositoryId,
         draft: &Draft,
         caches: &BTreeSet<Path>,
-    ) -> Result<BTreeMap<Path, crate::domain::source::address::Address>, RunsError> {
+    ) -> Result<BTreeMap<Path, crate::domain::store::address::Address>, RunsError> {
         let mut trees = BTreeMap::new();
         let mut lacking = Vec::new();
         for path in caches {

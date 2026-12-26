@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 
 /// How much longer the name purged is known to be the purged repository's, once the claim on it has
 /// been renewed; [`Duration::ZERO`] where it could not be.

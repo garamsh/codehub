@@ -10,26 +10,26 @@ use adapter_memory::{
     DirectoryClock, MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs,
     MemoryRepositoryDirectory,
 };
-use app::domain::access::principal::PrincipalId;
+use app::domain::organisation::deletion::{Deletion, Retention};
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::TarballDigest;
-use app::domain::source::address::Address;
-use app::domain::source::upload::UploadId;
-use app::domain::tenancy::deletion::{Deletion, Retention};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::upload::UploadId;
+use app::port::driven::organisation::directory_purge::{
+    Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
+};
+use app::port::driven::organisation::ownership::{Marked, Stamp, StoreMark, StoreMarker};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use app::port::driven::registry::package_tarballs::PackageTarballs;
 use app::port::driven::registry::repository_images::{
     NameHeld, RepositoryImages, RepositoryImagesError,
 };
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::directory_purge::{
-    Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
-};
-use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::port::driven::store::object_store::ObjectStore;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::tenancy::ownership::{Claimed, Ownership};
-use app::use_case::tenancy::purge::{Purged, Purger, late_wait};
+use app::use_case::organisation::ownership::{Claimed, Ownership};
+use app::use_case::organisation::purge::{Purged, Purger, late_wait};
 
 /// A time after every claim these tests make has lapsed or been recorded.
 const LATER: i64 = i64::MAX / 2;

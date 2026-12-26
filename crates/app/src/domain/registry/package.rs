@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use sha2::{Digest, Sha512};
 
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 
 /// The longest package name, in bytes, scope included (npm's bound).
 const MAX_NAME_LEN: usize = 214;

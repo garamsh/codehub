@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
-use driver_kubernetes::objects::{NodeSelector, Tolerations};
+use driver_kubernetes::objects::{Affinity, NodeSelector, Tolerations};
 
 /// Where a job's environment holds its job token, where no other place is given.
 pub const DEFAULT_JOB_TOKEN_FILE: &str = "/run/codehub/job-token";
@@ -125,6 +125,12 @@ pub struct Kubernetes {
     /// absent.
     #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME")]
     pub kubernetes_priority_class_name: Option<String>,
+
+    /// The nodes each job's Pod is drawn to and the Pods it is placed near or kept apart from, as
+    /// a JSON object of a Kubernetes `affinity` (`nodeAffinity`, `podAffinity`,
+    /// `podAntiAffinity`); none where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_AFFINITY")]
+    pub kubernetes_affinity: Option<Affinity>,
 
     /// The API server's base URL; where absent, the one `KUBERNETES_SERVICE_HOST` and
     /// `KUBERNETES_SERVICE_PORT` give inside a cluster.
@@ -706,6 +712,7 @@ mod tests {
         );
         assert_eq!(kubernetes.kubernetes_node_selector, None);
         assert_eq!(kubernetes.kubernetes_tolerations, None);
+        assert_eq!(kubernetes.kubernetes_affinity, None);
         assert_eq!(
             kubernetes.kubernetes_token_file,
             PathBuf::from("/var/run/secrets/kubernetes.io/serviceaccount/token")
@@ -746,6 +753,8 @@ mod tests {
             "5Gi",
             "--kubernetes-cache-size-limit",
             "2Gi",
+            "--kubernetes-affinity",
+            r#"{"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": []}}"#,
         ];
         let config = parse(&[base.as_slice(), given.as_slice()].concat()).unwrap();
         let kubernetes = config.kubernetes;
@@ -773,9 +782,28 @@ mod tests {
             kubernetes.kubernetes_cache_size_limit.as_deref(),
             Some("2Gi")
         );
+        assert_eq!(
+            kubernetes.kubernetes_affinity,
+            Some(
+                r#"{"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": []}}"#
+                    .parse()
+                    .unwrap()
+            )
+        );
         // A selector that is not a JSON object of strings is refused where it is read.
         let not_json = ["--kubernetes-node-selector", "pool=jobs"];
         assert!(parse(&[base.as_slice(), not_json.as_slice()].concat()).is_err());
+        // So is an affinity holding a name outside its three kinds, and one that is no object.
+        for affinity in [
+            r#"{"podAntiAffinity": {}, "topologyKey": "kubernetes.io/hostname"}"#,
+            r#"[{"podAntiAffinity": {}}]"#,
+        ] {
+            let refused = ["--kubernetes-affinity", affinity];
+            assert!(
+                parse(&[base.as_slice(), refused.as_slice()].concat()).is_err(),
+                "{affinity}"
+            );
+        }
     }
 
     #[test]

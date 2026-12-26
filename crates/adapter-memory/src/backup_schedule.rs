@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::backup_schedule::{
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::backup_schedule::{
     BackupClaim, BackupSchedule, BackupScheduleError, Standing,
 };
-use app::port::driven::tenancy::directory_purge::ClaimToken;
+use app::port::driven::organisation::directory_purge::ClaimToken;
 
 use crate::lock;
 use crate::repository_directory::{BackupRow, Directory};

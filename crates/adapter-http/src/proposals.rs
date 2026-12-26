@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use app::domain::source::proposal::ProposalName;
-use app::port::driving::source::source_control::Landing;
+use app::domain::ledger::proposal::ProposalName;
+use app::port::driving::workspaces::source_control::Landing;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

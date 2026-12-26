@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use adapter_zot::{Settings, Store, ZotImages};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };

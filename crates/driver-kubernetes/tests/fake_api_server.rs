@@ -29,6 +29,11 @@ use tokio::sync::watch;
 
 const NAMESPACE: &str = "jobs";
 const TOKEN: &str = "api-token";
+/// The affinity each pool's Pods are given: one job of the pool `main` on each node.
+const ANTI_AFFINITY: &str = r#"{"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+    "labelSelector": {"matchLabels": {"codehub.garam.sh/pool": "main"}},
+    "topologyKey": "kubernetes.io/hostname"
+}]}}"#;
 
 /// How a fake Pod moves: after each pause, its status becomes the next.
 type Script = Vec<(Duration, Value)>;
@@ -544,6 +549,7 @@ async fn setup_pool(pool: &str) -> (Shared, KubernetesDriver) {
                 node_selector: r#"{"pool": "jobs"}"#.parse().unwrap(),
                 tolerations: r#"[{"key": "jobs", "operator": "Exists"}]"#.parse().unwrap(),
                 priority_class_name: Some("codehub-jobs".into()),
+                affinity: ANTI_AFFINITY.parse().unwrap(),
             },
         },
     )
@@ -630,6 +636,15 @@ async fn the_sandbox_and_the_secret_carry_the_environment_and_the_pools_labels()
         json!([{"key": "jobs", "operator": "Exists"}])
     );
     assert_eq!(pod["priorityClassName"], "codehub-jobs");
+    assert_eq!(
+        pod["affinity"],
+        serde_json::from_str::<Value>(ANTI_AFFINITY).unwrap()
+    );
+    // The pool's label, which that anti-affinity selects, is on the Pod agent-sandbox makes.
+    assert_eq!(
+        sandbox["spec"]["podTemplate"]["metadata"]["labels"][POOL_LABEL],
+        "main"
+    );
     assert_eq!(pod["activeDeadlineSeconds"], 660);
     assert_eq!(pod["automountServiceAccountToken"], false);
     assert_eq!(pod["securityContext"]["runAsNonRoot"], true);

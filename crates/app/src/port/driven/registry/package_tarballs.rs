@@ -3,8 +3,8 @@
 
 use std::fmt;
 
+use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::registry::package::TarballDigest;
-use crate::domain::tenancy::repository::RepositoryId;
 
 /// Holds each repository's package tarballs, each under the digest of its bytes.
 #[async_trait::async_trait]

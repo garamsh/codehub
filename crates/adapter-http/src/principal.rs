@@ -1,7 +1,7 @@
 //! The caller's own principal, as the server resolved it (ADR 0085, ADR 0091), and the party
 //! acting for it (ADR 0101).
 
-use app::domain::access::actor::Actor;
+use app::domain::organisation::actor::Actor;
 use axum::Json;
 use serde::Serialize;
 

@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use crate::domain::checks::job::JobId;
 use crate::domain::checks::runner::RegistrationId;
-use crate::domain::tenancy::name::{NameError, OrganisationName};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::{NameError, OrganisationName};
+use crate::domain::organisation::repository::RepositoryId;
 
 /// A pool: opaque, assigned by the runner registry.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

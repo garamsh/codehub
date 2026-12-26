@@ -4,7 +4,7 @@
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, land_checks, organisation, runner,
 };
-use app::domain::access::principal::Caller;
+use app::domain::organisation::principal::Caller;
 use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::{Claimed, Jobs, JobsError};
 

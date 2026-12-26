@@ -3,17 +3,17 @@
 
 use std::sync::Arc;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::secret::{SecretName, SecretValue, environment_size};
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::{
-    Action, AuthorisationDecision, Resource,
-};
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::checks::job_secrets::JobSecrets;
 use crate::port::driven::checks::secret_sealer::SecretSealer;
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driven::organisation::authorisation_decision::{
+    Action, AuthorisationDecision, Resource,
+};
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::secrets::{Secrets, SecretsError};
-use crate::use_case::access::{readable_repository, require};
+use crate::use_case::organisation::{readable_repository, require};
 
 /// Where job secrets are kept and what seals them; `sealer` is `None` where no key is configured,
 /// and then no secret can be set or opened (issue #447 item 23).

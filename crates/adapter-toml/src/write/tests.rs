@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use app::domain::checks::check::{CheckDefinition, Command, Need, Pattern, Timeout};
-use app::domain::source::path::Prefix;
+use app::domain::store::path::Prefix;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 
 use super::{WrittenCheck, write_checks};

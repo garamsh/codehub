@@ -5,12 +5,12 @@
 pub mod common;
 
 use adapter_postgres::{Database, PostgresDirectoryPurge};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::directory_purge::{
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::directory_purge::{
     Claim, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 

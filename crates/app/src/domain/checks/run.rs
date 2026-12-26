@@ -3,19 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::domain::access::actor::Actor;
-use crate::domain::access::delegation::Scope;
-use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::check::{Command, Timeout};
 use crate::domain::checks::job::ProducedFile;
 use crate::domain::checks::runner::RegistrationId;
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::Change;
-use crate::domain::source::draft::Instance;
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::{DraftName, Label, OrganisationName};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::organisation::actor::Actor;
+use crate::domain::organisation::delegation::Scope;
+use crate::domain::organisation::name::{DraftName, Label, OrganisationName};
+use crate::domain::organisation::principal::PrincipalId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::workspaces::draft::Instance;
 
 /// A run: opaque, assigned by the job queue from the sequence its jobs are numbered by, so that a
 /// run's id is the id its job is claimed by.

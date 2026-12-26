@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use app::domain::access::principal::Caller;
-use app::port::driven::access::membership::{Access, Role};
+use app::domain::organisation::principal::Caller;
+use app::port::driven::organisation::membership::{Access, Role};
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;

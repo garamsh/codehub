@@ -9,14 +9,14 @@ use std::future::Future;
 
 use crate::domain::checks::check::{CheckDefinition, CheckKey, needs_fault};
 use crate::domain::checks::job::Needs;
-use crate::domain::source::address::Address;
-use crate::domain::source::file::{File, FileKind};
-use crate::domain::source::path::{Path, PathError, Prefix};
-use crate::domain::source::tree::{Entry, Tree};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::{File, FileKind};
+use crate::domain::store::path::{Path, PathError, Prefix};
+use crate::domain::store::tree::{Entry, Tree};
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 
 /// Every file of the tree at `root`, by its path from the root; where `only` is a check, the files
 /// it reads, reading no tree its inputs cannot reach. `read` returns the tree stored under an

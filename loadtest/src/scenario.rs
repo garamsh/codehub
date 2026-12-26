@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
@@ -48,8 +48,13 @@ const SEED_BATCH: u64 = 1000;
 /// Drafts of the seed staged at once.
 const SEED_DRAFTS: usize = 16;
 
-/// Land requests `landing-rate` makes one at a time, before the run, to count their round trips.
+/// Land requests `landing-rate` makes one at a time, before each measurement, to count their round
+/// trips.
 const PROBES: u64 = 10;
+
+/// How often the tokens are fetched again: Keycloak's last five minutes, and a seed of a million
+/// files takes hours.
+const TOKEN_REFRESH: Duration = Duration::from_secs(60);
 
 /// A kind of load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -106,11 +111,16 @@ pub struct Plan {
     pub limit: Limit,
     /// Files per landing of `external` and `landing-rate`.
     pub paths_per_landing: usize,
-    /// Landings `landing-rate` starts a second.
-    pub rate: f64,
     /// Files `landing-rate` seeds the repository with.
     pub files: u64,
-    /// What `landing-rate` adds to each round trip to the database.
+}
+
+/// One measurement of `landing-rate`.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// Landings started a second.
+    pub rate: f64,
+    /// What is added to each round trip to the database.
     pub database_delay: Duration,
 }
 
@@ -154,7 +164,8 @@ struct Context {
     scenario: Scenario,
     plan: Plan,
     bases: Vec<String>,
-    tokens: Vec<String>,
+    /// Replaced by `refresh_tokens` while the run lasts.
+    tokens: RwLock<Vec<String>>,
     /// Set once, when the measured period starts; never in `landing-rate`, whose landings run to
     /// their end.
     deadline: OnceLock<Instant>,
@@ -162,12 +173,13 @@ struct Context {
 
 impl Context {
     fn session(&self, agent: usize) -> Session<'_> {
-        self.api.session(
-            pick(&self.bases, agent),
-            pick(&self.tokens, agent),
-            ORGANISATION,
-            REPOSITORY,
+        let token = pick(
+            &self.tokens.read().unwrap_or_else(PoisonError::into_inner),
+            agent,
         )
+        .to_owned();
+        self.api
+            .session(pick(&self.bases, agent), token, ORGANISATION, REPOSITORY)
     }
 
     fn past_deadline(&self) -> bool {
@@ -199,13 +211,22 @@ fn pick(items: &[String], index: usize) -> &str {
         .map_or("", String::as_str)
 }
 
-/// Runs `scenario` against a fresh database and bucket and two fresh replicas, and removes what it
-/// created whatever the outcome.
+/// Runs `scenario` against a fresh database and bucket and two fresh replicas, hands each report to
+/// `each` as it is made, and removes what it created whatever the outcome. `landing-rate` seeds
+/// once and measures each of `paces` in turn, each once the landings of the one before have ended;
+/// the other scenarios measure once and do not read `paces`.
 ///
 /// # Errors
 ///
-/// Fails where a service or replica cannot be set up, a replica dies, or the cleanup fails.
-pub async fn run(scenario: Scenario, plan: Plan, binary: &Path) -> Result<Report, Failure> {
+/// Fails where a service or replica cannot be set up, a replica dies, `each` fails, or the cleanup
+/// fails.
+pub async fn run(
+    scenario: Scenario,
+    plan: Plan,
+    paces: &[Pace],
+    binary: &Path,
+    each: impl FnMut(Report) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     let database = Database::create().await?;
     let bucket = match Bucket::create().await {
         Ok(bucket) => bucket,
@@ -214,13 +235,12 @@ pub async fn run(scenario: Scenario, plan: Plan, binary: &Path) -> Result<Report
             return Err(error);
         }
     };
-    let outcome = measure(scenario, plan, binary, &database, &bucket).await;
+    let outcome = measure(scenario, plan, paces, binary, &database, &bucket, each).await;
     let bucket_removed = bucket.remove().await;
     let database_removed = database.remove().await;
-    let report = outcome?;
+    outcome?;
     bucket_removed?;
-    database_removed?;
-    Ok(report)
+    database_removed
 }
 
 /// The settings that make a replica verify Keycloak tokens itself and keep its own members.
@@ -289,10 +309,12 @@ fn check(step: &str, status: u16) -> Result<(), Failure> {
 async fn measure(
     scenario: Scenario,
     plan: Plan,
+    paces: &[Pace],
     binary: &Path,
     database: &Database,
     bucket: &Bucket,
-) -> Result<Report, Failure> {
+    mut each: impl FnMut(Report) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     let external = scenario == Scenario::External;
     let (settings, proxies) = if external {
         let keycloak = services::env("CODEHUB_TEST_KEYCLOAK_ISSUER")?;
@@ -313,8 +335,7 @@ async fn measure(
         (oidc_settings()?, None)
     };
 
-    let landing_rate = scenario == Scenario::LandingRate;
-    let relay = if landing_rate {
+    let relay = if scenario == Scenario::LandingRate {
         // The delay starts after the seed, which it would only slow.
         Some(Relay::start(&database.address()?, Duration::ZERO).await?)
     } else {
@@ -329,90 +350,129 @@ async fn measure(
         .iter()
         .map(|replica| replica.base.clone())
         .collect();
-    // Tokens last minutes; they are fetched now so the whole measured period is inside one.
-    let alice = services::token("TEST", "alice").await?;
-    let bob = services::token("TEST", "bob").await?;
     let context = Arc::new(Context {
         api: Api::new(),
         scenario,
         plan,
         bases,
-        tokens: vec![alice, bob],
+        tokens: RwLock::new(tokens().await?),
         deadline: OnceLock::new(),
     });
+    // Dropping the set when the run ends stops the refresh.
+    let mut refresher = JoinSet::new();
+    refresher.spawn(refresh_tokens(context.clone()));
     prepare(&context).await?;
-    let probe = if let Some(relay) = &relay {
+
+    if let Some(relay) = &relay {
         seed_repository(&context).await?;
-        relay.set_delay(plan.database_delay);
-        probe(&context, relay).await?
+        let mut first = 0;
+        for (round, pace) in (0..).zip(paces) {
+            relay.set_delay(pace.database_delay);
+            let probe = probe(&context, relay, round).await?;
+            let round_trips_before = relay.round_trips();
+            let ((total, arrivals), elapsed, cpu) =
+                period(&mut replicas, |_| arrive(context.clone(), pace.rate, first)).await?;
+            first += arrivals.started;
+            let landed = arrivals.landed.len() as f64;
+            let mut report = total.report(scenario.name(), 0, elapsed);
+            report.postgres_cpu = Some(cpu);
+            report.rate = Some(Rate {
+                landings_per_second: pace.rate,
+                files: plan.files,
+                database_delay_ms: pace.database_delay.as_secs_f64() * 1000.0,
+                arrivals: arrivals.started,
+                arrival_to_landed: EndToEnd::of(arrivals.landed),
+                max_in_flight: arrivals.max_in_flight,
+                round_trips_per_land: RoundTrips::of(probe),
+                round_trips_per_landing_over_run: ratio(
+                    relay.round_trips() - round_trips_before,
+                    landed,
+                ),
+            });
+            each(report)?;
+        }
     } else {
-        Vec::new()
-    };
-
-    let before = proxies
-        .as_ref()
-        .map(|(introspection, decisions, _)| (introspection.count(), decisions.count()));
-    let requests_before = context.api.requests();
-    let round_trips_before = relay.as_ref().map_or(0, Relay::round_trips);
-    let sampler = Sampler::start().await?;
-    let started = Instant::now();
-    if let (Limit::Duration(length), false) = (plan.limit, landing_rate) {
-        let _ = context.deadline.set(started + length);
-    }
-    let run = async {
-        if landing_rate {
-            let (total, arrivals) = arrive(context.clone()).await?;
-            Ok::<_, Failure>((total, Some(arrivals)))
-        } else {
-            Ok((drive(context.clone()).await?, None))
+        let before = proxies
+            .as_ref()
+            .map(|(introspection, decisions, _)| (introspection.count(), decisions.count()));
+        let requests_before = context.api.requests();
+        let (total, elapsed, cpu) = period(&mut replicas, |started| {
+            if let Limit::Duration(length) = plan.limit {
+                let _ = context.deadline.set(started + length);
+            }
+            drive(context.clone())
+        })
+        .await?;
+        let mut report = total.report(scenario.name(), plan.agents, elapsed);
+        report.postgres_cpu = Some(cpu);
+        if let (
+            Some((introspection, decisions, _)),
+            Some((introspection_before, decisions_before)),
+        ) = (&proxies, before)
+        {
+            report.external_calls = Some(ExternalCalls::new(
+                context.api.requests() - requests_before,
+                decisions.count() - decisions_before,
+                introspection.count() - introspection_before,
+            ));
         }
-    };
-    let (total, arrivals) = tokio::select! {
-        outcome = run => outcome?,
-        failure = watch(&mut replicas) => return Err(failure),
-    };
-    let elapsed = started.elapsed();
-    let cpu = sampler.stop().await?;
-
-    // A replica that died at the very end is not seen by the watch.
-    for replica in &mut replicas {
-        if let Some(status) = replica.exited()? {
-            return Err(Failure::new(format!("a replica exited: {status}")));
-        }
+        each(report)?;
     }
     for replica in replicas {
         replica.stop().await;
     }
+    Ok(())
+}
 
-    let agents = if landing_rate { 0 } else { plan.agents };
-    let mut report = total.report(scenario.name(), agents, elapsed);
-    report.postgres_cpu = Some(PostgresCpu::of(cpu));
-    if let (Some(relay), Some(arrivals)) = (&relay, arrivals) {
-        let landed = arrivals.landed.len() as f64;
-        report.rate = Some(Rate {
-            landings_per_second: plan.rate,
-            files: plan.files,
-            database_delay_ms: plan.database_delay.as_secs_f64() * 1000.0,
-            arrivals: arrivals.started,
-            arrival_to_landed: EndToEnd::of(arrivals.landed),
-            max_in_flight: arrivals.max_in_flight,
-            round_trips_per_land: RoundTrips::of(probe),
-            round_trips_per_landing_over_run: ratio(
-                relay.round_trips() - round_trips_before,
-                landed,
-            ),
-        });
+/// Starts `work` with the time it starts at, while watching the replicas, and answers what it
+/// answered, how long it took and the PostgreSQL CPU meanwhile.
+async fn period<T, Fut>(
+    replicas: &mut [Replica],
+    work: impl FnOnce(Instant) -> Fut,
+) -> Result<(T, Duration, PostgresCpu), Failure>
+where
+    Fut: Future<Output = Result<T, Failure>>,
+{
+    let sampler = Sampler::start().await?;
+    let started = Instant::now();
+    let answer = tokio::select! {
+        outcome = work(started) => outcome?,
+        failure = watch(replicas) => return Err(failure),
+    };
+    let elapsed = started.elapsed();
+    let cpu = sampler.stop().await?;
+    // A replica that died at the very end is not seen by the watch.
+    for replica in replicas.iter_mut() {
+        if let Some(status) = replica.exited()? {
+            return Err(Failure::new(format!("a replica exited: {status}")));
+        }
     }
-    if let (Some((introspection, decisions, _)), Some((introspection_before, decisions_before))) =
-        (proxies, before)
-    {
-        report.external_calls = Some(ExternalCalls::new(
-            context.api.requests() - requests_before,
-            decisions.count() - decisions_before,
-            introspection.count() - introspection_before,
-        ));
+    Ok((answer, elapsed, PostgresCpu::of(cpu)))
+}
+
+/// Tokens for alice and bob, the first session's and the second's.
+async fn tokens() -> Result<Vec<String>, Failure> {
+    Ok(vec![
+        services::token("TEST", "alice").await?,
+        services::token("TEST", "bob").await?,
+    ])
+}
+
+/// Fetches the tokens again every `TOKEN_REFRESH`; where that fails the old ones are kept, and the
+/// requests they no longer pass fail the run.
+async fn refresh_tokens(context: Arc<Context>) {
+    loop {
+        tokio::time::sleep(TOKEN_REFRESH).await;
+        match tokens().await {
+            Ok(fresh) => {
+                *context
+                    .tokens
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = fresh
+            }
+            Err(failure) => eprintln!("loadtest: fetching fresh tokens failed: {failure}"),
+        }
     }
-    Ok(report)
 }
 
 /// Waits until a replica is no longer running, and says how it ended.
@@ -551,14 +611,13 @@ async fn seed_repository(context: &Arc<Context>) -> Result<(), Failure> {
     for worker in 0..SEED_DRAFTS {
         let (context, next, landed) = (context.clone(), next.clone(), landed.clone());
         workers.spawn(async move {
-            let session = context.session(worker);
             loop {
                 let first = next.fetch_add(SEED_BATCH, Ordering::Relaxed);
                 if first >= count {
                     return Ok(());
                 }
                 let last = (first + SEED_BATCH).min(count);
-                seed_batch(&session, first..last).await?;
+                seed_batch(&context, worker, first..last).await?;
                 let done = landed.fetch_add(last - first, Ordering::Relaxed) + last - first;
                 if done * 10 / count > (done - (last - first)) * 10 / count {
                     eprintln!("loadtest: seeded {done} of {count} files");
@@ -581,21 +640,27 @@ async fn seed_repository(context: &Arc<Context>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Stages the files numbered `numbers` in a draft of their own and lands it, landing again while
-/// it loses the swap on `main` to another batch.
-async fn seed_batch(session: &Session<'_>, numbers: std::ops::Range<u64>) -> Result<(), Failure> {
+/// Stages the files numbered `numbers` in a draft of their own as `worker` and lands it, landing
+/// again while it loses the swap on `main` to another batch. Each request takes the current token:
+/// a batch can outlast one.
+async fn seed_batch(
+    context: &Context,
+    worker: usize,
+    numbers: std::ops::Range<u64>,
+) -> Result<(), Failure> {
     let draft = format!("seed-{}", numbers.start);
     for number in numbers {
         let text = format!("seeded file {number}\n");
         check(
             "staging a seed file",
-            session
+            context
+                .session(worker)
                 .stage(&draft, &seeded_path(number), text.as_bytes())
                 .await,
         )?;
     }
     for _ in 0..ATTEMPTS {
-        let landing = session.land(&draft, "seed").await;
+        let landing = context.session(worker).land(&draft, "seed").await;
         if !landing.lost_swap {
             return check("landing a seed batch", landing.status);
         }
@@ -603,13 +668,13 @@ async fn seed_batch(session: &Session<'_>, numbers: std::ops::Range<u64>) -> Res
     Err(Failure::new("setup: a seed batch lost every swap it tried"))
 }
 
-/// Stages and lands `PROBES` landings one at a time, and counts the database round trips each land
-/// request makes.
-async fn probe(context: &Context, relay: &Relay) -> Result<Vec<u64>, Failure> {
+/// Stages and lands the `PROBES` landings of measurement `round` one at a time, and counts the
+/// database round trips each land request makes.
+async fn probe(context: &Context, relay: &Relay, round: u64) -> Result<Vec<u64>, Failure> {
     let session = context.session(0);
     let mut recorder = Recorder::default();
     let mut counts = Vec::new();
-    for number in 0..PROBES {
+    for number in round * PROBES..(round + 1) * PROBES {
         let draft = format!("probe-{number}");
         if !stage(
             &session,
@@ -707,12 +772,17 @@ where
     ))
 }
 
-/// Starts the landings of `landing-rate` at the plan's rate and waits for every one to end.
-async fn arrive(context: Arc<Context>) -> Result<(Recorder, Arrivals), Failure> {
-    let offsets = schedule(context.plan.rate, context.plan.limit);
+/// Starts landings of `landing-rate` at `rate` and waits for every one to end; they are numbered
+/// from `first`, so each measurement's drafts and files differ from the ones before.
+async fn arrive(
+    context: Arc<Context>,
+    rate: f64,
+    first: u64,
+) -> Result<(Recorder, Arrivals), Failure> {
+    let offsets = schedule(rate, context.plan.limit);
     let (answers, max_in_flight) = open_loop(&offsets, |number, due| {
         let context = context.clone();
-        async move { arrival(&context, number, due).await }
+        async move { arrival(&context, first + number as u64, due).await }
     })
     .await?;
     let mut total = Recorder::default();
@@ -733,15 +803,16 @@ async fn arrive(context: Arc<Context>) -> Result<(Recorder, Arrivals), Failure> 
 
 /// One landing of `landing-rate`, due at `due`: what it recorded, and its time from `due` to its
 /// success where it succeeded.
-async fn arrival(context: &Context, number: usize, due: Instant) -> (Recorder, Option<Duration>) {
+async fn arrival(context: &Context, number: u64, due: Instant) -> (Recorder, Option<Duration>) {
     let mut recorder = Recorder::default();
-    let session = context.session(number);
+    let agent = number as usize;
+    let session = context.session(agent);
     let mut drafts = 0;
     let outcome = land(
         &session,
         &mut recorder,
+        agent,
         number,
-        number as u64,
         &mut drafts,
         Work::Seeded,
         context,
@@ -755,11 +826,11 @@ async fn arrival(context: &Context, number: usize, due: Instant) -> (Recorder, O
 /// What one agent does until it is told to stop; stops early on a status it did not expect.
 async fn agent(context: Arc<Context>, index: usize) -> Recorder {
     let mut recorder = Recorder::default();
-    let session = context.session(index);
     let mut random = Random::new(index);
     let mut drafts = 0;
     let mut operations = 0;
     while !context.finished(operations) {
+        let session = context.session(index);
         let outcome = match context.scenario {
             Scenario::Disjoint => {
                 land(

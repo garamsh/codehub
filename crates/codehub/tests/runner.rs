@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use app::domain::source::address::Address;
+use app::domain::store::address::Address;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};

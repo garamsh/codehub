@@ -9,11 +9,11 @@ use app::domain::checks::check::Command;
 use app::domain::checks::run::{
     NotWritten, Run, RunId, RunOutcome, RunResult, RunState, RunStream, WriteBack,
 };
-use app::domain::source::changeset::Change;
-use app::domain::source::file::FileKind;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::name::DraftName;
-use app::port::driven::source::object_store::Grant;
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::name::DraftName;
+use app::domain::store::file::FileKind;
+use app::domain::store::path::{Path, Prefix};
+use app::port::driven::store::object_store::Grant;
 use app::port::driving::checks::runs::{OutputFile, StartRun, StreamDownloads};
 use axum::Json;
 use axum::extract::State;
@@ -273,7 +273,7 @@ impl From<OutputFile> for OutputFileBody {
             address: output.file.content.to_string(),
             executable: matches!(
                 output.file.kind,
-                app::domain::source::file::FileKind::Executable
+                app::domain::store::file::FileKind::Executable
             ),
             chunked: output.file.chunked,
             download: output.download.into(),
@@ -300,8 +300,8 @@ pub async fn start(
 /// `run` as the caller reads it, with the grants to download the streams it reported.
 async fn read(
     ports: &ApiState,
-    caller: &app::domain::access::principal::Caller,
-    repository: app::domain::tenancy::repository::RepositoryId,
+    caller: &app::domain::organisation::principal::Caller,
+    repository: app::domain::organisation::repository::RepositoryId,
     run: Run,
 ) -> Result<Json<RunBody>, Problem> {
     let streams = ports.runs.streams(caller, repository, &run).await?;

@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 
 /// The longest image name, in bytes (the OCI distribution specification's bound).
 const MAX_LEN: usize = 255;

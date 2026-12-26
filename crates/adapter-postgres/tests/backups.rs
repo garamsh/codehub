@@ -5,11 +5,11 @@
 pub mod common;
 
 use adapter_postgres::{Database, PostgresBackupSchedule};
-use app::domain::tenancy::deletion::Deletion;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::backup_schedule::{BackupSchedule, Standing};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::domain::organisation::deletion::Deletion;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::backup_schedule::{BackupSchedule, Standing};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 use test_support::contract::Deployment;

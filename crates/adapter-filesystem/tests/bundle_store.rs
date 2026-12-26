@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use adapter_filesystem::FilesystemBundleStore;
-use app::domain::source::address::Address;
-use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
+use app::domain::store::address::Address;
+use app::port::driven::organisation::bundle_store::{BundleFile, BundleStore};
 
 #[tokio::test]
 async fn keeps_each_file_where_an_image_layout_has_it() {
@@ -125,8 +125,8 @@ async fn replaces_a_file_only_where_it_holds_what_was_read() {
 #[tokio::test]
 async fn keeps_each_repository_s_backups_in_a_directory_named_by_its_identifier() {
     use adapter_filesystem::FilesystemBundleDestination;
-    use app::domain::tenancy::repository::RepositoryId;
-    use app::port::driven::tenancy::bundle_store::BundleDestination;
+    use app::domain::organisation::repository::RepositoryId;
+    use app::port::driven::organisation::bundle_store::BundleDestination;
 
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("destination-{}", std::process::id()));

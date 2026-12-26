@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use crate::contract::access::Admin;
 use crate::contract::{Deployment, NPM_URL};
-use app::domain::access::principal::Caller;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::Caller;
 use app::domain::registry::package::{
     DistTag, PackageName, PackageVersion, RepositoryUrlError, TarballDigest,
 };
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driving::organisation::repositories::Repositories;
 use app::port::driving::registry::packages::{Packages, PackagesError, Publication};
-use app::port::driving::tenancy::repositories::Repositories;
 
 fn acme() -> OrganisationName {
     "acme".parse().unwrap()

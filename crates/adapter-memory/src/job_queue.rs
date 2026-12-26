@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use app::domain::access::principal::PrincipalId;
 use app::domain::checks::job::{
     Heartbeat, Job, JobId, JobResult, JobState, NewJob, StopReason, release_wait,
 };
@@ -9,11 +8,12 @@ use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use app::domain::checks::run::{NewRun, NotWritten, Run, RunId, RunOutcome, RunResult, RunState};
 use app::domain::checks::runner::RegistrationId;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::draft::Instance;
-use app::domain::tenancy::name::{DraftName, OrganisationName};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::name::{DraftName, OrganisationName};
+use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::workspaces::draft::Instance;
 use app::port::driven::checks::job_queue::{
     JobKind, JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
 };

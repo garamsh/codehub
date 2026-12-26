@@ -13,9 +13,9 @@ use adapter_memory::{
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
-use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, HeldRelay};

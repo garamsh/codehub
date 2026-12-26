@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use app::domain::access::principal::PrincipalId;
-use app::port::driven::access::rate_allowance::{
+use app::domain::organisation::principal::PrincipalId;
+use app::port::driven::organisation::rate_allowance::{
     BucketShape, RateAllowance, RateAllowanceError, Share,
 };
 

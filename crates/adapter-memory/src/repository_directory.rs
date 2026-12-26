@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::tenancy::deletion::Deletion;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
-use app::port::driven::tenancy::directory_purge::ClaimToken;
-use app::port::driven::tenancy::ownership::{InstallationCheck, OwnershipError, Recorded, Stamp};
-use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::domain::organisation::deletion::Deletion;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::organisation::directory_purge::ClaimToken;
+use app::port::driven::organisation::ownership::{
+    InstallationCheck, OwnershipError, Recorded, Stamp,
+};
+use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::backup_schedule::{Kept, MemoryBackupSchedule};
 use crate::directory_outbox::MemoryDirectoryOutbox;
@@ -588,7 +590,7 @@ impl Directory {
 }
 
 #[async_trait::async_trait]
-impl app::port::driven::tenancy::ownership::Installation for MemoryInstallation {
+impl app::port::driven::organisation::ownership::Installation for MemoryInstallation {
     async fn begin(&self) -> Result<Box<dyn InstallationCheck>, OwnershipError> {
         let checks = Arc::clone(&lock(&self.directory).installation.checks);
         Ok(Box::new(MemoryCheck {

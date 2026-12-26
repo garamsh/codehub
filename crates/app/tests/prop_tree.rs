@@ -5,12 +5,12 @@ pub mod generators;
 
 use std::collections::BTreeMap;
 
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::file::File;
-use app::domain::source::path::{Component, Path};
-use app::domain::source::revert::inverse;
-use app::domain::source::tree::{Derived, Entry, Tree, derive};
+use app::domain::checks::revert::inverse;
+use app::domain::ledger::changeset::Change;
+use app::domain::store::address::Address;
+use app::domain::store::file::File;
+use app::domain::store::path::{Component, Path};
+use app::domain::store::tree::{Derived, Entry, Tree, derive};
 use proptest::prelude::*;
 
 use generators::tree_files;

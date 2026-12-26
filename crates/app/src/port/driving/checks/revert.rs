@@ -3,14 +3,14 @@
 
 use std::fmt;
 
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
-use crate::port::driven::source::changeset_log::ChangesetLogError;
-use crate::port::driven::source::derived_data::DerivedDataError;
-use crate::port::driven::source::object_store::ObjectStoreError;
-use crate::port::driven::tenancy::repository_directory::DirectoryError;
-use crate::port::driving::source::source_control::LandError;
+use crate::port::driven::index::derived_data::DerivedDataError;
+use crate::port::driven::ledger::changeset_log::ChangesetLogError;
+use crate::port::driven::organisation::repository_directory::DirectoryError;
+use crate::port::driven::store::object_store::ObjectStoreError;
+use crate::port::driving::workspaces::source_control::LandError;
 
 /// Why the checks of a landed changeset were not queued.
 #[derive(Clone, PartialEq, Eq, Debug)]

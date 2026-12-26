@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use adapter_http::{AcceptRate, Admission, InFlight, Limits};
 use adapter_memory::MemoryRateAllowance;
-use app::domain::access::credential::Presentation;
-use app::domain::access::principal::{Caller, PrincipalId};
-use app::domain::access::spiffe::SpiffeId;
-use app::port::driven::access::rate_allowance::{
+use app::domain::organisation::credential::Presentation;
+use app::domain::organisation::principal::{Caller, PrincipalId};
+use app::domain::organisation::spiffe::SpiffeId;
+use app::port::driven::organisation::rate_allowance::{
     BucketShape, RateAllowance, RateAllowanceError, Share,
 };
-use app::port::driving::access::authentication::{Authentication, AuthenticationError};
-use app::use_case::access::administration::Administration;
+use app::port::driving::organisation::authentication::{Authentication, AuthenticationError};
+use app::use_case::organisation::administration::Administration;
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use common::{Api, Reply, router_limited, send, state};

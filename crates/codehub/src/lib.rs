@@ -34,23 +34,23 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
-use app::domain::access::spiffe::SpiffeGrants;
-use app::domain::source::path::PathError;
-use app::domain::tenancy::deletion::Retention;
+use app::domain::organisation::deletion::Retention;
+use app::domain::organisation::spiffe::SpiffeGrants;
+use app::domain::store::path::PathError;
 use app::observability::Observed;
-use app::port::driven::access::authorisation_decision::{
-    AuthorisationDecision, AuthorisationError,
-};
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use app::port::driven::checks::backlog::Backlog;
 use app::port::driven::checks::secret_sealer::SecretSealer;
+use app::port::driven::organisation::authorisation_decision::{
+    AuthorisationDecision, AuthorisationError,
+};
+use app::port::driven::organisation::bundle_store::BundleStoreError;
+use app::port::driven::organisation::directory_changes::DirectoryChanges;
+use app::port::driven::organisation::identity_verification::{IdentityError, IdentityVerification};
+use app::port::driven::organisation::ownership::OwnershipError;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
-use app::port::driven::source::incoming_uploads::IncomingUploads;
-use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
-use app::port::driven::tenancy::bundle_store::BundleStoreError;
-use app::port::driven::tenancy::directory_changes::DirectoryChanges;
-use app::port::driven::tenancy::ownership::OwnershipError;
+use app::port::driven::store::incoming_uploads::IncomingUploads;
+use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::jobs::IdentityTokens;
@@ -58,18 +58,18 @@ use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::ledger::landing_attempts::LandingAttempts;
+use app::use_case::organisation::backups::Backups;
+use app::use_case::organisation::export_bundle::ExportError;
+use app::use_case::organisation::import_bundle::ImportError;
+use app::use_case::organisation::ownership::{Claimed, NotOwned, Ownership};
+use app::use_case::organisation::purge::Purger;
+use app::use_case::organisation::relay::DirectoryRelay;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
-use app::use_case::source::collection::{CollectionPorts, Collections};
-use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
-use app::use_case::source::landing_attempts::LandingAttempts;
-use app::use_case::source::large_files::LargeFileNaming;
-use app::use_case::source::upload::{SweepPorts, UploadPorts, UploadSweep};
-use app::use_case::tenancy::backups::Backups;
-use app::use_case::tenancy::export_bundle::ExportError;
-use app::use_case::tenancy::import_bundle::ImportError;
-use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
-use app::use_case::tenancy::purge::Purger;
-use app::use_case::tenancy::relay::DirectoryRelay;
+use app::use_case::store::collection::{CollectionPorts, Collections};
+use app::use_case::store::large_files::LargeFileNaming;
+use app::use_case::store::upload::{SweepPorts, UploadPorts, UploadSweep};
+use app::use_case::workspaces::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
 use login_adapter_postgres::LoginDatabaseError;
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};

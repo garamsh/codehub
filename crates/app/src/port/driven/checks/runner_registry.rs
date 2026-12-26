@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::pool::{Pool, PoolName, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Registration, RegistrationId};
-use crate::domain::tenancy::name::OrganisationName;
+use crate::domain::organisation::name::OrganisationName;
+use crate::domain::organisation::principal::PrincipalId;
 
 /// Holds the pools and the registrations. A principal may hold several registrations, those of one
 /// organisation all in one pool.

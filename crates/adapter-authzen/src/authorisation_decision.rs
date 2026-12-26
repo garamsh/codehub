@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::access::actor::Actor;
-use app::domain::access::principal::Caller;
-use app::domain::source::path::Path;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::actor::Actor;
+use app::domain::organisation::principal::Caller;
+use app::domain::store::path::Path;
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
 use authzen_client::{Asked, AuthzenClient, Evaluation};

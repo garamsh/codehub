@@ -48,25 +48,22 @@ use std::sync::Arc;
 use adapter_memory::{
     MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs, MemorySecretSealer,
 };
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::{Credential, Presentation};
-use app::domain::access::delegation::{Delegation, Scope};
-use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{CacheKey, JobId};
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::draft::DraftId;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Path, Prefix};
-use app::domain::source::tree::Entry;
-use app::domain::source::upload::HeldBy;
-use app::domain::tenancy::deletion::Retention;
-use app::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::AuthorisationDecision;
-use app::port::driven::access::membership::Membership;
-use app::port::driven::access::principal_directory::PrincipalDirectory;
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::credential::{Credential, Presentation};
+use app::domain::organisation::delegation::{Delegation, Scope};
+use app::domain::organisation::deletion::Retention;
+use app::domain::organisation::name::{DraftName, OrganisationName, RepositoryName};
+use app::domain::organisation::principal::{Caller, Identity, PrincipalId};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Path, Prefix};
+use app::domain::store::tree::Entry;
+use app::domain::store::upload::HeldBy;
+use app::domain::workspaces::draft::DraftId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::CheckPlanning;
@@ -74,39 +71,42 @@ use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::registry::package_index::PackageIndex;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::collection_marks::CollectionMarks;
-use app::port::driven::source::content_holds::ContentHolds;
-use app::port::driven::source::content_holds::Registered;
-use app::port::driven::source::derived_data::DerivedData;
-use app::port::driven::source::draft_store::DraftStore;
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::source::release_refs::ReleaseRefs;
-use app::port::driven::tenancy::directory_changes::{
+use app::port::driven::index::derived_data::DerivedData;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::ledger::release_refs::ReleaseRefs;
+use app::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, RepositoryChange,
 };
-use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::port::driving::access::authentication::Authentication;
-use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use app::port::driving::source::source_control::Landing;
-use app::port::driving::source::source_control::{SourceControl, SourceControlError};
-use app::port::driving::source::upload::Registering;
-use app::port::driving::tenancy::repositories::Repositories;
-use app::use_case::access::administration::Administration;
-use app::use_case::access::authentication::AuthenticationService;
+use app::port::driven::organisation::directory_outbox::DirectoryOutbox;
+use app::port::driven::organisation::membership::Membership;
+use app::port::driven::organisation::principal_directory::PrincipalDirectory;
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driven::registry::package_index::PackageIndex;
+use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::content_holds::ContentHolds;
+use app::port::driven::store::content_holds::Registered;
+use app::port::driven::store::object_store::ObjectStore;
+use app::port::driven::workspaces::draft_store::DraftStore;
+use app::port::driving::organisation::authentication::Authentication;
+use app::port::driving::organisation::repositories::Repositories;
+use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::port::driving::store::upload::Registering;
+use app::port::driving::workspaces::source_control::Landing;
+use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::ledger::landing_attempts::LandingAttempts;
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::authentication::AuthenticationService;
+use app::use_case::organisation::relay::{Delivery, DirectoryRelay};
+use app::use_case::organisation::repositories::RepositoriesService;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
-use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
-use app::use_case::source::landing_attempts::LandingAttempts;
-use app::use_case::source::large_files::{LargeFileNaming, register, registered};
-use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
-use app::use_case::source::upload::UploadPorts;
-use app::use_case::tenancy::relay::{Delivery, DirectoryRelay};
-use app::use_case::tenancy::repositories::RepositoriesService;
+use app::use_case::store::large_files::{LargeFileNaming, register, registered};
+use app::use_case::store::upload::UploadPorts;
+use app::use_case::workspaces::expiry::{ExpiryAdapters, WorkspaceExpiry};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use chunking::ChunkList;
 
 use self::runner_deployment::LEASE;
@@ -510,7 +510,7 @@ impl DirectoryChanges for Holding {
 
     async fn organisation_changed(
         &self,
-        _change: &app::port::driven::tenancy::directory_changes::OrganisationChange,
+        _change: &app::port::driven::organisation::directory_changes::OrganisationChange,
     ) {
     }
 }

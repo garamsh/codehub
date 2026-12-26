@@ -11,22 +11,22 @@ use std::time::{Duration, Instant};
 
 use tracing::Instrument;
 
-use crate::domain::access::credential::Credential;
-use crate::domain::access::principal::Caller;
-use crate::domain::source::address::Address;
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::{
+use crate::domain::organisation::credential::Credential;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::port::driven::checks::backlog::{Backlog, BacklogError, PoolBacklog, QueueBacklog};
+use crate::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use crate::port::driven::access::identity_verification::{
+use crate::port::driven::organisation::directory_changes::{
+    DirectoryChanges, OrganisationChange, RepositoryChange,
+};
+use crate::port::driven::organisation::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
-use crate::port::driven::checks::backlog::{Backlog, BacklogError, PoolBacklog, QueueBacklog};
-use crate::port::driven::source::object_store::{
+use crate::port::driven::store::object_store::{
     Grant, Holder, ObjectStore, ObjectStoreError, Written,
-};
-use crate::port::driven::tenancy::directory_changes::{
-    DirectoryChanges, OrganisationChange, RepositoryChange,
 };
 
 /// Seconds a landing waited at its repository's gate.

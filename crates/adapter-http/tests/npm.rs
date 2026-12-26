@@ -4,7 +4,7 @@
 pub mod common;
 
 use app::domain::registry::package::TarballDigest;
-use app::use_case::access::administration::Administration;
+use app::use_case::organisation::administration::Administration;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use base64::Engine;
