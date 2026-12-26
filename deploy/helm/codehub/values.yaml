@@ -102,7 +102,8 @@ runnerApi:
   # only /v1/runner/, to runners presenting an X.509-SVID of trustDomain that were registered by
   # their SPIFFE ID. The pod's own SVID comes from a kubernetes.io/tls-shaped Secret and the trust
   # domain's bundle from a ConfigMap, which whatever issues SVIDs keeps current; the server reads
-  # them again as they change. No route or gateway carries the port: runners reach the Service.
+  # them again as they change. Runners in the cluster reach the Service; runners outside it reach
+  # the port through tlsRoute.
   mtls:
     enabled: false
     port: 8443
@@ -111,6 +112,17 @@ runnerApi:
     trustDomain: ""
     svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
     bundleConfigMap: {name: "", key: bundle.pem}
+    # A Gateway API TLSRoute to the port, for runners outside the cluster. Its parent must be a
+    # listener of protocol TLS in mode Passthrough, so that runner-api terminates the TLS; the
+    # runner then calls https://<one of hostnames>, its SNI choosing the route.
+    tlsRoute:
+      enabled: false
+      # The version of TLSRoute that the cluster's Gateway API serves.
+      apiVersion: gateway.networking.k8s.io/v1alpha2
+      # Passed verbatim, [{name: public, namespace: gateway, sectionName: runner-tls}]; required.
+      parentRefs: []
+      # The hosts runners call; required.
+      hostnames: []
   # A runner's claim holds a request open for CODEHUB_RUNNER_CLAIM_HOLD seconds, so a pod gets longer.
   terminationGracePeriodSeconds: 90
   probes:
