@@ -731,7 +731,9 @@ pub async fn a_bots_run_writes_back_only_where_its_scope_names_write<H: RunnerDe
     let new = repo.upload_for_job(run.id.value(), "new").await;
     let before = workspace(&harness, &repo, &ada).await;
     jobs.claim_run(&worker, 0).await.unwrap().unwrap();
-    jobs.report_run(&worker, run.id, report(new), 1).await.unwrap();
+    jobs.report_run(&worker, run.id, report(new), 1)
+        .await
+        .unwrap();
     let ended = read(&harness, &repo, &ada, run.id).await;
     assert_eq!(
         result_of(&ended).write_back,
@@ -748,7 +750,9 @@ pub async fn a_bots_run_writes_back_only_where_its_scope_names_write<H: RunnerDe
     let run = start(&repo, &writer, request(None, &[])).await.unwrap();
     let new = repo.upload_for_job(run.id.value(), "new").await;
     jobs.claim_run(&worker, 2).await.unwrap().unwrap();
-    jobs.report_run(&worker, run.id, report(new), 3).await.unwrap();
+    jobs.report_run(&worker, run.id, report(new), 3)
+        .await
+        .unwrap();
     let ended = read(&harness, &repo, &ada, run.id).await;
     assert_eq!(result_of(&ended).write_back, written(&["src/a"]));
     assert_eq!(
