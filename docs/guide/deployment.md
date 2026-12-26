@@ -60,7 +60,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 |---|---|
 | `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
 | `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result, release and held), and the `/v1/job/` API a job's agent calls with its job token. |
-| `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), and backing the repositories up where a destination is set (ADR 0071). |
+| `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), naming the files above 8 MiB that clients register, one at a time (ADR 0125), and backing the repositories up where a destination is set (ADR 0071). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
@@ -236,6 +236,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--max-body-size` | `CODEHUB_MAX_BODY_SIZE` | no | api, runner-api, all | The largest request body in bytes, default 1048576; larger is answered 413. |
 | `--request-timeout-seconds` | `CODEHUB_REQUEST_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request may take before 503, default 60, 1 to 3600; the claim and the landing are exempt. |
 | `--max-in-flight` | `CODEHUB_MAX_IN_FLIGHT` | no | api, runner-api, all | Requests served at once by a process, default 512; one more is answered 503 with `Retry-After`. |
+| `--file-registration-concurrency` | `CODEHUB_FILE_REGISTRATION_CONCURRENCY` | no | api, runner-api, all | Registrations of files above 8 MiB whose bodies a process reads at once, default 2; one more is answered 503 with `Retry-After` before its body is read. Each body may be as large as the chunks of a file of `--max-file-size` take, about 16 MiB for 64 GiB (ADR 0125). |
 | `--identity-timeout-seconds` | `CODEHUB_IDENTITY_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request to the identity provider may take, default 10, 1 to 3600. |
 | `--s3-connect-timeout-seconds` | `CODEHUB_S3_CONNECT_TIMEOUT_SECONDS` | no | api, runner-api, worker, all | Seconds connecting to the object store may take, default 3, 1 to 3600. |
 | `--s3-timeout-seconds` | `CODEHUB_S3_TIMEOUT_SECONDS` | no | api, runner-api, worker, all | Seconds a request to the object store waits for its response to start and then for each next byte, default 10, 1 to 3600; a transfer as a whole has no bound. |
