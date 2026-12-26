@@ -130,14 +130,18 @@ install() { # the chart, with the extra --set arguments given
 		--set "config.CODEHUB_OIDC_ISSUER=$issuer" "$@" --wait --timeout 10m
 }
 
-# load LABEL SECONDS [loadtest arguments]: lands under LABEL for SECONDS, reads every landing back.
+# load LABEL SECONDS [loadtest arguments]: lands under LABEL for SECONDS, in the repository that
+# $repository names (LABEL where it is unset), and reads every landing back. The history read back
+# derives each changeset's file versions, a row for every path it holds, so one repository for all
+# the scenarios made those rows grow with the square of all their landings and filled the runner's
+# disk (#601).
 load() {
 	local label=$1 seconds=$2
 	shift 2
 	LOADTEST_CLIENT_SECRET=$CODEHUB_TEST_OIDC_TEST_CLIENT_SECRET LOADTEST_PASSWORD=$CODEHUB_TEST_OIDC_PASSWORD_ALICE \
 		"$loadtest" --server "$server" --token-url "$issuer/token" --client-id "$CODEHUB_TEST_OIDC_TEST_CLIENT_ID" \
 		--scope "openid audience:server:client_id:codehub" --agents 8 --duration "$seconds" \
-		--label "$label" --record "$work/$label.jsonl" "$@"
+		--repository "${repository:-$label}" --label "$label" --record "$work/$label.jsonl" "$@"
 }
 primary() { k get cluster "$1" -o jsonpath='{.status.currentPrimary}'; }
 
@@ -191,12 +195,12 @@ if has registry; then
 	printf '%s' "$token" | crane auth login "$node:30500" -u alice --password-stdin --insecure
 	base=gcr.io/distroless/static:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
 	# Each image has a layer of its own, which only the bucket holds once the pod that took the
-	# push is gone.
+	# push is gone. The images are under the repository the warmup made.
 	for n in $(seq 1 10); do
 		mkdir "$work/layer-$n"
 		head -c 65536 /dev/urandom >"$work/layer-$n/blob"
 		tar -cf "$work/layer-$n.tar" -C "$work/layer-$n" blob
-		crane append --insecure -b "$base" -f "$work/layer-$n.tar" -t "$node:30500/acme/app/kept-$n:latest" >/dev/null
+		crane append --insecure -b "$base" -f "$work/layer-$n.tar" -t "$node:30500/acme/warmup/kept-$n:latest" >/dev/null
 	done
 	before=$(k get pods -l app.kubernetes.io/component=registry -o name)
 	k delete pods -l app.kubernetes.io/component=registry --wait=true
@@ -205,7 +209,7 @@ if has registry; then
 	echo "registry pod: $before -> $after"
 	test "$before" != "$after"
 	for n in $(seq 1 10); do
-		crane pull --insecure "$node:30500/acme/app/kept-$n:latest" "$work/pulled-$n.tar"
+		crane pull --insecure "$node:30500/acme/warmup/kept-$n:latest" "$work/pulled-$n.tar"
 		tar -xOf "$work/pulled-$n.tar" >/dev/null
 	done
 fi
@@ -213,13 +217,13 @@ fi
 if has restore; then
 	say "scenario 5: restore drill"
 	install --set "postgres.urlSecret.name=pg-url-direct"
-	load before-backup 30
+	repository=restore load before-backup 30
 	k apply -f "$here/backup.yaml"
 	k wait --for=jsonpath='{.status.phase}'=completed backup/pg-drill --timeout=10m
 	export AWS_ACCESS_KEY_ID=codehub AWS_SECRET_ACCESS_KEY=$(cat "$work/rustfs-password") AWS_DEFAULT_REGION=us-east-1
 	# The objects are copied after the database backup, so they are a superset of what it refers to.
 	aws --endpoint-url "$s3_endpoint" s3 sync s3://codehub s3://codehub-backup --only-show-errors
-	load after-backup 30
+	repository=restore load after-backup 30
 	backup_id=$(k get backup/pg-drill -o jsonpath='{.status.backupId}')
 	sed "s/BACKUP_ID/$backup_id/" "$here/postgres-restore.yaml" | k apply -f -
 	# The full recovery replays the WAL of every earlier scenario from the bucket; it took 9 minutes in a run, and two replicas follow it.
@@ -240,7 +244,7 @@ if has restore; then
 		key=$(aws --endpoint-url "$s3_endpoint" s3 ls s3://codehub-restored --recursive | awk -v d="$digest" '$4 ~ d "$" {print $4; exit}')
 		test -n "$key"
 		aws --endpoint-url "$s3_endpoint" s3 rm "s3://codehub-restored/$key"
-		if verify --verify "$work/before-backup.jsonl" --tolerate-missing; then
+		if verify --repository restore --verify "$work/before-backup.jsonl" --tolerate-missing; then
 			echo "the drill passed with an object deleted from the restored bucket" >&2
 			exit 1
 		fi
@@ -248,9 +252,9 @@ if has restore; then
 		exit 0
 	fi
 	say "restored: what landed before the backup must be there and intact"
-	verify --verify "$work/before-backup.jsonl"
+	verify --repository restore --verify "$work/before-backup.jsonl"
 	say "restored: what landed after it may be absent, but no landing refers to a missing object"
-	verify --verify "$work/after-backup.jsonl" --tolerate-missing
+	verify --repository restore --verify "$work/after-backup.jsonl" --tolerate-missing
 fi
 
 say "done"
