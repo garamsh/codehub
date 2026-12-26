@@ -213,6 +213,11 @@ async fn a_cache_ref_moves_only_from_the_changeset_it_records() {
 }
 
 #[tokio::test]
+async fn a_file_made_executable_runs_its_checks_again() {
+    checks::a_file_made_executable_runs_its_checks_again::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_claim_reads_only_the_trees_its_inputs_reach() {
     checks::a_claim_reads_only_the_trees_its_inputs_reach::<Harness>().await;
 }
