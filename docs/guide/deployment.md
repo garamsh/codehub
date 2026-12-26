@@ -221,6 +221,12 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--runner-claim-hold` | `CODEHUB_RUNNER_CLAIM_HOLD` | no | runner-api, all | Seconds a runner's claim waits for a job. |
 | `--runner-heartbeat-interval` | `CODEHUB_RUNNER_HEARTBEAT_INTERVAL` | no | runner-api, all | Seconds between the heartbeats runners are told to send. |
 | `--runner-lease` | `CODEHUB_RUNNER_LEASE` | no | runner-api, all | Seconds a claim or heartbeat holds a job; it must exceed the heartbeat interval or the server refuses to start. |
+| `--runner-mtls-listen` | `CODEHUB_RUNNER_MTLS_LISTEN` | no | runner-api, all | The address of the runner API's SPIFFE mTLS listener, as `0.0.0.0:8443`; none by default. It answers only `/v1/runner/`, to a runner presenting an X.509-SVID of the trust domain that was registered by its SPIFFE ID ([runner](runner.md#spiffe-mtls)). It needs the trust domain and the three SVID files below. |
+| `--runner-mtls-only` | `CODEHUB_RUNNER_MTLS_ONLY` | no | runner-api, all | Refuses a runner's bearer token on the HTTP listener with 401, so that runners call over the mTLS listener alone; off by default. The job API still takes job tokens there. Needs `--runner-mtls-listen`. |
+| `--spiffe-trust-domain` | `CODEHUB_SPIFFE_TRUST_DOMAIN` | no | runner-api, all | The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`. |
+| `--spiffe-certificate` | `CODEHUB_SPIFFE_CERTIFICATE` | no | runner-api, all | The file holding this process's X.509-SVID, PEM, leaf first. Read again every 10 seconds; a change applies to new connections, and files that cannot be used leave the SVID read before in use. |
+| `--spiffe-key` | `CODEHUB_SPIFFE_KEY` | no | runner-api, all | The file holding the SVID's private key, PEM; read again with the certificate. |
+| `--spiffe-bundle` | `CODEHUB_SPIFFE_BUNDLE` | no | runner-api, all | The file holding the trust domain's CA certificates, PEM, which a runner's SVID must chain to; read again with the certificate. |
 | `--s3-endpoint` | `CODEHUB_S3_ENDPOINT` | no | api, runner-api, worker, all | The URL of the S3-compatible object store. |
 | `--s3-region` | `CODEHUB_S3_REGION` | no | api, runner-api, worker, all | The object store's region. |
 | `--s3-bucket` | `CODEHUB_S3_BUCKET` | no | api, runner-api, worker, all | The bucket holding the objects. |
@@ -291,7 +297,7 @@ A runner is registered into a pool of its organisation, which says the repositor
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
-The runner is configured by options, and by the variables where the table gives one. It needs one source of tokens: either `--token-file`, or `--token-endpoint` with `--client-id` and `--client-secret-env`, not both. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
+The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`; or `--token-endpoint` with `--client-id` and `--client-secret-env`; or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](runner.md#spiffe-mtls)). It takes only one of the three. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
 | Option | Variable | Secret | Purpose |
 |---|---|---|---|
@@ -300,6 +306,10 @@ The runner is configured by options, and by the variables where the table gives 
 | `--token-endpoint` | `CODEHUB_RUNNER_TOKEN_ENDPOINT` | no | The OAuth token endpoint for the client-credentials grant. |
 | `--client-id` | `CODEHUB_RUNNER_CLIENT_ID` | no | The OAuth client id. |
 | `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
+| `--spiffe-certificate` | `CODEHUB_RUNNER_SPIFFE_CERTIFICATE` | no | The file holding the runner's X.509-SVID, PEM, leaf first, which it presents to the server's mTLS listener in place of a token. `--server` is then that listener's `https://` URL, which answers no job agent, so `--job-server-url` is required and names the server's HTTP listener. The files are read again every 10 seconds; a change applies to new connections. |
+| `--spiffe-key` | `CODEHUB_RUNNER_SPIFFE_KEY` | no | The file holding the SVID's private key, PEM; the file's content is a secret. |
+| `--spiffe-bundle` | `CODEHUB_RUNNER_SPIFFE_BUNDLE` | no | The file holding the trust domain's CA certificates, PEM, which the server's SVID must chain to. |
+| `--server-spiffe-id` | `CODEHUB_RUNNER_SERVER_SPIFFE_ID` | no | The SPIFFE ID the server's SVID must name, whole, as `spiffe://example.org/codehub/runner-api`; a server presenting any other is refused, whatever its address. |
 | `--work-dir` | `CODEHUB_RUNNER_WORK_DIR` | no | Where each job's environment directory is made, and the host driver's object cache, `objects/`, that its jobs' agents share; the system's temporary directory where absent. Each environment directory is readable by the runner's user only, and the runner holds a lock (`flock`) on it while it lives; at start a runner removes those there that no living runner holds, so runners may share a work directory, the default included, on a file system that supports `flock`. |
 | `--object-cache-size` | `CODEHUB_RUNNER_OBJECT_CACHE_SIZE` | no | The most bytes of files the host driver's object cache keeps between jobs, 10737418240 (10 GiB) by default, which the job agent is given (see The job agent below). |
 | `--job-agent-command` | `CODEHUB_RUNNER_JOB_AGENT_COMMAND` | no | The job agent's program that the driver starts in each job's environment: in the job's directory on host, as the container's command under kubernetes; `job-agent` on the `PATH` by default. |

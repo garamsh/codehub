@@ -30,3 +30,19 @@ async fn an_identity_resolved_at_once_by_many_callers_is_one_principal() {
 async fn an_id_no_principal_has_is_neither_a_member_nor_a_runner() {
     principals::an_id_no_principal_has_is_neither_a_member_nor_a_runner::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_workload_registered_by_its_spiffe_id_authenticates_as_its_principal() {
+    principals::a_workload_registered_by_its_spiffe_id_authenticates_as_its_principal::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn an_unregistered_spiffe_id_is_refused_and_leaves_no_principal() {
+    principals::an_unregistered_spiffe_id_is_refused_and_leaves_no_principal::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_bearer_token_issued_by_a_trust_domain_is_refused() {
+    principals::a_bearer_token_issued_by_a_trust_domain_is_refused::<Harness>().await;
+}

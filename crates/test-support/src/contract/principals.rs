@@ -4,10 +4,13 @@
 use std::sync::Arc;
 
 use app::domain::access::principal::{Identity, PrincipalId};
+use app::domain::access::spiffe::SpiffeId;
 use app::domain::tenancy::name::OrganisationName;
+use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driven::access::membership::Role;
 use app::port::driven::access::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
-use app::port::driving::access::authentication::Authentication;
+use app::port::driven::checks::runner_registry::RunnerRegistryError;
+use app::port::driving::access::authentication::{Authentication, AuthenticationError};
 use app::port::driving::access::members::{Members, MembersError};
 use app::port::driving::checks::runners::{Runners, RunnersError, Scope};
 use app::port::driving::tenancy::repositories::Repositories;
@@ -180,4 +183,200 @@ pub async fn an_id_no_principal_has_is_neither_a_member_nor_a_runner<H: Deployme
             .any(|registration| registration.id == registered && registration.principal == bob),
         "{listed:?}"
     );
+}
+
+/// The SPIFFE ID of a runner of `example.org`.
+fn workload(path: &str) -> SpiffeId {
+    format!("spiffe://example.org/{path}").parse().unwrap()
+}
+
+/// A workload registered as a runner by its SPIFFE ID is given a principal of its own, linked to
+/// the ID, and authenticates as that principal with the ID as its identity; registering it again
+/// finds the same principal.
+pub async fn a_workload_registered_by_its_spiffe_id_authenticates_as_its_principal<
+    H: Deployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    harness
+        .repositories()
+        .create_organisation(&ada, &acme)
+        .await
+        .unwrap();
+    let assembly = harness.assembly();
+    let linux = workload("runner/linux");
+
+    let registered = assembly
+        .runners()
+        .register_workload(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &linux,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+
+    let listed = assembly.runners().list(&ada, &acme).await.unwrap();
+    let principal = listed
+        .iter()
+        .find(|registration| registration.id == registered)
+        .map(|registration| registration.principal)
+        .unwrap();
+    assert_ne!(principal, ada.principal().id());
+    assert_eq!(
+        harness.principals().identities(principal).await.unwrap(),
+        [linux.identity().clone()]
+    );
+    let caller = harness
+        .authentication()
+        .authenticate_workload(&linux)
+        .await
+        .unwrap();
+    assert_eq!(caller.principal().id(), principal);
+    assert_eq!(caller.principal().identity(), linux.identity());
+    assert_eq!(linux.identity().issuer(), "spiffe://example.org");
+    assert_eq!(
+        linux.identity().subject(),
+        "spiffe://example.org/runner/linux"
+    );
+
+    let again = assembly
+        .runners()
+        .register_workload(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &linux,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(again, registered);
+    let listed = assembly.runners().list(&ada, &acme).await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|registration| registration.id == again && registration.principal == principal),
+        "{listed:?}"
+    );
+}
+
+/// A SPIFFE ID no registration linked is refused, and neither authenticating it nor a
+/// registration the server refuses, by a caller who may not or into a pool that does not exist,
+/// makes a principal for it.
+pub async fn an_unregistered_spiffe_id_is_refused_and_leaves_no_principal<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    harness
+        .repositories()
+        .create_organisation(&ada, &acme)
+        .await
+        .unwrap();
+    let assembly = harness.assembly();
+    let linux = workload("runner/linux");
+
+    assert!(matches!(
+        harness.authentication().authenticate_workload(&linux).await,
+        Err(AuthenticationError::Identity(IdentityError::Rejected))
+    ));
+    assert!(matches!(
+        assembly
+            .runners()
+            .register_workload(
+                &bob,
+                &acme,
+                &Scope::Organisation,
+                &linux,
+                Default::default()
+            )
+            .await,
+        Err(RunnersError::Access(_))
+    ));
+    assert!(matches!(
+        assembly
+            .runners()
+            .register_workload(
+                &ada,
+                &acme,
+                &Scope::Pool("absent".parse().unwrap()),
+                &linux,
+                Default::default()
+            )
+            .await,
+        Err(RunnersError::Registry(RunnerRegistryError::NoPool(_)))
+    ));
+    assert_eq!(
+        harness.principals().find(linux.identity()).await.unwrap(),
+        None
+    );
+
+    // The control: the administrator's registration makes and links it.
+    assembly
+        .runners()
+        .register_workload(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &linux,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        harness
+            .principals()
+            .find(linux.identity())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Another workload of the same trust domain is still refused.
+    assert!(matches!(
+        harness
+            .authentication()
+            .authenticate_workload(&workload("runner/other"))
+            .await,
+        Err(AuthenticationError::Identity(IdentityError::Rejected))
+    ));
+}
+
+/// A bearer token whose issuer has the form of a SPIFFE trust domain is refused, whatever its
+/// case, and makes no principal: only a workload's SVID names a SPIFFE ID.
+pub async fn a_bearer_token_issued_by_a_trust_domain_is_refused<H: Deployment>() {
+    let harness = H::start().await;
+    for (credential, issuer) in [
+        ("token-spiffe", "spiffe://example.org"),
+        ("token-spiffe-upper", "SPIFFE://example.org"),
+    ] {
+        let identity = Identity::new(issuer, "spiffe://example.org/runner/linux").unwrap();
+        let credential = credential.parse().unwrap();
+        harness.identity().register(&credential, identity.clone());
+        assert!(
+            matches!(
+                harness.authentication().authenticate(&credential).await,
+                Err(AuthenticationError::Identity(IdentityError::Rejected))
+            ),
+            "{issuer}"
+        );
+        assert_eq!(
+            harness.principals().find(&identity).await.unwrap(),
+            None,
+            "{issuer}"
+        );
+    }
+    // The control: the same subject from another issuer authenticates.
+    let identity = Identity::new("https://id.test", "spiffe://example.org/runner/linux").unwrap();
+    let credential = "token-https".parse().unwrap();
+    harness.identity().register(&credential, identity.clone());
+    let caller = harness
+        .authentication()
+        .authenticate(&credential)
+        .await
+        .unwrap();
+    assert_eq!(caller.principal().identity(), &identity);
 }

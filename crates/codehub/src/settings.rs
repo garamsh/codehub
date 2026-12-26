@@ -275,6 +275,8 @@ pub struct RunnerApiOptions {
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
+    #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
@@ -361,6 +363,8 @@ pub struct AllOptions {
     pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
@@ -893,6 +897,52 @@ pub struct RunnerOptions {
     pub runner_lease: NonZeroU32,
 }
 
+/// The runner API over SPIFFE mTLS (ADR 0093, issue #436): a listener of its own that answers only
+/// `/v1/runner/`, to runners presenting an X.509-SVID of one trust domain, and the files the
+/// deployment writes this process's own SVID to. Off unless its listener is given.
+#[derive(Args, Debug, Default)]
+pub struct RunnerMtlsOptions {
+    /// The address of the runner API's mTLS listener, which answers only `/v1/runner/`, to a
+    /// runner presenting an X.509-SVID of `--spiffe-trust-domain`; none where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_LISTEN",
+        requires_all = ["spiffe_trust_domain", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub runner_mtls_listen: Option<SocketAddr>,
+    /// Refuses a runner's bearer token on the HTTP listener, so that a runner calls over the mTLS
+    /// listener alone. The job API's routes still take a job token there.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_ONLY",
+        requires = "runner_mtls_listen"
+    )]
+    pub runner_mtls_only: bool,
+    /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
+    #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
+    pub spiffe_trust_domain: Option<String>,
+    /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
+    /// again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
+    pub spiffe_certificate: Option<PathBuf>,
+    /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
+    pub spiffe_key: Option<PathBuf>,
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which a runner's SVID
+    /// chains to; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
+    pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
+fn trust_domain(text: &str) -> Result<String, String> {
+    if spiffe_tls::trust_domain(&format!("spiffe://{text}")) == Some(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("a trust domain holds only lowercase letters, digits, '.', '-' and '_'".to_owned())
+    }
+}
+
 /// Where repository and organisation changes are delivered.
 #[derive(Args, Debug)]
 pub struct DirectoryOptions {
@@ -1151,6 +1201,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
     pub(crate) runner: Option<&'a RunnerOptions>,
+    /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
+    pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1465,6 +1517,7 @@ impl AllOptions {
             client: &self.authzen,
             directory: Some(&self.directory),
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1478,6 +1531,7 @@ impl ApiOptions {
             client: &self.authzen,
             directory: Some(&self.directory),
             runner: None,
+            runner_mtls: None,
         }
     }
 }
@@ -1491,6 +1545,7 @@ impl RunnerApiOptions {
             client: &self.authzen,
             directory: None,
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1617,6 +1672,7 @@ mod tests {
                 runner_heartbeat_interval: NonZeroU32::MIN,
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
+            runner_mtls: Box::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1803,7 +1859,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 91, "{all:?}");
+        assert_eq!(all.len(), 97, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1829,6 +1885,12 @@ mod tests {
             "runner-claim-hold",
             "runner-heartbeat-interval",
             "runner-lease",
+            "runner-mtls-listen",
+            "runner-mtls-only",
+            "spiffe-trust-domain",
+            "spiffe-certificate",
+            "spiffe-key",
+            "spiffe-bundle",
         ];
         let directory_settings = ["directory-changes", "directory-garam-url"];
         let creation_wait = ["directory-delivery-wait"];

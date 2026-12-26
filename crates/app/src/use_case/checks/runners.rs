@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::access::spiffe::SpiffeId;
 use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use crate::domain::tenancy::name::{Label, OrganisationName};
@@ -18,6 +19,7 @@ use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::runners::{
     PoolRequest, PoolRunner, Runners, RunnersError, Scope,
 };
+use crate::use_case::access::authentication::new_principal_id;
 use crate::use_case::access::principals::known_principal;
 use crate::use_case::access::require;
 
@@ -66,6 +68,21 @@ impl RunnersService {
 }
 
 impl RunnersService {
+    /// Where a registration in `scope` goes in `organisation`.
+    async fn placement(
+        &self,
+        organisation: &OrganisationName,
+        scope: &Scope,
+    ) -> Result<Placement, RunnersError> {
+        Ok(match scope {
+            Scope::Pool(name) => Placement::Pool(name.clone()),
+            Scope::Organisation => Placement::Organisation,
+            Scope::Repository(name) => {
+                Placement::Repository(self.directory.find_repository(organisation, name).await?)
+            }
+        })
+    }
+
     async fn require_admin(
         &self,
         caller: &Caller,
@@ -116,14 +133,43 @@ impl Runners for RunnersService {
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
-        let placement = match scope {
-            Scope::Pool(name) => Placement::Pool(name.clone()),
-            Scope::Organisation => Placement::Organisation,
-            Scope::Repository(name) => {
-                Placement::Repository(self.directory.find_repository(organisation, name).await?)
-            }
-        };
+        let placement = self.placement(organisation, scope).await?;
         known_principal(&*self.principals, principal).await?;
+        Ok(self
+            .registry
+            .register(NewRegistration {
+                organisation: organisation.clone(),
+                placement,
+                principal,
+                labels,
+            })
+            .await?)
+    }
+
+    async fn register_workload(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        scope: &Scope,
+        id: &SpiffeId,
+        labels: BTreeSet<Label>,
+    ) -> Result<RegistrationId, RunnersError> {
+        self.require_admin(caller, organisation).await?;
+        let placement = self.placement(organisation, scope).await?;
+        // Checked before the principal is made, so that a registration the registry would refuse
+        // for its pool leaves no principal behind.
+        if let Placement::Pool(name) = &placement
+            && !self
+                .registry
+                .pools(organisation)
+                .await?
+                .iter()
+                .any(|pool| &pool.name == name)
+        {
+            return Err(RunnerRegistryError::NoPool(name.clone()).into());
+        }
+        let new = new_principal_id().map_err(|_| RunnersError::Entropy)?;
+        let principal = self.principals.resolve(id.identity(), new).await?;
         Ok(self
             .registry
             .register(NewRegistration {

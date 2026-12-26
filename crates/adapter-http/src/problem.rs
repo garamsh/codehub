@@ -640,6 +640,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Registry(error) => error.into(),
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
+            RunnersError::Entropy => Self::internal(),
         }
     }
 }

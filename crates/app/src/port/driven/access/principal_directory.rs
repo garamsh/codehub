@@ -21,6 +21,17 @@ pub trait PrincipalDirectory: Send + Sync {
         new: PrincipalId,
     ) -> Result<PrincipalId, PrincipalDirectoryError>;
 
+    /// The principal `identity` is linked to; `None` where it is linked to none, and no principal
+    /// is kept for it.
+    ///
+    /// # Errors
+    ///
+    /// [`PrincipalDirectoryError::Backend`] where the directory fails.
+    async fn find(
+        &self,
+        identity: &Identity,
+    ) -> Result<Option<PrincipalId>, PrincipalDirectoryError>;
+
     /// Links `identity` to `principal`, after the identities linked to it already. Linking an
     /// identity to the principal it is linked to changes nothing.
     ///
