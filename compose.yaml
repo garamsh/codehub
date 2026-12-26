@@ -342,7 +342,8 @@ configs:
   # signs, by the JWKS of their one key, for the service and from the issuer codehub names
   # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays. It
   # takes Docker's schema2 manifests and manifest lists besides OCI's (`compat`), as `docker push`
-  # sends them.
+  # sends them. It gives a request and its answer an hour each (`readTimeout`, `writeTimeout`), as
+  # the chart does, where its default of 60 seconds cuts off a large layer on a slow link.
   registry:
     content: |
       {
@@ -365,6 +366,8 @@ configs:
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
+          "readTimeout": "3600s",
+          "writeTimeout": "3600s",
           "compat": ["docker2s2"],
           "auth": {
             "bearer": {
@@ -394,6 +397,8 @@ configs:
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
+          "readTimeout": "3600s",
+          "writeTimeout": "3600s",
           "tls": {
             "cert": "/keys/zot-svid.pem",
             "key": "/keys/zot-svid-key.pem",
