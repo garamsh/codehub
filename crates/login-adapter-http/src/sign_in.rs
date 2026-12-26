@@ -1,0 +1,311 @@
+//! Signing in, with a passkey or a recovery code, and signing out.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use login::port::driving::passkey::ceremonies::PasskeyError;
+use login::port::driving::people::accounts::PeopleError;
+use serde_json::{Value, json};
+
+use crate::LoginRoutes;
+use crate::form::{Form, json, query};
+use crate::pages::{escape, failed, form, page, see_other};
+use crate::session::{CEREMONY_COOKIE, SESSION_COOKIE, SameSite, clear_cookie, cookie, set_cookie};
+use crate::webauthn;
+
+/// The sign-in page.
+pub(crate) const SIGN_IN_PATH: &str = "/sign-in";
+
+/// Where the page signed into goes when the sign-in names nowhere else.
+pub(crate) const ACCOUNT_PATH: &str = "/account";
+
+/// The longest address a sign-in returns to.
+const NEXT_MAX_BYTES: usize = 1024;
+
+/// Where a sign-in returns to: a path of this module, so a link cannot send the person who signs
+/// in to another site.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Next(String);
+
+impl Next {
+    /// `written` where it is a path of this module, starting with one `/` and holding only
+    /// visible ASCII, and [`ACCOUNT_PATH`] otherwise.
+    pub(crate) fn of(written: Option<&str>) -> Self {
+        let local = written.filter(|path| {
+            let bytes = path.as_bytes();
+            bytes.len() <= NEXT_MAX_BYTES
+                && bytes.first() == Some(&b'/')
+                && !matches!(bytes.get(1), Some(b'/' | b'\\'))
+                && bytes
+                    .iter()
+                    .all(|byte| (0x21..0x7f).contains(byte) && *byte != b'\\')
+        });
+        Self(local.unwrap_or(ACCOUNT_PATH).to_owned())
+    }
+
+    /// The path.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The sign-in page's address that returns here.
+    pub(crate) fn sign_in(&self) -> String {
+        let encoded: String = form_urlencoded::byte_serialize(self.0.as_bytes()).collect();
+        format!("{SIGN_IN_PATH}?next={encoded}")
+    }
+}
+
+/// The session token the browser presents, if it presents one.
+pub(crate) fn session(headers: &HeaderMap) -> Option<&str> {
+    cookie(headers, SESSION_COOKIE)
+}
+
+/// `answer` with the browser told to keep `token` as its session.
+pub(crate) fn signed_in(mut answer: Response, token: &str) -> Response {
+    match set_cookie(SESSION_COOKIE, token, SameSite::Lax, None) {
+        Some(value) => {
+            answer.headers_mut().append(header::SET_COOKIE, value);
+            answer
+        }
+        None => failed(&"a session token that is no cookie value"),
+    }
+}
+
+/// The sign-in page, or where it returns to for a browser signed in already.
+pub(crate) async fn show(
+    State(routes): State<Arc<LoginRoutes>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let next = Next::of(query(&uri).as_ref().and_then(|form| form.get("next")));
+    if let Some(token) = session(&headers) {
+        match routes.people.signed_in(token, (routes.clock)()).await {
+            Ok(Some(_)) => return see_other(next.as_str()),
+            Ok(None) => {}
+            Err(error) => return failed(&error),
+        }
+    }
+    sign_in_page(StatusCode::OK, &next, "")
+}
+
+/// The sign-in page returning to `next`, with `notice`, HTML its caller escaped, above it.
+fn sign_in_page(status: StatusCode, next: &Next, notice: &str) -> Response {
+    let next = next.as_str();
+    let passkey = format!(
+        "<p><button type=\"button\" data-passkey=\"sign-in\" data-next=\"{}\" data-status=\"passkey-status\">Sign in with a passkey</button></p><p id=\"passkey-status\" role=\"status\"></p>",
+        escape(next)
+    );
+    let recovery = form(
+        "/sign-in/recovery",
+        &[("next", next)],
+        "<p><label>Recovery code <input name=\"code\" autocomplete=\"one-time-code\" required></label></p>",
+        "Sign in with a recovery code",
+    );
+    page(
+        status,
+        "Sign in",
+        &format!("{notice}{passkey}<h2>Lost your passkey?</h2>{recovery}"),
+    )
+}
+
+/// Signs in with the recovery code the form carries, counting the attempt against where the
+/// request came from.
+pub(crate) async fn recover(
+    State(routes): State<Arc<LoginRoutes>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(form) = Form::parse(&body) else {
+        return bad_form();
+    };
+    let next = Next::of(form.get("next"));
+    let source = routes.trusted_proxies.source(peer.ip(), &headers);
+    let code = form.get("code").unwrap_or_default();
+    match routes.people.recover(code, source, (routes.clock)()).await {
+        Ok(token) => signed_in(see_other(next.as_str()), token.as_str()),
+        Err(PeopleError::UnknownCode) => sign_in_page(
+            StatusCode::BAD_REQUEST,
+            &next,
+            "<p role=\"alert\">That recovery code matches none kept, or it was used already.</p>",
+        ),
+        Err(PeopleError::TooManyAttempts) => sign_in_page(
+            StatusCode::TOO_MANY_REQUESTS,
+            &next,
+            "<p role=\"alert\">Too many recovery codes were tried from here lately. Try again in a quarter of an hour.</p>",
+        ),
+        Err(
+            error @ (PeopleError::NotSignedIn
+            | PeopleError::NotAdmin
+            | PeopleError::InvalidName(_)
+            | PeopleError::UnknownInvitation
+            | PeopleError::UnknownPerson
+            | PeopleError::Entropy
+            | PeopleError::Store(_)),
+        ) => failed(&error),
+    }
+}
+
+/// The answer to a form that could not be read.
+pub(crate) fn bad_form() -> Response {
+    page(
+        StatusCode::BAD_REQUEST,
+        "Refused",
+        "<p>The form sent a field more than once.</p>",
+    )
+}
+
+/// Starts a passkey sign-in: the options for the browser, and its token in a cookie of its own.
+pub(crate) async fn begin_passkey(State(routes): State<Arc<LoginRoutes>>) -> Response {
+    match routes.passkeys.begin_sign_in((routes.clock)()).await {
+        Ok(started) => {
+            let mut answer = json(StatusCode::OK, &webauthn::request(&started.options));
+            let lifetime = started.options.timeout;
+            match set_cookie(
+                CEREMONY_COOKIE,
+                started.ceremony.as_str(),
+                SameSite::Strict,
+                Some(lifetime),
+            ) {
+                Some(value) => {
+                    answer.headers_mut().append(header::SET_COOKIE, value);
+                    answer
+                }
+                None => passkey_failed(&"a ceremony token that is no cookie value"),
+            }
+        }
+        Err(error) => passkey_refused(&error),
+    }
+}
+
+/// Finishes the passkey sign-in the browser's ceremony cookie names with the response it sent:
+/// the browser is signed in and told where to go.
+pub(crate) async fn finish_passkey(
+    State(routes): State<Arc<LoginRoutes>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+        return refused_json(StatusCode::BAD_REQUEST, "the response is not JSON");
+    };
+    let (Ok(response), Ok(next)) = (
+        webauthn::assertion(&body),
+        webauthn::text_member(&body, "next"),
+    ) else {
+        return unreadable();
+    };
+    let next = Next::of(Some(next));
+    let ceremony = cookie(&headers, CEREMONY_COOKIE).unwrap_or_default();
+    match routes
+        .passkeys
+        .finish_sign_in(ceremony, &response, (routes.clock)())
+        .await
+    {
+        Ok(token) => {
+            let mut answer = signed_in(
+                json(StatusCode::OK, &json!({ "redirect": next.as_str() })),
+                token.as_str(),
+            );
+            if let Some(clear) = clear_cookie(CEREMONY_COOKIE) {
+                answer.headers_mut().append(header::SET_COOKIE, clear);
+            }
+            answer
+        }
+        Err(error) => passkey_refused(&error),
+    }
+}
+
+/// The answer to a response the passkey script sent that could not be read.
+pub(crate) fn unreadable() -> Response {
+    refused_json(
+        StatusCode::BAD_REQUEST,
+        "the response lacks a member, or one is not base64url",
+    )
+}
+
+/// A JSON refusal the passkey script shows.
+pub(crate) fn refused_json(status: StatusCode, message: &str) -> Response {
+    json(status, &json!({ "error": message }))
+}
+
+/// A JSON failure, logged and not shown.
+fn passkey_failed(failure: &dyn std::fmt::Display) -> Response {
+    tracing::warn!(%failure, "the login module failed a passkey ceremony");
+    refused_json(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the sign-in service could not answer; try again later",
+    )
+}
+
+/// The JSON answer to a passkey ceremony refused or failed.
+pub(crate) fn passkey_refused(error: &PasskeyError) -> Response {
+    match error {
+        PasskeyError::NotSignedIn => refused_json(StatusCode::UNAUTHORIZED, "sign in first"),
+        PasskeyError::UnknownCeremony
+        | PasskeyError::UnknownCredential
+        | PasskeyError::CredentialTaken
+        | PasskeyError::Refused(_) => refused_json(StatusCode::BAD_REQUEST, &error.to_string()),
+        PasskeyError::Entropy | PasskeyError::Store(_) | PasskeyError::People(_) => {
+            passkey_failed(error)
+        }
+    }
+}
+
+/// Ends the browser's session and forgets its cookie.
+pub(crate) async fn sign_out(
+    State(routes): State<Arc<LoginRoutes>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(token) = session(&headers)
+        && let Err(error) = routes.people.sign_out(token).await
+    {
+        return failed(&error);
+    }
+    let mut answer = see_other(SIGN_IN_PATH);
+    if let Some(clear) = clear_cookie(SESSION_COOKIE) {
+        answer.headers_mut().append(header::SET_COOKIE, clear);
+    }
+    answer.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_returns_only_to_a_path_of_this_module() {
+        for kept in ["/device?user_code=BCDF-GHJK", "/account", "/people"] {
+            assert_eq!(Next::of(Some(kept)).as_str(), kept);
+        }
+        for replaced in [
+            None,
+            Some(""),
+            Some("https://evil.example/"),
+            Some("//evil.example/"),
+            Some("/\\evil.example"),
+            Some("/a\\b"),
+            Some("device"),
+            Some("/a b"),
+            Some("/a\nb"),
+            Some("/é"),
+        ] {
+            assert_eq!(Next::of(replaced).as_str(), ACCOUNT_PATH, "{replaced:?}");
+        }
+        assert_eq!(
+            Next::of(Some(&format!("/{}", "a".repeat(NEXT_MAX_BYTES)))).as_str(),
+            ACCOUNT_PATH
+        );
+    }
+
+    #[test]
+    fn the_sign_in_address_carries_where_it_returns_encoded() {
+        assert_eq!(
+            Next::of(Some("/device?user_code=BCDF-GHJK")).sign_in(),
+            "/sign-in?next=%2Fdevice%3Fuser_code%3DBCDF-GHJK"
+        );
+    }
+}
