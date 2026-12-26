@@ -42,6 +42,8 @@ pub fn breaks(moves: &[Recorded<MoveRecord>]) -> Vec<Broken> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use super::*;
     use crate::domain::digest::CommitName;
     use crate::domain::field::{Id, Text, Time};
@@ -76,16 +78,16 @@ mod tests {
                     reference: Text::from("main"),
                     before: (n > 1).then(|| commit(n - 1)),
                     after: Some(commit(n)),
-                    arrived: Vec::new(),
-                    left: Vec::new(),
+                    arrived: BTreeSet::new(),
+                    left: BTreeSet::new(),
                     undoes: None,
                     carried_by: None,
                     rules: None,
                     judge: None,
-                    filled: Vec::new(),
-                    generations: Vec::new(),
-                    edits_read: Vec::new(),
-                    refs: Vec::new(),
+                    filled: BTreeMap::new(),
+                    generations: BTreeSet::new(),
+                    edits_read: BTreeSet::new(),
+                    refs: BTreeSet::new(),
                     used: None,
                 },
             };
