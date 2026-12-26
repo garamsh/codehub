@@ -21,7 +21,8 @@ The ways clients reach the system, which are the `ch` CLI and the HTTP API behin
   - `ch open <dir>` writes the workspace's base with its changes applied into an empty or absent directory, so reopening a workspace elsewhere restores the work; `--prefix <path>` limits the view, and its snapshots, to the files under that path;
   - `status`, `diff`, `describe`, `restore`, `land` and `run` (ADR 0051) run in a view first snapshot it, sending every file changed since the last snapshot in one request, and no other command snapshots;
   - paths matched by `.codehub/ignore` in the repository, in gitignore syntax, are not snapshotted unless the base holds them;
-  - a symbolic link is snapshotted as a link whose content is its target and laid out as one, never followed; a link whose target leaves the repository is refused, and no file is written through a link standing where a directory should be (ADR 0107);
+  - a symbolic link is snapshotted as a link whose content is its target and laid out as one, never followed; a link whose target leaves the repository is refused (ADR 0107);
+  - an entry unsafe to write is held back and named on standard error, and the rest laid out: `.git` and the names a filesystem reads as it, a name above 255 bytes or a path above 4095, a link whose target leaves the repository, a file under a link standing where a directory should be, and a name the filesystem takes for one the view already holds; a snapshot never sends an entry held back as deleted, and never looks at a place held back for its name or path, so a `.git` made in the view is never sent, written over or removed (ADR 0112);
   - the view keeps its own state in `.ch/` at its root, which is never snapshotted;
   - `land` in a view takes the description when `--message` is absent, closes the view, and a later command in it is refused and names `ch open`;
   - `discard` in a view closes the workspace and the view without sending the view's edits, and a view remembers its workspace's instance, so one whose workspace expired or was closed elsewhere is refused the same way (ADR 0075).
@@ -114,7 +115,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 
 ## Decided, not built
 
-- **Commits and Git names in the API and `ch`** (ADR 0112): routes, fields and output still say changeset and show SHA-256 addresses, a chunked file is marked `chunked`, and an entry that may not be laid out fails the view.
+- **Commits and Git names in the API and `ch`** (ADR 0112): routes, fields and output still say changeset and show SHA-256 addresses, and a chunked file is marked `chunked`.
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
 - **The API for an agent without a copy**: reading several paths and ranges, searching content, a view of several prefixes, edits made by the server, and sealing. The code lists files with a grant each, reads one file at a time, edits in `ch`, and records a snapshot.
 - **A landing's answers and attempt id** (ADR 0115), and a position in answers from the index (ADR 0119).

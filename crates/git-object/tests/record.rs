@@ -284,11 +284,11 @@ fn refuses_a_name_not_in_utf8_and_names_and_paths_too_long_where_git_checks_less
 fn refuses_a_link_whose_target_breaks_the_rule_of_adr_0107() {
     assert_eq!(
         check_record(&[b"l"], EntryKind::Symlink, b"../x"),
-        Err(RecordError::Link(link_target::TargetError::Escapes))
+        Err(RecordError::Link(layout_rule::link::TargetError::Escapes))
     );
     assert_eq!(
         check_record(&[b"l"], EntryKind::Symlink, b"/etc"),
-        Err(RecordError::Link(link_target::TargetError::Absolute))
+        Err(RecordError::Link(layout_rule::link::TargetError::Absolute))
     );
     // Control: the same target from a folder one below the root stays inside the repository.
     assert_eq!(

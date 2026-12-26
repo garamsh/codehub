@@ -1,5 +1,5 @@
 [package]
-name = "link-target"
+name = "layout-rule"
 version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -39,7 +39,7 @@ pub enum RecordError {
     /// The path is longer than [`MAX_PATH`] bytes.
     PathTooLong,
     /// A link's target breaks ADR 0107's rule.
-    Link(link_target::TargetError),
+    Link(layout_rule::link::TargetError),
     /// `.gitmodules` would be a link or a folder.
     GitmodulesNotFile,
     /// `.gitmodules` names a submodule that is empty or has a part `..` (`gitmodulesName`).
@@ -160,7 +160,7 @@ pub fn check_record(names: &[&[u8]], kind: EntryKind, content: &[u8]) -> Result<
             if is_gitmodules(last) {
                 return Err(RecordError::GitmodulesNotFile);
             }
-            link_target::check(content, folders.len()).map_err(RecordError::Link)
+            layout_rule::link::check(content, folders.len()).map_err(RecordError::Link)
         }
         EntryKind::Folder => Err(RecordError::Folder),
         EntryKind::Submodule => Err(RecordError::Submodule),
