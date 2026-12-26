@@ -26,7 +26,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;
 
-use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
+use crate::login_role::{
+    LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
+};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
@@ -349,6 +351,9 @@ pub enum Role {
     /// Serve the login module's OpenID Connect provider and pages on its own address and database
     /// connection (ADR 0108).
     Login(LoginRoleOptions),
+    /// Invite an admin to the login module, print the link that accepts the invitation once within
+    /// an hour, and exit.
+    LoginInviteAdmin(LoginInviteAdminOptions),
     /// Mark the object store as this installation's, and exit.
     Bucket(BucketOptions),
 }
@@ -2216,6 +2221,7 @@ mod tests {
                 login_request_timeout_seconds: 60,
                 login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
                 login_trusted_proxies: Vec::new(),
+                login_web_redirect_uris: Vec::new(),
             }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
@@ -2361,6 +2367,7 @@ mod tests {
             | Role::Migrate(_)
             | Role::Bundle(_)
             | Role::Login(_)
+            | Role::LoginInviteAdmin(_)
             | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
@@ -2614,7 +2621,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 129, "{all:?}");
+        assert_eq!(all.len(), 130, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2715,6 +2722,7 @@ mod tests {
             "login-request-timeout-seconds",
             "login-max-in-flight",
             "login-trusted-proxies",
+            "login-web-redirect-uris",
         ];
         let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let job_tokens = [
@@ -2953,6 +2961,7 @@ mod tests {
                 | Role::All(_)
                 | Role::Bundle(_)
                 | Role::Login(_)
+                | Role::LoginInviteAdmin(_)
                 | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }

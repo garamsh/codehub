@@ -1563,6 +1563,62 @@ fn refuses_the_login_role_without_its_issuer() {
 }
 
 #[test]
+fn refuses_a_login_issuer_that_is_more_than_an_https_origin() {
+    for issuer in [
+        "https://login.example.com/codehub",
+        "https://login.example.com/",
+        "https://login.example.com?tenant=a",
+        "http://login.example.com",
+    ] {
+        let set = format!("login.issuer={issuer}");
+        let refused = helm(&["-f", LOGIN, "--set", &set]).unwrap_err();
+        assert!(
+            refused.contains("login.issuer is") && refused.contains(issuer),
+            "{issuer}: {refused}"
+        );
+    }
+    // The control: an origin with a port renders.
+    assert!(
+        helm(&[
+            "-f",
+            LOGIN,
+            "--set",
+            "login.issuer=https://login.example.com:8443"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn gives_the_login_role_its_trusted_proxies_and_the_web_clients_redirect_uris_where_listed() {
+    let value = |objects: &[Value], name: &str| {
+        env(pod(objects, "Deployment", "codehub-login"), name)
+            .and_then(|entry| entry["value"].as_str())
+            .map(str::to_owned)
+    };
+    let none = render(&["-f", LOGIN]);
+    assert_eq!(value(&none, "CODEHUB_LOGIN_TRUSTED_PROXIES"), None);
+    assert_eq!(value(&none, "CODEHUB_LOGIN_WEB_REDIRECT_URIS"), None);
+
+    let listed = render(&[
+        "-f",
+        LOGIN,
+        "--set",
+        "login.trustedProxies={10.0.0.0/8,2001:db8::1}",
+        "--set",
+        "login.webRedirectUris={https://codehub.example.com/auth/callback}",
+    ]);
+    assert_eq!(
+        value(&listed, "CODEHUB_LOGIN_TRUSTED_PROXIES").as_deref(),
+        Some("10.0.0.0/8,2001:db8::1")
+    );
+    assert_eq!(
+        value(&listed, "CODEHUB_LOGIN_WEB_REDIRECT_URIS").as_deref(),
+        Some("https://codehub.example.com/auth/callback")
+    );
+}
+
+#[test]
 fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
     for (set, refusal) in [
         (

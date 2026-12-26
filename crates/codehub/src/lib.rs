@@ -88,7 +88,9 @@ mod registry;
 mod settings;
 mod telemetry;
 
-pub use login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
+pub use login_role::{
+    LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
+};
 pub use npm::{NpmError, NpmOptions};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
@@ -189,6 +191,8 @@ pub enum Error {
     Backup(String),
     /// A setting of the login module is refused; carries which and why.
     Login(String),
+    /// The operator's command could not invite an admin; carries why.
+    LoginInvitation(String),
     /// The login module's database could not be reached or schema `login` migrated.
     LoginDatabase(LoginDatabaseError),
     /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
@@ -289,6 +293,7 @@ impl fmt::Display for Error {
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
             Self::Login(reason) => write!(f, "the login module's settings are refused: {reason}"),
+            Self::LoginInvitation(reason) => write!(f, "no admin was invited: {reason}"),
             Self::LoginDatabase(error) => error.fmt(f),
             Self::Spiffe(description) => write!(
                 f,
@@ -622,7 +627,8 @@ struct Http<'a> {
 ///
 /// An [`Error`] naming the step that failed.
 pub async fn run(cli: Cli) -> Result<(), Error> {
-    let telemetry = Telemetry::install(cli.role.telemetry(), cli.role.name())?;
+    let telemetry =
+        Telemetry::install(cli.role.telemetry(), cli.role.name(), cli.role.log_output())?;
     let served = run_role(cli.role, &telemetry).await;
     telemetry.shutdown().await;
     served
@@ -656,6 +662,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
             )
             .await
         }
+        Role::LoginInviteAdmin(options) => login_role::invite_admin(&options).await,
         Role::Worker(options) => work(&options, telemetry).await,
         Role::Bundle(options) => bundle::run(&options).await,
         Role::Bucket(options) => match &options.command {

@@ -19,6 +19,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use tokio::task::JoinHandle;
 use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
@@ -101,6 +102,7 @@ impl Role {
             Self::All(options) => &options.telemetry,
             Self::Bundle(options) => options.telemetry(),
             Self::Login(options) => &options.telemetry,
+            Self::LoginInviteAdmin(options) => &options.telemetry,
             Self::Bucket(options) => match &options.command {
                 BucketCommand::Claim(options) => &options.deployment.telemetry,
             },
@@ -117,9 +119,34 @@ impl Role {
             Self::All(_) => "all",
             Self::Bundle(_) => "bundle",
             Self::Login(_) => "login",
+            Self::LoginInviteAdmin(_) => "login-invite-admin",
             Self::Bucket(_) => "bucket",
         }
     }
+
+    /// Where the role's log goes: a role whose standard output is its answer logs beside it.
+    pub(crate) const fn log_output(&self) -> LogOutput {
+        match self {
+            Self::LoginInviteAdmin(_) => LogOutput::Stderr,
+            Self::Api(_)
+            | Self::RunnerApi(_)
+            | Self::Worker(_)
+            | Self::Migrate(_)
+            | Self::All(_)
+            | Self::Bundle(_)
+            | Self::Login(_)
+            | Self::Bucket(_) => LogOutput::Stdout,
+        }
+    }
+}
+
+/// Where the log is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LogOutput {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
 }
 
 /// The installed telemetry: the metrics recorder the scrape renders, and the tracer provider whose
@@ -232,8 +259,12 @@ impl Telemetry {
     /// Installs the metrics recorder, the trace context propagator and the subscriber that logs and
     /// exports spans, for the process of `role`. Spans are exported where the environment names an
     /// OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`); they always carry trace ids, so a log line
-    /// names its trace either way.
-    pub(crate) fn install(options: &TelemetryOptions, role: &'static str) -> Result<Self, Error> {
+    /// names its trace either way. The log is written to `output`.
+    pub(crate) fn install(
+        options: &TelemetryOptions,
+        role: &'static str,
+        output: LogOutput,
+    ) -> Result<Self, Error> {
         let metrics = PrometheusBuilder::new()
             .set_buckets(SECONDS_BUCKETS)
             .map_err(|error| Error::Telemetry(format!("setting the buckets: {error}")))?
@@ -253,7 +284,10 @@ impl Telemetry {
 
         let filter = EnvFilter::try_new(&options.log_filter)
             .map_err(|error| Error::Telemetry(format!("--log-filter: {error}")))?;
-        let lines = tracing_subscriber::fmt::layer().with_writer(std::io::stdout);
+        let lines = tracing_subscriber::fmt::layer().with_writer(match output {
+            LogOutput::Stdout => BoxMakeWriter::new(std::io::stdout),
+            LogOutput::Stderr => BoxMakeWriter::new(std::io::stderr),
+        });
         // The filter is the log's: the spans the trace export takes are the ones at INFO and
         // above, and the database's statement and acquire events, whatever the log keeps.
         let lines = match options.log_format {

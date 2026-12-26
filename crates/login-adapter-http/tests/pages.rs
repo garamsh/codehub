@@ -15,9 +15,10 @@ use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{
-    ADMIN_CODE, Answer, Harness, ISSUER, NOW, admin, harness, harness_trusting, post, send,
+    ADMIN_CODE, Answer, Harness, ISSUER, LOOPBACK_URI, NOW, REDIRECT_URI, admin, harness,
+    harness_trusting, post, send,
 };
-use login::port::driven::provider::suspensions::Suspensions as _;
+use login::port::driven::provider::directory::Directory as _;
 use login_adapter_http::{ProxyRange, TrustedProxies};
 use serde_json::{Value, json};
 
@@ -953,4 +954,352 @@ async fn looking_up_a_code_no_device_shows_is_refused_and_counted() {
 
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(!limited.text.contains("value=\"approve\""));
+}
+
+#[tokio::test]
+async fn passkey_sign_ins_over_their_addresss_limit_are_answered_429_and_start_nothing() {
+    let harness = harness_trusting(TrustedProxies::new(vec!["192.0.2.0/24".parse().unwrap()]));
+    let start = |from: &str| {
+        from_page(
+            "POST",
+            "/sign-in/passkey/options",
+            &[],
+            Some(("application/json", "{}".to_owned())),
+            Some(from),
+        )
+    };
+    // Addresses of one IPv6 /64 count as one.
+    for host in 0..60 {
+        let started = send(&harness.router, start(&format!("2001:db8:1:2::{host:x}"))).await;
+        assert_eq!(started.status, StatusCode::OK, "{}", started.text);
+    }
+
+    let limited = send(&harness.router, start("2001:db8:1:2:ffff::1")).await;
+
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers.get(header::RETRY_AFTER).unwrap(), "300");
+    assert_eq!(set_cookie(&limited, CEREMONY), None);
+    // The control: the next /64 has a limit of its own.
+    let other = send(&harness.router, start("2001:db8:1:3::1")).await;
+    assert_eq!(other.status, StatusCode::OK);
+}
+
+/// The code verifier of RFC 7636, appendix B, and its `S256` challenge.
+const PKCE: (&str, &str) = (
+    "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+);
+
+/// A request of `codehub-web` for `openid profile`, state `a&b` and nonce `n-1`, as a form or a
+/// query writes it, with `more` after it.
+#[cfg(test)]
+fn authorization(redirect_uri: &str, more: &[(&str, &str)]) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("response_type", "code"),
+            ("client_id", "codehub-web"),
+            ("redirect_uri", redirect_uri),
+            ("scope", "openid profile"),
+            ("state", "a&b"),
+            ("code_challenge", PKCE.1),
+            ("code_challenge_method", "S256"),
+            ("nonce", "n-1"),
+        ])
+        .extend_pairs(more)
+        .finish()
+}
+
+/// The parameters a redirect to a client carries, after `uri` and `separator`.
+#[cfg(test)]
+fn answered(answer: &Answer, uri: &str, separator: char) -> Vec<(String, String)> {
+    assert_eq!(answer.status, StatusCode::SEE_OTHER, "{}", answer.text);
+    let query = location(answer)
+        .unwrap()
+        .strip_prefix(uri)
+        .and_then(|rest| rest.strip_prefix(separator))
+        .unwrap_or_else(|| panic!("not to the client: {:?}", location(answer)));
+    form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+/// `(name, value)` as [`answered`] lists it.
+#[cfg(test)]
+fn pair(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+#[tokio::test]
+async fn an_authorization_request_goes_through_sign_in_and_consent_to_tokens() {
+    let harness = harness();
+    let request = authorization(REDIRECT_URI, &[("resource", "ignored")]);
+
+    // Nobody is signed in: the browser signs in and comes back to the same request.
+    let asked = send(
+        &harness.router,
+        page(&format!("/authorize?{request}"), None),
+    )
+    .await;
+    assert_eq!(asked.status, StatusCode::SEE_OTHER, "{}", asked.text);
+    let next = location(&asked)
+        .unwrap()
+        .strip_prefix("/sign-in?next=")
+        .unwrap()
+        .to_owned();
+    let signed_in = send(
+        &harness.router,
+        form(
+            "/sign-in/recovery",
+            &format!("code={ADMIN_CODE}&next={next}"),
+            None,
+        ),
+    )
+    .await;
+    let session = set_cookie(&signed_in, SESSION).unwrap().0;
+    let back = location(&signed_in).unwrap().to_owned();
+    assert!(back.starts_with("/authorize?"), "{back}");
+
+    let shown = send(&harness.router, page(&back, Some(&session))).await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text);
+    for told in [
+        "codehub-web",
+        "openid",
+        "profile",
+        "Admin",
+        "Approve",
+        "Deny",
+    ] {
+        assert!(shown.text.contains(told), "{told}: {}", shown.text);
+    }
+    let policy = shown.headers.get("content-security-policy").unwrap();
+    assert!(
+        policy
+            .to_str()
+            .unwrap()
+            .contains("form-action 'self' https://app.example.com;"),
+        "{policy:?}"
+    );
+
+    harness.now.store(NOW + 7, Ordering::SeqCst);
+    let approved = send(
+        &harness.router,
+        form(
+            "/authorize",
+            &format!(
+                "{}&decision=approve",
+                back.trim_start_matches("/authorize?")
+            ),
+            Some(&session),
+        ),
+    )
+    .await;
+    let answer = answered(&approved, REDIRECT_URI, '?');
+    assert_eq!(answer.len(), 2, "{answer:?}");
+    assert_eq!(answer[1], pair("state", "a&b"));
+    assert_eq!(answer[0].0, "code");
+
+    let redeemed = send(
+        &harness.router,
+        post(
+            "/oauth/token",
+            &form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("grant_type", "authorization_code"),
+                    ("client_id", "codehub-web"),
+                    ("code", &answer[0].1),
+                    ("redirect_uri", REDIRECT_URI),
+                    ("code_verifier", PKCE.0),
+                ])
+                .finish(),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(redeemed.status, StatusCode::OK, "{}", redeemed.text);
+    assert!(redeemed.json()["id_token"].is_string());
+    let claims = harness.signing.id_tokens().pop().unwrap();
+    assert_eq!(claims.subject, admin());
+    assert_eq!(claims.nonce.as_deref(), Some("n-1"));
+    assert_eq!(claims.authenticated_at, Some(NOW));
+    assert_eq!(claims.name.unwrap().as_str(), "Admin");
+}
+
+#[tokio::test]
+async fn a_denied_request_is_told_to_the_client_and_gets_no_code() {
+    let harness = harness();
+    let session = admin_session(&harness).await;
+    // This client's address holds a query of its own, which stays.
+    let request = authorization(LOOPBACK_URI, &[]);
+    let shown = send(
+        &harness.router,
+        page(&format!("/authorize?{request}"), Some(&session)),
+    )
+    .await;
+    let policy = shown.headers.get("content-security-policy").unwrap();
+    assert!(
+        policy
+            .to_str()
+            .unwrap()
+            .contains("form-action 'self' http:;"),
+        "{policy:?}"
+    );
+
+    let denied = send(
+        &harness.router,
+        form(
+            "/authorize",
+            &format!("{request}&decision=deny"),
+            Some(&session),
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        answered(&denied, LOOPBACK_URI, '&'),
+        vec![pair("error", "access_denied"), pair("state", "a&b")]
+    );
+    // A form that decides nothing is asked again.
+    let undecided = send(
+        &harness.router,
+        form("/authorize", &request, Some(&session)),
+    )
+    .await;
+    assert_eq!(undecided.status, StatusCode::OK);
+    assert!(undecided.text.contains("Approve"));
+}
+
+#[tokio::test]
+async fn a_request_naming_no_registered_client_or_address_is_told_on_the_page_alone() {
+    let harness = harness();
+    let session = admin_session(&harness).await;
+    for request in [
+        authorization("https://evil.example/callback", &[]),
+        authorization(REDIRECT_URI, &[]).replace("codehub-web", "nobody"),
+        authorization(REDIRECT_URI, &[("state", "again")]),
+    ] {
+        let refused = send(
+            &harness.router,
+            page(&format!("/authorize?{request}"), Some(&session)),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{request}");
+        assert_eq!(location(&refused), None);
+    }
+    // Any other refusal goes to the client.
+    let unknown_scope = authorization(REDIRECT_URI, &[]).replace("profile", "email");
+    let refused = send(
+        &harness.router,
+        page(&format!("/authorize?{unknown_scope}"), None),
+    )
+    .await;
+    assert_eq!(
+        answered(&refused, REDIRECT_URI, '?')[0],
+        pair("error", "invalid_scope")
+    );
+}
+
+#[tokio::test]
+async fn a_decision_from_another_origin_or_without_a_session_approves_nothing() {
+    let harness = harness();
+    let session = admin_session(&harness).await;
+    let decision = format!("{}&decision=approve", authorization(REDIRECT_URI, &[]));
+
+    let forged = Request::post("/authorize")
+        .header(header::ORIGIN, "https://app.example.com")
+        .header(header::COOKIE, format!("{SESSION}={session}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(decision.clone()))
+        .unwrap();
+    assert_eq!(
+        send(&harness.router, forged).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let signed_out = send(&harness.router, form("/authorize", &decision, None)).await;
+    assert!(
+        location(&signed_out)
+            .unwrap()
+            .starts_with("/sign-in?next=%2Fauthorize"),
+        "{:?}",
+        location(&signed_out)
+    );
+    // The control: the same form from the page with the session is approved.
+    let approved = send(
+        &harness.router,
+        form("/authorize", &decision, Some(&session)),
+    )
+    .await;
+    assert_eq!(answered(&approved, REDIRECT_URI, '?')[0].0, "code");
+}
+
+#[tokio::test]
+async fn a_request_that_lets_no_page_be_shown_is_told_what_it_lacks() {
+    let harness = harness();
+    let session = admin_session(&harness).await;
+    let silent = format!(
+        "/authorize?{}",
+        authorization(REDIRECT_URI, &[("prompt", "none")])
+    );
+
+    for (session, error) in [
+        (None, "login_required"),
+        (Some(session.as_str()), "consent_required"),
+    ] {
+        let answer = send(&harness.router, page(&silent, session)).await;
+        assert_eq!(
+            answered(&answer, REDIRECT_URI, '?'),
+            vec![pair("error", error), pair("state", "a&b")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_for_a_new_sign_in_is_shown_only_after_one() {
+    for asked in [("prompt", "login"), ("max_age", "10")] {
+        let harness = harness();
+        let old = admin_session(&harness).await;
+        harness.now.store(NOW + 20, Ordering::SeqCst);
+        let request = format!("/authorize?{}", authorization(REDIRECT_URI, &[asked]));
+
+        let sent = send(&harness.router, page(&request, Some(&old))).await;
+        let sign_in = location(&sent).unwrap().to_owned();
+        assert!(
+            sign_in.starts_with("/sign-in?next="),
+            "{asked:?}: {sign_in}"
+        );
+        // The page asks though the browser is signed in, and going back without signing in again
+        // is sent here once more.
+        let asking = send(&harness.router, page(&sign_in, Some(&old))).await;
+        assert_eq!(asking.status, StatusCode::OK, "{asked:?}");
+        let next = sign_in.trim_start_matches("/sign-in?next=").to_owned();
+        let (_, back) = form_urlencoded::parse(format!("next={next}").as_bytes())
+            .into_owned()
+            .next()
+            .unwrap();
+        let skipped = send(&harness.router, page(&back, Some(&old))).await;
+        assert_eq!(location(&skipped), Some(sign_in.as_str()), "{asked:?}");
+
+        // A sign-in since then is taken, however long the person then reads the page.
+        common::give_admin_code(&harness.people);
+        let new = admin_session(&harness).await;
+        harness.now.store(NOW + 60, Ordering::SeqCst);
+        let shown = send(&harness.router, page(&back, Some(&new))).await;
+        assert_eq!(shown.status, StatusCode::OK, "{asked:?}: {}", shown.text);
+        assert!(shown.text.contains("Approve"));
+    }
+}
+
+#[tokio::test]
+async fn a_request_too_long_to_return_to_is_refused_before_the_sign_in() {
+    let harness = harness();
+    let request = authorization(REDIRECT_URI, &[("login_hint", "x"), ("max_age", "1")])
+        .replace("n-1", &"n".repeat(4_096));
+
+    let refused = send(
+        &harness.router,
+        page(&format!("/authorize?{request}"), None),
+    )
+    .await;
+
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text.contains("too long"));
 }

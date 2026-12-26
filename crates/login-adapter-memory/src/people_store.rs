@@ -1,21 +1,21 @@
 //! The people's state in a mutex, forgotten with the process; it answers the provider's
-//! [`Suspensions`] too.
+//! [`Directory`] too.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
-use login::domain::people::person::Person;
+use login::domain::people::person::{Person, PersonName};
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
-use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
+use login::port::driven::provider::directory::{Directory, DirectoryError};
 
 use crate::MemoryGrantStore;
 
-/// A [`PeopleStore`] in memory, which serves [`Suspensions`] from the people it keeps and revokes
+/// A [`PeopleStore`] in memory, which serves [`Directory`] from the people it keeps and revokes
 /// a suspended person's grants in the provider's [`MemoryGrantStore`].
 #[derive(Debug)]
 pub struct MemoryPeopleStore {
@@ -52,6 +52,9 @@ impl MemoryPeopleStore {
 
     /// Keeps `person` directly, as a test's first admin, whom no invitation made.
     pub fn put_person(&self, person: Person) {
+        if person.suspended {
+            self.grants.suspend(&person.subject);
+        }
         self.state().people.insert(person.subject, person);
     }
 
@@ -91,6 +94,7 @@ impl State {
             Session {
                 token: session.token,
                 subject,
+                authenticated_at: Some(session.authenticated_at),
                 expires_at: session.expires_at,
             },
         );
@@ -275,7 +279,7 @@ impl PeopleStore for MemoryPeopleStore {
             .invitations
             .retain(|invitation| invitation.invited_by != Some(*subject));
         // Under the people's lock, so that the revocation is one step with the suspension.
-        self.grants.revoke_grants_of(subject);
+        self.grants.suspend(subject);
         Ok(StandingChange::Made)
     }
 
@@ -288,6 +292,7 @@ impl PeopleStore for MemoryPeopleStore {
         let change = state.may_change_standing(by, subject);
         if let (StandingChange::Made, Some(person)) = (change, state.people.get_mut(subject)) {
             person.suspended = false;
+            self.grants.unsuspend(subject);
         }
         Ok(change)
     }
@@ -312,13 +317,27 @@ impl PeopleStore for MemoryPeopleStore {
 }
 
 #[async_trait::async_trait]
-impl Suspensions for MemoryPeopleStore {
-    async fn suspended(&self, subject: &Subject) -> Result<bool, SuspensionsError> {
+impl Directory for MemoryPeopleStore {
+    async fn suspended(&self, subject: &Subject) -> Result<bool, DirectoryError> {
         Ok(self
             .state()
             .people
             .get(subject)
             .is_some_and(|person| person.suspended))
+    }
+
+    async fn name(&self, subject: &Subject) -> Result<Option<PersonName>, DirectoryError> {
+        let state = self.state();
+        Ok(state.people.get(subject).map(|person| person.name.clone()))
+    }
+
+    async fn admit(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, DirectoryError> {
+        Ok(self.state().admit_attempt(key, limit, now))
     }
 }
 
@@ -326,12 +345,12 @@ impl Suspensions for MemoryPeopleStore {
 mod tests {
     use std::net::IpAddr;
 
-    use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+    use login::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 
     use super::State;
 
     fn recovery(address: [u8; 4]) -> AttemptKey {
-        AttemptKey::recovery(RecoverySource::from(IpAddr::from(address)))
+        AttemptKey::recovery(RequestSource::from(IpAddr::from(address)))
     }
 
     #[test]

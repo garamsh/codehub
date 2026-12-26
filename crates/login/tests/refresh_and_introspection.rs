@@ -8,8 +8,8 @@ pub mod common;
 use std::sync::Arc;
 
 use common::{
-    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, UnreadableSuspensions, harness,
-    harness_reading, harness_with, subject,
+    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, UnreadableDirectory, harness,
+    harness_reading, harness_with, here, subject,
 };
 use login::domain::people::person::Person;
 use login::domain::provider::device::Decision;
@@ -23,7 +23,10 @@ use login::use_case::provider::Provider;
 /// The tokens `client_id`, a device client, gets for subject 1 with `scope`, approved at [`NOW`].
 #[cfg(test)]
 async fn tokens(provider: &Provider, client_id: &str, scope: &str) -> TokenAnswer {
-    let started = provider.start(client_id, Some(scope), NOW).await.unwrap();
+    let started = provider
+        .start(client_id, Some(scope), here(), NOW)
+        .await
+        .unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -103,8 +106,8 @@ async fn a_refresh_token_of_a_suspended_person_is_refused_while_their_grant_stan
 
 #[tokio::test]
 async fn nothing_is_issued_where_the_suspensions_cannot_be_read() {
-    let provider = harness_reading(Arc::new(UnreadableSuspensions));
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let provider = harness_reading(Arc::new(UnreadableDirectory));
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -124,7 +127,7 @@ async fn nothing_is_issued_where_the_suspensions_cannot_be_read() {
         )
         .await;
 
-    assert!(matches!(answer, Err(TokenError::Suspensions(_))));
+    assert!(matches!(answer, Err(TokenError::Directory(_))));
 }
 
 #[tokio::test]
