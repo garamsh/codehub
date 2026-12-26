@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use login::domain::people::attempt::RecoverySource;
 use login::domain::people::person::Person;
 use login::domain::people::recovery_code::hash_presented;
 use login::domain::provider::client::{Client, Clients};
@@ -278,6 +279,16 @@ pub fn subject(seed: u8) -> Subject {
     Subject::new_v7(1_766_000_000_000, [seed; ID_RANDOM_BYTES])
 }
 
+/// The source of a client at `address`.
+///
+/// # Panics
+///
+/// Where `address` is not an IP address.
+#[cfg(test)]
+pub fn source(address: &str) -> RecoverySource {
+    RecoverySource::from(address.parse::<std::net::IpAddr>().unwrap())
+}
+
 /// The recovery code of the admin in [`people`].
 pub const ADMIN_CODE: &str = "ADM1-ADM1-ADM1-ADM1";
 
@@ -298,6 +309,19 @@ pub struct PeopleHarness {
 /// Never: the in-memory store does not fail.
 #[cfg(test)]
 pub async fn people() -> PeopleHarness {
+    people_over(|store| store).await
+}
+
+/// [`people`], with the use cases over the store `wrap` makes of the in-memory one; the provider
+/// reads suspensions from the in-memory one.
+///
+/// # Panics
+///
+/// Never: the in-memory store does not fail.
+#[cfg(test)]
+pub async fn people_over(
+    wrap: impl FnOnce(Arc<MemoryPeopleStore>) -> Arc<dyn PeopleStore>,
+) -> PeopleHarness {
     let store = Arc::new(MemoryPeopleStore::new());
     store.put_person(Person {
         subject: subject(9),
@@ -317,7 +341,7 @@ pub async fn people() -> PeopleHarness {
         settings(),
     ));
     PeopleHarness {
-        accounts: Accounts::new(store, provider.clone(), PeopleSettings::default()),
+        accounts: Accounts::new(wrap(store), provider.clone(), PeopleSettings::default()),
         provider,
     }
 }

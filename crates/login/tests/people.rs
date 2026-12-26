@@ -5,7 +5,16 @@
 #[cfg(test)]
 pub mod common;
 
-use common::{ADMIN_CODE, INTROSPECTION, NOW, people, subject};
+use std::sync::Arc;
+
+use common::{ADMIN_CODE, INTROSPECTION, NOW, people, people_over, source, subject};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit};
+use login::domain::people::invitation::Invitation;
+use login::domain::people::person::Person;
+use login::domain::people::session::{Session, SessionStart};
+use login::domain::provider::id::Subject;
+use login::domain::provider::secret::SecretHash;
+use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
 use login::port::driving::people::accounts::{People, PeopleError};
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::{Introspected, Introspection};
@@ -19,7 +28,7 @@ const WEEK: i64 = 7 * 24 * 3_600;
 #[cfg(test)]
 async fn admin(accounts: &impl People, source: &str, now: i64) -> String {
     accounts
-        .recover(ADMIN_CODE, source, now)
+        .recover(ADMIN_CODE, common::source(source), now)
         .await
         .unwrap()
         .as_str()
@@ -115,7 +124,7 @@ async fn a_recovery_code_signs_in_once_and_new_codes_replace_the_old() {
     };
 
     let session = accounts
-        .recover(first.as_str(), "10.0.0.2", NOW)
+        .recover(first.as_str(), source("10.0.0.2"), NOW)
         .await
         .unwrap();
     assert_eq!(
@@ -123,7 +132,9 @@ async fn a_recovery_code_signs_in_once_and_new_codes_replace_the_old() {
         Some(ada.person.clone())
     );
     assert_eq!(
-        accounts.recover(first.as_str(), "10.0.0.2", NOW).await,
+        accounts
+            .recover(first.as_str(), source("10.0.0.2"), NOW)
+            .await,
         Err(PeopleError::UnknownCode)
     );
 
@@ -132,11 +143,18 @@ async fn a_recovery_code_signs_in_once_and_new_codes_replace_the_old() {
         .await
         .unwrap();
     assert_eq!(
-        accounts.recover(second.as_str(), "10.0.0.2", NOW).await,
+        accounts
+            .recover(second.as_str(), source("10.0.0.2"), NOW)
+            .await,
         Err(PeopleError::UnknownCode)
     );
     let typed = replaced[0].as_str().to_lowercase().replace('-', " ");
-    assert!(accounts.recover(&typed, "10.0.0.2", NOW).await.is_ok());
+    assert!(
+        accounts
+            .recover(&typed, source("10.0.0.2"), NOW)
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -148,26 +166,167 @@ async fn recovery_attempts_are_limited_per_source_until_the_window_passes() {
     for _ in 0..5 {
         assert_eq!(
             accounts
-                .recover("0000-0000-0000-0000", "10.0.0.3", NOW)
+                .recover("0000-0000-0000-0000", source("10.0.0.3"), NOW)
                 .await,
             Err(PeopleError::UnknownCode)
         );
     }
     assert_eq!(
-        accounts.recover(ADMIN_CODE, "10.0.0.3", NOW + 1).await,
+        accounts
+            .recover(ADMIN_CODE, source("10.0.0.3"), NOW + 1)
+            .await,
         Err(PeopleError::TooManyAttempts)
     );
     assert!(
         accounts
-            .recover(ADMIN_CODE, "10.0.0.4", NOW + 1)
+            .recover(ADMIN_CODE, source("10.0.0.4"), NOW + 1)
             .await
             .is_ok()
     );
     assert_eq!(
         accounts
-            .recover("0000-0000-0000-0000", "10.0.0.3", NOW + window)
+            .recover("0000-0000-0000-0000", source("10.0.0.3"), NOW + window)
             .await,
         Err(PeopleError::UnknownCode)
+    );
+}
+
+#[tokio::test]
+async fn addresses_in_one_ipv6_64_share_a_recovery_limit() {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+
+    for host in 1..=5 {
+        assert_eq!(
+            accounts
+                .recover(
+                    "0000-0000-0000-0000",
+                    source(&format!("2001:db8:1:2::{host}")),
+                    NOW
+                )
+                .await,
+            Err(PeopleError::UnknownCode)
+        );
+    }
+    assert_eq!(
+        accounts
+            .recover(ADMIN_CODE, source("2001:db8:1:2:ffff::1"), NOW + 1)
+            .await,
+        Err(PeopleError::TooManyAttempts)
+    );
+    // The control: the next /64 is a source of its own.
+    assert!(
+        accounts
+            .recover(ADMIN_CODE, source("2001:db8:1:3::1"), NOW + 1)
+            .await
+            .is_ok()
+    );
+}
+
+/// A store whose withdrawals of attempts fail, and that otherwise is the one it wraps.
+struct FailingWithdrawals(Arc<dyn PeopleStore>);
+
+#[async_trait::async_trait]
+impl PeopleStore for FailingWithdrawals {
+    async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
+        self.0.person(subject).await
+    }
+
+    async fn put_invitation(
+        &self,
+        invitation: &Invitation,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.0.put_invitation(invitation, now).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        token: &SecretHash,
+        subject: &Subject,
+        codes: &[SecretHash],
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<Option<Person>, PeopleStoreError> {
+        self.0
+            .accept_invitation(token, subject, codes, session, now)
+            .await
+    }
+
+    async fn redeem_recovery_code(
+        &self,
+        code: &SecretHash,
+        session: &SessionStart,
+        attempt: &AttemptKey,
+        now: i64,
+    ) -> Result<Option<Subject>, PeopleStoreError> {
+        self.0
+            .redeem_recovery_code(code, session, attempt, now)
+            .await
+    }
+
+    async fn replace_recovery_codes(
+        &self,
+        subject: &Subject,
+        codes: &[SecretHash],
+    ) -> Result<(), PeopleStoreError> {
+        self.0.replace_recovery_codes(subject, codes).await
+    }
+
+    async fn session(
+        &self,
+        token: &SecretHash,
+        now: i64,
+    ) -> Result<Option<(Session, Person)>, PeopleStoreError> {
+        self.0.session(token, now).await
+    }
+
+    async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError> {
+        self.0.end_session(token).await
+    }
+
+    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+        self.0.suspend(subject).await
+    }
+
+    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+        self.0.unsuspend(subject).await
+    }
+
+    async fn admit_attempt(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.0.admit_attempt(key, limit, now).await
+    }
+
+    async fn withdraw_attempt(
+        &self,
+        _key: &AttemptKey,
+        _admitted_at: i64,
+    ) -> Result<(), PeopleStoreError> {
+        Err(PeopleStoreError::Unavailable("withdrawals fail".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn a_recovery_answers_its_session_where_a_withdrawal_would_fail() {
+    let harness = people_over(|store| Arc::new(FailingWithdrawals(store))).await;
+    let accounts = &harness.accounts;
+
+    let session = accounts
+        .recover(ADMIN_CODE, source("10.0.0.7"), NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts
+            .signed_in(session.as_str(), NOW + 1)
+            .await
+            .unwrap()
+            .map(|person| person.subject),
+        Some(subject(9))
     );
 }
 
@@ -182,7 +341,7 @@ async fn a_session_ends_when_it_expires_or_its_person_signs_out() {
         .await
         .unwrap();
     let other = accounts
-        .recover(codes[0].as_str(), "10.0.0.1", NOW)
+        .recover(codes[0].as_str(), source("10.0.0.1"), NOW)
         .await
         .unwrap();
     let other = other.as_str();
@@ -295,20 +454,22 @@ async fn a_success_at_a_recovery_code_leaves_its_sources_failures_counted() {
         .replace_recovery_codes(&session, NOW)
         .await
         .unwrap();
-    let wrong = || accounts.recover("0000-0000-0000-0000", "10.0.0.6", NOW);
+    let wrong = || accounts.recover("0000-0000-0000-0000", source("10.0.0.6"), NOW);
 
     for _ in 0..4 {
         assert_eq!(wrong().await, Err(PeopleError::UnknownCode));
     }
     assert!(
         accounts
-            .recover(codes[0].as_str(), "10.0.0.6", NOW)
+            .recover(codes[0].as_str(), source("10.0.0.6"), NOW)
             .await
             .is_ok()
     );
     assert_eq!(wrong().await, Err(PeopleError::UnknownCode));
     assert_eq!(
-        accounts.recover(codes[1].as_str(), "10.0.0.6", NOW).await,
+        accounts
+            .recover(codes[1].as_str(), source("10.0.0.6"), NOW)
+            .await,
         Err(PeopleError::TooManyAttempts)
     );
 }
@@ -368,7 +529,7 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
     );
     assert_eq!(
         accounts
-            .recover(ada.recovery_codes[0].as_str(), "10.0.0.2", NOW + 20)
+            .recover(ada.recovery_codes[0].as_str(), source("10.0.0.2"), NOW + 20)
             .await,
         Err(PeopleError::UnknownCode)
     );
@@ -399,7 +560,7 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
     );
     assert!(
         accounts
-            .recover(ada.recovery_codes[0].as_str(), "10.0.0.2", NOW + 30)
+            .recover(ada.recovery_codes[0].as_str(), source("10.0.0.2"), NOW + 30)
             .await
             .is_ok()
     );

@@ -25,7 +25,15 @@ struct State {
     invitations: Vec<Invitation>,
     codes: HashMap<SecretHash, Subject>,
     sessions: HashMap<SecretHash, Session>,
-    attempts: HashMap<AttemptKey, Vec<i64>>,
+    /// When each attempt counted under a key was admitted, and when it stops being counted.
+    attempts: HashMap<AttemptKey, Vec<Attempt>>,
+}
+
+/// An attempt as it is counted.
+#[derive(Clone, Copy, Debug)]
+struct Attempt {
+    admitted_at: i64,
+    expires_at: i64,
 }
 
 impl MemoryPeopleStore {
@@ -64,6 +72,36 @@ impl State {
                 expires_at: session.expires_at,
             },
         );
+    }
+
+    /// Admits one more attempt counted under `key` at `now` unless `limit` is reached; whether it
+    /// was admitted.
+    fn admit_attempt(&mut self, key: &AttemptKey, limit: AttemptLimit, now: i64) -> bool {
+        // Every key's expired attempts go, so keys tried once each do not pile up.
+        self.attempts.retain(|_, attempts| {
+            attempts.retain(|attempt| attempt.expires_at > now);
+            !attempts.is_empty()
+        });
+        let attempts = self.attempts.entry(key.clone()).or_default();
+        if attempts.len() >= usize::try_from(limit.max).unwrap_or(usize::MAX) {
+            return false;
+        }
+        attempts.push(Attempt {
+            admitted_at: now,
+            expires_at: now + i64::from(limit.window),
+        });
+        true
+    }
+
+    /// Withdraws one attempt counted under `key` and admitted at `admitted_at`.
+    fn withdraw_attempt(&mut self, key: &AttemptKey, admitted_at: i64) {
+        if let Some(attempts) = self.attempts.get_mut(key)
+            && let Some(index) = attempts
+                .iter()
+                .position(|attempt| attempt.admitted_at == admitted_at)
+        {
+            attempts.remove(index);
+        }
     }
 }
 
@@ -126,6 +164,7 @@ impl PeopleStore for MemoryPeopleStore {
         &self,
         code: &SecretHash,
         session: &SessionStart,
+        attempt: &AttemptKey,
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError> {
         let mut state = self.state();
@@ -139,6 +178,7 @@ impl PeopleStore for MemoryPeopleStore {
         };
         state.codes.remove(code);
         state.start_session(subject, session, now);
+        state.withdraw_attempt(attempt, now);
         Ok(Some(subject))
     }
 
@@ -209,14 +249,7 @@ impl PeopleStore for MemoryPeopleStore {
         limit: AttemptLimit,
         now: i64,
     ) -> Result<bool, PeopleStoreError> {
-        let mut state = self.state();
-        let attempts = state.attempts.entry(key.clone()).or_default();
-        attempts.retain(|at| *at > now - i64::from(limit.window));
-        if attempts.len() >= usize::try_from(limit.max).unwrap_or(usize::MAX) {
-            return Ok(false);
-        }
-        attempts.push(now);
-        Ok(true)
+        Ok(self.state().admit_attempt(key, limit, now))
     }
 
     async fn withdraw_attempt(
@@ -224,11 +257,7 @@ impl PeopleStore for MemoryPeopleStore {
         key: &AttemptKey,
         admitted_at: i64,
     ) -> Result<(), PeopleStoreError> {
-        if let Some(attempts) = self.state().attempts.get_mut(key)
-            && let Some(index) = attempts.iter().position(|at| *at == admitted_at)
-        {
-            attempts.remove(index);
-        }
+        self.state().withdraw_attempt(key, admitted_at);
         Ok(())
     }
 }
@@ -241,5 +270,31 @@ impl Suspensions for MemoryPeopleStore {
             .people
             .get(subject)
             .is_some_and(|person| person.suspended))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+
+    use super::State;
+
+    fn recovery(address: [u8; 4]) -> AttemptKey {
+        AttemptKey::recovery(RecoverySource::from(IpAddr::from(address)))
+    }
+
+    #[test]
+    fn admitting_forgets_the_expired_attempts_of_every_key() {
+        let mut state = State::default();
+        let limit = AttemptLimit { max: 5, window: 60 };
+        assert!(state.admit_attempt(&recovery([10, 0, 0, 1]), limit, 0));
+        assert!(state.admit_attempt(&recovery([10, 0, 0, 2]), limit, 30));
+
+        assert!(state.admit_attempt(&recovery([10, 0, 0, 3]), limit, 60));
+        assert!(!state.attempts.contains_key(&recovery([10, 0, 0, 1])));
+        // The control: an attempt still within its window stays counted.
+        assert!(state.attempts.contains_key(&recovery([10, 0, 0, 2])));
     }
 }

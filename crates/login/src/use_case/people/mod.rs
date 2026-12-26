@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::domain::people::attempt::{AttemptKey, AttemptLimit};
+use crate::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
 use crate::domain::people::invitation::Invitation;
 use crate::domain::people::person::{Person, PersonName};
 use crate::domain::people::recovery_code::{RECOVERY_CODES, RecoveryCode, hash_presented};
@@ -177,23 +177,26 @@ impl People for Accounts {
         })
     }
 
-    async fn recover(&self, code: &str, source: &str, now: i64) -> Result<Secret, PeopleError> {
+    async fn recover(
+        &self,
+        code: &str,
+        source: RecoverySource,
+        now: i64,
+    ) -> Result<Secret, PeopleError> {
         let key = AttemptKey::recovery(source);
         self.admit(&key, self.settings.recovery_attempts, now)
             .await?;
         let (session, start) = self.new_session(now)?;
+        // The attempt is withdrawn in the step that uses the code, so the code is not used up by a
+        // sign-in whose session is not answered.
         let redeemed = self
             .store
-            .redeem_recovery_code(&hash_presented(code), &start, now)
+            .redeem_recovery_code(&hash_presented(code), &start, &key, now)
             .await
             .map_err(PeopleError::Store)?;
         if redeemed.is_none() {
             return Err(PeopleError::UnknownCode);
         }
-        self.store
-            .withdraw_attempt(&key, now)
-            .await
-            .map_err(PeopleError::Store)?;
         Ok(session)
     }
 

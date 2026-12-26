@@ -6,7 +6,7 @@ pub mod common;
 use std::time::Duration;
 
 use common::TestDatabase;
-use login::domain::people::attempt::{AttemptKey, AttemptLimit};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::session::SessionStart;
@@ -15,6 +15,7 @@ use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::PeopleStore;
 use login::port::driven::provider::suspensions::Suspensions;
 use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
+use sqlx::{Connection, Executor, PgConnection};
 
 /// The Unix time the tests start at.
 const NOW: i64 = 1_800_000_000;
@@ -54,6 +55,24 @@ fn invitation(token: &str, name: &str) -> Invitation {
         invited_by: Some(ADMIN.parse().unwrap()),
         expires_at: NOW + 100,
     }
+}
+
+/// The key recoveries from `address` are counted under.
+///
+/// # Panics
+///
+/// Where `address` is not an IP address.
+#[cfg(test)]
+fn recovery(address: &str) -> AttemptKey {
+    AttemptKey::recovery(RecoverySource::from(
+        address.parse::<std::net::IpAddr>().unwrap(),
+    ))
+}
+
+/// The key a recovery from 10.0.0.1 is counted under.
+#[cfg(test)]
+fn attempt() -> AttemptKey {
+    recovery("10.0.0.1")
 }
 
 /// A session of `token` ending at `NOW + 50`.
@@ -155,7 +174,12 @@ async fn a_recovery_code_is_redeemed_once_for_a_session_and_replaced_codes_are_g
 
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("old-1"), &session("session-1"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("old-1"),
+                &session("session-1"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(Some(admin))
     );
@@ -168,7 +192,12 @@ async fn a_recovery_code_is_redeemed_once_for_a_session_and_replaced_codes_are_g
     );
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("old-1"), &session("session-2"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("old-1"),
+                &session("session-2"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(None)
     );
@@ -179,13 +208,23 @@ async fn a_recovery_code_is_redeemed_once_for_a_session_and_replaced_codes_are_g
         .unwrap();
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("old-2"), &session("session-3"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("old-2"),
+                &session("session-3"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(None)
     );
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("new-1"), &session("session-4"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("new-1"),
+                &session("session-4"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(Some(admin))
     );
@@ -204,7 +243,7 @@ async fn a_session_reads_back_until_it_ends_or_is_ended() {
         .unwrap();
     for (code, token) in [("code-1", "session-1"), ("code-2", "session-2")] {
         store
-            .redeem_recovery_code(&SecretHash::of(code), &session(token), NOW)
+            .redeem_recovery_code(&SecretHash::of(code), &session(token), &attempt(), NOW)
             .await
             .unwrap();
     }
@@ -294,7 +333,12 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
     );
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("ada-code"), &session("ada-2"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("ada-code"),
+                &session("ada-2"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(None)
     );
@@ -333,7 +377,12 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
     );
     assert_eq!(
         store
-            .redeem_recovery_code(&SecretHash::of("ada-code"), &session("ada-3"), NOW)
+            .redeem_recovery_code(
+                &SecretHash::of("ada-code"),
+                &session("ada-3"),
+                &attempt(),
+                NOW
+            )
             .await,
         Ok(Some(ada))
     );
@@ -346,8 +395,8 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
 async fn attempts_are_admitted_up_to_the_limit_within_the_window_and_one_is_withdrawn() {
     let (store, _database) = store().await;
     let limit = AttemptLimit { max: 2, window: 60 };
-    let key = AttemptKey::recovery("10.0.0.1");
-    let other = AttemptKey::recovery("10.0.0.2");
+    let key = recovery("10.0.0.1");
+    let other = recovery("10.0.0.2");
 
     assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
     assert_eq!(store.admit_attempt(&key, limit, NOW + 1).await, Ok(true));
@@ -397,11 +446,7 @@ async fn concurrent_attempts_together_pass_no_further_than_the_limit() {
             let store = store.clone();
             tokio::spawn(async move {
                 store
-                    .admit_attempt(
-                        &AttemptKey::recovery(&format!("10.0.1.{source}")),
-                        limit,
-                        NOW,
-                    )
+                    .admit_attempt(&recovery(&format!("10.0.1.{source}")), limit, NOW)
                     .await
                     .unwrap()
             })
@@ -416,7 +461,7 @@ async fn concurrent_attempts_together_pass_no_further_than_the_limit() {
             let store = store.clone();
             tokio::spawn(async move {
                 store
-                    .admit_attempt(&AttemptKey::recovery("10.0.0.1"), limit, NOW)
+                    .admit_attempt(&recovery("10.0.0.1"), limit, NOW)
                     .await
                     .unwrap()
             })
@@ -428,4 +473,145 @@ async fn concurrent_attempts_together_pass_no_further_than_the_limit() {
     }
 
     assert_eq!(admitted, 3);
+}
+
+#[tokio::test]
+async fn admitting_forgets_the_expired_attempts_of_every_key() {
+    let (store, database) = store().await;
+    let limit = AttemptLimit { max: 5, window: 60 };
+    let (expired, within) = (recovery("10.0.0.1"), recovery("10.0.0.2"));
+    store.admit_attempt(&expired, limit, NOW).await.unwrap();
+    store.admit_attempt(&within, limit, NOW + 30).await.unwrap();
+
+    store
+        .admit_attempt(&recovery("10.0.0.3"), limit, NOW + 60)
+        .await
+        .unwrap();
+    database
+        .run(&format!(
+            "do $$ begin \
+               if exists (select 1 from login.attempts where key = '{}') then \
+                 raise exception 'the expired attempt of another key was kept'; \
+               end if; \
+               if not exists (select 1 from login.attempts where key = '{}') then \
+                 raise exception 'an attempt within its window was forgotten'; \
+               end if; \
+             end $$",
+            expired.as_str(),
+            within.as_str()
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn two_concurrent_replacements_of_codes_leave_one_set() {
+    let (_, database) = store().await;
+    let pooled = LoginDatabase::connect(LoginDatabaseOptions {
+        url: &database.url(),
+        pool_size: 4,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Duration::from_secs(10),
+    })
+    .await
+    .unwrap();
+    let store = PostgresPeopleStore::new(&pooled);
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("old")])
+        .await
+        .unwrap();
+    // A transaction holds the old code, so both replacements are under way before either deletes.
+    let mut holder = PgConnection::connect(&database.url()).await.unwrap();
+    holder.execute("begin").await.unwrap();
+    holder
+        .execute("select 1 from login.recovery_codes for update")
+        .await
+        .unwrap();
+    let replacements: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|set| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let codes = [
+                    SecretHash::of(&format!("{set}-1")),
+                    SecretHash::of(&format!("{set}-2")),
+                ];
+                store.replace_recovery_codes(&admin, &codes).await
+            })
+        })
+        .collect();
+    let mut watcher = PgConnection::connect(&database.url()).await.unwrap();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+        if waiting == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holder.execute("commit").await.unwrap();
+    for replacement in replacements {
+        replacement.await.unwrap().unwrap();
+    }
+
+    let kept: i64 = sqlx::query_scalar("select count(*) from login.recovery_codes")
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+    assert_eq!(kept, 2);
+}
+
+#[tokio::test]
+async fn a_redemption_whose_withdrawal_fails_keeps_the_code_and_starts_no_session() {
+    let (store, database) = store().await;
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("code")])
+        .await
+        .unwrap();
+    let limit = AttemptLimit { max: 5, window: 60 };
+    store.admit_attempt(&attempt(), limit, NOW).await.unwrap();
+    database
+        .run(
+            "create function login.refuse_withdrawal() returns trigger language plpgsql as \
+             $$ begin raise exception 'withdrawals fail'; end $$",
+        )
+        .await;
+    database
+        .run(
+            "create trigger refuse_withdrawal before delete on login.attempts \
+             for each row execute function login.refuse_withdrawal()",
+        )
+        .await;
+
+    assert!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("code"),
+                &session("refused"),
+                &attempt(),
+                NOW
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.session(&SecretHash::of("refused"), NOW).await,
+        Ok(None)
+    );
+    // The control: once withdrawals work, the same code signs in.
+    database
+        .run("drop trigger refuse_withdrawal on login.attempts")
+        .await;
+    assert_eq!(
+        store
+            .redeem_recovery_code(&SecretHash::of("code"), &session("taken"), &attempt(), NOW)
+            .await,
+        Ok(Some(admin))
+    );
 }
