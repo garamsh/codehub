@@ -1,0 +1,617 @@
+//! The people's state in PostgreSQL, operation by operation.
+
+#[cfg(test)]
+pub mod common;
+
+use std::time::Duration;
+
+use common::TestDatabase;
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use login::domain::people::invitation::Invitation;
+use login::domain::people::person::Person;
+use login::domain::people::session::SessionStart;
+use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
+use login::domain::provider::secret::SecretHash;
+use login::port::driven::people::people_store::PeopleStore;
+use login::port::driven::provider::suspensions::Suspensions;
+use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
+use sqlx::{Connection, Executor, PgConnection};
+
+/// The Unix time the tests start at.
+const NOW: i64 = 1_800_000_000;
+
+/// The subject of the admin every test's database holds.
+const ADMIN: &str = "019b1f5e-a400-7a0a-8a0a-0a0a0a0a0a0a";
+
+/// A store over a migrated database holding the admin [`ADMIN`], and the database, which lives as
+/// long as the test holds it.
+#[cfg(test)]
+async fn store() -> (PostgresPeopleStore, TestDatabase) {
+    let database = TestDatabase::new().await;
+    let connected = database.connect().await;
+    connected.migrate().await.unwrap();
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{ADMIN}', 'Admin', true, {NOW})"
+        ))
+        .await;
+    (PostgresPeopleStore::new(&connected), database)
+}
+
+/// A subject drawn from `seed`.
+#[cfg(test)]
+fn subject(seed: u8) -> Subject {
+    Subject::new_v7(1_766_000_000_000, [seed; ID_RANDOM_BYTES])
+}
+
+/// The admin's invitation of `token` for a person called `name`, expiring at `NOW + 100`.
+#[cfg(test)]
+fn invitation(token: &str, name: &str) -> Invitation {
+    Invitation {
+        token: SecretHash::of(token),
+        name: name.parse().unwrap(),
+        admin: false,
+        invited_by: Some(ADMIN.parse().unwrap()),
+        expires_at: NOW + 100,
+    }
+}
+
+/// The key recoveries from `address` are counted under.
+///
+/// # Panics
+///
+/// Where `address` is not an IP address.
+#[cfg(test)]
+fn recovery(address: &str) -> AttemptKey {
+    AttemptKey::recovery(RecoverySource::from(
+        address.parse::<std::net::IpAddr>().unwrap(),
+    ))
+}
+
+/// The key a recovery from 10.0.0.1 is counted under.
+#[cfg(test)]
+fn attempt() -> AttemptKey {
+    recovery("10.0.0.1")
+}
+
+/// A session of `token` ending at `NOW + 50`.
+#[cfg(test)]
+fn session(token: &str) -> SessionStart {
+    SessionStart {
+        token: SecretHash::of(token),
+        expires_at: NOW + 50,
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_is_accepted_once_into_a_signed_in_person_with_codes() {
+    let (store, database) = store().await;
+    store
+        .put_invitation(&invitation("invite-1", "Ada"), NOW)
+        .await
+        .unwrap();
+    store
+        .put_invitation(&invitation("invite-2", "Late"), NOW)
+        .await
+        .unwrap();
+    let codes = [SecretHash::of("code-1"), SecretHash::of("code-2")];
+
+    let accepted = store
+        .accept_invitation(
+            &SecretHash::of("invite-1"),
+            &subject(1),
+            &codes,
+            &session("session-1"),
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+    let ada = Person {
+        subject: subject(1),
+        name: "Ada".parse().unwrap(),
+        admin: false,
+        suspended: false,
+        created_at: NOW + 1,
+    };
+    assert_eq!(accepted, Some(ada.clone()));
+    assert_eq!(store.person(&subject(1)).await, Ok(Some(ada.clone())));
+    let (kept, person) = store
+        .session(&SecretHash::of("session-1"), NOW + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (kept.subject, kept.expires_at, person),
+        (subject(1), NOW + 50, ada)
+    );
+
+    let again = store
+        .accept_invitation(
+            &SecretHash::of("invite-1"),
+            &subject(2),
+            &[],
+            &session("session-2"),
+            NOW + 1,
+        )
+        .await;
+    assert_eq!(again, Ok(None));
+    let late = store
+        .accept_invitation(
+            &SecretHash::of("invite-2"),
+            &subject(3),
+            &[],
+            &session("session-3"),
+            NOW + 100,
+        )
+        .await;
+    assert_eq!(late, Ok(None));
+    assert_eq!(store.person(&subject(3)).await, Ok(None));
+
+    store
+        .put_invitation(&invitation("invite-4", "Next"), NOW + 100)
+        .await
+        .unwrap();
+    database
+        .run(
+            "do $$ begin \
+               if (select count(*) from login.invitations) <> 1 then \
+                 raise exception 'the expired invitation was kept'; \
+               end if; \
+             end $$",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_recovery_code_is_redeemed_once_for_a_session_and_replaced_codes_are_gone() {
+    let (store, _database) = store().await;
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("old-1"), SecretHash::of("old-2")])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("old-1"),
+                &session("session-1"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(Some(admin))
+    );
+    assert!(
+        store
+            .session(&SecretHash::of("session-1"), NOW)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("old-1"),
+                &session("session-2"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(None)
+    );
+
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("new-1")])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("old-2"),
+                &session("session-3"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("new-1"),
+                &session("session-4"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(Some(admin))
+    );
+}
+
+#[tokio::test]
+async fn a_session_reads_back_until_it_ends_or_is_ended() {
+    let (store, _database) = store().await;
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(
+            &admin,
+            &[SecretHash::of("code-1"), SecretHash::of("code-2")],
+        )
+        .await
+        .unwrap();
+    for (code, token) in [("code-1", "session-1"), ("code-2", "session-2")] {
+        store
+            .redeem_recovery_code(&SecretHash::of(code), &session(token), &attempt(), NOW)
+            .await
+            .unwrap();
+    }
+
+    assert!(
+        store
+            .session(&SecretHash::of("session-1"), NOW + 49)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store.session(&SecretHash::of("session-1"), NOW + 50).await,
+        Ok(None)
+    );
+    store
+        .end_session(&SecretHash::of("session-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session(&SecretHash::of("session-2"), NOW).await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_no_person_made_is_kept_and_accepted() {
+    let (store, _database) = store().await;
+    let first = Invitation {
+        invited_by: None,
+        admin: true,
+        ..invitation("invite-first", "First")
+    };
+
+    assert_eq!(store.put_invitation(&first, NOW).await, Ok(true));
+    let accepted = store
+        .accept_invitation(
+            &SecretHash::of("invite-first"),
+            &subject(1),
+            &[],
+            &session("session-1"),
+            NOW + 1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(accepted.admin);
+}
+
+#[tokio::test]
+async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until_it_ends() {
+    let (store, database) = store().await;
+    store
+        .put_invitation(
+            &Invitation {
+                admin: true,
+                ..invitation("invite-ada", "Ada")
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let ada = subject(1);
+    store
+        .accept_invitation(
+            &SecretHash::of("invite-ada"),
+            &ada,
+            &[SecretHash::of("ada-code")],
+            &session("ada-session"),
+            NOW,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let by_ada = Invitation {
+        invited_by: Some(ada),
+        ..invitation("invite-bob", "Bob")
+    };
+    assert_eq!(store.put_invitation(&by_ada, NOW).await, Ok(true));
+
+    assert_eq!(store.suspend(&ada).await, Ok(true));
+    assert_eq!(store.suspended(&ada).await, Ok(true));
+    assert!(store.person(&ada).await.unwrap().unwrap().suspended);
+    assert_eq!(
+        store.session(&SecretHash::of("ada-session"), NOW).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("ada-code"),
+                &session("ada-2"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .accept_invitation(
+                &SecretHash::of("invite-bob"),
+                &subject(2),
+                &[],
+                &session("bob-session"),
+                NOW,
+            )
+            .await,
+        Ok(None)
+    );
+    let again = Invitation {
+        invited_by: Some(ada),
+        ..invitation("invite-carol", "Carol")
+    };
+    assert_eq!(store.put_invitation(&again, NOW).await, Ok(false));
+    database
+        .run(
+            "do $$ begin \
+               if exists (select from login.sessions) or exists (select from login.invitations) \
+               then raise exception 'the suspension left a session or an invitation'; \
+               end if; \
+             end $$",
+        )
+        .await;
+
+    assert_eq!(store.unsuspend(&ada).await, Ok(true));
+    assert_eq!(store.suspended(&ada).await, Ok(false));
+    assert_eq!(
+        store.session(&SecretHash::of("ada-session"), NOW).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("ada-code"),
+                &session("ada-3"),
+                &attempt(),
+                NOW
+            )
+            .await,
+        Ok(Some(ada))
+    );
+    assert_eq!(store.suspend(&subject(9)).await, Ok(false));
+    assert_eq!(store.unsuspend(&subject(9)).await, Ok(false));
+    assert_eq!(store.suspended(&subject(9)).await, Ok(false));
+}
+
+#[tokio::test]
+async fn attempts_are_admitted_up_to_the_limit_within_the_window_and_one_is_withdrawn() {
+    let (store, _database) = store().await;
+    let limit = AttemptLimit { max: 2, window: 60 };
+    let key = recovery("10.0.0.1");
+    let other = recovery("10.0.0.2");
+
+    assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 1).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 2).await, Ok(false));
+    assert_eq!(store.admit_attempt(&other, limit, NOW + 2).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
+
+    store.withdraw_attempt(&key, NOW + 30).await.unwrap();
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
+    store.withdraw_attempt(&key, NOW + 60).await.unwrap();
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
+}
+
+#[tokio::test]
+async fn a_withdrawal_takes_back_one_attempt_and_leaves_the_others_counted() {
+    let (store, _database) = store().await;
+    let limit = AttemptLimit { max: 3, window: 60 };
+    let key = AttemptKey::user_code(&subject(1));
+    for _ in 0..3 {
+        assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
+    }
+
+    store.withdraw_attempt(&key, NOW).await.unwrap();
+    assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(false));
+}
+
+#[tokio::test]
+async fn concurrent_attempts_together_pass_no_further_than_the_limit() {
+    let (_, database) = store().await;
+    let pooled = LoginDatabase::connect(LoginDatabaseOptions {
+        url: &database.url(),
+        pool_size: 8,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Duration::from_secs(10),
+    })
+    .await
+    .unwrap();
+    let store = PostgresPeopleStore::new(&pooled);
+    let limit = AttemptLimit { max: 3, window: 60 };
+    // Every connection is opened first, so that the attempts below run at once rather than each
+    // waiting for a connection of its own.
+    let warming: Vec<_> = (0..8)
+        .map(|source| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                store
+                    .admit_attempt(&recovery(&format!("10.0.1.{source}")), limit, NOW)
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    for warm in warming {
+        assert!(warm.await.unwrap());
+    }
+
+    let attempts: Vec<_> = (0..16)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                store
+                    .admit_attempt(&recovery("10.0.0.1"), limit, NOW)
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut admitted = 0;
+    for attempt in attempts {
+        admitted += usize::from(attempt.await.unwrap());
+    }
+
+    assert_eq!(admitted, 3);
+}
+
+#[tokio::test]
+async fn admitting_forgets_the_expired_attempts_of_every_key() {
+    let (store, database) = store().await;
+    let limit = AttemptLimit { max: 5, window: 60 };
+    let (expired, within) = (recovery("10.0.0.1"), recovery("10.0.0.2"));
+    store.admit_attempt(&expired, limit, NOW).await.unwrap();
+    store.admit_attempt(&within, limit, NOW + 30).await.unwrap();
+
+    store
+        .admit_attempt(&recovery("10.0.0.3"), limit, NOW + 60)
+        .await
+        .unwrap();
+    database
+        .run(&format!(
+            "do $$ begin \
+               if exists (select 1 from login.attempts where key = '{}') then \
+                 raise exception 'the expired attempt of another key was kept'; \
+               end if; \
+               if not exists (select 1 from login.attempts where key = '{}') then \
+                 raise exception 'an attempt within its window was forgotten'; \
+               end if; \
+             end $$",
+            expired.as_str(),
+            within.as_str()
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn two_concurrent_replacements_of_codes_leave_one_set() {
+    let (_, database) = store().await;
+    let pooled = LoginDatabase::connect(LoginDatabaseOptions {
+        url: &database.url(),
+        pool_size: 4,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Duration::from_secs(10),
+    })
+    .await
+    .unwrap();
+    let store = PostgresPeopleStore::new(&pooled);
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("old")])
+        .await
+        .unwrap();
+    // A transaction holds the old code, so both replacements are under way before either deletes.
+    let mut holder = PgConnection::connect(&database.url()).await.unwrap();
+    holder.execute("begin").await.unwrap();
+    holder
+        .execute("select 1 from login.recovery_codes for update")
+        .await
+        .unwrap();
+    let replacements: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|set| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let codes = [
+                    SecretHash::of(&format!("{set}-1")),
+                    SecretHash::of(&format!("{set}-2")),
+                ];
+                store.replace_recovery_codes(&admin, &codes).await
+            })
+        })
+        .collect();
+    let mut watcher = PgConnection::connect(&database.url()).await.unwrap();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+        if waiting == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holder.execute("commit").await.unwrap();
+    for replacement in replacements {
+        replacement.await.unwrap().unwrap();
+    }
+
+    let kept: i64 = sqlx::query_scalar("select count(*) from login.recovery_codes")
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+    assert_eq!(kept, 2);
+}
+
+#[tokio::test]
+async fn a_redemption_whose_withdrawal_fails_keeps_the_code_and_starts_no_session() {
+    let (store, database) = store().await;
+    let admin: Subject = ADMIN.parse().unwrap();
+    store
+        .replace_recovery_codes(&admin, &[SecretHash::of("code")])
+        .await
+        .unwrap();
+    let limit = AttemptLimit { max: 5, window: 60 };
+    store.admit_attempt(&attempt(), limit, NOW).await.unwrap();
+    database
+        .run(
+            "create function login.refuse_withdrawal() returns trigger language plpgsql as \
+             $$ begin raise exception 'withdrawals fail'; end $$",
+        )
+        .await;
+    database
+        .run(
+            "create trigger refuse_withdrawal before delete on login.attempts \
+             for each row execute function login.refuse_withdrawal()",
+        )
+        .await;
+
+    assert!(
+        store
+            .redeem_recovery_code(
+                &SecretHash::of("code"),
+                &session("refused"),
+                &attempt(),
+                NOW
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.session(&SecretHash::of("refused"), NOW).await,
+        Ok(None)
+    );
+    // The control: once withdrawals work, the same code signs in.
+    database
+        .run("drop trigger refuse_withdrawal on login.attempts")
+        .await;
+    assert_eq!(
+        store
+            .redeem_recovery_code(&SecretHash::of("code"), &session("taken"), &attempt(), NOW)
+            .await,
+        Ok(Some(admin))
+    );
+}
