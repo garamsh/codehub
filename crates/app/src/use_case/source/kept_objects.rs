@@ -8,7 +8,9 @@ use std::sync::Arc;
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::collection_marks::CollectionMarks;
-use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
+use crate::port::driven::source::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use crate::use_case::source::stored_file::keep;
 
 /// `objects`, whose writes are kept from collection by `marks`.
@@ -62,16 +64,22 @@ impl ObjectStore for KeptObjects {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.objects.upload_grant(repository, address, size).await
+        self.objects
+            .upload_grant(repository, address, size, holder)
+            .await
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.objects.download_grant(repository, address).await
+        self.objects
+            .download_grant(repository, address, holder)
+            .await
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {

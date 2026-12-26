@@ -119,3 +119,54 @@ async fn serves_a_landed_file_after_a_restart() {
         Some(CONTENT.to_owned())
     );
 }
+
+/// The test store's endpoint at another host that reaches the same store, as the public endpoint
+/// of a store its clients reach by another name.
+#[cfg(test)]
+fn elsewhere(endpoint: &str) -> String {
+    if endpoint.contains("://127.0.0.1") {
+        endpoint.replacen("://127.0.0.1", "://localhost", 1)
+    } else {
+        endpoint.replacen("://localhost", "://127.0.0.1", 1)
+    }
+}
+
+#[tokio::test]
+async fn signs_the_user_apis_grants_for_the_public_endpoint_of_the_object_store() {
+    let database = TestDatabase::new().await;
+    let endpoint = env("CODEHUB_TEST_S3_ENDPOINT");
+    let public = elsewhere(&endpoint);
+    assert_ne!(public, endpoint);
+    let server = Server::start_with(&database, &[("CODEHUB_S3_PUBLIC_ENDPOINT", &public)]);
+    let alice = Client::new(&server.base, Some(token("alice").await));
+    alice.create_repository("acme", "app").await;
+
+    // The upload goes through the grant the user API answers, and the read through another.
+    alice
+        .land_file("acme", "app", "work", "docs/hello.txt", CONTENT)
+        .await;
+    assert_eq!(
+        alice.read_file("acme", "app", "docs/hello.txt").await,
+        Some(CONTENT.to_owned())
+    );
+    let (status, file) = alice
+        .send(
+            Method::GET,
+            "/v1/orgs/acme/repos/app/files/docs/hello.txt",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let url = file["download"]["url"].as_str().unwrap();
+    assert!(url.starts_with(&public), "{url}");
+    let (status, grant) = alice
+        .send(
+            Method::POST,
+            "/v1/orgs/acme/repos/app/uploads",
+            Some(json!({"address": format!("sha256:{}", "0".repeat(64)), "size": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let url = grant["url"].as_str().unwrap();
+    assert!(url.starts_with(&public), "{url}");
+}

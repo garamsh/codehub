@@ -44,6 +44,11 @@ postgres:
 
 s3:
   endpoint: ""
+  # The store's URL as clients outside the cluster reach it, such as `ch` on a person's computer,
+  # over https (issue #495). Where set, the api signs the upload and download grants it answers for
+  # it; the job API's grants and the server's own requests stay at `endpoint`. Empty signs every
+  # grant for `endpoint`.
+  publicEndpoint: ""
   region: ""
   bucket: ""
   accessKey: ""
