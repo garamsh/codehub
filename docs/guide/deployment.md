@@ -15,6 +15,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Secret contract
 - Server settings
 - Runner options
+- Removed settings
 - Kubernetes executor
 - Checking an executor
 - The job agent
@@ -272,7 +273,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`, except under `--authzen-profile grn`, where it defaults to `grn:{organisation}/iam/installation/codehub` (ADR 0070). With `private-key-jwt` a template holding `{organisation}`. |
 | `--authzen-evaluations` | `CODEHUB_AUTHZEN_EVALUATIONS` | no | api, runner-api, all | Send Access Evaluations where the decision point offers them (ADR 0041). |
 | `--authzen-profile` | `CODEHUB_AUTHZEN_PROFILE` | no | api, runner-api, worker, all | The names the adapter sends: `plain` (default) or `grn`, garam's. `grn` needs `authzen` (ADR 0043). |
-| `--authzen-client-authentication` | `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` | no | api, runner-api, worker, all | `private-key-jwt` (default and the only value), one client and token per organisation (ADR 0042); `client-secret` is refused, as is `CODEHUB_AUTHZEN_CLIENT_SECRET`, by name at start (ADR 0124). |
+| `--authzen-client-authentication` | `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` | no | api, runner-api, worker, all | `private-key-jwt` (default and the only value), one client and token per organisation (ADR 0042); see [Removed settings](#removed-settings). |
 | `--authzen-key-file` | `CODEHUB_AUTHZEN_KEY_FILE` | no | api, runner-api, worker, all | The path of the PEM PKCS#8 RSA or P-256 private key that signs the assertions; required with `--authzen-signer file`. The key is read from the file, never from a setting. |
 | `--authzen-token-ca-file` | `CODEHUB_AUTHZEN_TOKEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the token endpoint's certificate must chain to one of them and the system roots are not trusted for it. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
 | `--authzen-ca-file` | `CODEHUB_AUTHZEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the decision point's and garam's policy service's certificates must chain to one of them and the system roots are not trusted for them. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
@@ -330,7 +331,7 @@ A runner is registered into a pool of its organisation, which says the repositor
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
-The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`, or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the two, and keeps no client secret: `--token-endpoint`, `--client-id` and `--client-secret-env`, and their variables, are refused by name at start (ADR 0124).
+The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`, or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the two, and keeps no client secret (see [Removed settings](#removed-settings)).
 
 | Option | Variable | Secret | Purpose |
 |---|---|---|---|
@@ -362,6 +363,19 @@ The runner is configured by options, and by the variables where the table gives 
 | `--kubernetes-api-server` | `CODEHUB_RUNNER_KUBERNETES_API_SERVER` | no | The Kubernetes API server's base URL; inside a cluster, the address its Pods are given in `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` where absent. |
 | `--kubernetes-token-file` | `CODEHUB_RUNNER_KUBERNETES_TOKEN_FILE` | no | A file holding the bearer token for the API server, read again before each call; the Pod's service-account token by default, `/var/run/secrets/kubernetes.io/serviceaccount/token`. The file's content is a secret. |
 | `--kubernetes-ca-file` | `CODEHUB_RUNNER_KUBERNETES_CA_FILE` | no | The PEM bundle the API server's certificate is checked against, alone; the Pod's, `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`, by default. |
+
+## Removed settings
+
+codehub keeps no shared secret (ADR 0068, ADR 0124). A process given one of these settings, as an option or as a variable, stops at start naming it and what takes its place; no other name stands for it.
+
+| Removed | Of | In its place |
+|---|---|---|
+| `authzen-client-secret`, variable `AUTHZEN_CLIENT_SECRET` | `codehub` | The AuthZEN client's signed assertion, its key in `authzen-key-file` or Transit (`authzen-signer`). |
+| the value `client-secret` of `authzen-client-authentication` | `codehub` | `private-key-jwt`, the default and only value. |
+| `token-endpoint`, `client-id`, `client-secret-env`, variables `RUNNER_TOKEN_ENDPOINT`, `RUNNER_CLIENT_ID`, `RUNNER_CLIENT_SECRET_ENV` | `codehub-runner` | `token-file`, or the runner's X.509-SVID ([SPIFFE mTLS](#spiffe-mtls)). |
+| `runner.tokenEndpoint`, `runner.clientId`, `runner.clientSecretSecret` | the chart | `runner.spiffe` with `runnerApi.mtls`: the chart's runner names itself by its SVID alone. |
+
+Each option is written here without its leading `--`, and each variable without its `CODEHUB_` prefix, since this file's settings tables name only the settings the binaries take.
 
 ## Kubernetes executor
 
