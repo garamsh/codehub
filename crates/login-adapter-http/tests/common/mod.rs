@@ -1,7 +1,9 @@
 //! The provider's routes over in-memory adapters, and a client calling them in process.
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -11,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use jwt_signer::{JwkSet, Signer, SigningError};
 use login::domain::provider::client::{Client, Clients};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_http::{LoginRoutes, NotReady, Readiness, router};
+use login_adapter_http::{Bounds, LoginRoutes, NotReady, Readiness, router};
 use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -37,6 +39,25 @@ impl Signer for NoKeys {
 
     async fn public_keys(&self) -> Result<JwkSet, SigningError> {
         Ok(JwkSet::default())
+    }
+}
+
+/// A signer whose keys never come, which says when they are first asked for.
+#[derive(Default)]
+pub struct Stalled {
+    /// Notified when the keys are asked for.
+    pub asked: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl Signer for Stalled {
+    async fn sign(&self, _typ: &str, _claims: &Value) -> Result<String, SigningError> {
+        Err(SigningError::new("this signer signs nothing"))
+    }
+
+    async fn public_keys(&self) -> Result<JwkSet, SigningError> {
+        self.asked.notify_one();
+        std::future::pending().await
     }
 }
 
@@ -67,13 +88,26 @@ pub struct Harness {
     pub now: Arc<AtomicI64>,
 }
 
+/// Bounds no test reaches.
+pub const UNREACHED: Bounds = Bounds {
+    max_in_flight: NonZeroUsize::MIN.saturating_add(63),
+    request_timeout: Duration::from_secs(60),
+};
+
 /// A provider serving `ch` (the device grant) behind the routes, at [`NOW`].
+#[cfg(test)]
+pub fn harness() -> Harness {
+    harness_over(Arc::new(NoKeys), UNREACHED)
+}
+
+/// A provider serving `ch` (the device grant) behind the routes within `bounds`, with `signer`'s
+/// keys at the JWKS, at [`NOW`].
 ///
 /// # Panics
 ///
 /// Never: every value it parses is valid.
 #[cfg(test)]
-pub fn harness() -> Harness {
+pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
     let settings = ProviderSettings {
         issuer: ISSUER.parse().unwrap(),
         audience: "codehub".parse().unwrap(),
@@ -95,9 +129,10 @@ pub fn harness() -> Harness {
         device: provider.clone(),
         tokens: provider.clone(),
         introspection: provider.clone(),
-        signer: Arc::new(NoKeys),
+        signer,
         readiness: readiness.clone(),
         clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
+        bounds,
     });
     Harness {
         router,

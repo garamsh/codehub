@@ -4,14 +4,19 @@
 #[cfg(test)]
 pub mod common;
 
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::{INTROSPECTION, ISSUER, NOW, basic, get, harness, post, send};
+use common::{
+    INTROSPECTION, ISSUER, NOW, Stalled, UNREACHED, basic, get, harness, harness_over, post, send,
+};
 use login::domain::provider::device::Decision;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::port::driving::provider::device_flow::DeviceFlow;
-use login_adapter_http::NotReady;
+use login_adapter_http::{Bounds, NotReady};
 use serde_json::{Value, json};
 
 /// The form `ch` polls with `device_code`.
@@ -52,6 +57,7 @@ async fn discovery_names_the_served_endpoints_under_the_issuer() {
         json!(["S256"])
     );
     assert_eq!(document.get("authorization_endpoint"), None);
+    assert_eq!(document["scopes_supported"], json!(["offline_access"]));
 }
 
 #[tokio::test]
@@ -302,4 +308,67 @@ async fn readiness_answers_503_with_the_reason_while_a_dependency_does_not_answe
         send(router, get("/v1/principal")).await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn a_request_past_the_most_in_flight_is_answered_503_and_the_probes_still_answer() {
+    let signer = Arc::new(Stalled::default());
+    let harness = harness_over(
+        signer.clone(),
+        Bounds {
+            max_in_flight: NonZeroUsize::MIN,
+            ..UNREACHED
+        },
+    );
+    let router = harness.router.clone();
+    let stalled = tokio::spawn(async move { send(&router, get("/.well-known/jwks.json")).await });
+    signer.asked.notified().await;
+
+    let turned_away = send(&harness.router, get("/.well-known/openid-configuration")).await;
+    assert_eq!(turned_away.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        turned_away
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        send(&harness.router, get("/healthz")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&harness.router, get("/readyz")).await.status,
+        StatusCode::OK
+    );
+
+    stalled.abort();
+    let _ = stalled.await;
+    assert_eq!(
+        send(&harness.router, get("/.well-known/openid-configuration"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_takes_too_long_is_answered_503() {
+    let harness = harness_over(
+        Arc::new(Stalled::default()),
+        Bounds {
+            request_timeout: Duration::from_millis(50),
+            ..UNREACHED
+        },
+    );
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        send(&harness.router, get("/.well-known/jwks.json")),
+    )
+    .await
+    .expect("the routes answer within their bound");
+
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.text, "the request took too long");
 }

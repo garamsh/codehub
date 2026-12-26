@@ -1621,6 +1621,8 @@ mod tests {
                 login_introspection_client_id: None,
                 login_introspection_client_secret: Some("login-introspection-secret".to_owned()),
                 login_access_token_lifetime: 3_600,
+                login_request_timeout_seconds: 60,
+                login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
             }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
@@ -1826,7 +1828,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 101, "{all:?}");
+        assert_eq!(all.len(), 103, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1904,6 +1906,8 @@ mod tests {
             "login-introspection-client-id",
             "login-introspection-client-secret",
             "login-access-token-lifetime",
+            "login-request-timeout-seconds",
+            "login-max-in-flight",
         ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()

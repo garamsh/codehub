@@ -2,6 +2,7 @@
 //! the device authorization and token endpoints, introspection, and the probes, on the `login`
 //! role's own listening address.
 
+mod bound;
 mod device;
 mod discovery;
 mod form;
@@ -14,12 +15,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+use bound::InFlight;
 use jwt_signer::Signer;
 use login::domain::provider::issuer::Issuer;
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::Introspection;
 use login::port::driving::provider::tokens::Tokens;
 
+pub use bound::Bounds;
 pub use health::{NotReady, Readiness};
 
 /// Where the discovery document is (OpenID Connect Discovery 1.0, section 4).
@@ -63,19 +66,27 @@ pub struct LoginRoutes {
     pub readiness: Arc<dyn Readiness>,
     /// The time each request is answered at.
     pub clock: Clock,
+    /// How many requests the provider's routes serve at once and how long one may take.
+    pub bounds: Bounds,
 }
 
-/// Every route of the provider and the probes over `routes`.
+/// Every route of the provider, within `routes`' bounds, and the probes, outside them, over
+/// `routes`.
 pub fn router(routes: LoginRoutes) -> Router {
+    let in_flight = Arc::new(InFlight::new(routes.bounds));
     Router::new()
         .route(DISCOVERY_PATH, get(discovery::document))
         .route(JWKS_PATH, get(discovery::keys))
         .route(TOKEN_PATH, post(token::exchange))
         .route(DEVICE_AUTHORIZATION_PATH, post(device::start))
         .route(INTROSPECTION_PATH, post(introspection::introspect))
-        .route("/healthz", get(health::live))
-        .route("/readyz", get(health::ready))
         .fallback(health::no_route)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(axum::middleware::from_fn_with_state(
+            in_flight,
+            bound::bound,
+        ))
+        .route("/healthz", get(health::live))
+        .route("/readyz", get(health::ready))
         .with_state(Arc::new(routes))
 }

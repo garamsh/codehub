@@ -62,7 +62,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
-| `login` | The login module's OpenID Connect provider (ADR 0108) on its own listening address and database connection: discovery, the JWKS, the device authorization and token endpoints, and introspection. It calls no code of the core and reads none of its tables. |
+| `login` | The login module's OpenID Connect provider (ADR 0108) on its own listening address and database connection: discovery, the JWKS, the device authorization and token endpoints, and introspection. It calls no code of the core and reads none of its tables. Until the pages where a person signs in and approves come with step 2 of issue #470, it issues no token: a device authorization stays pending until it expires (issue #470, lead decision of 2026-12-23). |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - `all` runs the login module too where `--login-issuer` is given, on `--login-listen`, after applying schema `login`'s migrations; the core still verifies its tokens over HTTP, as any issuer's.
@@ -296,6 +296,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--login-introspection-client-id` | `CODEHUB_LOGIN_INTROSPECTION_CLIENT_ID` | no | login, all | The client the core introspects with (RFC 7662), its `--introspection-client-id`. |
 | `--login-introspection-client-secret` | `CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET` | yes | login, all | That client's secret, sent with HTTP Basic. Use unreserved characters (letters, digits, `-._~`), which read the same whether or not the client form-encodes them (RFC 6749, section 2.3.1). |
 | `--login-access-token-lifetime` | `CODEHUB_LOGIN_ACCESS_TOKEN_LIFETIME` | no | login, all | Seconds an access token is valid, 60 to 86400, default 3600. |
+| `--login-request-timeout-seconds` | `CODEHUB_LOGIN_REQUEST_TIMEOUT_SECONDS` | no | login, all | Seconds a request to the login module may take before it is answered 503, 1 to 3600, default 60; the probes are not subject to it. |
+| `--login-max-in-flight` | `CODEHUB_LOGIN_MAX_IN_FLIGHT` | no | login, all | The most requests the login module serves at once, default 512; one more is answered 503 with `Retry-After`. The probes are not counted. |
 
 ## Runner options
 

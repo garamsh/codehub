@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,13 +16,14 @@ use jwt_signer::{FileSigner, Signer};
 use login::domain::provider::client::{Client, ClientId, Clients};
 use login::domain::provider::issuer::{Audience, Issuer};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_http::{DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady, Readiness};
+use login_adapter_http::{Bounds, DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady, Readiness};
 use login_adapter_jwt::JwtAccessTokenSigning;
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseError, LoginDatabaseOptions, PostgresGrantStore,
 };
 use tokio::time::timeout;
 
+use crate::overload::DEFAULT_IN_FLIGHT;
 use crate::telemetry::TelemetryOptions;
 use crate::{Error, unix_now};
 
@@ -90,6 +92,14 @@ pub struct LoginOptions {
         value_parser = clap::value_parser!(u32).range(60..=86_400)
     )]
     pub login_access_token_lifetime: u32,
+    /// How long a request to the login module may take, in seconds, before it is answered 503;
+    /// the probes are not subject to it.
+    #[arg(long, env = "CODEHUB_LOGIN_REQUEST_TIMEOUT_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    pub login_request_timeout_seconds: u64,
+    /// The most requests the login module serves at once; one more is answered 503 with
+    /// `Retry-After`. The probes are not counted.
+    #[arg(long, env = "CODEHUB_LOGIN_MAX_IN_FLIGHT", default_value_t = DEFAULT_IN_FLIGHT)]
+    pub login_max_in_flight: NonZeroUsize,
 }
 
 impl fmt::Debug for LoginOptions {
@@ -105,6 +115,8 @@ impl fmt::Debug for LoginOptions {
             login_introspection_client_id,
             login_introspection_client_secret,
             login_access_token_lifetime,
+            login_request_timeout_seconds,
+            login_max_in_flight,
         } = self;
         let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::settings::REDACTED);
         f.debug_struct("LoginOptions")
@@ -124,6 +136,11 @@ impl fmt::Debug for LoginOptions {
                 &redacted(login_introspection_client_secret),
             )
             .field("login_access_token_lifetime", login_access_token_lifetime)
+            .field(
+                "login_request_timeout_seconds",
+                login_request_timeout_seconds,
+            )
+            .field("login_max_in_flight", login_max_in_flight)
             .finish()
     }
 }
@@ -163,6 +180,7 @@ struct Configured {
     key_id: Option<String>,
     introspection: IntrospectionClient,
     lifetimes: Lifetimes,
+    bounds: Bounds,
 }
 
 impl LoginOptions {
@@ -187,16 +205,6 @@ impl LoginOptions {
             "--login-postgres-url (CODEHUB_LOGIN_POSTGRES_URL)",
         )?
         .clone();
-        let key_file = require(
-            &self.login_key_file,
-            "--login-key-file (CODEHUB_LOGIN_KEY_FILE)",
-        )?;
-        let pem = std::fs::read(key_file).map_err(|error| {
-            Error::Login(format!(
-                "reading the key file {} named by CODEHUB_LOGIN_KEY_FILE failed: {error}",
-                key_file.display()
-            ))
-        })?;
         let client_id = require(
             &self.login_introspection_client_id,
             "--login-introspection-client-id (CODEHUB_LOGIN_INTROSPECTION_CLIENT_ID)",
@@ -207,6 +215,22 @@ impl LoginOptions {
             &self.login_introspection_client_secret,
             "--login-introspection-client-secret (CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET)",
         )?;
+        // An empty secret would let anyone who knows the client id introspect.
+        if secret.trim().is_empty() {
+            return Err(Error::Login(
+                "CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET is empty".to_owned(),
+            ));
+        }
+        let key_file = require(
+            &self.login_key_file,
+            "--login-key-file (CODEHUB_LOGIN_KEY_FILE)",
+        )?;
+        let pem = std::fs::read(key_file).map_err(|error| {
+            Error::Login(format!(
+                "reading the key file {} named by CODEHUB_LOGIN_KEY_FILE failed: {error}",
+                key_file.display()
+            ))
+        })?;
         Ok(Configured {
             listen: self.login_listen,
             issuer,
@@ -219,6 +243,10 @@ impl LoginOptions {
             lifetimes: Lifetimes {
                 access_token: self.login_access_token_lifetime,
                 ..Lifetimes::default()
+            },
+            bounds: Bounds {
+                max_in_flight: self.login_max_in_flight,
+                request_timeout: Duration::from_secs(self.login_request_timeout_seconds),
             },
         })
     }
@@ -299,6 +327,7 @@ pub(crate) async fn server(
             schema: Arc::new(database),
         }),
         clock: Arc::new(unix_now),
+        bounds: configured.bounds,
     });
     Ok((
         configured.listen,
@@ -384,6 +413,8 @@ mod tests {
             login_introspection_client_id: Some("codehub".to_owned()),
             login_introspection_client_secret: Some("introspection-secret".to_owned()),
             login_access_token_lifetime: 3_600,
+            login_request_timeout_seconds: 60,
+            login_max_in_flight: DEFAULT_IN_FLIGHT,
         }
     }
 
@@ -400,6 +431,22 @@ mod tests {
             matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
             "{next:?}"
         );
+    }
+
+    #[test]
+    fn refuses_an_empty_or_blank_introspection_secret() {
+        for secret in ["", " \t "] {
+            let refused = LoginOptions {
+                login_introspection_client_secret: Some(secret.to_owned()),
+                ..options(Some("https://login.example.com"))
+            }
+            .configure()
+            .err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET")),
+                "{secret:?}: {refused:?}"
+            );
+        }
     }
 
     #[test]

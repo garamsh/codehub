@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::{DEVICE_AUTHORIZATION_PATH, INTROSPECTION_PATH, JWKS_PATH, LoginRoutes, TOKEN_PATH};
 
 /// The provider's metadata (OpenID Connect Discovery 1.0, section 3; RFC 8414). It names what is
-/// served now: the authorization endpoint and its response types come with signing a person in
-/// (issue #470, step 2).
+/// served now: the authorization endpoint and its response types come with signing a person in,
+/// and `openid` with the ID token (issue #470, step 2).
 pub(crate) async fn document(State(routes): State<Arc<LoginRoutes>>) -> Response {
     let issuer = &routes.issuer;
     let document = json!({
@@ -24,7 +24,7 @@ pub(crate) async fn document(State(routes): State<Arc<LoginRoutes>>) -> Response
             "urn:ietf:params:oauth:grant-type:device_code",
             "refresh_token",
         ],
-        "scopes_supported": ["openid", "offline_access"],
+        "scopes_supported": ["offline_access"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "introspection_endpoint_auth_methods_supported": ["client_secret_basic"],
