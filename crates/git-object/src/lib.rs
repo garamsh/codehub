@@ -5,13 +5,15 @@
 //! Git calls a file a blob and a folder a tree; this crate uses codehub's words and writes Git's
 //! in the bytes. It performs no I/O and starts no `git` process. Reading keeps every object that
 //! Git's own parser takes, odd modes, names and headers included, and writing an object read gives
-//! back its bytes, so its name is unchanged.
+//! back its bytes, so its name is unchanged. What a caller may record is narrower, and
+//! [`check_record`] and [`check_folder`] hold its rules.
 
 mod commit;
 mod digest;
 mod folder;
 mod header;
 mod name;
+mod record;
 mod tag;
 
 use std::borrow::Cow;
@@ -22,6 +24,10 @@ pub use digest::{DigestV1, NamedKind, digest_v1};
 pub use folder::{Entry, EntryError, EntryKind, Folder, FolderError, Mode};
 pub use header::{BuildError, Header, Headers};
 pub use name::{CollisionDetected, NameError, ObjectFormat, ObjectName, name_object};
+pub use record::{
+    MAX_ATTRIBUTES_LINE, MAX_FOLDER, MAX_GIT_FILE, MAX_NAME, MAX_PATH, RecordError, check_folder,
+    check_record,
+};
 pub use tag::Tag;
 
 /// The type of an object, as its Git header names it.

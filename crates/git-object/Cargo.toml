@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+link-target = { path = "../link-target" }
 sha1-checked.workspace = true
 sha2.workspace = true
 
