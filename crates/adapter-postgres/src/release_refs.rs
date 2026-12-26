@@ -8,8 +8,13 @@ use crate::conversion;
 use crate::database::Database;
 use crate::statements::Statements;
 
+/// The class of the transaction-scoped advisory lock a creation takes on its repository, in the
+/// two-key space, so that of two names that nest, created at once, the second sees the first.
+const CREATE_LOCK: i32 = 0x0D17_0002;
+
 /// The release refs in PostgreSQL. A ref changes in one statement that names what it must still
-/// be, so of two changes from the same state one finds nothing to change.
+/// be, so of two changes from the same state one finds nothing to change. A creation holds its
+/// repository's lock while it looks for a name that nests with the new one and inserts it.
 pub struct PostgresReleaseRefs {
     pool: PgPool,
     statements: Statements,
@@ -99,20 +104,45 @@ impl ReleaseRefs for PostgresReleaseRefs {
         repository: RepositoryId,
         created: &ReleaseRef,
     ) -> Result<(), ReleaseRefsError> {
+        let column = repository_column(repository)?;
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        self.statements
+            .query("select pg_advisory_xact_lock($1, ($2 % 2147483648)::int4)")
+            .bind(CREATE_LOCK)
+            .bind(column)
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        let nested = self
+            .statements
+            .query_scalar::<String>(
+                "select name from release_refs where repository = $1 \
+                 and (starts_with(name, $2 || '/') or starts_with($2, name || '/')) \
+                 order by name collate \"C\" limit 1",
+            )
+            .bind(column)
+            .bind(created.name.as_str())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        if let Some(held) = nested {
+            return Err(ReleaseRefsError::Nested(held.parse().map_err(backend)?));
+        }
         let rows = self
             .statements
             .query(
                 "insert into release_refs (repository, name, target, folder) \
                  values ($1, $2, $3, $4) on conflict (repository, name) do nothing",
             )
-            .bind(repository_column(repository)?)
+            .bind(column)
             .bind(created.name.as_str())
             .bind(created.target.digest().as_slice())
             .bind(created.folder.as_ref().map(conversion::path_column))
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(backend)?
             .rows_affected();
+        transaction.commit().await.map_err(backend)?;
         if rows == 1 {
             return Ok(());
         }

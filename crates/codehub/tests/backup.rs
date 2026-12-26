@@ -811,22 +811,26 @@ impl ObjectStore for SlowObjects {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: app::port::driven::source::object_store::Holder,
     ) -> Result<
         app::port::driven::source::object_store::Grant,
         app::port::driven::source::object_store::ObjectStoreError,
     > {
-        self.inner.upload_grant(repository, address, size).await
+        self.inner
+            .upload_grant(repository, address, size, holder)
+            .await
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: app::port::driven::source::object_store::Holder,
     ) -> Result<
         app::port::driven::source::object_store::Grant,
         app::port::driven::source::object_store::ObjectStoreError,
     > {
-        self.inner.download_grant(repository, address).await
+        self.inner.download_grant(repository, address, holder).await
     }
 
     async fn remove_batch(
