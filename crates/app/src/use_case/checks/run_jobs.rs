@@ -329,12 +329,16 @@ impl RunJobs {
     /// What `run` may name in its report without holding it (ADR 0113): what it was sent, and
     /// each chunk of that.
     pub(crate) async fn sent(&self, run: &Run) -> Result<BTreeSet<Address>, JobsError> {
-        let (files, caches) = self.files(run).await?;
-        Ok(sent(
-            files
-                .iter()
-                .chain(caches.iter().flat_map(|cache| &cache.files)),
-        ))
+        let repository = run.request.repository;
+        let mut files: Vec<File> = run.request.files.values().copied().collect();
+        for tree in run.request.caches.values() {
+            files.extend(
+                walk_tree::<JobsError>(&*self.objects, repository, *tree)
+                    .await?
+                    .into_values(),
+            );
+        }
+        Ok(sent(&*self.objects, repository, files).await?)
     }
 
     /// Whether every stream the report of `run` names is in the object store, and every file it

@@ -1,18 +1,24 @@
-//! A claim learns each file's size and address without reading any blob's bytes.
+//! A claim learns each file's size and address without reading any blob's bytes, and a report
+//! asks nothing of the files its job was sent.
 
 #[cfg(test)]
 pub mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use adapter_memory::MemoryObjectStore;
+use app::domain::checks::job::{End, JobId, JobResult, Outcome, Produced, ProducedFile};
 use app::domain::source::address::Address;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::upload::HeldBy;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::source::content_holds::ContentHolds;
 use app::port::driven::source::object_store::{
     Grant, Holder, ObjectStore, ObjectStoreError, Written,
 };
+use app::port::driving::checks::job_api::{AgentReport, JobApi};
 use app::port::driving::checks::jobs::Jobs;
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
@@ -20,13 +26,31 @@ use app::use_case::source::landing_attempts::LandingAttempts;
 use common::Harness;
 use test_support::contract::Deployment;
 use test_support::contract::runner_deployment::{
-    RunnerDeployment, check, definitions, land, organisation, runner, text,
+    RunnerDeployment, Spec, check, definitions, land, land_checks_with, organisation, runner, text,
 };
 
-/// An object store that answers as the memory store does and counts the reads of bytes.
+/// An object store that answers as the memory store does, counts the reads of bytes and records
+/// the objects whose size is asked.
 struct CountingObjects {
     inner: Arc<MemoryObjectStore>,
     gets: AtomicU32,
+    sizes: Mutex<Vec<Address>>,
+}
+
+impl CountingObjects {
+    fn new(inner: Arc<MemoryObjectStore>) -> Self {
+        Self {
+            inner,
+            gets: AtomicU32::new(0),
+            sizes: Mutex::default(),
+        }
+    }
+
+    /// The reads of bytes and the sizes asked since the last call.
+    fn take(&self) -> (u32, Vec<Address>) {
+        let sizes = std::mem::take(&mut *self.sizes.lock().unwrap_or_else(PoisonError::into_inner));
+        (self.gets.swap(0, Ordering::SeqCst), sizes)
+    }
 }
 
 #[async_trait::async_trait]
@@ -70,6 +94,10 @@ impl ObjectStore for CountingObjects {
         repository: RepositoryId,
         address: Address,
     ) -> Result<u64, ObjectStoreError> {
+        self.sizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(address);
         self.inner.size(repository, address).await
     }
 
@@ -113,10 +141,23 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
     .await
     .unwrap();
     let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
-    let objects = Arc::new(CountingObjects {
-        inner: harness.objects.clone(),
-        gets: AtomicU32::new(0),
-    });
+    let objects = Arc::new(CountingObjects::new(harness.objects.clone()));
+    let jobs = jobs_over(&harness, objects.clone());
+    let claimed = jobs.claim(&bot, 0).await.unwrap().unwrap();
+
+    assert_eq!(claimed.files.len(), 2);
+    let a = claimed
+        .files
+        .iter()
+        .find(|f| f.path.to_string() == "src/a.txt")
+        .unwrap();
+    assert_eq!(a.size, 5);
+    assert_eq!(a.address, Address::of(b"hello"));
+    assert_eq!(objects.take().0, 0);
+}
+
+/// The jobs of `harness`, over `objects` in place of its store.
+fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
     let checks = Arc::new(PostLandChecks::new(
         PostLandChecksAdapters {
             objects: objects.clone(),
@@ -129,12 +170,12 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
         },
         LandingAttempts::default(),
     ));
-    let jobs = JobsService::new(
+    JobsService::new(
         JobsAdapters {
             registry: harness.registry.clone(),
             queue: harness.queue.clone(),
             cache_refs: harness.cache_refs.clone(),
-            objects: objects.clone(),
+            objects,
             incoming: harness.objects.clone(),
             holds: harness.holds.clone(),
             derived: harness.derived.clone(),
@@ -146,17 +187,116 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
         },
         checks,
         30,
-    );
+    )
+}
 
-    let claimed = jobs.claim(&bot, 0).await.unwrap().unwrap();
-
-    assert_eq!(claimed.files.len(), 2);
-    let a = claimed
-        .files
-        .iter()
-        .find(|f| f.path.to_string() == "src/a.txt")
+/// The file at `path` holding `bytes`, which the store holds under an upload `job` accepted.
+#[cfg(test)]
+async fn made(
+    harness: &Harness,
+    repository: RepositoryId,
+    job: JobId,
+    path: &str,
+    bytes: &[u8],
+) -> ProducedFile {
+    let content = harness
+        .objects
+        .put(repository, bytes.to_vec())
+        .await
         .unwrap();
-    assert_eq!(a.size, 5);
-    assert_eq!(a.address, Address::of(b"hello"));
-    assert_eq!(objects.gets.load(Ordering::SeqCst), 0);
+    harness
+        .holds
+        .hold(repository, &HeldBy::Job(job), &[content], 0)
+        .await
+        .unwrap();
+    ProducedFile {
+        path: path.parse().unwrap(),
+        file: File {
+            chunked: false,
+            kind: FileKind::Regular,
+            content,
+        },
+    }
+}
+
+/// A job agent's report asks the size of the files it names and of none it was sent; a runner's,
+/// which names none, reads nothing of what its job was sent, its cache included (issue #502).
+#[tokio::test]
+async fn a_report_asks_nothing_of_the_files_its_job_was_sent() {
+    let harness = Harness::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let folders: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build")
+            .reading(&["src/**"])
+            .producing(&["dist"])
+            .caching(&["target"])],
+    )];
+    land_checks_with(
+        &repo,
+        &ada,
+        "first",
+        folders,
+        &[("lib/src/a", "1\n"), ("lib/src/b", "2\n")],
+    )
+    .await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let objects = Arc::new(CountingObjects::new(harness.objects.clone()));
+    let jobs = jobs_over(&harness, objects.clone());
+
+    let first = jobs.claim(&bot, 0).await.unwrap().unwrap();
+    assert_eq!(first.files.len(), 2);
+    let produced = Produced {
+        outputs: vec![made(&harness, repo.id, first.job.id, "lib/dist/out", b"out\n").await],
+        caches: vec![
+            made(
+                &harness,
+                repo.id,
+                first.job.id,
+                "lib/target/kept",
+                b"kept\n",
+            )
+            .await,
+        ],
+    };
+    let named: Vec<Address> = produced
+        .outputs
+        .iter()
+        .chain(&produced.caches)
+        .map(|file| file.file.content)
+        .collect();
+    objects.take();
+    let report = AgentReport::Check {
+        end: End::Exited(0),
+        output: Vec::new(),
+        produced,
+    };
+    jobs.report_job(first.job.id, &first.token, report, 1)
+        .await
+        .unwrap();
+    let (_, sizes) = objects.take();
+    assert_eq!(sizes, named, "only what the report names");
+
+    land(&repo, &ada, "second", &[("lib/src/a", "3\n")])
+        .await
+        .unwrap();
+    let second = jobs.claim(&bot, 2).await.unwrap().unwrap();
+    // The control: the job is sent its cache, which a read of what it was sent walks.
+    assert!(
+        second
+            .files
+            .iter()
+            .any(|file| file.path.to_string() == "lib/target/kept")
+    );
+    objects.take();
+    let passed = JobResult {
+        outcome: Outcome::Passed,
+        exit_code: Some(0),
+        output: Vec::new(),
+    };
+    jobs.report(&bot, second.job.id, passed, Produced::default(), 3)
+        .await
+        .unwrap();
+    assert_eq!(objects.take(), (0, Vec::new()));
 }

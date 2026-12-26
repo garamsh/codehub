@@ -49,7 +49,9 @@ use crate::use_case::checks::run_jobs::RunJobs;
 use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
-use crate::use_case::source::stored_file::{self, Nameable, chunk_downloads, first_defect};
+use crate::use_case::source::stored_file::{
+    self, Nameable, chunk_addresses, chunk_downloads, first_defect,
+};
 use crate::use_case::source::upload::{UploadPorts, accept, grant_uploads};
 
 /// The driven ports the jobs are built over.
@@ -294,14 +296,18 @@ pub(crate) async fn store_tree(
 }
 
 /// The contents of `files` and each of their chunks: what a job sent them may name without holding
-/// it (ADR 0113).
-pub(crate) fn sent<'a>(files: impl IntoIterator<Item = &'a ClaimedFile>) -> BTreeSet<Address> {
-    files
-        .into_iter()
-        .flat_map(|file| {
-            std::iter::once(file.address).chain(file.chunks.iter().map(|chunk| chunk.address))
-        })
-        .collect()
+/// it (ADR 0113). Only the chunk lists are read; nothing is asked of any other object.
+pub(crate) async fn sent(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    files: impl IntoIterator<Item = File>,
+) -> Result<BTreeSet<Address>, ObjectStoreError> {
+    let mut sent = BTreeSet::new();
+    for file in files {
+        sent.insert(file.content);
+        sent.extend(chunk_addresses(objects, repository, file).await?);
+    }
+    Ok(sent)
 }
 
 /// `file` at `path`, with its size and grants to download it.
@@ -363,7 +369,8 @@ impl JobsService {
     /// What `held`, a running check's job, was sent: the files it is granted, and each chunk of
     /// them.
     async fn sent(&self, held: &Job) -> Result<BTreeSet<Address>, JobsError> {
-        Ok(sent(&self.files(held).await?))
+        let granted = self.granted(held).await?;
+        Ok(sent(&*self.objects, held.repository, granted.into_values()).await?)
     }
 
     /// Ends `held`, a running check's job, with `result` and the files it left.
@@ -465,6 +472,10 @@ impl JobsService {
     /// Whether every file of `produced` may enter a tree, its content in the object store and
     /// one that `held` holds by an accepted upload or was sent (ADR 0113).
     async fn stored(&self, held: &Job, produced: &Produced) -> Result<bool, JobsError> {
+        // A runner's report names no file, and is answered without reading what the job was sent.
+        if produced.outputs.is_empty() && produced.caches.is_empty() {
+            return Ok(true);
+        }
         let files = produced
             .outputs
             .iter()
