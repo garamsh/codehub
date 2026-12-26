@@ -9,7 +9,10 @@ use ledger::domain::chain::{Broken, breaks};
 use ledger::domain::digest::{CommitName, ContentDigest};
 use ledger::domain::field::{Count, Id, Spelled, Text, Time};
 use ledger::domain::lock::LockKey;
-use ledger::domain::record::{Cause, Commit, Header, NewChange, NewMove, NewTakeover, Recorded};
+use ledger::domain::record::{
+    About, Cause, Commit, Content, Header, Kind, NewChange, NewMove, NewStatement, NewTakeover,
+    Recorded,
+};
 use ledger::domain::who::Who;
 use ledger::port::driven::ledger::{Ledger, LedgerError};
 use sqlx::{Connection, PgConnection};
@@ -238,6 +241,61 @@ async fn a_word_a_newer_build_wrote_is_read_as_it_was_and_keeps_the_digest() {
     assert!(
         matches!(&kept[0].record.given.cause, Spelled::Unknown(word) if word.as_str() == "restore")
     );
+}
+
+#[tokio::test]
+async fn a_conclusion_its_kind_does_not_take_yet_is_read_as_it_was_and_keeps_the_digest() {
+    let harness = Postgres::start().await;
+    let ledger = harness.ledger();
+    let change = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(0),
+                owner: principal(),
+            },
+        )
+        .await
+        .unwrap()
+        .record
+        .change;
+    let request = NewStatement {
+        header: header(1),
+        id: "01890a5d-ac96-774b-bcce-b302099a8058".parse().unwrap(),
+        change,
+        about: About::Change(change),
+        kind: Kind::Request,
+        content: Content::default(),
+        replaces: None,
+        body: None,
+        used: None,
+        signature: None,
+        timestamp: None,
+    };
+    let mut written = request.clone();
+    written.content.conclusion = Some("yes".parse().unwrap());
+    assert!(matches!(
+        ledger.add_statement(None, written, Vec::new()).await,
+        Err(LedgerError::Unlisted(_))
+    ));
+    let mut newer = ledger
+        .add_statement(None, request, Vec::new())
+        .await
+        .unwrap()
+        .record;
+
+    // What a build whose request takes `yes` would have written.
+    newer.given.content.conclusion = Some("yes".parse().unwrap());
+    let newer = Recorded::new(newer);
+    let mut connection = harness.connection().await;
+    sqlx::query("update ledger.statements set content_conclusion = 'yes', record_digest = $1")
+        .bind(newer.digest.bytes().to_vec())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let kept = ledger.change(Count::ONE, change).await.unwrap().unwrap();
+    assert_eq!(kept.statements, vec![newer]);
+    assert!(kept.statements[0].holds());
 }
 
 #[tokio::test]

@@ -770,7 +770,7 @@ fn unlisted(field: &'static str, word: &str) -> LedgerError {
 
 /// A record with a word that is not one of its field's list, or a conclusion its kind does not
 /// take, is refused and leaves nothing behind (ADR 0121); the same record with a word of the list
-/// is kept.
+/// is kept. A kind with no list of its own takes no conclusion.
 pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     let harness = H::start().await;
     let ledger = harness.ledger();
@@ -821,6 +821,14 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
             .await,
         Err(unlisted("conclusion", "not_run"))
     );
+    let mut requested = approval(13, change, About::Change(change));
+    requested.kind = Kind::Request;
+    assert_eq!(
+        ledger
+            .add_statement(None, requested.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "yes"))
+    );
     let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
     assert_eq!((history.versions.len(), history.statements.len()), (0, 0));
     stitched.made.how = "merged".parse().unwrap();
@@ -833,6 +841,11 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     checked.content.conclusion = Some("could_not_run".parse().unwrap());
     ledger
         .add_statement(None, checked, Vec::new())
+        .await
+        .unwrap();
+    requested.content.conclusion = None;
+    ledger
+        .add_statement(None, requested, Vec::new())
         .await
         .unwrap();
 

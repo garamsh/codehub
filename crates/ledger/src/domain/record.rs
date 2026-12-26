@@ -409,7 +409,8 @@ impl List for Conclusion {
 
 impl Conclusion {
     /// Whether a statement of `kind` takes it: an approval only `yes`, a check only one of its
-    /// five. The other kinds have no list of their own.
+    /// five. The other kinds take none until each one's list is decided, since a word whose
+    /// meaning is not decided cannot be taken out of a kept record.
     fn fits(self, kind: &Kind) -> bool {
         match kind {
             Kind::Approve => self == Self::Yes,
@@ -420,7 +421,7 @@ impl Conclusion {
             | Kind::Share
             | Kind::Close
             | Kind::Relate
-            | Kind::Other(_) => true,
+            | Kind::Other(_) => false,
         }
     }
 }
@@ -1587,7 +1588,27 @@ mod tests {
             with(Kind::Check, "not_run"),
             Err(Unlisted::new("conclusion", "not_run"))
         );
-        assert_eq!(with(Kind::Request, "yes"), Ok(()));
+        for kind in [
+            Kind::Request,
+            Kind::Withdraw,
+            Kind::Revert,
+            Kind::Share,
+            Kind::Close,
+            Kind::Relate,
+            Kind::Other("label".parse().unwrap()),
+        ] {
+            for word in Conclusion::ALL.iter().map(|known| known.as_str()) {
+                assert_eq!(
+                    with(kind.clone(), word),
+                    Err(Unlisted::new("conclusion", word)),
+                    "{kind} {word}"
+                );
+            }
+            let mut statement = vector_statement().given;
+            statement.kind = kind.clone();
+            statement.content.conclusion = None;
+            assert_eq!(statement.spelled(), Ok(()), "{kind}");
+        }
     }
 
     #[test]

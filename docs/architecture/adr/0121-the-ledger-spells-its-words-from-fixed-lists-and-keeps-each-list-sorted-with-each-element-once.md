@@ -37,14 +37,15 @@ Alternatives not taken:
 | `vouched_by` | `server`, `machine`, `agent` |
 | `cause` | `timeline` (the ledger saw a timeline of the database other than its term's; a promotion and a restore from an archive are not told apart), `command` |
 | `method` | `bearer`. The ADR that adds another method adds its word |
-| `conclusion` | of an approval, `yes`; of a check, `passed`, `failed`, `timed_out`, `cancelled`, `could_not_run` (ADR 0118's five) |
+| `conclusion` | of an approval, `yes`; of a check, `passed`, `failed`, `timed_out`, `cancelled`, `could_not_run` (ADR 0118's five); of any other kind, none until that kind's list is decided |
 
+- A statement of another kind with a conclusion is refused when written and kept as it was when read: a word kept before its meaning is decided cannot be taken out of the record.
 - `could_not_run`, not `not_run`: ADR 0118 means a check that could not be run, and `not_run` also reads as one that did not need to be.
 - A word kept as it was read gives the record the digest it was written with, so a record a newer server wrote holds on an older one.
 
 ### The order of lists
 
-Text is in the order of its original bytes, a number in the order of its size, and a field with no value is before one with a value. An element is kept once when it is the same in every field.
+Text is in the order of its original bytes, a number in the order of its size, `false` before `true`, and a field with no value is before one with a value. An element is kept once when it is the same in every field.
 
 | List | Key |
 |---|---|
@@ -56,7 +57,7 @@ Text is in the order of its original bytes, a number in the order of its size, a
 | `sources` | `name`, `digest` |
 | `filled` | `requirement` |
 | `grants` | `principal`, `team`, `action`, `prefix` |
-| `questions` | `principal`, `actor` (`issuer`, `subject`), `action`, `resource` (`type`, `id`), `path`, `asked_at`, `allowed` |
+| `questions` | `principal`, `actor` (`issuer`, `subject`), `action`, `resource` (`type`, `id`), `path`, `asked_at`, `allowed` (`false` before `true`) |
 
 - A key of `filled` is its requirement alone, so each requirement is in the list once, with the statements that filled it.
 
