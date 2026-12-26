@@ -65,6 +65,19 @@ pub trait PeopleStore: Send + Sync {
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError>;
 
+    /// Keeps `session` for the person named `subject`, and forgets the sessions that ended by
+    /// `now`; whether it was kept, which it is not where the person is not kept or is suspended.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn start_session(
+        &self,
+        subject: &Subject,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError>;
+
     /// Replaces every recovery code of the person named `subject` with the codes that hash to
     /// `codes`.
     ///

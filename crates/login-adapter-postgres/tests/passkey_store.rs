@@ -1,0 +1,252 @@
+//! The passkeys' state in PostgreSQL, operation by operation, and the session a passkey's sign-in
+//! starts through the people store.
+
+#[cfg(test)]
+pub mod common;
+
+use std::time::Duration;
+
+use common::TestDatabase;
+use login::domain::passkey::ceremony::{CHALLENGE_BYTES, Challenge, PendingCeremony, Purpose};
+use login::domain::passkey::credential::{Credential, CredentialId};
+use login::domain::passkey::public_key::CredentialPublicKey;
+use login::domain::people::session::SessionStart;
+use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
+use login::domain::provider::secret::SecretHash;
+use login::port::driven::passkey::passkey_store::PasskeyStore;
+use login::port::driven::people::people_store::PeopleStore;
+use login_adapter_postgres::{
+    LoginDatabase, LoginDatabaseOptions, PostgresPasskeyStore, PostgresPeopleStore,
+};
+
+/// The Unix time the tests start at.
+const NOW: i64 = 1_800_000_000;
+
+/// The subject of the person every test's database holds.
+const ADA: &str = "019b1f5e-a400-7a0a-8a0a-0a0a0a0a0a0a";
+
+/// The Ed25519 COSE_Key of the YubiKey 5 Bio recorded by webauthn-rs-core 0.6.3 (crates.io),
+/// `src/core.rs`, `test_yk5bio_fallback_alg_attest_none`.
+const COSE_KEY: &str =
+    "a4010103272006215820281ddea108fe242a858022d32e3b5aa794d817f691563832ad36b75ce04f3915";
+
+/// The two stores over a migrated database holding the person [`ADA`], and the database, which
+/// lives as long as the test holds it.
+#[cfg(test)]
+async fn stores() -> (PostgresPasskeyStore, PostgresPeopleStore, TestDatabase) {
+    let database = TestDatabase::new().await;
+    let connected = database.connect().await;
+    connected.migrate().await.unwrap();
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{ADA}', 'Ada', false, {NOW})"
+        ))
+        .await;
+    (
+        PostgresPasskeyStore::new(&connected),
+        PostgresPeopleStore::new(&connected),
+        database,
+    )
+}
+
+#[cfg(test)]
+fn ada() -> Subject {
+    ADA.parse().unwrap()
+}
+
+#[cfg(test)]
+fn ceremony(key: &str, seed: u8, purpose: Purpose, expires_at: i64) -> PendingCeremony {
+    PendingCeremony {
+        key: SecretHash::of(key),
+        challenge: Challenge::from_random([seed; CHALLENGE_BYTES]),
+        purpose,
+        expires_at,
+    }
+}
+
+#[cfg(test)]
+fn credential(id: u8, subject: Subject) -> Credential {
+    let key: Vec<u8> = (0..COSE_KEY.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&COSE_KEY[at..at + 2], 16).unwrap())
+        .collect();
+    Credential {
+        id: CredentialId::try_from(vec![id; 16]).unwrap(),
+        subject,
+        public_key: CredentialPublicKey::from_encoded(&key).unwrap(),
+        sign_count: 0,
+        backup_eligible: true,
+        created_at: NOW,
+    }
+}
+
+#[tokio::test]
+async fn a_ceremony_is_taken_once_and_not_once_it_expired() {
+    let (store, _, _database) = stores().await;
+    let registration = ceremony("session", 1, Purpose::Register(ada()), NOW + 10);
+    let sign_in = ceremony("ceremony", 2, Purpose::SignIn, NOW + 10);
+    store.put_ceremony(&registration, NOW).await.unwrap();
+    store.put_ceremony(&sign_in, NOW).await.unwrap();
+
+    assert_eq!(
+        store
+            .take_ceremony(&SecretHash::of("session"), NOW + 9)
+            .await,
+        Ok(Some(registration))
+    );
+    assert_eq!(
+        store
+            .take_ceremony(&SecretHash::of("session"), NOW + 9)
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .take_ceremony(&SecretHash::of("ceremony"), NOW + 10)
+            .await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
+async fn a_ceremony_replaces_the_one_under_its_key_and_the_expired_are_forgotten() {
+    let (store, _, database) = stores().await;
+    store
+        .put_ceremony(&ceremony("old", 1, Purpose::SignIn, NOW + 5), NOW)
+        .await
+        .unwrap();
+    store
+        .put_ceremony(
+            &ceremony("session", 1, Purpose::Register(ada()), NOW + 10),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let again = ceremony("session", 2, Purpose::Register(ada()), NOW + 20);
+    store.put_ceremony(&again, NOW + 5).await.unwrap();
+
+    database
+        .run(
+            "do $$ begin \
+               if (select count(*) from login.passkey_ceremonies) <> 1 then \
+                 raise exception 'an expired or replaced ceremony was kept'; \
+               end if; \
+             end $$",
+        )
+        .await;
+    assert_eq!(
+        store
+            .take_ceremony(&SecretHash::of("session"), NOW + 6)
+            .await,
+        Ok(Some(again))
+    );
+}
+
+#[tokio::test]
+async fn a_passkey_reads_back_and_its_id_is_kept_once() {
+    let (store, _, database) = stores().await;
+    let kept = credential(1, ada());
+    assert_eq!(store.put_credential(&kept).await, Ok(true));
+    assert_eq!(store.credential(&kept.id).await, Ok(Some(kept.clone())));
+    assert_eq!(
+        store.credential_ids(&ada()).await,
+        Ok(vec![kept.id.clone()])
+    );
+
+    let other: Subject = Subject::new_v7(1_766_000_000_000, [3; ID_RANDOM_BYTES]);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{other}', 'Grace', false, {NOW})"
+        ))
+        .await;
+    assert_eq!(store.put_credential(&credential(1, other)).await, Ok(false));
+    assert_eq!(store.credential(&kept.id).await, Ok(Some(kept)));
+    assert_eq!(store.put_credential(&credential(2, other)).await, Ok(true));
+    assert_eq!(store.credential_ids(&other).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .credential(&CredentialId::try_from(vec![9; 16]).unwrap())
+            .await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
+async fn the_counter_advances_only_from_the_value_it_holds() {
+    let (_, _, database) = stores().await;
+    let pooled = LoginDatabase::connect(LoginDatabaseOptions {
+        url: &database.url(),
+        pool_size: 8,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Duration::from_secs(10),
+    })
+    .await
+    .unwrap();
+    let store = PostgresPasskeyStore::new(&pooled);
+    let kept = credential(1, ada());
+    store.put_credential(&kept).await.unwrap();
+
+    assert_eq!(store.advance_sign_count(&kept.id, 0, 3).await, Ok(true));
+    assert_eq!(store.advance_sign_count(&kept.id, 0, 4).await, Ok(false));
+    assert_eq!(
+        store
+            .credential(&kept.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .sign_count,
+        3
+    );
+
+    let advances: Vec<_> = (4..12)
+        .map(|to| {
+            let store = store.clone();
+            let id = kept.id.clone();
+            tokio::spawn(async move { store.advance_sign_count(&id, 3, to).await.unwrap() })
+        })
+        .collect();
+    let mut advanced = 0;
+    for advance in advances {
+        advanced += usize::from(advance.await.unwrap());
+    }
+    assert_eq!(advanced, 1);
+}
+
+#[tokio::test]
+async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
+    let (_, people, _database) = stores().await;
+    let start = |token: &str| SessionStart {
+        token: SecretHash::of(token),
+        expires_at: NOW + 100,
+    };
+
+    assert_eq!(
+        people.start_session(&ada(), &start("one"), NOW).await,
+        Ok(true)
+    );
+    assert!(
+        people
+            .session(&SecretHash::of("one"), NOW)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let unknown = Subject::new_v7(1_766_000_000_000, [4; ID_RANDOM_BYTES]);
+    assert_eq!(
+        people.start_session(&unknown, &start("two"), NOW).await,
+        Ok(false)
+    );
+    people.suspend(&ada()).await.unwrap();
+    assert_eq!(
+        people.start_session(&ada(), &start("three"), NOW).await,
+        Ok(false)
+    );
+    people.unsuspend(&ada()).await.unwrap();
+    assert_eq!(
+        people.start_session(&ada(), &start("four"), NOW).await,
+        Ok(true)
+    );
+}

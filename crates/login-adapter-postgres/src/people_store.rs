@@ -225,6 +225,21 @@ impl PeopleStore for PostgresPeopleStore {
         Ok(Some(subject))
     }
 
+    async fn start_session(
+        &self,
+        subject: &Subject,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        if !in_good_standing(&mut transaction, &subject.to_string()).await? {
+            return Ok(false);
+        }
+        start_session(&mut transaction, subject, session, now).await?;
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(true)
+    }
+
     async fn replace_recovery_codes(
         &self,
         subject: &Subject,

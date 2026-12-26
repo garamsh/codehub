@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use login::domain::passkey::relying_party::RelyingParty;
 use login::domain::people::person::Person;
 use login::domain::people::recovery_code::hash_presented;
 use login::domain::provider::client::{Client, Clients};
@@ -11,8 +12,11 @@ use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, Refr
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
+use login::port::driven::passkey::passkey_store::PasskeyStore;
 use login::port::driven::people::people_store::PeopleStore;
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
+use login::port::driving::people::accounts::People;
+use login::use_case::passkey::{PasskeySettings, Passkeys};
 use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
 use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
@@ -298,6 +302,28 @@ pub struct PeopleHarness {
 /// Never: the in-memory store does not fail.
 #[cfg(test)]
 pub async fn people() -> PeopleHarness {
+    let store = admin_store().await;
+    people_over(store)
+}
+
+/// The people's use cases with the default settings, over `store`.
+#[cfg(test)]
+fn people_over(store: Arc<MemoryPeopleStore>) -> PeopleHarness {
+    let provider = Arc::new(Provider::new(
+        Arc::new(MemoryGrantStore::new()),
+        Arc::new(RecordingAccessTokenSigning::new()),
+        store.clone(),
+        settings(),
+    ));
+    PeopleHarness {
+        accounts: Accounts::new(store, provider.clone(), PeopleSettings::default()),
+        provider,
+    }
+}
+
+/// A store holding one admin, subject 9, who signs in with [`ADMIN_CODE`].
+#[cfg(test)]
+async fn admin_store() -> Arc<MemoryPeopleStore> {
     let store = Arc::new(MemoryPeopleStore::new());
     store.put_person(Person {
         subject: subject(9),
@@ -310,14 +336,43 @@ pub async fn people() -> PeopleHarness {
         .replace_recovery_codes(&subject(9), &[hash_presented(ADMIN_CODE)])
         .await
         .unwrap();
-    let provider = Arc::new(Provider::new(
-        Arc::new(MemoryGrantStore::new()),
-        Arc::new(RecordingAccessTokenSigning::new()),
-        store.clone(),
-        settings(),
-    ));
-    PeopleHarness {
-        accounts: Accounts::new(store, provider.clone(), PeopleSettings::default()),
-        provider,
+    store
+}
+
+/// The passkey use cases and the people's, over in-memory adapters sharing one people store, and
+/// the passkey store, to read what it keeps.
+pub struct PasskeyHarness {
+    /// The people's use cases.
+    pub accounts: Accounts,
+    /// The passkey use cases, for the relying party of [`ISSUER`].
+    pub passkeys: Passkeys,
+    /// The passkey store they keep passkeys in.
+    pub store: Arc<dyn PasskeyStore>,
+    /// The session of the admin, signed in with [`ADMIN_CODE`].
+    pub admin: String,
+}
+
+/// The passkey use cases with the default settings for the relying party of [`ISSUER`], over
+/// `store` and a people store holding the admin of [`people`].
+///
+/// # Panics
+///
+/// Never: the issuer names a domain.
+#[cfg(test)]
+pub async fn passkeys_over(store: Arc<dyn PasskeyStore>) -> PasskeyHarness {
+    let people = admin_store().await;
+    let relying_party = RelyingParty::of_issuer(&ISSUER.parse().unwrap()).unwrap();
+    let accounts = people_over(people.clone()).accounts;
+    let admin = accounts
+        .recover(ADMIN_CODE, "10.0.0.1", NOW)
+        .await
+        .unwrap()
+        .as_str()
+        .to_owned();
+    PasskeyHarness {
+        passkeys: Passkeys::new(store.clone(), people, PasskeySettings::new(relying_party)),
+        accounts,
+        store,
+        admin,
     }
 }

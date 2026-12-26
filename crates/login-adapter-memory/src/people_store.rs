@@ -142,6 +142,20 @@ impl PeopleStore for MemoryPeopleStore {
         Ok(Some(subject))
     }
 
+    async fn start_session(
+        &self,
+        subject: &Subject,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        let mut state = self.state();
+        if !state.in_good_standing(subject) {
+            return Ok(false);
+        }
+        state.start_session(*subject, session, now);
+        Ok(true)
+    }
+
     async fn replace_recovery_codes(
         &self,
         subject: &Subject,
