@@ -3,7 +3,10 @@
 -- token is kept as the SHA-256 of what is presented, never as itself.
 -- `device_authorizations` holds a device authorization (RFC 8628) until it expires or its tokens
 -- are issued: pending while `subject` is null and `denied` is false.
--- `authorization_codes` holds an approved code until it is redeemed or expires.
+-- `authorization_codes` holds an approved code until it expires: `redeemed` is set in the
+-- statement that finds it unset, and `grant_id` names the grant created for it. One presented again
+-- once redeemed sets `presented_again`, which revokes that grant and keeps one from being created
+-- for it from then (RFC 6749, section 4.1.2).
 -- `grants` is what a person approved for a client: every token is issued under one, and `revoked`
 -- ends them all at once. `expires_at` is when its last token expires; the grant and its tokens are
 -- forgotten after that.
@@ -32,7 +35,12 @@ create table login.authorization_codes (
     code_challenge text not null,
     scope text not null,
     subject uuid not null,
-    expires_at bigint not null
+    expires_at bigint not null,
+    redeemed boolean not null default false,
+    presented_again boolean not null default false,
+    grant_id uuid,
+    check (redeemed or not presented_again),
+    check (redeemed or grant_id is null)
 );
 
 create index authorization_codes_expiry on login.authorization_codes (expires_at);
@@ -47,6 +55,9 @@ create table login.grants (
 );
 
 create index grants_expiry on login.grants (expires_at);
+
+alter table login.authorization_codes
+    add foreign key (grant_id) references login.grants (id) on delete set null;
 
 create table login.refresh_tokens (
     token_hash bytea primary key,

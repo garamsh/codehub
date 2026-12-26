@@ -1,6 +1,6 @@
 # ADR 0107: A symbolic link is entry kind 0x06 of format version 1, and its target stays inside the repository
 
-> Status: accepted
+> Status: accepted; entry kind `0x06` for source, and readers refusing a link that breaks the rule, superseded by ADR-0112
 > Date: 2026-12-21
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

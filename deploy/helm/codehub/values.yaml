@@ -311,6 +311,20 @@ registry:
     delay: 1h
     interval: 1h
 
+# The organisations' npm registries at /v1/npm/<org>/ (ADR 0109), served by api. They are on where
+# publicUrl is given: the URL clients reach codehub at, the base of every tarball URL, and the host a
+# published package's `repository` must name. publishLimit is the largest publication read, in
+# bytes; the tarball is in it as base64. A gateway or ingress body limit below it refuses the
+# publication first (see ingress.annotations). publishConcurrency is how many publications each api
+# process reads at once; one more is answered 503 with Retry-After before its body is read. A
+# publication holds up to twice publishLimit while it is read, so keep
+# publishConcurrency * 2 * publishLimit well inside api.resources.limits.memory (see the
+# deployment guide).
+npm:
+  publicUrl: ""
+  publishLimit: 67108864
+  publishConcurrency: 2
+
 # An example of a runner as a Deployment (ADR 0034): it polls the server's runner API and runs
 # jobs with the host driver, or with the kubernetes driver as agent-sandbox Sandboxes in a job
 # namespace (ADR 0096). Its principal must be registered as a runner of the organisation.

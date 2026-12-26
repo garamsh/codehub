@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use app::domain::access::actor::Actor;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
@@ -36,6 +37,7 @@ impl DraftStore for MemoryDraftStore {
         repository: RepositoryId,
         draft: &DraftId,
         base: Option<Address>,
+        actor: Option<&Actor>,
     ) -> Result<Draft, DraftStoreError> {
         Ok(lock(&self.drafts)
             .entry((repository, draft.clone()))
@@ -46,6 +48,7 @@ impl DraftStore for MemoryDraftStore {
                 description: String::new(),
                 recorded_at: now(),
                 changes: BTreeMap::new(),
+                actor: actor.cloned(),
             })
             .clone())
     }

@@ -6,12 +6,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use adapter_memory::{MemoryDirectoryPurge, MemoryObjectStore, MemoryRepositoryDirectory};
+use adapter_memory::{
+    MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs, MemoryRepositoryDirectory,
+};
 use app::domain::access::principal::PrincipalId;
+use app::domain::registry::package::TarballDigest;
 use app::domain::source::address::Address;
 use app::domain::tenancy::deletion::{Deletion, Retention};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::registry::package_tarballs::PackageTarballs;
 use app::port::driven::registry::repository_images::{
     NameHeld, RepositoryImages, RepositoryImagesError,
 };
@@ -93,6 +97,7 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
     let deletion = Deletion {
         at: 0,
         by: PrincipalId::new_v7(1, [1; 10]),
+        actor: None,
     };
     directory
         .delete_repository(&organisation, &name, &deletion)
@@ -252,6 +257,7 @@ struct Worker {
 struct Deployment {
     directory: MemoryRepositoryDirectory,
     objects: Arc<MemoryObjectStore>,
+    tarballs: Arc<MemoryPackageTarballs>,
     images: Arc<Mutex<Vec<&'static str>>>,
     clock: Arc<Clock>,
     repository: RepositoryId,
@@ -268,6 +274,7 @@ impl Deployment {
         let deletion = Deletion {
             at: 0,
             by: PrincipalId::new_v7(1, [1; 10]),
+            actor: None,
         };
         directory
             .delete_repository(&organisation, &name, &deletion)
@@ -276,6 +283,7 @@ impl Deployment {
         Self {
             directory,
             objects: Arc::new(MemoryObjectStore::default()),
+            tarballs: Arc::new(MemoryPackageTarballs::default()),
             images: Arc::new(Mutex::new(vec!["old"])),
             clock: Arc::new(Clock(tokio::time::Instant::now())),
             repository,
@@ -297,6 +305,7 @@ impl Deployment {
             purger: Purger {
                 directory: connection.clone(),
                 objects: self.objects.clone(),
+                tarballs: self.tarballs.clone(),
                 images: Some(registry.clone()),
                 retention: Retention::new(0),
                 abandoned_import: Duration::from_secs(1),
@@ -345,6 +354,36 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
     }
     assert!(deployment.images().is_empty());
     assert_eq!(worker.purger.pass().await, Purged::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_removes_the_repositorys_tarballs_and_keeps_the_same_ones_of_another() {
+    let deployment = Deployment::new().await;
+    let purged = deployment.repository;
+    let other = RepositoryId::new(purged.value() + 1);
+    let tarballs = &deployment.tarballs;
+    for bytes in [b"one".to_vec(), b"two".to_vec()] {
+        let digest = TarballDigest::of(&bytes);
+        for repository in [purged, other] {
+            tarballs
+                .put(repository, &digest, bytes.clone())
+                .await
+                .unwrap();
+        }
+    }
+    let worker = deployment.worker(Answer::Removes);
+
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+
+    assert_eq!(tarballs.count(purged), 0);
+    assert_eq!(tarballs.count(other), 2);
+    assert_eq!(
+        tarballs
+            .get(other, &TarballDigest::of(b"one"))
+            .await
+            .unwrap(),
+        b"one"
+    );
 }
 
 #[tokio::test(start_paused = true)]

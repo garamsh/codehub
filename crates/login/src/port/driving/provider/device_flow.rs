@@ -41,7 +41,8 @@ pub trait DeviceFlow: Send + Sync {
     ) -> Result<(), DeviceDecisionError>;
 }
 
-/// A started device authorization: what the client is answered (RFC 8628, section 3.2).
+/// A started device authorization: what the client is answered (RFC 8628, section 3.2). Its
+/// `Debug` prints the device code as `<redacted>`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DeviceStart {
     /// The code the client polls the token endpoint with.
@@ -108,3 +109,27 @@ impl fmt::Display for DeviceDecisionError {
 }
 
 impl std::error::Error for DeviceDecisionError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::provider::secret::SECRET_BYTES;
+
+    #[test]
+    fn a_device_start_debugs_its_device_code_as_redacted() {
+        let device_code = Secret::from_random([0xfb; SECRET_BYTES]);
+        let started = DeviceStart {
+            device_code: device_code.clone(),
+            user_code: "BCDFGHJK".parse().unwrap(),
+            verification_uri: "https://login.example.com/device".to_owned(),
+            verification_uri_complete: "https://login.example.com/device?user_code=BCDFGHJK"
+                .to_owned(),
+            expires_in: 600,
+            interval: 5,
+        };
+
+        let printed = format!("{started:?}");
+        assert!(!printed.contains(device_code.as_str()), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+    }
+}

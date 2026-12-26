@@ -1,6 +1,8 @@
 //! The credentials the provider hands out once and keeps only as hashes: authorization codes,
 //! device codes and refresh tokens, and the access tokens it signs.
 
+use std::fmt;
+
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -8,12 +10,23 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 /// How many random bytes a credential is drawn from: 256 bits.
 pub const SECRET_BYTES: usize = 32;
 
+/// What a credential's `Debug` prints in its place, so that a credential logged by accident is not
+/// handed out.
+pub const REDACTED: &str = "<redacted>";
+
 /// How many random bytes a token id, `jti`, is drawn from: 128 bits.
 pub const TOKEN_ID_BYTES: usize = 16;
 
-/// A credential the provider draws at random and hands out once.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A credential the provider draws at random and hands out once. Its `Debug` prints
+/// [`REDACTED`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Secret").field(&REDACTED).finish()
+    }
+}
 
 impl Secret {
     /// The credential of `random`, which the caller draws at random, in base64url without
@@ -82,5 +95,14 @@ mod tests {
         assert!(!secret.as_str().contains(['+', '/', '=']));
         assert_eq!(secret.hash(), SecretHash::of(secret.as_str()));
         assert_ne!(secret.hash(), SecretHash::of("another"));
+    }
+
+    #[test]
+    fn a_secret_debugs_as_redacted() {
+        let secret = Secret::from_random([0xfb; SECRET_BYTES]);
+
+        let printed = format!("{secret:?}");
+        assert_eq!(printed, "Secret(\"<redacted>\")");
+        assert!(!printed.contains(secret.as_str()));
     }
 }

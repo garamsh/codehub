@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ch::wire::{
-    Access, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header, History,
-    Kind, Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal, Problem,
-    Ref, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Access, Actor, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header,
+    History, Kind, Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal,
+    Problem, Ref, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -31,6 +31,15 @@ fn assert_fields<T: Serialize>(value: &T, schema: &Value, name: &str) {
         keys(properties),
         "{name}"
     );
+}
+
+/// A bot acting for its principal, as the server answers it (ADR 0101).
+#[cfg(test)]
+fn actor() -> Actor {
+    Actor {
+        issuer: "https://id.test".to_owned(),
+        subject: "grn:root/iam/bot/b".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -91,10 +100,12 @@ fn has_the_fields_of_every_schema() {
             id: id.clone(),
             issuer: "https://id.test".to_owned(),
             subject: "ada".to_owned(),
+            actor: Some(actor()),
         },
         &schemas["Principal"],
         "Principal",
     );
+    assert_fields(&actor(), &schemas["Actor"], "Actor");
     assert_fields(
         &Member {
             principal: id.clone(),
@@ -420,6 +431,7 @@ fn has_the_fields_of_the_workspace_schemas() {
         recorded_at: 0,
         expires_at: None,
         changes: Vec::new(),
+        actor: Some(actor()),
     };
     assert_fields(&workspace, &schemas["Workspace"], "Workspace");
     let description = Description {
@@ -591,6 +603,7 @@ fn has_the_fields_and_values_of_the_run_schemas() {
         lease_expires_at: None,
         deadline: None,
         result: Some(result),
+        actor: Some(actor()),
     };
     assert_fields(&run, &schemas["Run"], "Run");
     let file = RunFile {

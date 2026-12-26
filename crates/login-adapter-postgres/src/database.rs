@@ -4,6 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use login::domain::provider::secret::REDACTED;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -11,8 +12,9 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 /// The schema the login module's tables and migration history are in.
 pub const SCHEMA: &str = "login";
 
-/// What a [`LoginDatabase`] is opened with.
-#[derive(Clone, Copy, Debug)]
+/// What a [`LoginDatabase`] is opened with. Its `Debug` prints the URL as `<redacted>` whole, since
+/// a password may sit in its userinfo or its query.
+#[derive(Clone, Copy)]
 pub struct LoginDatabaseOptions<'a> {
     /// The URL of the database, which may name a user that has privileges on schema `login` alone.
     pub url: &'a str,
@@ -22,6 +24,25 @@ pub struct LoginDatabaseOptions<'a> {
     pub acquire_timeout: Duration,
     /// How long one statement may run; zero sets no limit.
     pub statement_timeout: Duration,
+}
+
+/// Destructured without `..`, so a field added later does not compile until it is listed, and
+/// listing it is the moment to decide whether it is a secret.
+impl fmt::Debug for LoginDatabaseOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            url: _,
+            pool_size,
+            acquire_timeout,
+            statement_timeout,
+        } = self;
+        f.debug_struct("LoginDatabaseOptions")
+            .field("url", &REDACTED)
+            .field("pool_size", pool_size)
+            .field("acquire_timeout", acquire_timeout)
+            .field("statement_timeout", statement_timeout)
+            .finish()
+    }
 }
 
 /// A pool of connections to the database holding schema `login`, which the login module's
@@ -130,5 +151,25 @@ impl LoginDatabase {
                 .map_err(unanswered)?;
         let latest = migrator().iter().map(|migration| migration.version).max();
         Ok(applied >= latest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_debug_the_url_as_redacted() {
+        let options = LoginDatabaseOptions {
+            url: "postgres://login:hunter2@db.example.com/codehub?password=hunter3",
+            pool_size: 4,
+            acquire_timeout: Duration::from_secs(10),
+            statement_timeout: Duration::ZERO,
+        };
+
+        let printed = format!("{options:?}");
+        assert!(!printed.contains("hunter"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+        assert!(printed.contains("pool_size: 4"), "{printed}");
     }
 }

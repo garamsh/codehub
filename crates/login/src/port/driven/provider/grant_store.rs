@@ -71,19 +71,24 @@ pub trait GrantStore: Send + Sync {
         now: i64,
     ) -> Result<(), GrantStoreError>;
 
-    /// Removes and returns the authorization code that hashes to `code`, if it is kept, so that
-    /// it is redeemed once.
+    /// Redeems the authorization code that hashes to `code`, if it is kept: one never redeemed
+    /// is marked redeemed and returned; one redeemed before is marked presented again, and the
+    /// grant created for it, if any, is revoked in the same step (RFC 6749, section 4.1.2). A
+    /// redeemed code is kept until it expires, so that it is told from an unknown one until then.
     ///
     /// # Errors
     ///
     /// [`GrantStoreError::Unavailable`] where the store fails.
-    async fn take_authorization_code(
+    async fn redeem_authorization_code(
         &self,
         code: &SecretHash,
-    ) -> Result<Option<AuthorizationCode>, GrantStoreError>;
+    ) -> Result<CodeRedemption, GrantStoreError>;
 
     /// Keeps a new grant with its first access token and, where one is issued, its first refresh
-    /// token, all or none of them.
+    /// token, all or none of them. Where `code` is the hash of the authorization code the grant
+    /// is created for, the grant is recorded as that code's, so that the code presented again
+    /// revokes it; nothing is kept, and `false` is said, where that code is no longer kept or was
+    /// presented again since it was redeemed.
     ///
     /// # Errors
     ///
@@ -93,8 +98,9 @@ pub trait GrantStore: Send + Sync {
         grant: &Grant,
         refresh: Option<&RefreshToken>,
         access: &AccessToken,
+        code: Option<&SecretHash>,
         now: i64,
-    ) -> Result<(), GrantStoreError>;
+    ) -> Result<bool, GrantStoreError>;
 
     /// The refresh token that hashes to `token` and the grant it was issued under, if it is kept.
     ///
@@ -138,6 +144,18 @@ pub trait GrantStore: Send + Sync {
         &self,
         token: &SecretHash,
     ) -> Result<Option<(AccessToken, Grant)>, GrantStoreError>;
+}
+
+/// What redeeming an authorization code found.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CodeRedemption {
+    /// No code that hashes to it is kept.
+    Unknown,
+    /// The code had not been redeemed: it is now, and this is it as it was kept.
+    Redeemed(AuthorizationCode),
+    /// The code was redeemed before: the grant created for it, if any, is now revoked, and none
+    /// is created for it from now.
+    PresentedAgain,
 }
 
 /// Why the store did not do what it was asked.

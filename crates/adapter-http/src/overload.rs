@@ -305,7 +305,7 @@ pub struct InFlight {
 }
 
 /// A place among the requests in flight, given back when it is dropped.
-struct Slot<'a>(&'a InFlight);
+pub(crate) struct Slot<'a>(&'a InFlight);
 
 impl InFlight {
     /// A counter that admits `max` requests at once.
@@ -317,7 +317,8 @@ impl InFlight {
         }
     }
 
-    fn enter(&self) -> Option<Slot<'_>> {
+    /// A place, or `None` where all are taken.
+    pub(crate) fn enter(&self) -> Option<Slot<'_>> {
         if self.current.fetch_add(1, Ordering::AcqRel) >= self.max {
             self.current.fetch_sub(1, Ordering::AcqRel);
             None

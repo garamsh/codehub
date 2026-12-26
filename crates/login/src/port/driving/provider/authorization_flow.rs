@@ -73,7 +73,8 @@ pub struct CheckedAuthorization {
     pub state: Option<String>,
 }
 
-/// An approved request: the code and where to send it.
+/// An approved request: the code and where to send it. Its `Debug` prints the code as
+/// `<redacted>`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Approved {
     /// The redirect URI to send the code to.
@@ -174,3 +175,24 @@ impl fmt::Display for ApprovalError {
 }
 
 impl std::error::Error for ApprovalError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::provider::secret::SECRET_BYTES;
+
+    #[test]
+    fn an_approval_debugs_its_code_as_redacted() {
+        let code = Secret::from_random([0xfb; SECRET_BYTES]);
+        let approved = Approved {
+            redirect_uri: "https://app.example.com/callback".parse().unwrap(),
+            code: code.clone(),
+            state: Some("xyz".to_owned()),
+        };
+
+        let printed = format!("{approved:?}");
+        assert!(!printed.contains(code.as_str()), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+        assert!(printed.contains("xyz"), "{printed}");
+    }
+}

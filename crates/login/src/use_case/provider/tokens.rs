@@ -7,6 +7,7 @@ use crate::domain::provider::grant::{AccessToken, AccessTokenClaims, Grant, Refr
 use crate::domain::provider::id::{GrantId, Subject};
 use crate::domain::provider::scope::{Scope, ScopeValue};
 use crate::domain::provider::secret::{Secret, SecretHash, token_id};
+use crate::port::driven::provider::grant_store::CodeRedemption;
 use crate::port::driving::provider::tokens::{TokenAnswer, TokenError, TokenRequest, Tokens};
 use crate::use_case::provider::{Provider, random, unix_millis};
 
@@ -73,7 +74,9 @@ impl Provider {
     }
 
     /// Redeems `code` once: it must have been issued to `client` for `redirect_uri`, be unexpired
-    /// and have a challenge `verifier` meets (RFC 6749, section 4.1.3; RFC 7636, section 4.6).
+    /// and have a challenge `verifier` meets (RFC 6749, section 4.1.3; RFC 7636, section 4.6). A
+    /// code redeemed before revokes the grant created for it, since one of its holders copied it
+    /// (RFC 6749, section 4.1.2).
     async fn redeem_code(
         &self,
         client: &Client,
@@ -82,13 +85,17 @@ impl Provider {
         verifier: &str,
         now: i64,
     ) -> Result<TokenAnswer, TokenError> {
-        let Some(kept) = self
+        let code = SecretHash::of(code);
+        let redemption = self
             .store
-            .take_authorization_code(&SecretHash::of(code))
+            .redeem_authorization_code(&code)
             .await
-            .map_err(TokenError::Store)?
-        else {
-            return Err(TokenError::InvalidGrant);
+            .map_err(TokenError::Store)?;
+        let kept = match redemption {
+            CodeRedemption::Redeemed(kept) => kept,
+            CodeRedemption::Unknown | CodeRedemption::PresentedAgain => {
+                return Err(TokenError::InvalidGrant);
+            }
         };
         let redeemable = kept.client_id == *client.id()
             && now < kept.expires_at
@@ -97,7 +104,8 @@ impl Provider {
         if !redeemable {
             return Err(TokenError::InvalidGrant);
         }
-        self.issue(kept.subject, client.id(), kept.scope, now).await
+        self.issue(kept.subject, client.id(), kept.scope, Some(&code), now)
+            .await
     }
 
     /// Answers a poll with `device_code` (RFC 8628, section 3.5), issuing the tokens once the
@@ -135,7 +143,7 @@ impl Provider {
                 if !taken {
                     return Err(TokenError::InvalidGrant);
                 }
-                self.issue(subject, client.id(), authorization.scope, now)
+                self.issue(subject, client.id(), authorization.scope, None, now)
                     .await
             }
         }
@@ -213,12 +221,15 @@ impl Provider {
     }
 
     /// Creates a grant for `subject` and `client_id` with `scope`, and issues its first access
-    /// token and, where the scope holds `offline_access`, its first refresh token.
+    /// token and, where the scope holds `offline_access`, its first refresh token. Where the grant
+    /// is created for the authorization code that hashes to `code`, nothing is issued once that
+    /// code was presented again.
     async fn issue(
         &self,
         subject: Subject,
         client_id: &ClientId,
         scope: Scope,
+        code: Option<&SecretHash>,
         now: i64,
     ) -> Result<TokenAnswer, TokenError> {
         let lifetimes = self.settings.lifetimes;
@@ -249,10 +260,14 @@ impl Provider {
             expires_at: refresh_expiry,
             used: false,
         });
-        self.store
-            .create_grant(&grant, refresh_record.as_ref(), &access, now)
+        let created = self
+            .store
+            .create_grant(&grant, refresh_record.as_ref(), &access, code, now)
             .await
             .map_err(TokenError::Store)?;
+        if !created {
+            return Err(TokenError::InvalidGrant);
+        }
         Ok(TokenAnswer {
             access_token,
             expires_in: lifetimes.access_token,

@@ -1,5 +1,6 @@
 //! Deletion: what a tombstone records, and how long it is kept before the data is purged.
 
+use crate::domain::access::actor::Actor;
 use crate::domain::access::principal::PrincipalId;
 
 /// When something was deleted, and by whom.
@@ -9,6 +10,9 @@ pub struct Deletion {
     pub at: i64,
     /// Who deleted it.
     pub by: PrincipalId,
+    /// The party that deleted it for that principal, a bot for a bot's token; `None` where the
+    /// principal deleted it itself (ADR 0101).
+    pub actor: Option<Actor>,
 }
 
 /// How long a deleted repository or organisation can be undeleted before its purge is due.

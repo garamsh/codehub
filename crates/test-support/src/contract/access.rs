@@ -88,6 +88,29 @@ impl<H: Deployment> Admin<'_, H> {
         path: &str,
         access: Access,
     ) -> Result<(), MembersError> {
+        self.try_grant_on(member, "app", path, access).await
+    }
+
+    /// Grants `access` below `path` of the repository `repository` of `acme`.
+    pub(crate) async fn grant_on(
+        &self,
+        member: &Caller,
+        repository: &str,
+        path: &str,
+        access: Access,
+    ) {
+        self.try_grant_on(member, repository, path, access)
+            .await
+            .unwrap();
+    }
+
+    async fn try_grant_on(
+        &self,
+        member: &Caller,
+        repository: &str,
+        path: &str,
+        access: Access,
+    ) -> Result<(), MembersError> {
         MembersService::new(
             MembersAdapters {
                 directory: self.harness.directory().clone(),
@@ -101,7 +124,7 @@ impl<H: Deployment> Admin<'_, H> {
             self.caller,
             &acme(),
             member.principal().id(),
-            &"app".parse().unwrap(),
+            &repository.parse().unwrap(),
             prefix(path),
             access,
         )

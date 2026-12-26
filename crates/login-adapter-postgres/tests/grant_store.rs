@@ -3,14 +3,17 @@
 #[cfg(test)]
 pub mod common;
 
+use std::time::Duration;
+
 use common::TestDatabase;
 use login::domain::provider::code_challenge::CodeChallenge;
 use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::provider::grant_store::{GrantStore, GrantStoreError};
+use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use login_adapter_postgres::PostgresGrantStore;
+use sqlx::{Connection, Executor, PgConnection};
 
 /// The Unix time the tests start at.
 const NOW: i64 = 1_800_000_000;
@@ -105,6 +108,39 @@ async fn a_poll_returns_the_authorization_as_it_stood_and_records_itself() {
             .await,
         Ok(None)
     );
+}
+
+#[tokio::test]
+async fn a_poll_waits_for_a_concurrent_one_and_reads_its_time() {
+    let (store, database) = store().await;
+    store
+        .put_device_authorization(&device("device-1", "BCDFGHJK"), NOW)
+        .await
+        .unwrap();
+    let mut other = PgConnection::connect(&database.url()).await.unwrap();
+    other.execute("begin").await.unwrap();
+    other
+        .execute(
+            "update login.device_authorizations set last_polled_at = 1800000005 \
+             where user_code = 'BCDFGHJK'",
+        )
+        .await
+        .unwrap();
+
+    let polling = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .poll_device_authorization(&SecretHash::of("device-1"), NOW + 6)
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!polling.is_finished());
+    other.execute("commit").await.unwrap();
+
+    let polled = polling.await.unwrap().unwrap();
+    assert_eq!(polled.and_then(|kept| kept.last_polled_at), Some(NOW + 5));
 }
 
 #[tokio::test]
@@ -218,11 +254,11 @@ async fn only_an_approved_authorization_is_taken_and_only_once() {
     assert!(!take("approved").await);
 }
 
-#[tokio::test]
-async fn an_authorization_code_reads_back_once_and_expired_ones_are_forgotten() {
-    let (store, database) = store().await;
-    let code = AuthorizationCode {
-        code: SecretHash::of("code-1"),
+/// An authorization code of `web` for subject 1, hashing from `code`, expiring at `NOW + 60`.
+#[cfg(test)]
+fn authorization_code(code: &str) -> AuthorizationCode {
+    AuthorizationCode {
+        code: SecretHash::of(code),
         client_id: "web".parse().unwrap(),
         redirect_uri: "https://app.example.com/callback".parse().unwrap(),
         challenge: CodeChallenge::from_stored("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
@@ -230,27 +266,37 @@ async fn an_authorization_code_reads_back_once_and_expired_ones_are_forgotten() 
         scope: "openid".parse().unwrap(),
         subject: subject(1),
         expires_at: NOW + 60,
-    };
+    }
+}
+
+#[tokio::test]
+async fn an_authorization_code_is_redeemed_once_and_expired_ones_are_forgotten() {
+    let (store, database) = store().await;
+    let code = authorization_code("code-1");
     store.put_authorization_code(&code, NOW).await.unwrap();
 
     assert_eq!(
         store
-            .take_authorization_code(&SecretHash::of("code-1"))
+            .redeem_authorization_code(&SecretHash::of("code-1"))
             .await,
-        Ok(Some(code.clone()))
+        Ok(CodeRedemption::Redeemed(code.clone()))
     );
     assert_eq!(
         store
-            .take_authorization_code(&SecretHash::of("code-1"))
+            .redeem_authorization_code(&SecretHash::of("code-1"))
             .await,
-        Ok(None)
+        Ok(CodeRedemption::PresentedAgain)
+    );
+    assert_eq!(
+        store
+            .redeem_authorization_code(&SecretHash::of("code-0"))
+            .await,
+        Ok(CodeRedemption::Unknown)
     );
 
-    store.put_authorization_code(&code, NOW).await.unwrap();
     let later = AuthorizationCode {
-        code: SecretHash::of("code-2"),
         expires_at: NOW + 120,
-        ..code
+        ..authorization_code("code-2")
     };
     store
         .put_authorization_code(&later, NOW + 60)
@@ -268,13 +314,74 @@ async fn an_authorization_code_reads_back_once_and_expired_ones_are_forgotten() 
 }
 
 #[tokio::test]
+async fn a_code_presented_again_revokes_its_grant_and_keeps_another_from_being_created() {
+    let (store, _database) = store().await;
+    for code in ["code-1", "code-2"] {
+        store
+            .put_authorization_code(&authorization_code(code), NOW)
+            .await
+            .unwrap();
+        store
+            .redeem_authorization_code(&SecretHash::of(code))
+            .await
+            .unwrap();
+    }
+    let first = grant(1, NOW + 100);
+    let create = |kept: Grant, token: &'static str, code: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .create_grant(
+                    &kept,
+                    None,
+                    &access(token, &kept, NOW + 100),
+                    Some(&SecretHash::of(code)),
+                    NOW,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    assert!(create(first.clone(), "access-1", "code-1").await);
+    assert!(!create(grant(2, NOW + 100), "access-2", "code-1").await);
+    assert_eq!(
+        store.access_token(&SecretHash::of("access-2")).await,
+        Ok(None)
+    );
+
+    assert_eq!(
+        store
+            .redeem_authorization_code(&SecretHash::of("code-1"))
+            .await,
+        Ok(CodeRedemption::PresentedAgain)
+    );
+    let introspected = store
+        .access_token(&SecretHash::of("access-1"))
+        .await
+        .unwrap();
+    assert_eq!(introspected.map(|(_, kept)| kept.revoked), Some(true));
+
+    assert_eq!(
+        store
+            .redeem_authorization_code(&SecretHash::of("code-2"))
+            .await,
+        Ok(CodeRedemption::PresentedAgain)
+    );
+    assert!(!create(grant(3, NOW + 100), "access-3", "code-2").await);
+    assert_eq!(
+        store.access_token(&SecretHash::of("access-3")).await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
 async fn a_grant_reads_back_with_its_tokens() {
     let (store, _database) = store().await;
     let kept = grant(1, NOW + 1_000);
     let refresh_token = refresh("refresh-1", &kept, NOW + 1_000);
     let access_token = access("access-1", &kept, NOW + 100);
     store
-        .create_grant(&kept, Some(&refresh_token), &access_token, NOW)
+        .create_grant(&kept, Some(&refresh_token), &access_token, None, NOW)
         .await
         .unwrap();
 
@@ -301,6 +408,7 @@ async fn a_refresh_token_rotates_once_and_the_grant_lives_as_long_as_its_newest_
             &kept,
             Some(&refresh("refresh-1", &kept, NOW + 1_000)),
             &access("access-1", &kept, NOW + 100),
+            None,
             NOW,
         )
         .await
@@ -360,6 +468,7 @@ async fn a_refresh_token_does_not_rotate_once_expired_or_its_grant_revoked() {
                 kept,
                 Some(&refresh(token, kept, NOW + 1_000)),
                 &access(&format!("access-{token}"), kept, NOW + 100),
+                None,
                 NOW,
             )
             .await
@@ -401,6 +510,7 @@ async fn an_expired_grant_is_forgotten_with_its_tokens_when_the_next_grant_is_cr
             &old,
             Some(&refresh("refresh-old", &old, NOW + 100)),
             &access("access-old", &old, NOW + 100),
+            None,
             NOW,
         )
         .await
@@ -410,6 +520,7 @@ async fn an_expired_grant_is_forgotten_with_its_tokens_when_the_next_grant_is_cr
             &new,
             None,
             &access("access-new", &new, NOW + 1_000),
+            None,
             NOW + 99,
         )
         .await
@@ -428,6 +539,7 @@ async fn an_expired_grant_is_forgotten_with_its_tokens_when_the_next_grant_is_cr
             &newest,
             None,
             &access("access-newest", &newest, NOW + 1_000),
+            None,
             NOW + 100,
         )
         .await

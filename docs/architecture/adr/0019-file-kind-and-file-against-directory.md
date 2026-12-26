@@ -1,6 +1,6 @@
 # ADR 0019: The landing merge merges the file kind apart from content, and a file against a directory conflicts where a delta is applied to a tree
 
-> Status: accepted
+> Status: accepted; "a tree holds no name twice" superseded by ADR-0112 for a received folder
 > Date: 2026-11-11
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

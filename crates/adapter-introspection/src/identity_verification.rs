@@ -1,10 +1,15 @@
 use std::fmt::Write;
 use std::time::Duration;
 
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::Identity;
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
-use serde::Deserialize;
+use app::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// Identity verification by RFC 7662 token introspection. Every verification is one request to
 /// the endpoint, authenticated as the configured client; nothing is cached.
@@ -24,6 +29,51 @@ struct Response {
     iss: Option<String>,
     sub: Option<String>,
     aud: Option<Audience>,
+    /// The party acting for `sub` (RFC 8693 §4.1), read whatever its shape so that a malformed
+    /// one is refused rather than taken for none. It is kept unparsed until the token's own rules
+    /// are checked, so that one nested deeper than the parser descends refuses the token, as the
+    /// claims of a JWT that cannot be read do, rather than failing the endpoint's answer.
+    #[serde(default, deserialize_with = "present")]
+    act: Option<Box<RawValue>>,
+    /// The client the token was issued to (RFC 7662 §2.2), the device for a bot's token
+    /// (ADR 0100); recorded where it is a string. Unparsed for the same reason as `act`.
+    #[serde(default)]
+    client_id: Option<Box<RawValue>>,
+    /// The workspace or run the token was obtained for, recorded where it is a string.
+    #[serde(default)]
+    bot_run: Option<Box<RawValue>>,
+}
+
+/// A member that is present, `null` included, as `Some`; an absent one takes the default, `None`.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
+}
+
+/// The text of a member that is a string; any other member is not recorded.
+fn text(member: Option<&RawValue>) -> Option<String> {
+    member.and_then(|member| serde_json::from_str(member.get()).ok())
+}
+
+/// The `act` objects of `act`, outermost first: each an object with a string `sub` and, where it
+/// names one, a string `iss` (ADR 0101). Anything else is a malformed `act`, and its token is
+/// rejected.
+fn act_entries(act: &Value) -> Result<Vec<ActEntry<'_>>, IdentityError> {
+    let mut entries = Vec::new();
+    let mut next = Some(act);
+    while let Some(member) = next {
+        let object = member.as_object().ok_or(IdentityError::Rejected)?;
+        let subject = object
+            .get("sub")
+            .and_then(Value::as_str)
+            .ok_or(IdentityError::Rejected)?;
+        let issuer = match object.get("iss") {
+            None => None,
+            Some(issuer) => Some(issuer.as_str().ok_or(IdentityError::Rejected)?),
+        };
+        entries.push(ActEntry { issuer, subject });
+        next = object.get("act");
+    }
+    Ok(entries)
 }
 
 /// `aud` is a string or an array of strings (RFC 7519 §4.1.3).
@@ -76,7 +126,7 @@ impl IntrospectionIdentityVerification {
 
 #[async_trait::async_trait]
 impl IdentityVerification for IntrospectionIdentityVerification {
-    async fn verify(&self, credential: &Credential) -> Result<Identity, IdentityError> {
+    async fn verify(&self, credential: &Credential) -> Result<Verified, IdentityError> {
         let response = self
             .http
             .post(&self.endpoint)
@@ -102,7 +152,22 @@ impl IdentityVerification for IntrospectionIdentityVerification {
         }
         let subject = response.sub.ok_or(IdentityError::Rejected)?;
         let issuer = response.iss.as_deref().unwrap_or(&self.issuer);
-        Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)
+        let identity = Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)?;
+        let act = match &response.act {
+            None => None,
+            Some(act) => {
+                let act: Value =
+                    serde_json::from_str(act.get()).map_err(|_| IdentityError::Rejected)?;
+                Act::from_entries(
+                    issuer,
+                    act_entries(&act)?,
+                    text(response.client_id.as_deref()),
+                    text(response.bot_run.as_deref()),
+                )
+                .map_err(|_| IdentityError::Rejected)?
+            }
+        };
+        Ok(Verified { identity, act })
     }
 }
 

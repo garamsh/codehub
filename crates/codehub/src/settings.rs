@@ -29,7 +29,7 @@ use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
-use crate::{Error, ImageRemovalOptions, RegistryOptions};
+use crate::{Error, ImageRemovalOptions, NpmOptions, RegistryOptions};
 
 /// The default of `--runner-claim-hold`, in seconds.
 const DEFAULT_CLAIM_HOLD: u64 = 30;
@@ -246,6 +246,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
+    pub(crate) npm: NpmOptions,
+    #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
     pub(crate) expiry: ExpiryOptions,
@@ -375,6 +377,8 @@ pub struct AllOptions {
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
+    #[command(flatten)]
+    pub(crate) npm: NpmOptions,
     #[command(flatten)]
     pub(crate) purge: PurgeOptions,
     #[command(flatten)]
@@ -1692,6 +1696,7 @@ mod tests {
                 directory_delivery_wait: 2,
             },
             registry: RegistryOptions::default(),
+            npm: NpmOptions::default(),
             purge: PurgeOptions {
                 abandoned_import_days: 7,
             },
@@ -1821,7 +1826,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 98, "{all:?}");
+        assert_eq!(all.len(), 101, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1857,6 +1862,7 @@ mod tests {
             "registry-key-id",
         ];
         let purge = ["abandoned-import-days", "registry-url"];
+        let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
@@ -1922,6 +1928,7 @@ mod tests {
                 &creation_wait,
                 &registry_settings,
                 &purge,
+                &npm,
                 &expiry,
                 &retention,
                 &backlog,
@@ -1943,6 +1950,7 @@ mod tests {
                 &replica,
                 &migration,
                 &login,
+                &npm,
             ]),
         );
         assert_eq!(

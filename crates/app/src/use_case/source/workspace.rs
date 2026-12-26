@@ -117,6 +117,7 @@ pub(crate) async fn workspace(
         recorded_at: draft.recorded_at,
         expires_at,
         changes,
+        actor: draft.actor.clone(),
     })
 }
 

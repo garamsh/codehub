@@ -1,9 +1,15 @@
 //! The provider wired to in-memory adapters, and the values the tests share.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use login::domain::provider::client::{Client, Clients};
-use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
+use login::domain::provider::device::{Decision, DeviceAuthorization};
+use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
+use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
+use login::domain::provider::secret::SecretHash;
+use login::domain::provider::user_code::UserCode;
+use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
 use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
 
@@ -77,14 +83,183 @@ pub fn settings() -> ProviderSettings {
 /// A provider with [`settings`] over in-memory adapters.
 #[cfg(test)]
 pub fn harness() -> Harness {
+    harness_over(Arc::new(MemoryGrantStore::new()))
+}
+
+/// A provider with [`settings`] over in-memory adapters, where another request slips in as
+/// `slip` says.
+#[cfg(test)]
+pub fn harness_with(slip: Slip) -> Harness {
+    harness_over(Arc::new(Interposed {
+        inner: MemoryGrantStore::new(),
+        slip,
+        slipped: AtomicBool::new(false),
+    }))
+}
+
+#[cfg(test)]
+fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
     let signing = Arc::new(RecordingAccessTokenSigning::new());
     Harness {
-        provider: Provider::new(
-            Arc::new(MemoryGrantStore::new()),
-            signing.clone(),
-            settings(),
-        ),
+        provider: Provider::new(store, signing.clone(), settings()),
         signing,
+    }
+}
+
+/// The refresh token another use of a refresh token was answered with, under [`Slip::RefreshUsed`].
+pub const SLIPPED_IN_REFRESH: &str = "slipped-in-refresh";
+
+/// Where another request slips in between a request's steps, and what it does there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slip {
+    /// Another poll takes every approved device authorization before this one does.
+    DeviceTaken,
+    /// Another use rotates a refresh token right after this one read it, and is answered with
+    /// [`SLIPPED_IN_REFRESH`]; once.
+    RefreshUsed,
+    /// The authorization code is presented again right after this request redeemed it; once.
+    CodePresentedAgain,
+}
+
+/// A store in memory where another request slips in as [`Slip`] says.
+struct Interposed {
+    inner: MemoryGrantStore,
+    slip: Slip,
+    slipped: AtomicBool,
+}
+
+impl Interposed {
+    /// Whether the slip is `slip` and has not happened yet; it has from now.
+    fn slips(&self, slip: Slip) -> bool {
+        self.slip == slip && !self.slipped.swap(true, Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl GrantStore for Interposed {
+    async fn put_device_authorization(
+        &self,
+        authorization: &DeviceAuthorization,
+        now: i64,
+    ) -> Result<(), GrantStoreError> {
+        self.inner
+            .put_device_authorization(authorization, now)
+            .await
+    }
+
+    async fn decide_device_authorization(
+        &self,
+        user_code: &UserCode,
+        decision: Decision,
+        now: i64,
+    ) -> Result<bool, GrantStoreError> {
+        self.inner
+            .decide_device_authorization(user_code, decision, now)
+            .await
+    }
+
+    async fn poll_device_authorization(
+        &self,
+        device_code: &SecretHash,
+        now: i64,
+    ) -> Result<Option<DeviceAuthorization>, GrantStoreError> {
+        self.inner.poll_device_authorization(device_code, now).await
+    }
+
+    async fn take_device_authorization(
+        &self,
+        device_code: &SecretHash,
+    ) -> Result<bool, GrantStoreError> {
+        if self.slip == Slip::DeviceTaken {
+            return Ok(false);
+        }
+        self.inner.take_device_authorization(device_code).await
+    }
+
+    async fn put_authorization_code(
+        &self,
+        code: &AuthorizationCode,
+        now: i64,
+    ) -> Result<(), GrantStoreError> {
+        self.inner.put_authorization_code(code, now).await
+    }
+
+    async fn redeem_authorization_code(
+        &self,
+        code: &SecretHash,
+    ) -> Result<CodeRedemption, GrantStoreError> {
+        let redemption = self.inner.redeem_authorization_code(code).await?;
+        if matches!(redemption, CodeRedemption::Redeemed(_)) && self.slips(Slip::CodePresentedAgain)
+        {
+            self.inner.redeem_authorization_code(code).await?;
+        }
+        Ok(redemption)
+    }
+
+    async fn create_grant(
+        &self,
+        grant: &Grant,
+        refresh: Option<&RefreshToken>,
+        access: &AccessToken,
+        code: Option<&SecretHash>,
+        now: i64,
+    ) -> Result<bool, GrantStoreError> {
+        self.inner
+            .create_grant(grant, refresh, access, code, now)
+            .await
+    }
+
+    async fn refresh_token(
+        &self,
+        token: &SecretHash,
+    ) -> Result<Option<(RefreshToken, Grant)>, GrantStoreError> {
+        let read = self.inner.refresh_token(token).await?;
+        if let Some((kept, grant)) = &read
+            && self.slips(Slip::RefreshUsed)
+        {
+            let at = kept.expires_at - 1;
+            let next = RefreshToken {
+                token: SecretHash::of(SLIPPED_IN_REFRESH),
+                grant_id: grant.id,
+                expires_at: kept.expires_at,
+                used: false,
+            };
+            let access = AccessToken {
+                token: SecretHash::of("slipped-in-access"),
+                grant_id: grant.id,
+                token_id: "slipped-in".to_owned(),
+                scope: grant.scope.clone(),
+                issued_at: at,
+                expires_at: kept.expires_at,
+            };
+            self.inner
+                .rotate_refresh_token(token, &next, &access, at)
+                .await?;
+        }
+        Ok(read)
+    }
+
+    async fn rotate_refresh_token(
+        &self,
+        used: &SecretHash,
+        next: &RefreshToken,
+        access: &AccessToken,
+        now: i64,
+    ) -> Result<bool, GrantStoreError> {
+        self.inner
+            .rotate_refresh_token(used, next, access, now)
+            .await
+    }
+
+    async fn revoke_grant(&self, grant: &GrantId) -> Result<(), GrantStoreError> {
+        self.inner.revoke_grant(grant).await
+    }
+
+    async fn access_token(
+        &self,
+        token: &SecretHash,
+    ) -> Result<Option<(AccessToken, Grant)>, GrantStoreError> {
+        self.inner.access_token(token).await
     }
 }
 

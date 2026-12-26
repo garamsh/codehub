@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse, parse_prefix};
+use crate::principal::ActorBody;
 use crate::problem::Problem;
 use crate::source_control::{
     ChunkBody, GrantBody, KindBody, PreconditionBody, chunk_bodies, preconditions,
@@ -62,6 +63,8 @@ pub struct WorkspaceBody {
     recorded_at: i64,
     expires_at: Option<i64>,
     changes: Vec<ChangedPathBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<ActorBody>,
 }
 
 impl From<Workspace> for WorkspaceBody {
@@ -86,6 +89,7 @@ impl From<Workspace> for WorkspaceBody {
                     chunks: chunk_bodies(changed.chunks),
                 })
                 .collect(),
+            actor: workspace.actor.as_ref().map(ActorBody::from),
         }
     }
 }

@@ -40,3 +40,5 @@ registry:
   httpRoute:
     enabled: true
     hostnames: [cr.codehub.garam.sh]
+npm:
+  publicUrl: https://codehub.garam.sh

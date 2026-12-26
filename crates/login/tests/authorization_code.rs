@@ -4,10 +4,13 @@
 #[cfg(test)]
 pub mod common;
 
-use common::{CHALLENGE, NOW, REDIRECT_URI, VERIFIER, harness, subject};
+use common::{
+    CHALLENGE, INTROSPECTION, NOW, REDIRECT_URI, Slip, VERIFIER, harness, harness_with, subject,
+};
 use login::port::driving::provider::authorization_flow::{
     AuthorizationError, AuthorizationFlow, AuthorizationRequest, RedirectError,
 };
+use login::port::driving::provider::introspection::{Introspected, Introspection};
 use login::port::driving::provider::tokens::{TokenError, TokenRequest, Tokens};
 use login::use_case::provider::Provider;
 
@@ -73,6 +76,50 @@ async fn an_approved_code_is_redeemed_once_for_a_token_naming_the_subject() {
     assert_eq!(
         provider
             .exchange(redeem("web", &code, REDIRECT_URI, VERIFIER), NOW + 2)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+}
+
+/// Whether `token` introspects as active at `now`.
+#[cfg(test)]
+async fn is_active(provider: &Provider, token: &str, now: i64) -> bool {
+    let introspected = provider
+        .introspect(INTROSPECTION.0, INTROSPECTION.1, token, now)
+        .await
+        .unwrap();
+    matches!(introspected, Introspected::Active(_))
+}
+
+#[tokio::test]
+async fn a_code_presented_again_revokes_the_grant_it_was_redeemed_for() {
+    let harness = harness();
+    let provider = &harness.provider;
+    let code = approved_code(provider).await;
+    let answer = provider
+        .exchange(redeem("web", &code, REDIRECT_URI, VERIFIER), NOW + 1)
+        .await
+        .unwrap();
+    assert!(is_active(provider, &answer.access_token, NOW + 1).await);
+
+    assert_eq!(
+        provider
+            .exchange(redeem("web", &code, REDIRECT_URI, VERIFIER), NOW + 2)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+    assert!(!is_active(provider, &answer.access_token, NOW + 2).await);
+}
+
+#[tokio::test]
+async fn a_code_presented_again_while_it_is_being_redeemed_issues_nothing() {
+    let harness = harness_with(Slip::CodePresentedAgain);
+    let provider = &harness.provider;
+    let code = approved_code(provider).await;
+
+    assert_eq!(
+        provider
+            .exchange(redeem("web", &code, REDIRECT_URI, VERIFIER), NOW + 1)
             .await,
         Err(TokenError::InvalidGrant)
     );
