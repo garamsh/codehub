@@ -42,8 +42,9 @@ struct State {
     moves: BTreeMap<(Count, Text), Vec<Recorded<MoveRecord>>>,
     edits: BTreeMap<(Count, EditsDigest), EditsRow>,
     bodies: BTreeMap<(Count, BodyDigest), BodyState>,
-    /// The request each attempt id was used for, and what each did, by kind.
-    requests: BTreeMap<Attempt, RecordDigest>,
+    /// The request each attempt id was used for, none once the body of the statement it made is
+    /// removed, and what each did, by kind.
+    requests: BTreeMap<Attempt, Option<RecordDigest>>,
     done: Done,
 }
 
@@ -129,7 +130,7 @@ impl State {
     /// Remembers `request` under `attempt`, refusing an id used for another request.
     fn remember(&mut self, attempt: Option<Attempt>, request: RecordDigest) {
         if let Some(attempt) = attempt {
-            self.requests.insert(attempt, request);
+            self.requests.insert(attempt, Some(request));
         }
     }
 
@@ -147,7 +148,7 @@ impl State {
         };
         match self.requests.get(&attempt) {
             None => Ok(None),
-            Some(held) if *held == request => Ok(done(&self.done).get(&attempt).cloned()),
+            Some(Some(held)) if *held == request => Ok(done(&self.done).get(&attempt).cloned()),
             Some(_) => Err(LedgerError::AttemptReused),
         }
     }
@@ -437,6 +438,14 @@ impl Ledger for MemoryLedger {
         state
             .bodies
             .insert(key, BodyState::Removed(Box::new(record.clone())));
+        // The request of a statement holds its body by its bytes, so it goes with them.
+        let State { requests, done, .. } = &mut *state;
+        for (attempt, made) in &done.statements {
+            let given = &made.record.given;
+            if given.header.repository == key.0 && given.body == Some(key.1) {
+                requests.insert(*attempt, None);
+            }
+        }
         Ok(record)
     }
 

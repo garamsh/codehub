@@ -4,13 +4,17 @@
 use std::sync::Arc;
 
 use adapter_postgres::{Database, PostgresLedger};
+use ledger::domain::body::Body;
 use ledger::domain::chain::{Broken, breaks};
 use ledger::domain::digest::{CommitName, ContentDigest};
 use ledger::domain::field::{Count, Id, Text, Time};
 use ledger::domain::lock::LockKey;
-use ledger::domain::record::{Commit, Header, NewChange, NewMove, Recorded};
+use ledger::domain::record::{
+    About, Commit, Content, Header, Kind, NewChange, NewMove, NewRemoval, NewStatement, Reason,
+    Recorded,
+};
 use ledger::domain::who::Who;
-use ledger::port::driven::ledger::{Ledger, LedgerError};
+use ledger::port::driven::ledger::{Attempt, Ledger, LedgerError};
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::ledger::{self as contract, LedgerHarness};
@@ -125,6 +129,11 @@ async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_filled_
 }
 
 #[tokio::test]
+async fn a_removed_body_takes_the_request_of_its_statement_with_it() {
+    contract::a_removed_body_takes_the_request_of_its_statement_with_it::<Postgres>().await;
+}
+
+#[tokio::test]
 async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
     contract::a_scope_that_is_not_utf8_is_kept_as_it_came::<Postgres>().await;
 }
@@ -194,6 +203,70 @@ async fn a_move_changed_in_the_database_breaks_its_digest_and_the_next_ones() {
         breaks(&rewritten),
         vec![Broken::Previous(Count::new(2).unwrap())]
     );
+}
+
+#[tokio::test]
+async fn removing_a_body_empties_the_request_its_attempt_kept_and_keeps_the_row() {
+    let harness = Postgres::start().await;
+    let ledger = harness.ledger();
+    let change = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(0),
+                owner: principal(),
+            },
+        )
+        .await
+        .unwrap()
+        .record
+        .change;
+    let body = Body::new([1; 32], b"Mine to take back.".to_vec());
+    let statement = NewStatement {
+        header: header(1),
+        id: "01890a5d-ac96-774b-bcce-b302099a8060".parse().unwrap(),
+        change,
+        about: About::Change(change),
+        kind: Kind::Approve,
+        content: Content {
+            conclusion: Some("yes".parse().unwrap()),
+        },
+        replaces: None,
+        body: Some(body.digest()),
+        used: None,
+        signature: None,
+        timestamp: None,
+    };
+    let attempt = Attempt {
+        principal: principal(),
+        id: "01890a5d-ac96-774b-bcce-b302099a8061".parse().unwrap(),
+    };
+    ledger
+        .add_statement(Some(attempt), statement, vec![body.clone()])
+        .await
+        .unwrap();
+    let mut connection = harness.connection().await;
+    let requests = "select request from ledger.attempts";
+    // The control: the request is kept while the body is.
+    let kept: Vec<Option<Vec<u8>>> = sqlx::query_scalar(requests)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(kept.as_slice(), [Some(_)]));
+
+    ledger
+        .remove_body(NewRemoval {
+            header: header(2),
+            of: body.digest(),
+            reason: Reason::Personal,
+        })
+        .await
+        .unwrap();
+    let emptied: Vec<Option<Vec<u8>>> = sqlx::query_scalar(requests)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(emptied, vec![None]);
 }
 
 #[tokio::test]

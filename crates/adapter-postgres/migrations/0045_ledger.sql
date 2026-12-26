@@ -357,11 +357,13 @@ create table ledger.removals (
 -- An attempt id, unique for each principal, written in the transaction of what it did: the digest
 -- of the request, and the record it made by its table and digest. The row is taken first, which
 -- makes a repeat wait on its key, and the record is set before the transaction commits, so a
--- committed row always names one.
+-- committed row always names one. The request of a statement holds its body by its bytes, so it
+-- is emptied when that body is removed, and the row is kept so a repeat is refused, not recorded
+-- again.
 create table ledger.attempts (
     principal uuid not null,
     id uuid not null,
-    request bytea not null check (length(request) = 32),
+    request bytea check (length(request) = 32),
     record text,
     record_digest bytea check (length(record_digest) = 32),
     primary key (principal, id),

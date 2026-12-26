@@ -513,6 +513,63 @@ pub async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_fil
     assert_eq!(history.statements, vec![recorded]);
 }
 
+/// Removing a body empties the request of the attempt whose statement named it, since that holds
+/// the body by its bytes (ADR 0115, "a removed body cannot be guessed from it"): the same request
+/// under that id is refused and makes no new statement, while an attempt whose body is kept still
+/// gets its first outcome.
+pub async fn a_removed_body_takes_the_request_of_its_statement_with_it<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let sent = |n: u16, salt: u8, text: &[u8]| {
+        let body = Body::new([salt; 32], text.to_vec());
+        let mut statement = approval(n, change, About::Change(change));
+        statement.body = Some(body.digest());
+        (statement, vec![body])
+    };
+    let removed = Attempt {
+        principal: id(1),
+        id: id(104),
+    };
+    let kept = Attempt {
+        principal: id(1),
+        id: id(105),
+    };
+    let (first, bodies) = sent(80, 1, b"Mine to take back.");
+    let body = bodies[0].digest();
+    let said = ledger
+        .add_statement(Some(removed), first, bodies)
+        .await
+        .unwrap();
+    let (other, bodies) = sent(81, 2, b"Looks right.");
+    let other_said = ledger
+        .add_statement(Some(kept), other, bodies)
+        .await
+        .unwrap();
+    ledger
+        .remove_body(NewRemoval {
+            header: header(82),
+            of: body,
+            reason: Reason::Personal,
+        })
+        .await
+        .unwrap();
+
+    let (again, bodies) = sent(83, 3, b"Mine to take back.");
+    assert_eq!(
+        ledger.add_statement(Some(removed), again, bodies).await,
+        Err(LedgerError::AttemptReused)
+    );
+    // The control: the attempt whose body is kept is answered as before.
+    let (other_again, bodies) = sent(84, 4, b"Looks right.");
+    assert_eq!(
+        ledger.add_statement(Some(kept), other_again, bodies).await,
+        Ok(other_said.clone())
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![said, other_said]);
+}
+
 /// A scope whose element is not UTF-8 is kept byte for byte, so the record read back gives the
 /// digest it was written with.
 pub async fn a_scope_that_is_not_utf8_is_kept_as_it_came<H: LedgerHarness>() {

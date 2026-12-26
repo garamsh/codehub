@@ -790,7 +790,7 @@ impl PostgresLedger {
         if taken.is_some() {
             return Ok(None);
         }
-        let (held, record, digest): (Vec<u8>, Option<String>, Option<Vec<u8>>) = self
+        let (held, record, digest): (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>) = self
             .statements
             .query_as(
                 "select request, record, record_digest from ledger.attempts \
@@ -802,7 +802,9 @@ impl PostgresLedger {
             .await
             .map_err(backend)?;
         match (record, digest) {
-            (Some(record), Some(digest)) if held == request.bytes() && record == table.name() => {
+            (Some(record), Some(digest))
+                if held.as_deref() == Some(&request.bytes()[..]) && record == table.name() =>
+            {
                 digest_bytes("record_digest", digest).map(Some)
             }
             _ => Err(LedgerError::AttemptReused),
@@ -1661,6 +1663,19 @@ impl Ledger for PostgresLedger {
             .query(
                 "update ledger.bodies set salt = null, bytes = null \
                  where repository = $1 and digest = $2",
+            )
+            .bind(i64::from(given.header.repository))
+            .bind(given.of.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        // The request of a statement holds its body by its bytes, so it goes with them.
+        self.statements
+            .query(
+                "update ledger.attempts set request = null \
+                 where record = 'statements' and record_digest in \
+                 (select record_digest from ledger.statements \
+                 where repository = $1 and body = $2)",
             )
             .bind(i64::from(given.header.repository))
             .bind(given.of.to_string())
