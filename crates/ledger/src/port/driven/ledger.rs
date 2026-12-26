@@ -11,7 +11,7 @@
 
 use crate::domain::body::Body;
 use crate::domain::digest::{BodyDigest, EditsDigest};
-use crate::domain::field::{Count, Id, Text};
+use crate::domain::field::{Count, Id, Text, Unlisted};
 use crate::domain::record::{
     ChangeRecord, Commit, MoveRecord, NewChange, NewMove, NewRemoval, NewSession, NewStatement,
     NewTakeover, NewVersion, Recorded, RemovalRecord, SessionRecord, StatementRecord,
@@ -49,6 +49,8 @@ pub enum LedgerError {
     Bodies,
     /// The attempt id was used for other content.
     AttemptReused,
+    /// A word is not one of its field's list, or not one the statement's kind takes (ADR 0121).
+    Unlisted(Unlisted),
     /// A count would reach 2^53.
     Exhausted,
     /// The store failed.
@@ -66,6 +68,7 @@ impl std::fmt::Display for LedgerError {
             Self::Taken => formatter.write_str("the id is taken"),
             Self::Bodies => formatter.write_str("the bodies given are not those the record names"),
             Self::AttemptReused => formatter.write_str("the attempt id was used for other content"),
+            Self::Unlisted(unlisted) => unlisted.fmt(formatter),
             Self::Exhausted => formatter.write_str("a count would reach 2^53"),
             Self::Backend(reason) => write!(formatter, "the ledger's store failed: {reason}"),
         }
@@ -73,6 +76,12 @@ impl std::fmt::Display for LedgerError {
 }
 
 impl std::error::Error for LedgerError {}
+
+impl From<Unlisted> for LedgerError {
+    fn from(unlisted: Unlisted) -> Self {
+        Self::Unlisted(unlisted)
+    }
+}
 
 /// A change with everything added to it, in order of generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +119,8 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
+    /// [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or
+    /// [`LedgerError::Backend`].
     async fn open_change(
         &self,
         attempt: Option<Attempt>,
@@ -123,7 +133,7 @@ pub trait Ledger: Send + Sync {
     /// # Errors
     ///
     /// [`LedgerError::NoSuchChange`], [`LedgerError::NoSuchVersion`] for a `from` that is not
-    /// recorded, [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or
+    /// recorded, [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or
     /// [`LedgerError::Backend`].
     async fn add_version(
         &self,
@@ -138,8 +148,8 @@ pub trait Ledger: Send + Sync {
     ///
     /// [`LedgerError::NoSuchChange`], [`LedgerError::NoSuchVersion`] or
     /// [`LedgerError::NoSuchStatement`] for what it is about or replaces, [`LedgerError::Taken`],
-    /// [`LedgerError::Bodies`], [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or
-    /// [`LedgerError::Backend`].
+    /// [`LedgerError::Bodies`], [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`],
+    /// [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
     async fn add_statement(
         &self,
         attempt: Option<Attempt>,
@@ -151,7 +161,8 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::Taken`], [`LedgerError::AttemptReused`] or [`LedgerError::Backend`].
+    /// [`LedgerError::Taken`], [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`] or
+    /// [`LedgerError::Backend`].
     async fn record_session(
         &self,
         attempt: Option<Attempt>,
@@ -163,8 +174,8 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::Moved`], [`LedgerError::Bodies`], [`LedgerError::AttemptReused`],
-    /// [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
+    /// [`LedgerError::Moved`], [`LedgerError::Bodies`], [`LedgerError::Unlisted`],
+    /// [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
     async fn record_move(
         &self,
         attempt: Option<Attempt>,
@@ -176,7 +187,7 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::NoSuchBody`] or [`LedgerError::Backend`].
+    /// [`LedgerError::NoSuchBody`], [`LedgerError::Unlisted`] or [`LedgerError::Backend`].
     async fn remove_body(
         &self,
         removal: NewRemoval,
@@ -186,7 +197,7 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
+    /// [`LedgerError::Unlisted`], [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
     async fn raise_term(
         &self,
         takeover: NewTakeover,

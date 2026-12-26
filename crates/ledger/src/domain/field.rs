@@ -1,5 +1,6 @@
 //! The types a record's fields hold (ADR 0115, "What a field holds").
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -308,19 +309,12 @@ impl fmt::Display for Time {
     }
 }
 
-/// A word from a fixed list: lower-case ASCII letters, digits, `_` and `-`, not empty.
-///
-/// The fields whose list ADR 0115 spells out take an enum of their own; the others take a word
-/// until their list is decided (issue #506).
+/// A word: lower-case ASCII letters, digits, `_` and `-`, not empty. A word from a fixed list
+/// that this build does not know is kept as one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Word(String);
 
 impl Word {
-    /// A word this crate spells itself.
-    pub(crate) fn known(word: &'static str) -> Self {
-        Self(word.to_owned())
-    }
-
     /// The word.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -355,6 +349,118 @@ impl fmt::Display for Word {
         formatter.write_str(&self.0)
     }
 }
+
+/// The fixed list of words one field takes (ADR 0121).
+pub trait List: Copy + Eq + 'static {
+    /// The field, as a record names it.
+    const FIELD: &'static str;
+    /// Every word of the list.
+    const ALL: &'static [Self];
+
+    /// The word, as it is spelled.
+    fn as_str(self) -> &'static str;
+}
+
+/// A field's word: one of its list, or one this build does not know, kept as it was read so that
+/// a record a newer build wrote keeps its digest (ADR 0121).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Spelled<L> {
+    /// A word of the list.
+    Known(L),
+    /// A word this build does not know.
+    Unknown(Word),
+}
+
+impl<L: List> Spelled<L> {
+    /// The word.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(word) => word.as_str(),
+            Self::Unknown(word) => word.as_str(),
+        }
+    }
+
+    /// The word as a value.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        Value::Text(self.as_str().to_owned())
+    }
+
+    /// The word of the list, which is what a record is written with.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for a word this build does not know.
+    pub fn known(&self) -> Result<L, Unlisted> {
+        match self {
+            Self::Known(word) => Ok(*word),
+            Self::Unknown(word) => Err(Unlisted::new(L::FIELD, word.as_str())),
+        }
+    }
+}
+
+impl<L: List> From<L> for Spelled<L> {
+    fn from(word: L) -> Self {
+        Self::Known(word)
+    }
+}
+
+impl<L: List> From<Word> for Spelled<L> {
+    fn from(word: Word) -> Self {
+        L::ALL
+            .iter()
+            .copied()
+            .find(|known| known.as_str() == word.as_str())
+            .map_or(Self::Unknown(word), Self::Known)
+    }
+}
+
+impl<L: List> FromStr for Spelled<L> {
+    type Err = FieldError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse::<Word>().map(Self::from)
+    }
+}
+
+impl<L: List> fmt::Display for Spelled<L> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A record refused because a field's word is not one of its list, or not one its kind takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unlisted {
+    /// The field.
+    pub field: &'static str,
+    /// The word.
+    pub word: String,
+}
+
+impl Unlisted {
+    /// `word` refused in `field`.
+    #[must_use]
+    pub fn new(field: &'static str, word: &str) -> Self {
+        Self {
+            field,
+            word: word.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Unlisted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "`{}` is not a word the field `{}` takes",
+            self.word, self.field
+        )
+    }
+}
+
+impl std::error::Error for Unlisted {}
 
 /// Text as it came, which may not be UTF-8: a ref, a path, a prefix, an issuer.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -401,10 +507,10 @@ impl Text {
         object.set(name, Value::Text(shown));
     }
 
-    /// Sets `name` in `object` to the list of `texts`, each shown as [`Text::set_in`] shows one;
-    /// where any is not UTF-8, also `<name>_base64` to the list of every one's exact bytes, in the
-    /// same order (issue #506, decision 2). An empty list is no value.
-    pub fn set_list_in(texts: &[Self], object: &mut Object, name: &str) {
+    /// Sets `name` in `object` to the list of `texts`, each shown as [`Text::set_in`] shows one, in
+    /// the order of their bytes and each once; where any is not UTF-8, also `<name>_base64` to the
+    /// list of every one's exact bytes, in the same order (ADR 0121). An empty list is no value.
+    pub fn set_list_in(texts: &BTreeSet<Self>, object: &mut Object, name: &str) {
         let shown: Vec<(String, bool)> = texts.iter().map(Self::shown).collect();
         if shown.iter().any(|(_, wrong)| *wrong) {
             object.set_list(
@@ -522,12 +628,16 @@ mod tests {
     fn a_list_with_text_that_is_not_utf8_has_every_ones_bytes_beside_it() {
         let mut object = Object::new();
         Text::set_list_in(
-            &[Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())],
+            &BTreeSet::from([Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())]),
             &mut object,
             "scope",
         );
-        Text::set_list_in(&[Text::from("a"), Text::from("b")], &mut object, "paths");
-        Text::set_list_in(&[], &mut object, "none");
+        Text::set_list_in(
+            &BTreeSet::from([Text::from("a"), Text::from("b")]),
+            &mut object,
+            "paths",
+        );
+        Text::set_list_in(&BTreeSet::new(), &mut object, "none");
         assert_eq!(
             String::from_utf8(Value::Object(object).canonical()).unwrap(),
             "{\"paths\":[\"a\",\"b\"],\"scope\":[\"repo:read\",\"\u{fffd}write\"],\"scope_base64\":[\"cmVwbzpyZWFk\",\"/3dyaXRl\"]}"
@@ -543,6 +653,66 @@ mod tests {
             String::from_utf8(Value::Object(object).canonical()).unwrap(),
             "{\"path\":\"src/\u{fffd}run\",\"path_base64\":\"c3JjL/9ydW4=\",\"prefix\":\"docs\"}"
         );
+    }
+
+    #[test]
+    fn texts_are_listed_in_the_order_of_their_bytes_and_not_of_what_they_show() {
+        // U+FFFD shows as EF BF BD, after `z`; the byte FF it stands for is after both, and a
+        // text that is a prefix of another is before it.
+        let mut object = Object::new();
+        Text::set_list_in(
+            &BTreeSet::from([
+                Text::new(b"\xff".to_vec()),
+                Text::from("\u{fffd}"),
+                Text::from("ab"),
+                Text::from("a"),
+                Text::from("Z"),
+            ]),
+            &mut object,
+            "paths",
+        );
+        assert_eq!(
+            String::from_utf8(Value::Object(object).canonical()).unwrap(),
+            "{\"paths\":[\"Z\",\"a\",\"ab\",\"\u{fffd}\",\"\u{fffd}\"],\"paths_base64\":[\"Wg==\",\"YQ==\",\"YWI=\",\"77+9\",\"/w==\"]}"
+        );
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Colour {
+        Red,
+        Light,
+    }
+
+    impl List for Colour {
+        const FIELD: &'static str = "colour";
+        const ALL: &'static [Self] = &[Self::Red, Self::Light];
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Red => "red",
+                Self::Light => "light_red",
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_of_the_list_is_known_and_another_is_kept_as_it_was_read() {
+        assert_eq!(
+            "light_red".parse::<Spelled<Colour>>(),
+            Ok(Spelled::Known(Colour::Light))
+        );
+        let unknown: Spelled<Colour> = "blue".parse().unwrap();
+        assert_eq!(unknown.to_string(), "blue");
+        assert_eq!(unknown.value(), Value::Text("blue".to_owned()));
+        assert_eq!(
+            unknown.known(),
+            Err(Unlisted {
+                field: "colour",
+                word: "blue".to_owned()
+            })
+        );
+        assert_eq!(Spelled::from(Colour::Red).known(), Ok(Colour::Red));
+        assert_eq!("Red".parse::<Spelled<Colour>>(), Err(FieldError::NotAWord));
     }
 
     #[test]

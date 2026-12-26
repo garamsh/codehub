@@ -4,12 +4,13 @@
 //! it: the term, and a number, a generation or a position. Its digest is taken over its fields as
 //! a JSON object in the bytes of RFC 8785.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::body::Body;
 use super::canonical::{Object, Value};
 use super::digest::{BodyDigest, CommitName, ContentDigest, EditsDigest, RecordDigest, sha256};
-use super::field::{Bytes, Count, Id, Text, Time, Word};
+use super::field::{Bytes, Count, Id, List, Spelled, Text, Time, Unlisted, Word};
 use super::who::Who;
 
 /// The form of the records this build writes.
@@ -55,7 +56,7 @@ fn header(record: &str, term: Count, header: &Header) -> Object {
     )
 }
 
-/// A version of a change, by the change's number and the version's.
+/// A version of a change, by the change's number and the version's, in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VersionRef {
     /// The change.
@@ -73,8 +74,9 @@ impl VersionRef {
     }
 }
 
-/// A commit, by its name and its folder's digest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A commit, by its name and its folder's digest; commits are in order of the name as it is
+/// written, then the digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Commit {
     /// The commit's name.
     pub name: CommitName,
@@ -111,6 +113,17 @@ pub struct ChangeRecord {
     pub given: NewChange,
 }
 
+impl NewChange {
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()
+    }
+}
+
 impl Record for ChangeRecord {
     fn value(&self) -> Value {
         let mut object = header("change", self.term, &self.given.header);
@@ -120,12 +133,51 @@ impl Record for ChangeRecord {
     }
 }
 
+/// How a version was made (ADR 0121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Sealed from a workspace.
+    Sealed,
+    /// Carried without a merge.
+    Carried,
+    /// Carried with a merge.
+    Merged,
+    /// Settled by hand.
+    ByHand,
+    /// Imported.
+    Imported,
+    /// A revert.
+    Revert,
+}
+
+impl List for How {
+    const FIELD: &'static str = "how";
+    const ALL: &'static [Self] = &[
+        Self::Sealed,
+        Self::Carried,
+        Self::Merged,
+        Self::ByHand,
+        Self::Imported,
+        Self::Revert,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sealed => "sealed",
+            Self::Carried => "carried",
+            Self::Merged => "merged",
+            Self::ByHand => "by_hand",
+            Self::Imported => "imported",
+            Self::Revert => "revert",
+        }
+    }
+}
+
 /// How a version was made, and with what.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
-    /// How: sealed from a workspace, carried without or with a merge, settled by hand, imported,
-    /// or a revert. Its words are not yet spelled (issue #506).
-    pub how: Word,
+    /// How.
+    pub how: Spelled<How>,
     /// The tool.
     pub tool: Option<Text>,
     /// The tool's version.
@@ -163,6 +215,18 @@ pub struct NewVersion {
     pub made: Made,
     /// The version it was carried from.
     pub from: Option<VersionRef>,
+}
+
+impl NewVersion {
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()?;
+        self.made.how.known().map(drop)
+    }
 }
 
 /// A version of a change.
@@ -303,17 +367,75 @@ impl fmt::Display for Kind {
     }
 }
 
+/// A statement's conclusion: an approval's, then the five of a check (ADR 0118, ADR 0121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conclusion {
+    /// An approval.
+    Yes,
+    /// The check passed.
+    Passed,
+    /// The check failed.
+    Failed,
+    /// The check ran out of time.
+    TimedOut,
+    /// The check was cancelled.
+    Cancelled,
+    /// The check could not be run.
+    CouldNotRun,
+}
+
+impl List for Conclusion {
+    const FIELD: &'static str = "conclusion";
+    const ALL: &'static [Self] = &[
+        Self::Yes,
+        Self::Passed,
+        Self::Failed,
+        Self::TimedOut,
+        Self::Cancelled,
+        Self::CouldNotRun,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+            Self::CouldNotRun => "could_not_run",
+        }
+    }
+}
+
+impl Conclusion {
+    /// Whether a statement of `kind` takes it: an approval only `yes`, a check only one of its
+    /// five. The other kinds have no list of their own.
+    fn fits(self, kind: &Kind) -> bool {
+        match kind {
+            Kind::Approve => self == Self::Yes,
+            Kind::Check => self != Self::Yes,
+            Kind::Request
+            | Kind::Withdraw
+            | Kind::Revert
+            | Kind::Share
+            | Kind::Close
+            | Kind::Relate
+            | Kind::Other(_) => true,
+        }
+    }
+}
+
 /// What a statement says: a conclusion. A kind's own fields join it when the kind is built.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Content {
-    /// The conclusion. Its words are not yet spelled beyond ADR 0115's `yes` (issue #506).
-    pub conclusion: Option<Word>,
+    /// The conclusion.
+    pub conclusion: Option<Spelled<Conclusion>>,
 }
 
 impl Content {
     fn value(&self) -> Option<Value> {
         let mut object = Object::new();
-        object.set_some("conclusion", self.conclusion.as_ref().map(Word::value));
+        object.set_some("conclusion", self.conclusion.as_ref().map(Spelled::value));
         object.into_value()
     }
 }
@@ -343,6 +465,24 @@ pub struct NewStatement {
     pub signature: Option<Bytes>,
     /// An outside timestamp. Nothing fills it yet.
     pub timestamp: Option<Bytes>,
+}
+
+impl NewStatement {
+    /// Whether every word is one of its list, and the conclusion one its kind takes.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()?;
+        if let Some(conclusion) = &self.content.conclusion {
+            let known = conclusion.known()?;
+            if !known.fits(&self.kind) {
+                return Err(Unlisted::new(Conclusion::FIELD, known.as_str()));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A statement.
@@ -375,14 +515,37 @@ impl Record for StatementRecord {
     }
 }
 
-/// A session field's value and who vouches for it: the server saw it, the machine running the
-/// agent stated it, or the agent said it of itself. Those words are not yet spelled (issue #506).
+/// Who vouches for a session field's value (ADR 0121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VouchedBy {
+    /// The server saw it.
+    Server,
+    /// The machine running the agent stated it.
+    Machine,
+    /// The agent said it of itself.
+    Agent,
+}
+
+impl List for VouchedBy {
+    const FIELD: &'static str = "vouched_by";
+    const ALL: &'static [Self] = &[Self::Server, Self::Machine, Self::Agent];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Machine => "machine",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+/// A session field's value and who vouches for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Vouched<T> {
     /// The value.
     pub value: T,
     /// Who vouches for it.
-    pub vouched_by: Word,
+    pub vouched_by: Spelled<VouchedBy>,
 }
 
 impl<T> Vouched<T> {
@@ -403,8 +566,8 @@ pub struct NewSession {
     pub id: Id,
     /// Who asked for it.
     pub asked_by: Option<Vouched<Id>>,
-    /// Who may steer it.
-    pub steered_by: Option<Vouched<Vec<Id>>>,
+    /// Who may steer it, in order of their ids.
+    pub steered_by: Option<Vouched<BTreeSet<Id>>>,
     /// The session it was started from.
     pub parent: Option<Vouched<Id>>,
     /// The model.
@@ -416,7 +579,36 @@ pub struct NewSession {
     /// The tool's version.
     pub tool_version: Option<Vouched<Text>>,
     /// The versions of source handed out to it.
-    pub sources: Option<Vouched<Vec<Commit>>>,
+    pub sources: Option<Vouched<BTreeSet<Commit>>>,
+}
+
+impl NewSession {
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()?;
+        let vouched_by = [
+            self.asked_by.as_ref().map(|vouched| &vouched.vouched_by),
+            self.steered_by.as_ref().map(|vouched| &vouched.vouched_by),
+            self.parent.as_ref().map(|vouched| &vouched.vouched_by),
+            self.model.as_ref().map(|vouched| &vouched.vouched_by),
+            self.model_version
+                .as_ref()
+                .map(|vouched| &vouched.vouched_by),
+            self.tool.as_ref().map(|vouched| &vouched.vouched_by),
+            self.tool_version
+                .as_ref()
+                .map(|vouched| &vouched.vouched_by),
+            self.sources.as_ref().map(|vouched| &vouched.vouched_by),
+        ];
+        for word in vouched_by.into_iter().flatten() {
+            word.known()?;
+        }
+        Ok(())
+    }
 }
 
 /// A work session.
@@ -470,8 +662,8 @@ impl Record for SessionRecord {
     }
 }
 
-/// A ref at a position.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A ref at a position; in order of the ref's bytes, then the position.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RefPosition {
     /// The ref.
     pub reference: Text,
@@ -488,17 +680,8 @@ impl RefPosition {
     }
 }
 
-/// The statements that filled a requirement.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Filled {
-    /// The requirement.
-    pub requirement: Text,
-    /// The statements, by their digests.
-    pub statements: Vec<RecordDigest>,
-}
-
-/// The generation of a change a move read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The generation of a change a move read; in order of the change, then the generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangeGeneration {
     /// The change.
     pub change: Count,
@@ -506,8 +689,8 @@ pub struct ChangeGeneration {
     pub generation: Count,
 }
 
-/// The count of an edits row a move read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The count of an edits row a move read; in order of the edits, then the count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EditsRead {
     /// The edits.
     pub edits: EditsDigest,
@@ -527,9 +710,9 @@ pub struct NewMove {
     /// Where it points after; none where it is deleted.
     pub after: Option<Commit>,
     /// The changes that arrive.
-    pub arrived: Vec<VersionRef>,
+    pub arrived: BTreeSet<VersionRef>,
     /// Those that leave, where the ref goes back.
-    pub left: Vec<VersionRef>,
+    pub left: BTreeSet<VersionRef>,
     /// The landing it undoes, where it is a revert.
     pub undoes: Option<RefPosition>,
     /// What carried it out.
@@ -538,16 +721,29 @@ pub struct NewMove {
     pub rules: Option<Count>,
     /// The version of the judge's meaning.
     pub judge: Option<Count>,
-    /// The statements that filled each requirement.
-    pub filled: Vec<Filled>,
+    /// The statements, by their digests, that filled each requirement: each requirement once,
+    /// in the order of its bytes (ADR 0121).
+    pub filled: BTreeMap<Text, BTreeSet<RecordDigest>>,
     /// The generation of each change it read.
-    pub generations: Vec<ChangeGeneration>,
+    pub generations: BTreeSet<ChangeGeneration>,
     /// The count of each edits row it read.
-    pub edits_read: Vec<EditsRead>,
+    pub edits_read: BTreeSet<EditsRead>,
     /// The position of each other ref it read.
-    pub refs: Vec<RefPosition>,
+    pub refs: BTreeSet<RefPosition>,
     /// The permissions it used, a body by digest.
     pub used: Option<BodyDigest>,
+}
+
+impl NewMove {
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()?;
+        self.carried_by.as_ref().map_or(Ok(()), Who::spelled)
+    }
 }
 
 /// A move of a ref.
@@ -601,12 +797,12 @@ impl Record for MoveRecord {
             given
                 .filled
                 .iter()
-                .map(|filled| {
+                .map(|(requirement, statements)| {
                     let mut inner = Object::new();
-                    filled.requirement.set_in(&mut inner, "requirement");
+                    requirement.set_in(&mut inner, "requirement");
                     inner.set_list(
                         "statements",
-                        filled.statements.iter().map(RecordDigest::value).collect(),
+                        statements.iter().map(RecordDigest::value).collect(),
                     );
                     Value::Object(inner)
                 })
@@ -689,6 +885,17 @@ pub struct NewRemoval {
     pub reason: Reason,
 }
 
+impl NewRemoval {
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        self.header.who.spelled()
+    }
+}
+
 /// The removal of a body: its digest stays, with this record of who removed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovalRecord {
@@ -707,6 +914,28 @@ impl Record for RemovalRecord {
     }
 }
 
+/// Why the term rose (ADR 0121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The ledger saw a timeline of the database other than the one its term was taken in: a
+    /// promotion or a restore from an archive, which it cannot tell apart.
+    Timeline,
+    /// The operator's command.
+    Command,
+}
+
+impl List for Cause {
+    const FIELD: &'static str = "cause";
+    const ALL: &'static [Self] = &[Self::Timeline, Self::Command];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeline => "timeline",
+            Self::Command => "command",
+        }
+    }
+}
+
 /// Another server took over, a database was restored, or the operator raised the term.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewTakeover {
@@ -715,19 +944,31 @@ pub struct NewTakeover {
     /// Who raised it, where someone did.
     pub who: Option<Who>,
     /// Why.
-    pub cause: Word,
+    pub cause: Spelled<Cause>,
 }
 
 impl NewTakeover {
     /// The takeover the ledger records by itself where the database's timeline is not the one
-    /// its term was taken in. The word is not yet decided (issue #506).
+    /// its term was taken in.
     #[must_use]
-    pub fn timeline(at: Time) -> Self {
+    pub const fn timeline(at: Time) -> Self {
         Self {
             at,
             who: None,
-            cause: Word::known("timeline"),
+            cause: Spelled::Known(Cause::Timeline),
         }
+    }
+
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the first that is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        if let Some(who) = &self.who {
+            who.spelled()?;
+        }
+        self.cause.known().map(drop)
     }
 }
 
@@ -897,6 +1138,7 @@ impl Request for NewMove {
 mod tests {
     use super::*;
     use crate::domain::body::tests::vector_used;
+    use crate::domain::digest::EditsDigest;
     use crate::domain::who::{Actor, Proof};
 
     fn principal() -> Id {
@@ -1044,7 +1286,7 @@ mod tests {
         other.body = Some(other_body.digest());
         assert_ne!(other.request(&[other_body]), request);
         let mut scoped = again.clone();
-        scoped.header.who.scope = vec![Text::from("repo:write")];
+        scoped.header.who.scope = BTreeSet::from([Text::from("repo:write")]);
         assert_ne!(scoped.request(std::slice::from_ref(&body)), request);
         let mut acted = again.clone();
         acted.header.who.actor = Some(Actor {
@@ -1067,16 +1309,16 @@ mod tests {
                 name: CommitName::Sha1([1; 20]),
                 digest: ContentDigest::from_bytes([1; 32]),
             }),
-            arrived: Vec::new(),
-            left: Vec::new(),
+            arrived: BTreeSet::new(),
+            left: BTreeSet::new(),
             undoes: None,
             carried_by: None,
             rules: None,
             judge: None,
-            filled: Vec::new(),
-            generations: Vec::new(),
-            edits_read: Vec::new(),
-            refs: Vec::new(),
+            filled: BTreeMap::new(),
+            generations: BTreeSet::new(),
+            edits_read: BTreeSet::new(),
+            refs: BTreeSet::new(),
             used: None,
         };
         let mut judged = movement.clone();
@@ -1084,17 +1326,290 @@ mod tests {
         judged.carried_by = Some(Who::principal(principal()));
         judged.rules = Some(Count::new(4).unwrap());
         judged.judge = Some(Count::ONE);
-        judged.generations = vec![ChangeGeneration {
+        judged.generations = BTreeSet::from([ChangeGeneration {
             change: Count::ONE,
             generation: Count::new(2).unwrap(),
-        }];
-        judged.refs = vec![RefPosition {
+        }]);
+        judged.refs = BTreeSet::from([RefPosition {
             reference: Text::from("rules"),
             position: Count::new(4).unwrap(),
-        }];
+        }]);
         assert_eq!(judged.request(&[]), movement.request(&[]));
         let mut other = judged;
         other.reference = Text::from("release");
         assert_ne!(other.request(&[]), movement.request(&[]));
+    }
+
+    fn at(change: u64, version: u64) -> VersionRef {
+        VersionRef {
+            change: Count::new(change).unwrap(),
+            version: Count::new(version).unwrap(),
+        }
+    }
+
+    fn reference(name: &[u8], position: u64) -> RefPosition {
+        RefPosition {
+            reference: Text::new(name.to_vec()),
+            position: Count::new(position).unwrap(),
+        }
+    }
+
+    /// The move of ADR 0121's vector, its lists given shuffled and with an element twice, or
+    /// already in order.
+    fn vector_move(shuffled: bool) -> MoveRecord {
+        let digest = |byte: u8| RecordDigest::from_bytes([byte; 32]);
+        let edits = |byte: u8| EditsDigest::from_bytes([byte; 32]);
+        let generation = |change: u64, generation: u64| ChangeGeneration {
+            change: Count::new(change).unwrap(),
+            generation: Count::new(generation).unwrap(),
+        };
+        let read = |byte: u8, count: u64| EditsRead {
+            edits: edits(byte),
+            count: Count::new(count).unwrap(),
+        };
+        let mut header = vector_statement().given.header;
+        let (arrived, scope, filled, generations, edits_read, refs) = if shuffled {
+            (
+                vec![at(10, 1), at(9, 2), at(10, 1), at(9, 1)],
+                vec!["repo:write", "repo:read", "repo:write"],
+                vec![
+                    ("review", vec![digest(2), digest(1), digest(2)]),
+                    ("check", vec![digest(3)]),
+                ],
+                vec![generation(10, 5), generation(9, 30), generation(9, 4)],
+                vec![read(0xbb, 1), read(0xaa, 4)],
+                vec![
+                    reference(b"rules", 10),
+                    reference(b"last-\xffgreen", 7),
+                    reference(b"rules", 9),
+                    reference(b"rules", 10),
+                ],
+            )
+        } else {
+            (
+                vec![at(9, 1), at(9, 2), at(10, 1)],
+                vec!["repo:read", "repo:write"],
+                vec![
+                    ("check", vec![digest(3)]),
+                    ("review", vec![digest(1), digest(2)]),
+                ],
+                vec![generation(9, 4), generation(9, 30), generation(10, 5)],
+                vec![read(0xaa, 4), read(0xbb, 1)],
+                vec![
+                    reference(b"last-\xffgreen", 7),
+                    reference(b"rules", 9),
+                    reference(b"rules", 10),
+                ],
+            )
+        };
+        header.who.scope = scope.into_iter().map(Text::from).collect();
+        MoveRecord {
+            term: Count::ONE,
+            position: Count::new(3).unwrap(),
+            previous: Some(digest(0x44)),
+            given: NewMove {
+                header,
+                reference: Text::from("main"),
+                before: None,
+                after: Some(Commit {
+                    name: CommitName::Sha1([1; 20]),
+                    digest: ContentDigest::from_bytes([1; 32]),
+                }),
+                arrived: arrived.into_iter().collect(),
+                left: BTreeSet::from([at(3, 1)]),
+                undoes: None,
+                carried_by: None,
+                rules: None,
+                judge: None,
+                filled: filled
+                    .into_iter()
+                    .map(|(requirement, statements)| {
+                        (Text::from(requirement), statements.into_iter().collect())
+                    })
+                    .collect(),
+                generations: generations.into_iter().collect(),
+                edits_read: edits_read.into_iter().collect(),
+                refs: refs.into_iter().collect(),
+                used: None,
+            },
+        }
+    }
+
+    #[test]
+    fn gives_the_move_test_vector_of_adr_0121_whatever_order_its_lists_came_in() {
+        // Numbers by their size, so 9 before 10; text by its bytes, so the ref with the byte FF
+        // before `rules`, and `check` before `review`; each element once.
+        let expected = concat!(
+            "{\"after\":{\"digest\":\"digest-v1:0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"git-sha1:0101010101010101010101010101010101010101\"},",
+            "\"arrived\":[{\"change\":9,\"version\":1},{\"change\":9,\"version\":2},{\"change\":10,\"version\":1}],",
+            "\"at\":\"2026-01-02T03:04:05.000007Z\",",
+            "\"edits_read\":[{\"count\":4,\"edits\":\"edits-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"count\":1,\"edits\":\"edits-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],",
+            "\"filled\":[{\"requirement\":\"check\",\"statements\":[\"record-v1:0303030303030303030303030303030303030303030303030303030303030303\"]},{\"requirement\":\"review\",\"statements\":[\"record-v1:0101010101010101010101010101010101010101010101010101010101010101\",\"record-v1:0202020202020202020202020202020202020202020202020202020202020202\"]}],",
+            "\"form\":1,",
+            "\"generations\":[{\"change\":9,\"generation\":4},{\"change\":9,\"generation\":30},{\"change\":10,\"generation\":5}],",
+            "\"left\":[{\"change\":3,\"version\":1}],",
+            "\"position\":3,",
+            "\"previous\":\"record-v1:4444444444444444444444444444444444444444444444444444444444444444\",",
+            "\"record\":\"move\",\"ref\":\"main\",",
+            "\"refs\":[{\"position\":7,\"ref\":\"last-\u{fffd}green\",\"ref_base64\":\"bGFzdC3/Z3JlZW4=\"},{\"position\":9,\"ref\":\"rules\"},{\"position\":10,\"ref\":\"rules\"}],",
+            "\"repository\":7,\"term\":1,",
+            "\"who\":{\"principal\":\"01890a5d-ac96-774b-bcce-b302099a8057\",\"proof\":{\"for_this\":false,\"issuer\":\"https://id.example.invalid\",\"method\":\"bearer\",\"verified_at\":\"2026-01-02T03:04:05.000006Z\"},\"scope\":[\"repo:read\",\"repo:write\"]}}"
+        );
+        let shuffled = vector_move(true);
+        assert_eq!(
+            String::from_utf8(shuffled.value().canonical()).unwrap(),
+            expected
+        );
+        assert_eq!(shuffled, vector_move(false));
+        assert_eq!(
+            shuffled.digest().to_string(),
+            "record-v1:09b3fcbbec7d91a021a090ab6b7c82ff26670ad8593955742c641a97f8b731e6"
+        );
+    }
+
+    #[test]
+    fn a_sessions_lists_are_in_order_of_their_ids_and_names() {
+        let server = || Spelled::Known(VouchedBy::Server);
+        let id = |last: &str| -> Id {
+            format!("01890a5d-ac96-774b-bcce-b302099a80{last}")
+                .parse()
+                .unwrap()
+        };
+        let commit = |name: CommitName, byte: u8| Commit {
+            name,
+            digest: ContentDigest::from_bytes([byte; 32]),
+        };
+        let record = SessionRecord {
+            term: Count::ONE,
+            given: NewSession {
+                header: Header {
+                    who: Who::principal(principal()),
+                    ..vector_statement().given.header
+                },
+                id: id("60"),
+                asked_by: None,
+                steered_by: Some(Vouched {
+                    value: BTreeSet::from([id("5b"), id("0a"), id("5b")]),
+                    vouched_by: server(),
+                }),
+                parent: None,
+                model: None,
+                model_version: None,
+                tool: None,
+                tool_version: None,
+                sources: Some(Vouched {
+                    // `git-sha1:` is before `git-sha256:`, and one name before itself with a
+                    // greater digest.
+                    value: BTreeSet::from([
+                        commit(CommitName::Sha256([0; 32]), 1),
+                        commit(CommitName::Sha1([2; 20]), 1),
+                        commit(CommitName::Sha1([2; 20]), 0),
+                    ]),
+                    vouched_by: server(),
+                }),
+            },
+        };
+        assert_eq!(
+            String::from_utf8(record.value().canonical()).unwrap(),
+            concat!(
+                "{\"at\":\"2026-01-02T03:04:05.000007Z\",\"form\":1,\"id\":\"01890a5d-ac96-774b-bcce-b302099a8060\",\"record\":\"session\",\"repository\":7,",
+                "\"sources\":{\"value\":[",
+                "{\"digest\":\"digest-v1:0000000000000000000000000000000000000000000000000000000000000000\",\"name\":\"git-sha1:0202020202020202020202020202020202020202\"},",
+                "{\"digest\":\"digest-v1:0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"git-sha1:0202020202020202020202020202020202020202\"},",
+                "{\"digest\":\"digest-v1:0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"git-sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+                "],\"vouched_by\":\"server\"},",
+                "\"steered_by\":{\"value\":[\"01890a5d-ac96-774b-bcce-b302099a800a\",\"01890a5d-ac96-774b-bcce-b302099a805b\"],\"vouched_by\":\"server\"},",
+                "\"term\":1,\"who\":{\"principal\":\"01890a5d-ac96-774b-bcce-b302099a8057\"}}"
+            )
+        );
+    }
+
+    #[test]
+    fn each_list_is_spelled_as_adr_0121_spells_it() {
+        fn words<L: List>() -> Vec<&'static str> {
+            L::ALL.iter().map(|word| word.as_str()).collect()
+        }
+        assert_eq!(
+            words::<How>(),
+            [
+                "sealed", "carried", "merged", "by_hand", "imported", "revert"
+            ]
+        );
+        assert_eq!(words::<VouchedBy>(), ["server", "machine", "agent"]);
+        assert_eq!(words::<Cause>(), ["timeline", "command"]);
+        assert_eq!(words::<crate::domain::who::Method>(), ["bearer"]);
+        assert_eq!(
+            words::<Conclusion>(),
+            [
+                "yes",
+                "passed",
+                "failed",
+                "timed_out",
+                "cancelled",
+                "could_not_run"
+            ]
+        );
+        for word in words::<Conclusion>() {
+            assert!(matches!(
+                word.parse::<Spelled<Conclusion>>(),
+                Ok(Spelled::Known(known)) if known.as_str() == word
+            ));
+        }
+    }
+
+    #[test]
+    fn a_conclusion_is_one_its_kind_takes() {
+        let with = |kind: Kind, conclusion: &str| {
+            let mut statement = vector_statement().given;
+            statement.kind = kind;
+            statement.content.conclusion = Some(conclusion.parse().unwrap());
+            statement.spelled()
+        };
+        assert_eq!(with(Kind::Approve, "yes"), Ok(()));
+        assert_eq!(
+            with(Kind::Approve, "passed"),
+            Err(Unlisted::new("conclusion", "passed"))
+        );
+        for passed in [
+            "passed",
+            "failed",
+            "timed_out",
+            "cancelled",
+            "could_not_run",
+        ] {
+            assert_eq!(with(Kind::Check, passed), Ok(()), "{passed}");
+        }
+        assert_eq!(
+            with(Kind::Check, "yes"),
+            Err(Unlisted::new("conclusion", "yes"))
+        );
+        assert_eq!(
+            with(Kind::Check, "not_run"),
+            Err(Unlisted::new("conclusion", "not_run"))
+        );
+        assert_eq!(with(Kind::Request, "yes"), Ok(()));
+    }
+
+    #[test]
+    fn a_word_this_build_does_not_know_is_kept_in_the_records_bytes_and_refused_when_written() {
+        let mut record = vector_statement();
+        if let Some(proof) = &mut record.given.header.who.proof {
+            proof.method = "dpop".parse().unwrap();
+        }
+        assert!(
+            String::from_utf8(record.value().canonical())
+                .unwrap()
+                .contains("\"method\":\"dpop\"")
+        );
+        assert_eq!(record.given.spelled(), Err(Unlisted::new("method", "dpop")));
+        let takeover = NewTakeover {
+            cause: "restore".parse().unwrap(),
+            ..NewTakeover::timeline(record.given.header.at)
+        };
+        assert_eq!(takeover.spelled(), Err(Unlisted::new("cause", "restore")));
+        assert_eq!(
+            NewTakeover::timeline(record.given.header.at).spelled(),
+            Ok(())
+        );
     }
 }

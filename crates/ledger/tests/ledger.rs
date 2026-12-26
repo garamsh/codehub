@@ -26,6 +26,16 @@ impl LedgerHarness for Memory {
 }
 
 #[tokio::test]
+async fn a_word_not_in_its_list_is_refused() {
+    contract::a_word_not_in_its_list_is_refused::<Memory>().await;
+}
+
+#[tokio::test]
+async fn a_moves_lists_are_kept_each_once_in_their_order() {
+    contract::a_moves_lists_are_kept_each_once_in_their_order::<Memory>().await;
+}
+
+#[tokio::test]
 async fn what_is_added_to_a_change_raises_its_generation_in_order() {
     contract::what_is_added_to_a_change_raises_its_generation_in_order::<Memory>().await;
 }

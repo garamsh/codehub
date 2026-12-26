@@ -1,14 +1,15 @@
 //! The ledger's records through the PostgreSQL adapter: the contract scenarios, a record changed
 //! in the database, the term against the database's timeline, and the keys of its locks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use adapter_postgres::{Database, PostgresLedger};
 use ledger::domain::chain::{Broken, breaks};
 use ledger::domain::digest::{CommitName, ContentDigest};
-use ledger::domain::field::{Count, Id, Text, Time};
+use ledger::domain::field::{Count, Id, Spelled, Text, Time};
 use ledger::domain::lock::LockKey;
-use ledger::domain::record::{Commit, Header, NewChange, NewMove, Recorded};
+use ledger::domain::record::{Cause, Commit, Header, NewChange, NewMove, NewTakeover, Recorded};
 use ledger::domain::who::Who;
 use ledger::port::driven::ledger::{Ledger, LedgerError};
 use sqlx::{Connection, PgConnection};
@@ -75,18 +76,28 @@ fn movement(before: Option<u8>, after: u8) -> NewMove {
         reference: Text::from("main"),
         before: before.map(commit),
         after: Some(commit(after)),
-        arrived: Vec::new(),
-        left: Vec::new(),
+        arrived: BTreeSet::new(),
+        left: BTreeSet::new(),
         undoes: None,
         carried_by: None,
         rules: None,
         judge: None,
-        filled: Vec::new(),
-        generations: Vec::new(),
-        edits_read: Vec::new(),
-        refs: Vec::new(),
+        filled: BTreeMap::new(),
+        generations: BTreeSet::new(),
+        edits_read: BTreeSet::new(),
+        refs: BTreeSet::new(),
         used: None,
     }
+}
+
+#[tokio::test]
+async fn a_word_not_in_its_list_is_refused() {
+    contract::a_word_not_in_its_list_is_refused::<Postgres>().await;
+}
+
+#[tokio::test]
+async fn a_moves_lists_are_kept_each_once_in_their_order() {
+    contract::a_moves_lists_are_kept_each_once_in_their_order::<Postgres>().await;
 }
 
 #[tokio::test]
@@ -193,6 +204,39 @@ async fn a_move_changed_in_the_database_breaks_its_digest_and_the_next_ones() {
     assert_eq!(
         breaks(&rewritten),
         vec![Broken::Previous(Count::new(2).unwrap())]
+    );
+}
+
+#[tokio::test]
+async fn a_word_a_newer_build_wrote_is_read_as_it_was_and_keeps_the_digest() {
+    let harness = Postgres::start().await;
+    let ledger = harness.ledger();
+    ledger
+        .raise_term(NewTakeover {
+            at: header(1).at,
+            who: Some(Who::principal(principal())),
+            cause: Spelled::Known(Cause::Command),
+        })
+        .await
+        .unwrap();
+    let mut read = ledger.takeovers().await.unwrap();
+    assert_eq!(read[0].record.given.cause, Spelled::Known(Cause::Command));
+
+    // What a build that knows the word `restore` would have written.
+    let mut newer = read.remove(0).record;
+    newer.given.cause = "restore".parse().unwrap();
+    let newer = Recorded::new(newer);
+    let mut connection = harness.connection().await;
+    sqlx::query("update ledger.takeovers set cause = 'restore', record_digest = $1")
+        .bind(newer.digest.bytes().to_vec())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let kept = ledger.takeovers().await.unwrap();
+    assert_eq!(kept, vec![newer]);
+    assert!(kept[0].holds());
+    assert!(
+        matches!(&kept[0].record.given.cause, Spelled::Unknown(word) if word.as_str() == "restore")
     );
 }
 

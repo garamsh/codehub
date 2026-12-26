@@ -1,10 +1,13 @@
 //! Who: the same in every record (ADR 0115, "Who, and work sessions").
 
-use super::canonical::{Object, Value};
-use super::field::{Id, Text, Time, Word};
+use std::collections::BTreeSet;
 
-/// The bot that acted, by the issuer and subject of its token (ADR 0101).
-#[derive(Clone, Debug, PartialEq, Eq)]
+use super::canonical::{Object, Value};
+use super::field::{Id, List, Spelled, Text, Time, Unlisted};
+
+/// The bot that acted, by the issuer and subject of its token (ADR 0101). Actors are in order of
+/// the issuer's bytes, then the subject's.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Actor {
     /// Its issuer.
     pub issuer: Text,
@@ -23,11 +26,30 @@ impl Actor {
     }
 }
 
+/// How the ledger's server verified who it was. Another method's ADR adds its word
+/// (ADR 0121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// A bearer token.
+    Bearer,
+}
+
+impl List for Method {
+    const FIELD: &'static str = "method";
+    const ALL: &'static [Self] = &[Self::Bearer];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bearer => "bearer",
+        }
+    }
+}
+
 /// How and when the ledger's server verified who it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proof {
     /// The method.
-    pub method: Word,
+    pub method: Spelled<Method>,
     /// The issuer of the token.
     pub issuer: Text,
     /// When the ledger's server verified it.
@@ -62,8 +84,8 @@ pub struct Who {
     pub session: Option<Id>,
     /// How and when they were verified.
     pub proof: Option<Proof>,
-    /// For a bot, the scope of its token (ADR 0117), each as it came.
-    pub scope: Vec<Text>,
+    /// For a bot, the scope of its token (ADR 0117), each as it came, in the order of its bytes.
+    pub scope: BTreeSet<Text>,
 }
 
 impl Who {
@@ -75,8 +97,20 @@ impl Who {
             actor: None,
             session: None,
             proof: None,
-            scope: Vec::new(),
+            scope: BTreeSet::new(),
         }
+    }
+
+    /// Whether every word is one of its list.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted`] for the proof's method where it is not.
+    pub fn spelled(&self) -> Result<(), Unlisted> {
+        if let Some(proof) = &self.proof {
+            proof.method.known()?;
+        }
+        Ok(())
     }
 
     /// Who as a value.
