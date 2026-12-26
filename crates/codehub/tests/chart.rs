@@ -314,6 +314,17 @@ fn sets_every_setting_the_grn_profile_with_private_key_jwt_requires() {
 }
 
 #[test]
+fn collects_by_default_and_stops_where_collection_is_off() {
+    let objects = render(&[]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert_eq!(config["CODEHUB_COLLECTION_ENABLED"], "true");
+
+    let objects = render(&["--set", "collection.enabled=false"]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert_eq!(config["CODEHUB_COLLECTION_ENABLED"], "false");
+}
+
+#[test]
 fn serves_the_npm_registries_where_the_public_url_is_given() {
     let objects = render(&[]);
     let config = &object(&objects, "ConfigMap", "codehub")["data"];

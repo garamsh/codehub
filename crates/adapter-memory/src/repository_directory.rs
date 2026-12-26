@@ -7,6 +7,7 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
 use app::port::driven::tenancy::directory_purge::ClaimToken;
+use app::port::driven::tenancy::ownership::OwnershipError;
 use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::backup_schedule::{Kept, MemoryBackupSchedule};
@@ -197,6 +198,14 @@ impl MemoryRepositoryDirectory {
     #[must_use]
     pub fn backups(&self) -> MemoryBackupSchedule {
         MemoryBackupSchedule::new(Arc::clone(&self.directory), Kept::Backups)
+    }
+
+    /// The installation this directory records (issue #468).
+    #[must_use]
+    pub fn installation(&self) -> MemoryInstallation {
+        MemoryInstallation {
+            directory: Arc::clone(&self.directory),
+        }
     }
 
     /// The collection schedule of this directory's repositories (ADR 0083).
@@ -515,5 +524,22 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
             directory.record(id, ChangeKind::Created);
         }
         Ok(restored)
+    }
+}
+
+/// The installation a [`MemoryRepositoryDirectory`] records: its own value, and the highest id it
+/// has numbered a repository with.
+pub struct MemoryInstallation {
+    directory: Arc<Mutex<Directory>>,
+}
+
+#[async_trait::async_trait]
+impl app::port::driven::tenancy::ownership::Installation for MemoryInstallation {
+    async fn id(&self) -> Result<String, OwnershipError> {
+        Ok(lock(&self.directory).installation.0.clone())
+    }
+
+    async fn highest_repository(&self) -> Result<u64, OwnershipError> {
+        Ok(lock(&self.directory).repositories)
     }
 }

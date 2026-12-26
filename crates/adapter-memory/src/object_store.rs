@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::object_store::{
     Grant, GrantMethod, ObjectStore, ObjectStoreError, Written,
+};
+
+use app::port::driven::tenancy::ownership::{
+    MarkVersion, Marked, OwnershipError, StoreMark, StoreMarker,
 };
 
 use crate::lock;
@@ -17,7 +21,8 @@ const GRANT_LIFETIME: i64 = 900;
 /// stands in for the client puts the bytes with [`ObjectStore::put`].
 #[derive(Default)]
 pub struct MemoryObjectStore {
-    objects: Mutex<BTreeMap<(RepositoryId, Address), Held>>,
+    objects: Arc<Mutex<BTreeMap<(RepositoryId, Address), Held>>>,
+    mark: Arc<Mutex<Option<(Slot, u64)>>>,
 }
 
 /// An object and when it was last written, in seconds since 1970-01-01T00:00:00Z.
@@ -27,6 +32,16 @@ struct Held {
 }
 
 impl MemoryObjectStore {
+    /// The mark in this store, which takes its objects for what it holds besides the mark. Every
+    /// marker of one store reads and writes the same mark.
+    #[must_use]
+    pub fn marker(&self) -> MemoryStoreMarker {
+        MemoryStoreMarker {
+            objects: Arc::clone(&self.objects),
+            mark: Arc::clone(&self.mark),
+        }
+    }
+
     /// Says that `repository`'s object at `address` was last written at `written_at`, as a store
     /// whose objects aged would; does nothing where the object is not held.
     pub fn written_at(&self, repository: RepositoryId, address: Address, written_at: i64) {
@@ -165,5 +180,74 @@ impl ObjectStore for MemoryObjectStore {
             objects.remove(&(repository, *address));
         }
         Ok(())
+    }
+}
+
+/// What is where a store's mark goes.
+enum Slot {
+    Mark(StoreMark),
+    /// Something no mark reads as, as a store written by hand might hold.
+    Scribble,
+}
+
+/// The mark of a [`MemoryObjectStore`]: its version counts the writes.
+#[derive(Clone)]
+pub struct MemoryStoreMarker {
+    objects: Arc<Mutex<BTreeMap<(RepositoryId, Address), Held>>>,
+    mark: Arc<Mutex<Option<(Slot, u64)>>>,
+}
+
+impl MemoryStoreMarker {
+    /// Puts where the mark goes something that is not one.
+    pub fn scribble(&self) {
+        let mut mark = lock(&self.mark);
+        let version = mark.as_ref().map_or(0, |(_, version)| *version);
+        *mark = Some((Slot::Scribble, version.saturating_add(1)));
+    }
+
+    /// Takes the mark away.
+    pub fn erase(&self) {
+        *lock(&self.mark) = None;
+    }
+}
+
+#[async_trait::async_trait]
+impl StoreMarker for MemoryStoreMarker {
+    async fn read(&self) -> Result<Marked, OwnershipError> {
+        Ok(match &*lock(&self.mark) {
+            None => Marked::Absent,
+            Some((Slot::Scribble, _)) => Marked::Unreadable("it is not a mark".to_owned()),
+            Some((Slot::Mark(mark), version)) => {
+                Marked::Present(mark.clone(), MarkVersion(version.to_string()))
+            }
+        })
+    }
+
+    async fn create(&self, mark: &StoreMark) -> Result<bool, OwnershipError> {
+        let mut held = lock(&self.mark);
+        if held.is_some() {
+            return Ok(false);
+        }
+        *held = Some((Slot::Mark(mark.clone()), 1));
+        Ok(true)
+    }
+
+    async fn replace(
+        &self,
+        mark: &StoreMark,
+        version: &MarkVersion,
+    ) -> Result<bool, OwnershipError> {
+        let mut held = lock(&self.mark);
+        match &*held {
+            Some((_, current)) if current.to_string() == version.0 => {
+                *held = Some((Slot::Mark(mark.clone()), current.saturating_add(1)));
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn holds_objects(&self) -> Result<bool, OwnershipError> {
+        Ok(!lock(&self.objects).is_empty())
     }
 }

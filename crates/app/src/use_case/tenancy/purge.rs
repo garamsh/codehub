@@ -6,6 +6,10 @@
 //! repository. Each step is safe to repeat, so a purge that fails or is stopped is claimed again
 //! once its lease lapses.
 //!
+//! A repository's images and objects are removed only once the object store is known to be this
+//! installation's own ([`Ownership`]); a store that is not leaves the repository claimed until its
+//! lease lapses, with nothing removed.
+//!
 //! The images are the one step that goes by name in a store that knows no claim. So the holder also
 //! keeps its own deadline, counted from its last successful renewal, and removes no image past it.
 
@@ -22,6 +26,7 @@ use crate::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DueBefore,
 };
 use crate::use_case::environment::BackgroundEnvironment;
+use crate::use_case::tenancy::ownership::Ownership;
 use crate::use_case::tenancy::relay::within;
 
 /// How long a claim lasts. It is renewed before each bounded step, and is also how long a purge
@@ -48,6 +53,9 @@ pub enum Purged {
     Removed,
     /// A step failed; what was claimed waits for its lease to lapse.
     Failed,
+    /// The object store is not known to be this installation's, so nothing was removed; what was
+    /// claimed waits for its lease to lapse.
+    Refused,
 }
 
 /// Purges what is past its retention.
@@ -56,6 +64,8 @@ pub struct Purger<E> {
     pub directory: Arc<dyn DirectoryPurge>,
     /// The repositories' objects.
     pub objects: Arc<dyn ObjectStore>,
+    /// Whether the object store is this installation's own.
+    pub ownership: Arc<Ownership>,
     /// The repositories' images; `None` where the deployment runs no registry.
     pub images: Option<Arc<dyn RepositoryImages>>,
     /// The repositories' package tarballs, every one of them, whether a row names it or not.
@@ -99,7 +109,9 @@ where
     pub async fn run(&self) {
         loop {
             match self.pass().await {
-                Purged::Idle | Purged::Unavailable => self.environment.sleep(IDLE_WAIT).await,
+                Purged::Idle | Purged::Unavailable | Purged::Refused => {
+                    self.environment.sleep(IDLE_WAIT).await;
+                }
                 Purged::Removed | Purged::Failed => {}
             }
         }
@@ -146,6 +158,15 @@ where
             deadline: Mutex::new(deadline),
         };
         let token = held.claim.token;
+        if let Condemned::Repository { .. } = &held.claim.condemned
+            && let Err(refused) = self.ownership.check().await
+        {
+            self.environment.log(&format!(
+                "{} was not purged: {refused}",
+                held.claim.condemned
+            ));
+            return Purged::Refused;
+        }
         let removed = match &held.claim.condemned {
             Condemned::Repository {
                 repository,

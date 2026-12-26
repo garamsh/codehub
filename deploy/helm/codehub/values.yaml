@@ -152,10 +152,10 @@ backup:
 # The worker's collection of the objects nothing references (ADR 0083): a sweep of each repository
 # every `intervalHours` marks what was written more than `graceDays` ago and is not referenced, and
 # deletes it at the first sweep a grace later. `graceDays` is at least 2, and longer than the
-# database's backups are kept. Off unless `enabled`: two installations sharing one bucket would
-# delete each other's objects.
+# database's backups are kept. A sweep deletes nothing from a bucket that is not marked as this
+# installation's (docs/guide/deployment.md, "The object store's mark").
 collection:
-  enabled: false
+  enabled: true
   intervalHours: 24
   graceDays: 7
 

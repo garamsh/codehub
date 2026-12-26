@@ -210,6 +210,8 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
+    /// Mark the object store as this installation's, and exit.
+    Bucket(BucketOptions),
 }
 
 /// The options of `api`.
@@ -404,6 +406,30 @@ impl BundleOptions {
             BundleCommand::Backup(options) => &options.deployment.telemetry,
         }
     }
+}
+
+/// The options of `bucket`.
+#[derive(Args, Debug)]
+pub struct BucketOptions {
+    /// What to do with the bucket.
+    #[command(subcommand)]
+    pub(crate) command: BucketCommand,
+}
+
+/// The operator's commands on the object store's bucket (issue #468).
+#[derive(Subcommand, Debug)]
+pub enum BucketCommand {
+    /// Mark the bucket as this installation's, though it holds objects and no mark: the step
+    /// after checking that its objects are this installation's. The purge and the collection
+    /// delete nothing from a bucket that holds objects and no mark.
+    Claim(BucketClaimOptions),
+}
+
+/// The options of `bucket claim`.
+#[derive(Args, Debug)]
+pub struct BucketClaimOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
 }
 
 /// The operator's bundle commands (ADR 0071).
@@ -843,10 +869,15 @@ impl BackupOptions {
 /// The collection of the objects nothing references (ADR 0083), which every repository has.
 #[derive(Args, Debug)]
 pub struct CollectionOptions {
-    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
-    /// Two installations that share one object store would delete each other's objects, so it is
-    /// off until each installation can tell that the store is its own.
-    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    /// Sweeps the repositories' objects and deletes those nothing references; on unless given
+    /// `false`. A sweep deletes nothing from an object store not marked as this installation's.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     pub collection_enabled: bool,
     /// The hours from one sweep of a repository's objects to its next.
     #[arg(
@@ -1691,7 +1722,7 @@ mod tests {
                 },
             }),
             collection: CollectionOptions {
-                collection_enabled: false,
+                collection_enabled: true,
                 collection_interval_hours: 24,
                 collection_grace_days: 7,
             },
@@ -1725,7 +1756,8 @@ mod tests {
             | Role::RunnerApi(_)
             | Role::Worker(_)
             | Role::Migrate(_)
-            | Role::Bundle(_)) => {
+            | Role::Bundle(_)
+            | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -1747,6 +1779,59 @@ mod tests {
 
         assert!(!default.authorisation.authzen_evaluations);
         assert!(on.authorisation.authzen_evaluations);
+    }
+
+    #[test]
+    fn collects_by_default_and_stops_where_given_false() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+
+        let default = parse(&required);
+        let off = parse(&[&required[..], &["--collection-enabled=false"]].concat());
+        let on = parse(&[&required[..], &["--collection-enabled", "true"]].concat());
+
+        assert!(default.collection.collection_enabled);
+        assert!(!off.collection.collection_enabled);
+        assert!(on.collection.collection_enabled);
+    }
+
+    #[test]
+    fn claims_the_bucket_with_the_database_and_the_object_stores_settings() {
+        let line = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(options),
+        }) = Cli::try_from_args(line).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert_eq!(options.deployment.objects.s3_bucket, "bucket");
+        assert_eq!(
+            options.deployment.database.postgres_url,
+            "postgres://db.example/codehub"
+        );
+
+        // Without the object store's settings it is refused.
+        let missing = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+        ]);
+        assert!(Cli::try_from_args(missing).is_err());
     }
 
     /// The command line of `words`, after the program's name.
@@ -2038,7 +2123,8 @@ mod tests {
                 | Role::RunnerApi(_)
                 | Role::Migrate(_)
                 | Role::All(_)
-                | Role::Bundle(_)) => {
+                | Role::Bundle(_)
+                | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }

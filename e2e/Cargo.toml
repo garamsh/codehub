@@ -19,8 +19,10 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "signal"] }
 
 [dev-dependencies]
+adapter-s3 = { path = "../crates/adapter-s3" }
 oci-client.workspace = true
 reqwest = { workspace = true, features = ["cookies", "form", "json", "rustls"] }
+rusty-s3.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
 test-support = { path = "../crates/test-support" }
