@@ -414,9 +414,27 @@ async fn removes_a_repositorys_uploads_apart_from_its_objects_and_no_others() {
     IncomingUploads::remove_batch(&store, kept).await.unwrap();
 }
 
-/// The status of `method` on the raw key `key` of the bucket.
+/// The status of `method` on the raw key `key` of the bucket, signed with the store's own keys.
 #[cfg(test)]
 async fn raw(method: reqwest::Method, key: &str) -> StatusCode {
+    raw_signed(
+        "CODEHUB_TEST_S3_ACCESS_KEY",
+        "CODEHUB_TEST_S3_SECRET_KEY",
+        method,
+        key,
+    )
+    .await
+}
+
+/// The status of `method` on the raw key `key` of the bucket, signed with the keys the variables
+/// `access_key` and `secret_key` hold.
+#[cfg(test)]
+async fn raw_signed(
+    access_key: &str,
+    secret_key: &str,
+    method: reqwest::Method,
+    key: &str,
+) -> StatusCode {
     use rusty_s3::S3Action;
     let bucket = rusty_s3::Bucket::new(
         env("CODEHUB_TEST_S3_ENDPOINT").parse().unwrap(),
@@ -425,10 +443,7 @@ async fn raw(method: reqwest::Method, key: &str) -> StatusCode {
         env("CODEHUB_TEST_S3_REGION"),
     )
     .unwrap();
-    let credentials = rusty_s3::Credentials::new(
-        env("CODEHUB_TEST_S3_ACCESS_KEY"),
-        env("CODEHUB_TEST_S3_SECRET_KEY"),
-    );
+    let credentials = rusty_s3::Credentials::new(env(access_key), env(secret_key));
     let minute = Duration::from_secs(60);
     let url = match method {
         reqwest::Method::PUT => bucket.put_object(Some(&credentials), key).sign(minute),
@@ -534,4 +549,91 @@ async fn a_clients_grants_signed_for_the_public_endpoint_upload_and_download_the
     assert!(grant.url.starts_with(&endpoint), "{}", grant.url);
     assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
     assert_eq!(store.get(repository, address).await.unwrap(), bytes);
+}
+
+/// The access key a grant's URL names in its `X-Amz-Credential`, which is the key it was signed
+/// with.
+#[cfg(test)]
+fn signed_by(grant: &Grant) -> String {
+    let url: reqwest::Url = grant.url.parse().unwrap();
+    let (_, credential) = url
+        .query_pairs()
+        .find(|(name, _)| name == "X-Amz-Credential")
+        .unwrap();
+    credential.split('/').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_clients_grants_signed_with_keys_that_only_get_objects_and_put_uploads_work() {
+    let public = elsewhere(&env("CODEHUB_TEST_S3_ENDPOINT"));
+    let narrow = env("CODEHUB_TEST_S3_PUBLIC_ACCESS_KEY");
+    let store = store(MAX_UPLOAD_SIZE)
+        .with_public_endpoint(&public)
+        .unwrap()
+        .with_public_credentials(&narrow, &env("CODEHUB_TEST_S3_PUBLIC_SECRET_KEY"))
+        .unwrap();
+    let repository = fresh_repository();
+    let bytes = b"uploaded with the public keys";
+    let address = Address::of(bytes);
+
+    // The setup: the public keys may not put an object's key, which the store's own keys may.
+    let key = format!("objects/{repository}/{}", "0".repeat(64));
+    assert_eq!(
+        raw_signed(
+            "CODEHUB_TEST_S3_PUBLIC_ACCESS_KEY",
+            "CODEHUB_TEST_S3_PUBLIC_SECRET_KEY",
+            reqwest::Method::PUT,
+            &key,
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(raw(reqwest::Method::PUT, &key).await.is_success());
+    assert!(raw(reqwest::Method::DELETE, &key).await.is_success());
+
+    let uploaded = fresh_upload();
+    let grant = IncomingUploads::grant(
+        &store,
+        repository,
+        uploaded,
+        address,
+        bytes.len() as u64,
+        Holder::Client,
+    )
+    .await
+    .unwrap();
+    assert_eq!(signed_by(&grant), narrow, "{}", grant.url);
+    assert!(upload(&grant, bytes).await.is_success());
+    assert_eq!(
+        store.read(repository, uploaded).await.unwrap(),
+        Some(bytes.to_vec())
+    );
+    IncomingUploads::remove(&store, repository, &[uploaded])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.put(repository, bytes.to_vec()).await.unwrap(),
+        address
+    );
+
+    let grant = store
+        .download_grant(repository, address, Holder::Client)
+        .await
+        .unwrap();
+    assert_eq!(signed_by(&grant), narrow, "{}", grant.url);
+    assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
+
+    // A job's grant keeps the store's own keys.
+    let grant = store
+        .download_grant(repository, address, Holder::Job)
+        .await
+        .unwrap();
+    assert_eq!(
+        signed_by(&grant),
+        env("CODEHUB_TEST_S3_ACCESS_KEY"),
+        "{}",
+        grant.url
+    );
+    assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
+    ObjectStore::remove_batch(&store, repository).await.unwrap();
 }

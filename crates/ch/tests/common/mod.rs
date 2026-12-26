@@ -90,7 +90,28 @@ type Uploads = Arc<Mutex<Vec<String>>>;
 pub async fn serve() -> Server {
     let stores = Arc::new(Stores::default());
     let identity = stores.identity.clone();
-    bind(stores, identity).await
+    bind(stores, identity, objects()).await
+}
+
+/// Serves the API as [`serve`] does, but with the grants it answers its users signed with the
+/// public keys of `dev/test.env`, which may only get `objects/*` and put `incoming/*` of the bucket
+/// (issue #606); its own requests keep the store's own keys.
+///
+/// # Panics
+///
+/// Panics when the S3 variables are not set, or the socket cannot be bound.
+pub async fn serve_with_public_keys() -> Server {
+    let stores = Arc::new(Stores::default());
+    let identity = stores.identity.clone();
+    let objects = objects()
+        .with_public_endpoint(&env("CODEHUB_TEST_S3_ENDPOINT"))
+        .unwrap()
+        .with_public_credentials(
+            &env("CODEHUB_TEST_S3_PUBLIC_ACCESS_KEY"),
+            &env("CODEHUB_TEST_S3_PUBLIC_SECRET_KEY"),
+        )
+        .unwrap();
+    bind(stores, identity, objects).await
 }
 
 /// Serves the API as [`serve`] does, but verifying credentials with the real OIDC adapter against
@@ -109,7 +130,7 @@ pub async fn serve_oidc() -> Server {
         )
         .unwrap(),
     );
-    bind(Arc::default(), oidc).await
+    bind(Arc::default(), oidc, objects()).await
 }
 
 fn objects() -> S3ObjectStore {
@@ -128,9 +149,13 @@ fn objects() -> S3ObjectStore {
     .unwrap()
 }
 
-async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> Server {
+async fn bind(
+    stores: Arc<Stores>,
+    identity: Arc<dyn IdentityVerification>,
+    objects: S3ObjectStore,
+) -> Server {
     let mut assembly = stores.assembly();
-    let objects = Arc::new(objects());
+    let objects = Arc::new(objects);
     assembly.objects = objects.clone();
     assembly.incoming = objects;
     assembly.identity = identity;
