@@ -10,7 +10,9 @@
 # KEEP_CLUSTER=1 leaves the cluster up. SCENARIOS lists the ones to run, all five by default.
 # BREAK_RESTORED=1 deletes an object from the restored bucket and expects the restore drill to fail
 # on it, which is how the drill's own verdict is checked. Each step prints its name and the free
-# disk. Where a run fails, the pods' logs and the events are printed before the cluster goes.
+# disk. Where a run fails, the disk, the events, the pods' state and their logs are written
+# under kind-faults-evidence/ of the cargo target directory and printed before the cluster goes; a
+# file that holds a credential the run made is emptied first, so that none is printed or uploaded.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,6 +21,7 @@ cluster=${CLUSTER:-codehub-faults}
 work=$(mktemp -d)
 target=${CARGO_TARGET_DIR:-$root/target}
 loadtest=${LOADTEST:-$target/debug/loadtest}
+evidence_dir=$target/kind-faults-evidence
 scenarios=${SCENARIOS:-"api-kill failover pooler registry restore"}
 cnpg_version=1.30.0
 ns=codehub
@@ -28,15 +31,31 @@ if kind get clusters 2>/dev/null | grep -qx "$cluster"; then
 	exit 1
 fi
 created=
-evidence() { # what a failed run leaves to be read: events, pods, and the logs of every pod
-	local namespace pod
-	kubectl --context "kind-$cluster" get events -A --sort-by=.lastTimestamp || true
-	kubectl --context "kind-$cluster" get pods -A -o wide || true
+evidence() { # what a failed run leaves to be read: the disk, events, pods, and the logs of every pod
+	local namespace pod file
+	rm -rf "$evidence_dir"
+	mkdir -p "$evidence_dir"
+	df -h >"$evidence_dir/df.txt" || true
+	kubectl --context "kind-$cluster" get events -A --sort-by=.lastTimestamp >"$evidence_dir/events.txt" 2>&1 || true
+	kubectl --context "kind-$cluster" get pods -A -o wide >"$evidence_dir/pods.txt" 2>&1 || true
+	kubectl --context "kind-$cluster" describe pods -A >"$evidence_dir/pods-described.txt" 2>&1 || true
 	for namespace in "$ns" cnpg-system; do
 		for pod in $(kubectl --context "kind-$cluster" -n "$namespace" get pods -o name 2>/dev/null); do
-			printf '\n--- logs of %s/%s\n' "$namespace" "$pod"
-			kubectl --context "kind-$cluster" -n "$namespace" logs "$pod" --all-containers --tail=200 || true
+			kubectl --context "kind-$cluster" -n "$namespace" logs "$pod" --all-containers --tail=200 \
+				>"$evidence_dir/logs-$namespace-${pod#pod/}.txt" 2>&1 || true
 		done
+	done
+	# The credentials made here, one to a line: the passwords and the lines of the registry's key.
+	{
+		awk 1 "$work/rustfs-password" "$work/pg-password"
+		grep -hv -e '^-----' "$work/keys/registry.pem"
+	} 2>/dev/null | grep -v '^$' >"$work/made-credentials" || true
+	for file in "$evidence_dir"/*; do
+		if [ -s "$work/made-credentials" ] && grep -qF -f "$work/made-credentials" "$file"; then
+			echo "withheld: this file held a credential the run made" >"$file"
+		fi
+		printf '\n--- %s\n' "${file#"$evidence_dir"/}"
+		cat "$file"
 	done
 }
 cleanup() {
