@@ -120,7 +120,10 @@ test("goes to sign in once the session is gone", async ({ page, context }) => {
 	await page.route("**/web/api/**", (route) =>
 		route.fulfill({ status: 401, json: { detail: "signed out" } }),
 	);
-	await page.getByRole("button", { name: "조직 바꾸기" }).click();
+	// The click leaves the page before `click` would settle, so the event is only sent.
+	await page
+		.getByRole("button", { name: "조직 바꾸기" })
+		.dispatchEvent("click");
 	await expect(page).toHaveURL(
 		new RegExp(`^${env("CODEHUB_TEST_OIDC_ISSUER")}/`),
 	);
