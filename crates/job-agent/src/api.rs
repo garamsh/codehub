@@ -22,8 +22,13 @@ use crate::job::{
     Address, Change, Job, JobId, Produced, ProducedFile, RunOutcome, Secrets, Stream,
 };
 
-/// How long one call of the job API may take.
+/// How long one call of the job API may take, other than an acceptance or a report.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one acceptance or one report may take. Each reads the store for every object it names,
+/// so it is given longer than the server's own request limit (60 seconds by default), which then
+/// answers first and has the call made again.
+const ENDING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long one upload to the object store may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -109,11 +114,12 @@ impl JobApi {
         }
     }
 
-    /// One call of `path`, answered with a success.
+    /// One call of `path`, answered with a success, each attempt taking at most `timeout`.
     async fn call(
         &self,
         method: Method,
         path: &str,
+        timeout: Duration,
         body: Option<&impl Serialize>,
     ) -> Result<Response, ApiError> {
         let url = format!("{}{path}", self.server);
@@ -123,7 +129,7 @@ impl JobApi {
                     .http
                     .request(method.clone(), &url)
                     .bearer_auth(&self.token)
-                    .timeout(CALL_TIMEOUT);
+                    .timeout(timeout);
                 if let Some(body) = body {
                     request = request.json(body);
                 }
@@ -134,7 +140,12 @@ impl JobApi {
 
     pub(crate) async fn describe(&self) -> Result<Job, ApiError> {
         let body = self
-            .call(Method::GET, &describe_path(self.job.value()), None::<&()>)
+            .call(
+                Method::GET,
+                &describe_path(self.job.value()),
+                CALL_TIMEOUT,
+                None::<&()>,
+            )
             .await?
             .bytes()
             .await
@@ -146,7 +157,12 @@ impl JobApi {
     /// 404 and keeps no secret, so that is none.
     pub(crate) async fn secrets(&self) -> Result<Secrets, ApiError> {
         let answer = self
-            .call(Method::GET, &secrets_path(self.job.value()), None::<&()>)
+            .call(
+                Method::GET,
+                &secrets_path(self.job.value()),
+                CALL_TIMEOUT,
+                None::<&()>,
+            )
             .await;
         let response = match answer {
             Err(ApiError::Status(404)) => return Ok(Secrets::default()),
@@ -210,6 +226,7 @@ impl JobApi {
             .call(
                 Method::POST,
                 &uploads_path(self.job.value()),
+                CALL_TIMEOUT,
                 Some(&request),
             )
             .await?
@@ -248,7 +265,12 @@ impl JobApi {
             uploads: uploads.iter().map(|(upload, _)| upload.clone()).collect(),
         };
         let accepted: UploadAcceptance = self
-            .call(Method::POST, &accept_path(self.job.value()), Some(&request))
+            .call(
+                Method::POST,
+                &accept_path(self.job.value()),
+                ENDING_TIMEOUT,
+                Some(&request),
+            )
             .await?
             .json()
             .await
@@ -304,7 +326,8 @@ impl JobApi {
                 outputs,
                 caches,
             };
-            self.call(Method::POST, &path, Some(&body)).await?;
+            self.call(Method::POST, &path, ENDING_TIMEOUT, Some(&body))
+                .await?;
         } else {
             let run = run.unwrap_or_default();
             let counts = objects.unwrap_or_default();
@@ -321,7 +344,8 @@ impl JobApi {
                 changes: run.changes.iter().map(change_of).collect(),
                 refused: run.refused,
             };
-            self.call(Method::POST, &path, Some(&body)).await?;
+            self.call(Method::POST, &path, ENDING_TIMEOUT, Some(&body))
+                .await?;
         }
         Ok(())
     }

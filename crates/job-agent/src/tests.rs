@@ -32,6 +32,8 @@ struct Stub {
     held: Vec<String>,
     /// Whether an acceptance answers every upload missing, as where no bytes arrived.
     unaccepting: bool,
+    /// How long each acceptance and each report takes before it is answered.
+    ending: Duration,
     /// Every request: its method, path and body.
     seen: Vec<(Method, String, Vec<u8>)>,
 }
@@ -44,8 +46,12 @@ async fn answer(
     uri: Uri,
     body: axum::body::Bytes,
 ) -> (StatusCode, Vec<u8>) {
-    let mut stub = stub.lock().unwrap();
     let path = uri.path().to_owned();
+    if method == Method::POST && (path.ends_with("/uploads/accept") || path.ends_with("/result")) {
+        let ending = stub.lock().unwrap().ending;
+        tokio::time::sleep(ending).await;
+    }
+    let mut stub = stub.lock().unwrap();
     stub.seen
         .push((method.clone(), path.clone(), body.to_vec()));
     match (method.as_str(), path.as_str()) {
@@ -366,6 +372,18 @@ async fn an_object_the_job_holds_is_not_uploaded_again() {
         reported(&stub)["outputs"][0]["address"],
         address_of(b"input bytes")
     );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// An acceptance and a report each take longer than the other calls may: the server's own limit
+/// for a request is 60 seconds, and one that reads many objects may take most of it (issue #502).
+#[tokio::test]
+async fn an_acceptance_and_a_report_that_take_12_seconds_are_waited_for() {
+    let (stub, settings, directory) = serve("slow", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().ending = Duration::from_secs(12);
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/uploads/accept").len(), 1);
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 1);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
