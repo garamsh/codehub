@@ -2,11 +2,12 @@
 //! endpoint for the responses Keycloak cannot be made to produce.
 
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use adapter_introspection::IntrospectionIdentityVerification;
 use app::domain::access::credential::Credential;
+use app::domain::access::delegation::Binding;
 use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
 use serde_json::{Value, json};
 use test_support::{env, keycloak_token, token_endpoint, wait_for_token_endpoint};
@@ -427,20 +428,180 @@ async fn names_the_configured_issuer_where_the_response_has_none() {
     assert_eq!(named.identity.issuer(), "https://from.response");
 }
 
-#[tokio::test]
-async fn keeps_the_outermost_act_as_the_actor_with_its_chain_device_and_run() {
-    let stub = Stub::answering(json!({
+/// When the bot tokens of the answers below were issued: when the tests started, since a token
+/// with `act` issued ahead of now is refused.
+#[cfg(test)]
+static IAT: LazyLock<u64> = LazyLock::new(|| {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+});
+
+/// The thumbprint of the key a bot's token is bound to; the verifier reads it and proves nothing.
+const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
+
+/// The answer for a bot's token in the shape of ADR 0100, for `owner`: codehub's audience alone,
+/// ten minutes, a scope and a DPoP key, with the bot `grn:acme/iam/bot/b` acting.
+#[cfg(test)]
+fn bot_answer() -> Value {
+    json!({
         "active": true,
         "aud": "codehub",
         "sub": "owner",
-        "client_id": "grn:acme/iam/device/d1",
-        "bot_run": "run-7",
-        "act": {
-            "sub": "grn:acme/iam/bot/b2",
-            "act": {"iss": "https://earlier.example", "sub": "grn:acme/iam/bot/b1"},
-        },
+        "iat": *IAT,
+        "exp": *IAT + 600,
+        "scope": "codehub:repo.read codehub:repo.write",
+        "cnf": {"jkt": JKT},
+        "act": {"sub": "grn:acme/iam/bot/b"},
+    })
+}
+
+#[tokio::test]
+async fn verifies_a_bot_token_to_its_owner_with_its_actor_scope_and_key() {
+    let stub = Stub::answering(bot_answer()).await;
+
+    let verified = stub.verifier().verify(&credential("t")).await.unwrap();
+
+    assert_eq!(verified.identity.subject(), "owner");
+    assert_eq!(verified.binding, Some(Binding::Key(JKT.to_owned())));
+    let act = verified.act.unwrap();
+    assert_eq!(act.actor().subject(), "grn:acme/iam/bot/b");
+    let delegation = act.delegation().unwrap();
+    assert!(delegation.scope().names("codehub:repo.write"));
+    assert!(!delegation.scope().names("codehub:repo.release"));
+    assert_eq!(delegation.expires_at(), *IAT + 600);
+}
+
+#[tokio::test]
+async fn refuses_a_bot_token_breaking_each_rule_of_adr_0102_and_verifies_it_keeping_them() {
+    // The control: the answer keeping every rule verifies.
+    let good = Stub::answering(bot_answer()).await;
+    assert!(good.verifier().verify(&credential("t")).await.is_ok());
+
+    for (name, member, value) in [
+        (
+            "an audience beside codehub's",
+            "aud",
+            json!(["codehub", "other"]),
+        ),
+        ("codehub's audience in an array", "aud", json!(["codehub"])),
+        ("601 seconds", "exp", json!(*IAT + 601)),
+        ("no iat", "iat", Value::Null),
+        ("issued ten minutes ahead", "iat", json!(*IAT + 600)),
+        ("no exp", "exp", Value::Null),
+        ("no scope", "scope", Value::Null),
+        ("no cnf", "cnf", Value::Null),
+        ("a cnf naming no key", "cnf", json!({})),
+        (
+            "a cnf naming a key and a certificate",
+            "cnf",
+            json!({"jkt": JKT, "x5t#S256": JKT}),
+        ),
+    ] {
+        let mut answer = bot_answer();
+        if value.is_null() {
+            answer.as_object_mut().unwrap().remove(member);
+        } else {
+            answer[member] = value;
+        }
+        let stub = Stub::answering(answer).await;
+        assert_eq!(
+            stub.verifier().verify(&credential("t")).await,
+            Err(IdentityError::Rejected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refuses_the_old_service_token_with_act_and_no_scope_or_cnf_for_an_hour() {
+    let service = json!({
+        "active": true,
+        "aud": "codehub",
+        "sub": "grn:acme/iam/bot/declaration-1",
+        "act": {"sub": "grn:acme/iam/project/site"},
+        "iat": *IAT,
+        "exp": *IAT + 3600,
+    });
+    let mut without_act = service.clone();
+    without_act.as_object_mut().unwrap().remove("act");
+    let refused = Stub::answering(service).await;
+    // The control: the same answer without `act` is a bearer token, checked as before.
+    let bearer = Stub::answering(without_act).await;
+
+    assert_eq!(
+        refused.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    let verified = bearer.verifier().verify(&credential("t")).await.unwrap();
+    assert_eq!(verified.act, None);
+    assert_eq!(verified.binding, None);
+}
+
+#[tokio::test]
+async fn refuses_a_token_naming_a_bots_run_without_act_and_verifies_it_naming_none() {
+    let run = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "bot_run": "run-7",
     }))
     .await;
+    let null_run = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "bot_run": null,
+    }))
+    .await;
+    // The control: the same answer naming no run is the principal's own call.
+    let own = Stub::answering(json!({"active": true, "aud": "codehub", "sub": "u1"})).await;
+
+    assert_eq!(
+        run.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    assert_eq!(
+        null_run.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    assert_eq!(
+        own.verifier().verify(&credential("t")).await.unwrap().act,
+        None
+    );
+}
+
+#[tokio::test]
+async fn reads_the_key_a_token_without_act_is_bound_to_and_refuses_a_cnf_naming_none() {
+    let bound = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "cnf": {"x5t#S256": "certificate"},
+    }))
+    .await;
+    let unprovable = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "cnf": {"jwk": {"kty": "EC"}},
+    }))
+    .await;
+
+    assert_eq!(
+        bound
+            .verifier()
+            .verify(&credential("t"))
+            .await
+            .unwrap()
+            .binding,
+        Some(Binding::Certificate("certificate".to_owned()))
+    );
+    assert_eq!(
+        unprovable.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_outermost_act_as_the_actor_with_its_chain_device_and_run() {
+    let mut answer = bot_answer();
+    answer["client_id"] = json!("grn:acme/iam/device/d1");
+    answer["bot_run"] = json!("run-7");
+    answer["act"] = json!({
+        "sub": "grn:acme/iam/bot/b2",
+        "act": {"iss": "https://earlier.example", "sub": "grn:acme/iam/bot/b1"},
+    });
+    let stub = Stub::answering(answer).await;
 
     let verified = stub.verifier().verify(&credential("t")).await.unwrap();
 
@@ -459,10 +620,22 @@ async fn keeps_the_outermost_act_as_the_actor_with_its_chain_device_and_run() {
 
 #[tokio::test]
 async fn rejects_a_malformed_act_and_accepts_the_same_answer_without_one() {
-    let answer = json!({"active": true, "aud": "codehub", "sub": "owner", "client_id": 7});
-    // The control: the same answer without `act` is accepted, a client id that is no string
-    // unrecorded, as before `act` was read.
-    let without = Stub::answering(answer.clone()).await;
+    let mut answer = bot_answer();
+    answer["client_id"] = json!(7);
+    // The controls: the answer is accepted with a well-formed `act`, and without one, a client id
+    // that is no string unrecorded, as before `act` was read.
+    let with = Stub::answering(answer.clone()).await;
+    assert!(
+        with.verifier()
+            .verify(&credential("t"))
+            .await
+            .unwrap()
+            .act
+            .is_some()
+    );
+    let mut without_act = answer.clone();
+    without_act.as_object_mut().unwrap().remove("act");
+    let without = Stub::answering(without_act).await;
     assert_eq!(
         without
             .verifier()
@@ -519,7 +692,9 @@ fn nested(member: &str, depth: usize) -> String {
         r#""d1""#.to_owned()
     };
     format!(
-        r#"{{"active":true,"aud":"codehub","sub":"owner","act":{act},"client_id":{client_id}}}"#
+        r#"{{"active":true,"aud":"codehub","sub":"owner","iat":{iat},"exp":{exp},"scope":"codehub:repo.read","cnf":{{"jkt":"{JKT}"}},"act":{act},"client_id":{client_id}}}"#,
+        iat = *IAT,
+        exp = *IAT + 600
     )
 }
 

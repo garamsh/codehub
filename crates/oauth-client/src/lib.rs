@@ -1,11 +1,10 @@
 //! An OAuth 2.0 client that obtains bearer tokens by the client credentials grant (RFC 6749 §4.4)
 //! from one token endpoint (ADR 0042, ADR 0044).
 //!
-//! The client authenticates by a client secret, with HTTP Basic, or by a signed assertion
-//! (`private_key_jwt`, RFC 7523 as updated by RFC 10070). A token is asked for an organisation:
-//! with an assertion the client id names the organisation and each organisation holds its own
-//! token, and with a client secret one token serves every organisation. Tokens are held in memory
-//! until they are within a few seconds of their `expires_in`; a refusal of the client as
+//! The client authenticates by a signed assertion (`private_key_jwt`, RFC 7523 as updated by
+//! RFC 10070), never by a shared secret (ADR 0124). A token is asked for an organisation: the
+//! client id names the organisation and each organisation holds its own token. Tokens are held in
+//! memory until they are within a few seconds of their `expires_in`; a refusal of the client as
 //! `unauthorized_client` is a distinct outcome, and is never held.
 //!
 //! The client id is sent as the `client_id` parameter. The assertion's `iss` and `sub` are the
@@ -40,13 +39,6 @@ const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type
 
 /// How the client proves who it is to the token endpoint.
 pub enum Authentication {
-    /// HTTP Basic, with a client id and secret that serve every organisation.
-    ClientSecret {
-        /// The client id.
-        client_id: String,
-        /// The client secret.
-        client_secret: String,
-    },
     /// A signed assertion for each token request, one client per organisation.
     PrivateKeyJwt {
         /// The client id with [`ORGANISATION_PLACEHOLDER`] where the organisation goes.
@@ -163,23 +155,10 @@ impl Held {
     }
 }
 
-/// The tokens held, by the organisation they are for; the empty name is the one token that serves
-/// every organisation.
+/// The tokens held, by the organisation they are for.
 fn store(held: &mut HashMap<String, Held>, now: Instant, key: String, token: Held) {
     held.retain(|_, held| held.is_fresh(now));
     held.insert(key, token);
-}
-
-enum Credentials {
-    Secret {
-        client_id: String,
-        client_secret: String,
-    },
-    Assertion {
-        client_id_template: String,
-        signer: Arc<dyn Signer>,
-        issuer: String,
-    },
 }
 
 /// A client of one token endpoint. Build one and share it by reference.
@@ -187,9 +166,11 @@ pub struct TokenClient {
     http: reqwest::Client,
     token_endpoint: String,
     audience: Option<String>,
-    credentials: Credentials,
+    client_id_template: String,
+    signer: Arc<dyn Signer>,
+    issuer: String,
     held: Mutex<HashMap<String, Held>>,
-    /// One lock per held-token key, so that concurrent misses for one organisation make one
+    /// One lock per organisation, so that concurrent misses for one organisation make one
     /// request; the lock over the map is never held across a request.
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -235,46 +216,26 @@ impl TokenClient {
         timeout: Duration,
     ) -> Result<Self, InvalidClient> {
         let http = http_client(ca, timeout).map_err(InvalidClient)?;
-        let credentials = match authentication {
-            Authentication::ClientSecret {
-                client_id,
-                client_secret,
-            } => Credentials::Secret {
-                client_id,
-                client_secret,
-            },
-            Authentication::PrivateKeyJwt {
-                client_id_template,
-                signer,
-                issuer,
-            } => {
-                if !client_id_template.contains(ORGANISATION_PLACEHOLDER) {
-                    return Err(InvalidClient(format!(
-                        "the client id template has no {ORGANISATION_PLACEHOLDER}"
-                    )));
-                }
-                Credentials::Assertion {
-                    client_id_template,
-                    signer,
-                    issuer,
-                }
-            }
-        };
+        let Authentication::PrivateKeyJwt {
+            client_id_template,
+            signer,
+            issuer,
+        } = authentication;
+        if !client_id_template.contains(ORGANISATION_PLACEHOLDER) {
+            return Err(InvalidClient(format!(
+                "the client id template has no {ORGANISATION_PLACEHOLDER}"
+            )));
+        }
         Ok(Self {
             http,
             token_endpoint: token_endpoint.to_owned(),
             audience,
-            credentials,
+            client_id_template,
+            signer,
+            issuer,
             held: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
         })
-    }
-
-    /// Whether a token is for one organisation, so that a caller deciding for several
-    /// organisations asks for one token each; false where one token serves every organisation.
-    #[must_use]
-    pub const fn binds_organisation(&self) -> bool {
-        matches!(self.credentials, Credentials::Assertion { .. })
     }
 
     /// The token for `organisation`: the held one while it is fresh, and a newly obtained one
@@ -285,16 +246,15 @@ impl TokenClient {
     /// [`TokenError::UnauthorizedClient`] where the endpoint refuses the client for the
     /// organisation, and [`TokenError::Failed`] for any other failure.
     pub async fn token(&self, organisation: &str) -> Result<Token, TokenError> {
-        let key = self.key(organisation);
-        if let Some(token) = self.fresh(&key, None) {
+        if let Some(token) = self.fresh(organisation, None) {
             return Ok(token);
         }
-        let flight = self.flight(&key);
+        let flight = self.flight(organisation);
         let _turn = flight.lock().await;
-        if let Some(token) = self.fresh(&key, None) {
+        if let Some(token) = self.fresh(organisation, None) {
             return Ok(token);
         }
-        self.fetch(organisation, key).await
+        self.fetch(organisation).await
     }
 
     /// A newly obtained token for `organisation`, which replaces the held one; for a caller whose
@@ -305,33 +265,32 @@ impl TokenClient {
     ///
     /// As [`TokenClient::token`].
     pub async fn renewed(&self, organisation: &str, rejected: &Token) -> Result<Token, TokenError> {
-        let key = self.key(organisation);
-        let flight = self.flight(&key);
+        let flight = self.flight(organisation);
         let _turn = flight.lock().await;
-        if let Some(token) = self.fresh(&key, Some(rejected)) {
+        if let Some(token) = self.fresh(organisation, Some(rejected)) {
             return Ok(token);
         }
-        self.fetch(organisation, key).await
+        self.fetch(organisation).await
     }
 
-    /// The token held under `key` while it is fresh and is not `except`.
-    fn fresh(&self, key: &str, except: Option<&Token>) -> Option<Token> {
+    /// The token held for `organisation` while it is fresh and is not `except`.
+    fn fresh(&self, organisation: &str, except: Option<&Token>) -> Option<Token> {
         self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
+            .get(organisation)
             .filter(|held| held.is_fresh(Instant::now()))
             .map(|held| held.token.clone())
             .filter(|token| Some(token) != except)
     }
 
-    fn flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    fn flight(&self, organisation: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(flights.entry(key.to_owned()).or_default())
+        Arc::clone(flights.entry(organisation.to_owned()).or_default())
     }
 
-    /// Obtains a token and holds it under `key`.
-    async fn fetch(&self, organisation: &str, key: String) -> Result<Token, TokenError> {
+    /// Obtains a token for `organisation` and holds it.
+    async fn fetch(&self, organisation: &str) -> Result<Token, TokenError> {
         let (token, expires_in) = self.obtain(organisation).await?;
         let now = Instant::now();
         let held = Held {
@@ -341,49 +300,33 @@ impl TokenClient {
         store(
             &mut self.held.lock().unwrap_or_else(PoisonError::into_inner),
             now,
-            key,
+            organisation.to_owned(),
             held,
         );
         Ok(token)
     }
 
-    fn key(&self, organisation: &str) -> String {
-        if self.binds_organisation() {
-            organisation.to_owned()
-        } else {
-            String::new()
-        }
-    }
-
     async fn obtain(&self, organisation: &str) -> Result<(Token, Option<u64>), TokenError> {
-        let mut form = vec![("grant_type", "client_credentials".to_owned())];
-        let mut request = self.http.post(&self.token_endpoint);
-        match &self.credentials {
-            Credentials::Secret {
-                client_id,
-                client_secret,
-            } => {
-                request = request.basic_auth(
-                    form_urlencode(client_id),
-                    Some(form_urlencode(client_secret)),
-                );
-            }
-            Credentials::Assertion {
-                client_id_template,
-                signer,
-                issuer,
-            } => {
-                let client_id = client_id_template.replace(ORGANISATION_PLACEHOLDER, organisation);
-                let assertion = sign_assertion(signer.as_ref(), issuer, &client_id).await?;
-                form.push(("client_id", client_id));
-                form.push(("client_assertion_type", CLIENT_ASSERTION_TYPE.to_owned()));
-                form.push(("client_assertion", assertion));
-            }
-        }
+        let client_id = self
+            .client_id_template
+            .replace(ORGANISATION_PLACEHOLDER, organisation);
+        let assertion = sign_assertion(self.signer.as_ref(), &self.issuer, &client_id).await?;
+        let mut form = vec![
+            ("grant_type", "client_credentials".to_owned()),
+            ("client_id", client_id),
+            ("client_assertion_type", CLIENT_ASSERTION_TYPE.to_owned()),
+            ("client_assertion", assertion),
+        ];
         if let Some(audience) = &self.audience {
             form.push(("audience", audience.clone()));
         }
-        let response = request.form(&form).send().await.map_err(failed)?;
+        let response = self
+            .http
+            .post(&self.token_endpoint)
+            .form(&form)
+            .send()
+            .await
+            .map_err(failed)?;
         let status = response.status();
         if status == StatusCode::BAD_REQUEST {
             let refused: Option<ErrorResponse> = response.json().await.ok();
@@ -445,26 +388,6 @@ fn jti() -> Result<String, TokenError> {
 
 fn failed(error: impl fmt::Display) -> TokenError {
     TokenError::Failed(error.to_string())
-}
-
-/// `text` in the `application/x-www-form-urlencoded` byte serialisation, which RFC 6749 §2.3.1
-/// applies to the client id and secret before they are joined for HTTP Basic.
-fn form_urlencode(text: &str) -> String {
-    use std::fmt::Write;
-
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'*' | b'-' | b'.' | b'_' => encoded.push(char::from(byte)),
-            b' ' => encoded.push('+'),
-            _ if byte.is_ascii_alphanumeric() => encoded.push(char::from(byte)),
-            // Writing to a String does not fail.
-            _ => {
-                let _ = write!(encoded, "%{byte:02X}");
-            }
-        }
-    }
-    encoded
 }
 
 #[cfg(test)]

@@ -220,4 +220,32 @@ mod tests {
             Err(RefNameError::InvalidByte(b'@'))
         );
     }
+
+    #[test]
+    fn a_name_reads_back_as_written() {
+        let name: ReleaseName = "api/v1.2".parse().unwrap();
+
+        assert_eq!(name.as_str(), "api/v1.2");
+    }
+
+    #[test]
+    fn each_refusal_says_what_a_name_is() {
+        assert_eq!(
+            RefNameError::Length(101).to_string(),
+            "a ref name is 1 to 100 bytes, not 101"
+        );
+        assert_eq!(
+            RefNameError::EmptySegment.to_string(),
+            "a ref name has no empty segment"
+        );
+        assert_eq!(
+            RefNameError::InvalidByte(b'@').to_string(),
+            "a ref name holds ASCII letters, digits, '.', '_', '-' and '/', not byte 0x40"
+        );
+        assert_eq!(
+            RefNameError::NotGitRef.to_string(),
+            "a new ref name holds no '..', no segment that starts with '.' or ends in '.lock', \
+             and does not end in '.'"
+        );
+    }
 }

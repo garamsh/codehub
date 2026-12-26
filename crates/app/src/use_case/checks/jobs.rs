@@ -1,18 +1,20 @@
-//! The jobs driving port, served by the runner registry, the job queue, the cache refs, the object
-//! store, derived data and the changeset log it is given.
+//! The jobs driving port, served by the runner registry, the job queue, the check planning, the
+//! cache refs, the object store, derived data and the changeset log it is given.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::access::principal::Caller;
+use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{
-    End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
+    CacheKey, End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
     empty_output_tree, output_tail,
 };
 use crate::domain::checks::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{RunId, RunOutcome, RunReport};
 use crate::domain::checks::runner::{Registration, RegistrationId};
+use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::encoding::DecodeError;
@@ -23,6 +25,8 @@ use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::check_planning::CheckPlanning;
+use crate::port::driven::checks::identity_token_issuance::{IdentityClaims, IdentityTokenIssuance};
 use crate::port::driven::checks::job_queue::{
     JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
 };
@@ -33,6 +37,7 @@ use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driving::access::AccessError;
 use crate::port::driving::checks::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::checks::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
@@ -41,6 +46,7 @@ use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
+use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::stored_file::{self, chunk_downloads, first_defect};
@@ -51,6 +57,8 @@ pub struct JobsAdapters {
     pub registry: Arc<dyn RunnerRegistry>,
     /// Holds the jobs.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks, whose jobs of a changeset it lists.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Holds the cache refs.
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Stores blobs.
@@ -69,12 +77,27 @@ pub struct JobsAdapters {
     pub principals: Arc<dyn PrincipalDirectory>,
 }
 
+/// How check jobs' identity tokens are issued (ADR 0094).
+#[derive(Clone)]
+pub struct IdentityTokens {
+    /// Signs them.
+    pub issuance: Arc<dyn IdentityTokenIssuance>,
+    /// Who they are for, the `aud` of every token.
+    pub audience: String,
+    /// How long each is valid from its issue, in seconds.
+    pub lifetime: u32,
+}
+
+/// The ref every check's job runs on: its changeset has landed on `main` (ADR 0035).
+const CHECKED_REF: &str = "main";
+
 /// Jobs served to registered runners, each claim holding its job for `lease` seconds. A blocking
 /// job that ends in failure or in a timeout has its changeset reverted. The jobs of runs are
 /// served as ADR 0051 says.
 pub struct JobsService {
     registry: Arc<dyn RunnerRegistry>,
     queue: Arc<dyn JobQueue>,
+    planning: Arc<dyn CheckPlanning>,
     cache_refs: Arc<dyn CacheRefs>,
     objects: Arc<dyn ObjectStore>,
     derived: Arc<dyn DerivedData>,
@@ -84,6 +107,9 @@ pub struct JobsService {
     marks: Arc<dyn CollectionMarks>,
     lease: i64,
     max_file_size: u64,
+    secrets: Option<JobSecretVault>,
+    directory: Arc<dyn RepositoryDirectory>,
+    identity_tokens: Option<IdentityTokens>,
 }
 
 impl JobsService {
@@ -122,6 +148,7 @@ impl JobsService {
         let JobsAdapters {
             registry,
             queue,
+            planning,
             cache_refs,
             objects,
             derived,
@@ -138,12 +165,13 @@ impl JobsService {
             Arc::clone(&derived),
             drafts,
             authorisation,
-            directory,
+            Arc::clone(&directory),
             principals,
         );
         Self {
             registry,
             queue,
+            planning,
             cache_refs,
             objects,
             derived,
@@ -153,14 +181,41 @@ impl JobsService {
             marks: Arc::new(Unmarked),
             lease,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
+            secrets: None,
+            directory,
+            identity_tokens: None,
+        }
+    }
+
+    /// These jobs handing a trusted job its repository's secrets from `vault` (ADR 0095). Until
+    /// this is called a trusted job is handed none.
+    #[must_use]
+    pub fn with_secrets(self, vault: JobSecretVault) -> Self {
+        Self {
+            secrets: Some(vault),
+            ..self
+        }
+    }
+
+    /// These jobs issuing a check's job its identity token as `tokens` says (ADR 0094). Until
+    /// this is called none is issued.
+    #[must_use]
+    pub fn with_identity_tokens(self, tokens: IdentityTokens) -> Self {
+        Self {
+            identity_tokens: Some(tokens),
+            ..self
         }
     }
 }
 
 impl JobsService {
-    /// The registrations of `principal`, which are at least one.
-    async fn registrations(&self, principal: PrincipalId) -> Result<Vec<Registration>, JobsError> {
-        let registrations = self.registry.of_principal(principal).await?;
+    /// The registrations of `caller`'s principal, which are at least one. A caller a bot acts for
+    /// is refused before the registry is read: no scope names a runner's calls (ADR 0102).
+    async fn registrations(&self, caller: &Caller) -> Result<Vec<Registration>, JobsError> {
+        if caller.act().is_some() {
+            return Err(JobsError::Acting);
+        }
+        let registrations = self.registry.of_principal(caller.principal().id()).await?;
         if registrations.is_empty() {
             Err(JobsError::NotRegistered)
         } else {
@@ -168,15 +223,15 @@ impl JobsService {
         }
     }
 
-    /// The registrations of `principal` a claim by `runner` takes jobs for: those whose pool
-    /// takes its isolation. Records its instance as heard from.
+    /// The registrations of `caller`'s principal a claim by `runner` takes jobs for: those whose
+    /// pool takes its isolation. Records its instance as heard from.
     async fn claimants(
         &self,
-        principal: PrincipalId,
+        caller: &Caller,
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Vec<RegistrationId>, JobsError> {
-        let mut registrations = self.registrations(principal).await?;
+        let mut registrations = self.registrations(caller).await?;
         registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
         if registrations.is_empty() {
             return Err(JobsError::BelowIsolation(runner.isolation));
@@ -349,12 +404,24 @@ impl JobsService {
     /// The files `job` is granted, by path from the repository root.
     async fn granted(&self, job: &Job) -> Result<BTreeMap<Path, File>, JobsError> {
         let mut granted = BTreeMap::new();
+        let jobs = self
+            .planning
+            .of_changeset(job.repository, job.changeset)
+            .await?;
+        let scope = scope_of(job, &jobs);
         let caches = job.check.caches.iter().zip(job.cache_prefixes());
         for (declared, prefix) in caches {
+            let key = CacheKey {
+                check: job.check.id(),
+                scope: scope.clone(),
+                path: declared.clone(),
+            };
+            // A cache another definition of the check left counts as absent (ADR 0112).
             let Some(cache) = self
                 .cache_refs
-                .cache_ref(job.repository, &job.check.folder, declared)
+                .cache_ref(job.repository, &key)
                 .await?
+                .filter(|cache| cache.serves(&job.check))
             else {
                 continue;
             };
@@ -364,10 +431,6 @@ impl JobsService {
                 granted.insert(joined(&prefix, &path)?, file);
             }
         }
-        let jobs = self
-            .queue
-            .of_changeset(job.repository, job.changeset)
-            .await?;
         let root = self.derived.root(job.repository, job.changeset).await?;
         // A claimed job's needs have passed, so it is ready; a job that is not grants only its
         // caches.
@@ -427,6 +490,11 @@ impl JobsService {
         job: &Job,
         caches: &BTreeMap<Path, File>,
     ) -> Result<(), JobsError> {
+        let jobs = self
+            .planning
+            .of_changeset(job.repository, job.changeset)
+            .await?;
+        let scope = scope_of(job, &jobs);
         let declared = job.check.caches.iter().zip(job.cache_prefixes());
         for (path, prefix) in declared {
             let files = caches
@@ -441,15 +509,26 @@ impl JobsService {
                     derived: &*self.derived,
                 },
                 job.repository,
-                &job.check.folder,
-                path,
+                &CacheKey {
+                    check: job.check.id(),
+                    scope: scope.clone(),
+                    path: path.clone(),
+                },
                 job.changeset,
                 tree,
+                job.check.declared_digest(),
             )
             .await?;
         }
         Ok(())
     }
+}
+
+/// The scope of `job`'s check, which spans the checks of `jobs`, those of its changeset, that it
+/// needs (ADR 0112).
+fn scope_of(job: &Job, jobs: &[Job]) -> CheckScope {
+    let definitions: Vec<CheckDefinition> = jobs.iter().map(|other| other.check.clone()).collect();
+    CheckScope::of(&job.check, &definitions)
 }
 
 /// A new job token.
@@ -474,7 +553,7 @@ impl Jobs for JobsService {
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Option<Claimed>, JobsError> {
-        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
+        let registrations = self.claimants(caller, runner, now).await?;
         self.expire(now).await?;
         let token = job_token()?;
         let Some(job) = self
@@ -494,7 +573,7 @@ impl Jobs for JobsService {
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Option<ClaimedRun>, JobsError> {
-        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
+        let registrations = self.claimants(caller, runner, now).await?;
         self.expire(now).await?;
         self.runs
             .claim(&registrations, runner, job_token()?, now, self.lease)
@@ -507,7 +586,7 @@ impl Jobs for JobsService {
         job: JobId,
         now: i64,
     ) -> Result<Heartbeat, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         match self
@@ -535,7 +614,7 @@ impl Jobs for JobsService {
         files: Vec<Upload>,
         now: i64,
     ) -> Result<Vec<UploadGrant>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let repository = match self.queue.held_run(RunId::new(job.value()), &runners).await {
@@ -554,7 +633,7 @@ impl Jobs for JobsService {
         produced: Produced,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let held = match self.queue.running(job, &runners).await {
@@ -581,9 +660,9 @@ impl Jobs for JobsService {
     }
 
     async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
-        Ok(self.queue.release(job, &ids(&registrations)).await?)
+        Ok(self.queue.release(job, &ids(&registrations), now).await?)
     }
 
     async fn held(
@@ -592,7 +671,7 @@ impl Jobs for JobsService {
         jobs: Vec<JobId>,
         now: i64,
     ) -> Result<Vec<JobId>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let organisations: Vec<_> = registrations
             .into_iter()
@@ -608,7 +687,7 @@ impl Jobs for JobsService {
         report: RunReport,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let job = JobId::new(run.value());
@@ -635,7 +714,7 @@ impl JobApi for JobsService {
         let claim = self.authorised(job, token, now).await?;
         let runners = [claim.runner];
         match claim.kind {
-            JobKind::Check => {
+            JobKind::Check { .. } => {
                 let job = self.queue.running(job, &runners).await?;
                 let files = self.files(&job).await?;
                 Ok(Description::Check {
@@ -664,7 +743,7 @@ impl JobApi for JobsService {
     ) -> Result<Vec<UploadGrant>, JobsError> {
         let claim = self.authorised(job, token, now).await?;
         let repository = match claim.kind {
-            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
             JobKind::Run => {
                 self.queue
                     .run(RunId::new(job.value()))
@@ -688,7 +767,7 @@ impl JobApi for JobsService {
         let reporter = Reporter::Job(claim.token);
         match (claim.kind, report) {
             (
-                JobKind::Check,
+                JobKind::Check { .. },
                 AgentReport::Check {
                     end,
                     output,
@@ -740,9 +819,99 @@ impl JobApi for JobsService {
                     .report_by_job(&runners, held, report, reporter, now, self.lease)
                     .await
             }
-            (JobKind::Check, AgentReport::Run { .. })
+            (JobKind::Check { .. }, AgentReport::Run { .. })
             | (JobKind::Run, AgentReport::Check { .. }) => Err(JobsError::WrongKind(job)),
         }
+    }
+
+    async fn secrets(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Vec<(SecretName, SecretValue)>, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        // A check's job runs against a changeset landed on `main`, so it is trusted; a run's job
+        // runs against a workspace, which has not landed (ADR 0095).
+        let repository = match claim.kind {
+            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Run => return Err(JobsError::Untrusted(job)),
+        };
+        let Some(vault) = &self.secrets else {
+            return Ok(Vec::new());
+        };
+        let sealed = vault
+            .store
+            .sealed(repository)
+            .await
+            .map_err(|error| JobsError::Secrets(error.to_string()))?;
+        if sealed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sealer = vault.sealer.as_ref().ok_or_else(|| {
+            JobsError::Secrets("no key to open job secrets with is configured".to_owned())
+        })?;
+        let mut opened = Vec::with_capacity(sealed.len());
+        for (name, sealed) in sealed {
+            let value = sealer
+                .open(repository, &name, &sealed)
+                .await
+                .map_err(|error| JobsError::Secrets(format!("secret {name}: {error}")))?;
+            opened.push((name, value));
+        }
+        Ok(opened)
+    }
+
+    async fn identity_token(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<String, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let Some(tokens) = &self.identity_tokens else {
+            return Err(JobsError::NoIdentityTokens);
+        };
+        let attempt = match claim.kind {
+            JobKind::Check { attempt } => attempt,
+            JobKind::Run => return Err(JobsError::NotACheck(job)),
+        };
+        let held = self.queue.running(job, &[claim.runner]).await?;
+        let check = held.check.id();
+        // Its `check` and `sub` would be the same as those of a check in another folder whose
+        // name differs only in the bytes that are not UTF-8.
+        if !check.is_text() {
+            return Err(JobsError::FolderNotText(job));
+        }
+        let Some((organisation, repository)) = self
+            .directory
+            .names_of(held.repository)
+            .await
+            .map_err(AccessError::from)?
+        else {
+            return Err(AccessError::RepositoryNotFound(held.repository).into());
+        };
+        let claims = IdentityClaims {
+            audience: tokens.audience.clone(),
+            organisation,
+            repository,
+            repository_id: held.repository,
+            reference: CHECKED_REF.to_owned(),
+            check,
+            job,
+            // A job a runner claimed before claims were counted shows none; that claim was its
+            // first that counts.
+            attempt: attempt.max(1),
+            // A check's job runs a changeset landed on `main`, which is what makes a job trusted.
+            trusted: true,
+            issued_at: now,
+            expires_at: now.saturating_add(i64::from(tokens.lifetime)),
+        };
+        tokens
+            .issuance
+            .issue(&claims)
+            .await
+            .map_err(|error| JobsError::IdentityToken(error.to_string()))
     }
 }
 

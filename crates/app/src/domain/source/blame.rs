@@ -122,6 +122,20 @@ mod tests {
     }
 
     #[test]
+    fn runs_join_across_an_empty_run_between_them() {
+        let run = |name, lines| Run {
+            origin: node(name),
+            lines,
+        };
+
+        let joined: Blame = [run("1", 1), run("2", 0), run("1", 2)]
+            .into_iter()
+            .collect();
+
+        assert_eq!(joined.runs(), [run("1", 3)]);
+    }
+
+    #[test]
     fn a_first_version_is_blamed_on_itself() {
         let one = blame(node("1"), b"a\nb\n", &[]).unwrap();
         assert_eq!(

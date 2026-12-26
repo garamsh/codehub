@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use super::delegation::{Delegation, Scope};
 use super::principal::{Identity, InvalidIdentity};
 
 /// The party a token names as acting for its principal: the issuer and subject of the token's
@@ -64,15 +65,16 @@ pub struct ActEntry<'a> {
 }
 
 /// What a token says of the party acting for its principal (ADR 0101): the actor, the earlier
-/// actors nested below it, and the device and the run the token was obtained for. Only the actor
-/// is stored with a record or shown; the chain, the device and the run are for the audit record of
-/// the call alone.
+/// actors nested below it, the device and the run the token was obtained for, and what it
+/// delegates to the actor (ADR 0102). Only the actor is stored with a record or shown; the chain,
+/// the device and the run are for the audit record of the call alone.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Act {
     actor: Actor,
     chain: Vec<Actor>,
     device: Option<String>,
     run: Option<String>,
+    delegation: Option<Delegation>,
 }
 
 impl Act {
@@ -103,7 +105,41 @@ impl Act {
             chain,
             device,
             run,
+            delegation: None,
         }))
+    }
+
+    /// The act of `actor` as a record keeps it: the actor alone, since its chain, device and run
+    /// are not stored (ADR 0101), delegating the `scope` its token named where the record kept
+    /// one, and nothing where it did not. The record keeps no lifetime: the token has expired by
+    /// the time the record is read, so the delegation is taken to have expired at the epoch and
+    /// lends no lifetime to anything issued on it (ADR 0102).
+    #[must_use]
+    pub fn recorded(actor: Actor, scope: Option<Scope>) -> Self {
+        Self {
+            actor,
+            chain: Vec::new(),
+            device: None,
+            run: None,
+            delegation: scope.map(|scope| Delegation::new(scope, 0)),
+        }
+    }
+
+    /// The act, delegating `delegation` to the actor: what its token's checked terms allow
+    /// (ADR 0102).
+    #[must_use]
+    pub fn delegated(self, delegation: Delegation) -> Self {
+        Self {
+            delegation: Some(delegation),
+            ..self
+        }
+    }
+
+    /// What the token delegates to the actor; `None` where nothing is delegated, and then the
+    /// actor may take no action.
+    #[must_use]
+    pub const fn delegation(&self) -> Option<&Delegation> {
+        self.delegation.as_ref()
     }
 
     /// The party acting now: the token's outermost `act`.

@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
-    MemoryCollectionMarks, MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox,
-    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryMembership,
-    MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex, MemoryPackageTarballs,
-    MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryCheckPlanning, MemoryCollectionMarks, MemoryContentHolds, MemoryDerivedData,
+    MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore, MemoryIdentityVerification,
+    MemoryJobQueue, MemoryJobSecrets, MemoryMembership, MemoryObjectStore, MemoryOwedChecks,
+    MemoryPackageIndex, MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs,
+    MemoryRepositoryDirectory, MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
@@ -108,6 +109,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub registry: Arc<MemoryRunnerRegistry>,
     /// The job queue.
     pub queue: Arc<MemoryJobQueue>,
+    /// The check planning, over the queue's jobs.
+    pub planning: Arc<MemoryCheckPlanning>,
     /// The cache refs.
     pub cache_refs: Arc<MemoryCacheRefs>,
     /// The release refs.
@@ -122,6 +125,10 @@ pub struct MemoryDeployment<K: Definitions> {
     pub tarballs: Arc<MemoryPackageTarballs>,
     /// The collection marks.
     pub marks: Arc<MemoryCollectionMarks>,
+    /// The grants and holds of uploads.
+    pub holds: Arc<MemoryContentHolds>,
+    /// The job secrets.
+    pub job_secrets: Arc<MemoryJobSecrets>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -145,9 +152,12 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             packages: Arc::default(),
             tarballs: Arc::default(),
             marks: Arc::default(),
+            holds: Arc::default(),
+            job_secrets: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
             registry: Arc::new(registry),
+            planning: Arc::new(MemoryCheckPlanning::over(&queue)),
             queue: Arc::new(queue),
             cache_refs: Arc::default(),
             releases: Arc::default(),
@@ -170,12 +180,15 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Delivery = HeldRelay;
     type Registry = MemoryRunnerRegistry;
     type Queue = MemoryJobQueue;
+    type Planning = MemoryCheckPlanning;
     type CacheRefs = MemoryCacheRefs;
     type Releases = MemoryReleaseRefs;
     type Definitions = K::Adapter;
     type Principals = MemoryPrincipalDirectory;
     type Packages = MemoryPackageIndex;
     type Marks = MemoryCollectionMarks;
+    type Holds = MemoryContentHolds;
+    type Secrets = MemoryJobSecrets;
 
     async fn start() -> Self {
         Self::default()
@@ -225,6 +238,14 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
         &self.marks
     }
 
+    fn holds(&self) -> &Arc<MemoryContentHolds> {
+        &self.holds
+    }
+
+    fn job_secrets(&self) -> &Arc<MemoryJobSecrets> {
+        &self.job_secrets
+    }
+
     fn membership(&self) -> &Arc<MemoryMembership> {
         &self.membership
     }
@@ -251,6 +272,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn queue(&self) -> &Arc<MemoryJobQueue> {
         &self.queue
+    }
+
+    fn planning(&self) -> &Arc<MemoryCheckPlanning> {
+        &self.planning
     }
 
     fn cache_refs(&self) -> &Arc<MemoryCacheRefs> {

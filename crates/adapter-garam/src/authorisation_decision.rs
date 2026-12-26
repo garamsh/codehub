@@ -4,7 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::actor::Actor;
+use app::domain::access::principal::Caller;
 use app::domain::source::path::Path;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -52,7 +53,7 @@ impl GrnAuthorisationDecision {
     /// organisation's token is refused as `unauthorized_client`, is denied.
     async fn decide_resources(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
         batch: bool,
@@ -61,7 +62,7 @@ impl GrnAuthorisationDecision {
         let asked = resources
             .iter()
             .map(|resource| {
-                evaluation(action, resource).map(|evaluation| Asked {
+                evaluation(action, resource, subject.actor()).map(|evaluation| Asked {
                     organisation: organisation_of(resource),
                     evaluation,
                 })
@@ -89,7 +90,7 @@ impl GrnAuthorisationDecision {
 impl AuthorisationDecision for GrnAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -101,7 +102,7 @@ impl AuthorisationDecision for GrnAuthorisationDecision {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -112,46 +113,43 @@ impl AuthorisationDecision for GrnAuthorisationDecision {
 
 /// The subject: the GRN in the token's `sub`, which garam decides for (ADR 0043). What the
 /// profile sends for the principal's id is open on issue #437, so the id is not sent yet.
-fn subject_value(subject: &Principal) -> Value {
-    json!({"type": "grn", "id": subject.identity().subject()})
+fn subject_value(subject: &Caller) -> Value {
+    json!({"type": "grn", "id": subject.principal().identity().subject()})
 }
 
 /// The name of `action`; the profile has none for administering members, which external mode
 /// never asks (ADR 0030, ADR 0043).
 fn action_name(action: Action) -> Result<&'static str, AuthorisationError> {
-    Ok(match action {
-        Action::CreateOrganisation => "codehub:org.use",
-        Action::CreateRepository => "codehub:repo.create",
-        Action::AdministerRunners => "codehub:runner.administer",
-        Action::Read => "codehub:repo.read",
-        Action::Write => "codehub:repo.write",
-        Action::Run => "codehub:repo.run",
-        Action::ImagePull => "codehub:repo.image_pull",
-        Action::ImagePush => "codehub:repo.image_push",
-        Action::DeleteOrganisation => "codehub:org.delete",
-        Action::DeleteRepository => "codehub:repo.delete",
-        Action::Release => "codehub:repo.release",
-        Action::Propose => "codehub:repo.propose",
-        Action::AdministerMembers => {
-            return Err(AuthorisationError::Backend(
-                "the grn profile has no action for administering members".to_owned(),
-            ));
-        }
+    action.scope_name().ok_or_else(|| {
+        AuthorisationError::Backend(
+            "the grn profile has no action for administering members".to_owned(),
+        )
     })
 }
 
-/// What to ask for `action` on `resource`, or `None` where the path is not valid UTF-8, which is
-/// denied without asking (ADR 0043). A path goes as `context.path`, with a read or a write only.
-fn evaluation(action: Action, resource: &Resource) -> Option<Evaluation> {
+/// What to ask for `action` on `resource`, or `None` where the path is not valid UTF-8 (ADR 0043)
+/// or the resource is a repository's whole contents, whose form the profile does not name yet
+/// (ADR 0123, issue #530); either is denied without asking. A path goes as `context.path`, with a read or a write only,
+/// and the party acting for the subject as `context.actor` (ADR 0102).
+fn evaluation(action: Action, resource: &Resource, actor: Option<&Actor>) -> Option<Evaluation> {
     let path = match resource {
         Resource::Path { path, .. } => Some(utf8_path(path)?),
+        Resource::Contents { .. } => return None,
         Resource::Organisation(_) | Resource::Repository { .. } => None,
     };
+    let mut context = serde_json::Map::new();
+    if let Some(path) = path.filter(|_| matches!(action, Action::Read | Action::Write)) {
+        context.insert("path".to_owned(), Value::String(path));
+    }
+    if let Some(actor) = actor {
+        context.insert(
+            "actor".to_owned(),
+            authzen_client::actor(actor.subject(), actor.issuer()),
+        );
+    }
     Some(Evaluation {
         resource: resource_value(resource),
-        context: path
-            .filter(|_| matches!(action, Action::Read | Action::Write))
-            .map(|path| json!({"path": path})),
+        context: (!context.is_empty()).then_some(Value::Object(context)),
     })
 }
 
@@ -160,7 +158,8 @@ fn organisation_of(resource: &Resource) -> &str {
     match resource {
         Resource::Organisation(organisation)
         | Resource::Repository { organisation, .. }
-        | Resource::Path { organisation, .. } => organisation.as_str(),
+        | Resource::Path { organisation, .. }
+        | Resource::Contents { organisation, .. } => organisation.as_str(),
     }
 }
 
@@ -174,8 +173,8 @@ fn utf8_path(path: &Path) -> Option<String> {
     Some(components.join("/"))
 }
 
-/// An organisation as `grn:root/iam/org/<o>`, and a repository, or a path in one, as
-/// `grn:<organisation>/codehub/repo/<id>` by its never-reused id.
+/// An organisation as `grn:root/iam/org/<o>`, and a repository, a path in one or its whole
+/// contents, as `grn:<organisation>/codehub/repo/<id>` by its never-reused id.
 fn resource_value(resource: &Resource) -> Value {
     let id = match resource {
         Resource::Organisation(organisation) => format!("grn:root/iam/org/{organisation}"),
@@ -185,6 +184,11 @@ fn resource_value(resource: &Resource) -> Value {
             ..
         }
         | Resource::Path {
+            organisation,
+            repository,
+            ..
+        }
+        | Resource::Contents {
             organisation,
             repository,
             ..

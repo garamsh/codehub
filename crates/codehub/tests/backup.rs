@@ -1133,6 +1133,7 @@ async fn purge(deployment: &Deployment) {
             DueBefore {
                 deletion: START + 1,
                 import_progress: 0,
+                looked: 0,
             },
             START + DAY,
             60,

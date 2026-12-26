@@ -6,7 +6,7 @@
 //! marks are removed, and an object whose mark a sweep has claimed is answered as missing.
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
-use link_target::{MAX_TARGET, TargetError};
+use layout_rule::link::{MAX_TARGET, TargetError};
 
 use crate::domain::source::address::Address;
 use crate::domain::source::file::{File, FileKind};
@@ -160,7 +160,7 @@ async fn symlink_defect(
     }
     let target = objects.get(repository, file.content).await?;
     let depth = path.components().len().saturating_sub(1);
-    Ok(link_target::check(&target, depth)
+    Ok(layout_rule::link::check(&target, depth)
         .err()
         .map(FileRefusal::SymlinkTarget))
 }

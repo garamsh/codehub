@@ -21,6 +21,7 @@ dependencies = [
  "app",
  "async-trait",
  "authzen-client",
+ "jwt-signer",
  "oauth-client",
  "serde_json",
  "test-support",
@@ -34,8 +35,9 @@ dependencies = [
  "app",
  "async-trait",
  "aws-lc-rs",
+ "base64 0.23.1",
  "jsonwebtoken",
- "rcgen",
+ "jwt-signer",
  "serde",
  "serde_json",
  "tokio",
@@ -47,6 +49,8 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "tokio",
 ]
 
@@ -101,6 +105,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "futures-util",
+ "jsonwebtoken",
  "jwt-signer",
  "metrics",
  "metrics-exporter-prometheus",
@@ -108,6 +113,7 @@ dependencies = [
  "opentelemetry-http",
  "serde",
  "serde_json",
+ "sha2",
  "test-support",
  "tokio",
  "tower",
@@ -130,11 +136,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-jwt"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "jsonwebtoken",
+ "jwt-signer",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "adapter-memory"
 version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "ledger",
+ "tokio",
 ]
 
 [[package]]
@@ -167,6 +189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-openbao"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "jwt-signer",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "adapter-postgres"
 version = "0.0.0"
 dependencies = [
@@ -174,6 +210,7 @@ dependencies = [
  "adapter-toml",
  "app",
  "async-trait",
+ "ledger",
  "log",
  "sqlx",
  "test-support",
@@ -189,6 +226,8 @@ dependencies = [
  "base64 0.23.1",
  "reqwest",
  "rusty-s3",
+ "serde",
+ "serde_json",
  "test-support",
  "time",
  "tokio",
@@ -214,10 +253,14 @@ dependencies = [
  "async-trait",
  "axum",
  "reqwest",
+ "rustls",
  "rusty-s3",
  "serde",
  "serde_json",
+ "spiffe-tls",
+ "test-support",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -279,7 +322,7 @@ dependencies = [
  "aws-lc-rs",
  "chunking",
  "gix-imara-diff",
- "link-target",
+ "layout-rule",
  "metrics",
  "metrics-exporter-prometheus",
  "proptest",
@@ -560,7 +603,7 @@ dependencies = [
  "chunking",
  "clap",
  "ignore",
- "link-target",
+ "layout-rule",
  "object-cache",
  "reqwest",
  "serde",
@@ -667,9 +710,11 @@ dependencies = [
  "adapter-garam",
  "adapter-http",
  "adapter-introspection",
+ "adapter-jwt",
  "adapter-memory",
  "adapter-oci-layout",
  "adapter-oidc",
+ "adapter-openbao",
  "adapter-postgres",
  "adapter-s3",
  "adapter-toml",
@@ -699,9 +744,11 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -726,6 +773,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "test-support",
  "tokio",
  "tracing",
@@ -1112,18 +1160,24 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 name = "e2e"
 version = "0.0.0"
 dependencies = [
+ "adapter-distribution-token",
  "adapter-garam",
+ "adapter-postgres",
+ "adapter-s3",
  "app",
  "aws-lc-rs",
  "base64 0.23.1",
  "jwt-signer",
+ "ledger",
  "oauth-client",
  "oci-client",
  "rcgen",
  "reqwest",
+ "rusty-s3",
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",
@@ -1151,7 +1205,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1416,7 +1470,7 @@ dependencies = [
 name = "git-object"
 version = "0.0.0"
 dependencies = [
- "link-target",
+ "layout-rule",
  "sha1-checked",
  "sha2",
 ]
@@ -1923,8 +1977,9 @@ version = "0.0.0"
 dependencies = [
  "api-spec",
  "axum",
+ "base64 0.23.1",
  "chunking",
- "link-target",
+ "layout-rule",
  "object-cache",
  "reqwest",
  "rustix",
@@ -2006,10 +2061,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 
 [[package]]
+name = "layout-rule"
+version = "0.0.0"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "ledger"
+version = "0.0.0"
+dependencies = [
+ "adapter-memory",
+ "async-trait",
+ "base64 0.23.1",
+ "proptest",
+ "sha2",
+ "test-support",
+ "tokio",
+]
 
 [[package]]
 name = "left-right"
@@ -2048,10 +2120,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-target"
-version = "0.0.0"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2073,7 +2141,9 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 name = "loadtest"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "clap",
  "reqwest",
  "rusty-s3",
@@ -2770,7 +2840,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3040,7 +3110,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3097,7 +3167,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3240,9 +3310,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3436,6 +3506,17 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spiffe-tls"
+version = "0.0.0"
+dependencies = [
+ "rustls",
+ "test-support",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3718,9 +3799,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -3733,11 +3814,18 @@ dependencies = [
  "adapter-memory",
  "app",
  "async-trait",
+ "aws-lc-rs",
+ "axum",
  "chunking",
  "clap",
  "futures-util",
+ "jsonwebtoken",
+ "jwt-signer",
+ "ledger",
+ "pem",
  "rcgen",
  "reqwest",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
@@ -3966,9 +4054,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
@@ -3978,13 +4066,13 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4034,9 +4122,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
@@ -4338,7 +4426,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

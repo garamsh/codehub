@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::domain::access::actor::Act;
 use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::empty_output_tree;
 use crate::domain::checks::run::{NewRun, Run, RunId, RunSettings, RunStream};
@@ -11,7 +12,7 @@ use crate::domain::source::changeset::Change;
 use crate::domain::source::draft::{Draft, DraftId};
 use crate::domain::source::file::File;
 use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::DraftName;
+use crate::domain::tenancy::name::{CheckName, DraftName};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Resource,
@@ -25,12 +26,13 @@ use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::{Holder, ObjectStore};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driving::access::AccessError;
 use crate::port::driving::checks::runs::{OutputFile, Runs, RunsError, StartRun, StreamDownloads};
-use crate::use_case::access::{readable_repository, require, require_paths};
-use crate::use_case::checks::cache_refs::create_workspace_cache_ref;
+use crate::use_case::access::{allowed, readable_repository, require, require_paths};
+use crate::use_case::checks::cache_refs::{SeedPorts, create_workspace_cache_ref, main_cache_ref};
 use crate::use_case::checks::jobs::walk_tree;
-use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::source::list_files::files_under;
+use crate::use_case::source::read_file::file_at;
 use crate::use_case::source::stored_file::chunk_downloads;
 
 /// The driven ports the runs are built over.
@@ -130,9 +132,42 @@ impl RunsService {
             })
     }
 
-    /// The tree each of `caches` starts from. A ref the workspace lacks is seeded from `main`'s,
-    /// which needs read on every file of `main`; where `main` has none either, it starts empty
-    /// and nothing is asked.
+    /// The [`CheckDefinition::declared_digest`] of each check the root's check file on `main`
+    /// defines, by name; none where `main` holds no such file or it cannot be parsed. A cache ref a
+    /// run seeds from is one these checks would start from (ADR 0112).
+    ///
+    /// [`CheckDefinition::declared_digest`]: crate::domain::checks::check::CheckDefinition::declared_digest
+    async fn root_declared(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<CheckName, crate::domain::source::address::Address>, RunsError> {
+        let Some(main) = self.adapters.log.read_ref(repository, Ref::Main).await? else {
+            return Ok(BTreeMap::new());
+        };
+        let root = self.adapters.derived.root(repository, main).await?;
+        let file = self.adapters.definitions.file();
+        let Some(found) = file_at(&*self.adapters.derived, repository, Some(root), file).await?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let bytes = self.adapters.objects.get(repository, found.content).await?;
+        Ok(self
+            .adapters
+            .definitions
+            .parse(&Prefix::whole(), &bytes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|check| {
+                let declared = check.declared_digest();
+                (check.name, declared)
+            })
+            .collect())
+    }
+
+    /// The tree each of `caches` starts from. A ref the workspace lacks is seeded from `main`'s
+    /// (`main_cache_ref`) only where `caller` may read the repository's whole contents, which a
+    /// file deleted from `main` is still part of; otherwise, and where `main` has none, it starts
+    /// empty, and the run goes on (ADR 0123). Nothing is asked where `main` has none.
     async fn cache_trees(
         &self,
         caller: &Caller,
@@ -143,40 +178,52 @@ impl RunsService {
         caches: &BTreeSet<Path>,
     ) -> Result<BTreeMap<Path, crate::domain::source::address::Address>, RunsError> {
         let mut trees = BTreeMap::new();
-        let mut seeds = BTreeMap::new();
+        let mut lacking = Vec::new();
         for path in caches {
-            if let Some(held) = self
+            match self
                 .adapters
                 .cache_refs
                 .workspace_cache_ref(repository, draft.instance, path)
                 .await?
             {
-                trees.insert(path.clone(), held);
-                continue;
+                Some(held) => {
+                    trees.insert(path.clone(), held);
+                }
+                None => lacking.push(path),
             }
-            let seed = self
-                .adapters
-                .cache_refs
-                .cache_ref(repository, &Prefix::whole(), path)
-                .await?
-                .map(|main| main.tree);
-            seeds.insert(path.clone(), seed);
         }
-        if seeds.values().any(Option::is_some)
-            && let Some(main) = self.adapters.log.read_ref(repository, Ref::Main).await?
-        {
-            let root = self.adapters.derived.root(repository, main).await?;
-            let tree = tree_files(&*self.adapters.derived, repository, root).await?;
-            require_paths(
-                &*self.adapters.authorisation,
-                caller.principal(),
-                organisation,
-                name,
+        let mut seeds = BTreeMap::new();
+        if !lacking.is_empty() {
+            let ports = SeedPorts {
+                refs: &*self.adapters.cache_refs,
+                log: &*self.adapters.log,
+                derived: &*self.adapters.derived,
+            };
+            let declared = self.root_declared(repository).await?;
+            for path in lacking {
+                let seed = main_cache_ref::<RunsError>(&ports, repository, path, &declared)
+                    .await?
+                    .map(|main| main.tree);
+                seeds.insert(path.clone(), seed);
+            }
+        }
+        if seeds.values().any(Option::is_some) {
+            let contents = Resource::Contents {
+                organisation: organisation.clone(),
+                name: name.clone(),
                 repository,
-                Access::Read,
-                tree.keys(),
+            };
+            if !allowed(
+                &*self.adapters.authorisation,
+                caller,
+                Action::Read,
+                &contents,
             )
-            .await?;
+            .await
+            .map_err(AccessError::from)?
+            {
+                seeds.values_mut().for_each(|seed| *seed = None);
+            }
         }
         for (path, seed) in seeds {
             let tree = create_workspace_cache_ref(
@@ -202,10 +249,21 @@ impl RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
+        self.started_by(caller, repository, run).await
+    }
+
+    /// The run `run` where `caller` started it in `repository`, whose readability the caller has
+    /// checked.
+    async fn started_by(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        run: RunId,
+    ) -> Result<Run, RunsError> {
         let found = self
             .adapters
             .queue
@@ -236,13 +294,13 @@ impl Runs for RunsService {
         let (organisation, name) = readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
         require(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             Action::Run,
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -279,7 +337,7 @@ impl Runs for RunsService {
             .map(|_| self.adapters.definitions.run_file().clone());
         require_paths(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -309,6 +367,10 @@ impl Runs for RunsService {
                 repository,
                 principal: caller.principal().id(),
                 actor: caller.actor().cloned(),
+                scope: caller
+                    .act()
+                    .and_then(Act::delegation)
+                    .map(|delegation| delegation.scope().clone()),
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,
@@ -343,7 +405,7 @@ impl Runs for RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
@@ -371,7 +433,26 @@ impl Runs for RunsService {
         repository: RepositoryId,
         run: RunId,
     ) -> Result<Run, RunsError> {
-        self.own(caller, repository, run).await?;
+        let (organisation, name) = readable_repository(
+            &*self.adapters.directory,
+            &*self.adapters.authorisation,
+            caller,
+            repository,
+        )
+        .await?;
+        // Another principal's run is not found whatever the caller may do, as `own` answers it.
+        self.started_by(caller, repository, run).await?;
+        require(
+            &*self.adapters.authorisation,
+            caller,
+            Action::Run,
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await?;
         self.adapters
             .queue
             .cancel_run(run)

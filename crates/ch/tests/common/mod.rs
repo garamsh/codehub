@@ -25,7 +25,7 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driven::access::identity_verification::IdentityVerification;
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::access::rate_allowance::BucketShape;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::port::driving::access::authentication::Authentication;
@@ -140,15 +140,17 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(stores.vault())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(stores.vault())),
         registry_token: None,
         settings: RunnerSettings {
             hold: HOLD,
             retry_interval: Duration::from_millis(50),
             heartbeat_interval: Duration::from_secs(10),
             pause,
+            bearer: true,
         },
         readiness: Arc::new(()),
         limits: Limits {
@@ -161,6 +163,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             body_bytes: 1 << 20,
         },
         npm: None,
+        public_url: None,
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));
@@ -443,7 +446,7 @@ impl Server {
             .unwrap();
         let jobs = self
             .stores
-            .queue
+            .planning
             .of_changeset(id, changeset.parse().unwrap())
             .await
             .unwrap();
@@ -451,7 +454,7 @@ impl Server {
             reason: reason.to_owned(),
         };
         self.stores
-            .queue
+            .planning
             .record_revert(jobs[0].id, revert)
             .await
             .unwrap();

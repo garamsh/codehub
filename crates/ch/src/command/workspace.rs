@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
+use layout_rule::entry::HeldBack;
 use reqwest::Client;
 use serde::Serialize;
 
@@ -14,11 +15,28 @@ use crate::cache::Cache;
 use crate::cli::Open;
 use crate::content::{Remote, Store, identify_file, receive_file, receive_link};
 use crate::failure::Failure;
-use crate::view::{Entry, Phase, Rules, View, file_path, link_bytes, target_path};
-use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange};
+use crate::view::{Entry, Phase, Rules, View, file_path, link_bytes, on_disk, target_path};
+use crate::wire::{ChangedPath, DiffContent, Kind, ListedFile, Plan, Snapshot, SnapshotChange};
+
+/// What laying a path out came to.
+#[derive(Debug)]
+pub(super) enum Laid {
+    /// The view holds this there now.
+    Written(Entry),
+    /// The layout rules held it back (ADR 0112): nothing was written, and the view holds there
+    /// what it held before.
+    HeldBack(HeldBack),
+}
+
+/// Tells the user that `path` was not laid out, and why. An entry held back is not a deletion: no
+/// snapshot sends it as removed.
+pub(super) fn tell_held_back(path: &str, why: &HeldBack) {
+    eprintln!("ch: {path} was not laid out: {why}");
+}
 
 /// Writes the content of `remote` at `path` of `view`, keeps its chunk list and says what the view
-/// then holds there. A write that fails leaves the view's file as it was.
+/// then holds there, unless the layout rules hold it back (ADR 0112). A write that fails leaves
+/// the view's file as it was.
 pub(super) async fn lay_out(
     http: &Client,
     cache: &Cache,
@@ -26,10 +44,16 @@ pub(super) async fn lay_out(
     path: &str,
     kind: Kind,
     remote: Remote<'_>,
-) -> Result<Entry, Failure> {
+) -> Result<Laid, Failure> {
+    if let Some(why) = view.held_back(path, kind)? {
+        return Ok(Laid::HeldBack(why));
+    }
     let target = target_path(&view.root, path)?;
     let identity = if kind == Kind::Symlink {
-        receive_link(http, cache, remote, &view.staging(), &target, path).await?
+        match receive_link(http, cache, remote, &view.staging(), &target, path).await? {
+            Ok(identity) => identity,
+            Err(why) => return Ok(Laid::HeldBack(why)),
+        }
     } else {
         receive_file(
             http,
@@ -42,11 +66,11 @@ pub(super) async fn lay_out(
         .await?
     };
     view.keep_list(&identity)?;
-    Ok(Entry {
+    Ok(Laid::Written(Entry {
         kind,
         chunked: identity.chunked(),
         content: identity.content,
-    })
+    }))
 }
 
 /// Opens the workspace and writes its view into `arguments.directory`.
@@ -90,6 +114,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         phase: Phase::Open,
         base_files: BTreeMap::new(),
         recorded: BTreeMap::new(),
+        filesystem: on_disk(),
     };
     let changed: BTreeMap<&str, &ChangedPath> = workspace
         .changes
@@ -99,30 +124,8 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
         .collect();
     std::fs::create_dir_all(&view.root)?;
     for file in listed {
-        let entry = Entry {
-            kind: file.kind,
-            chunked: file.chunked,
-            content: file.content,
-        };
-        if !changed.contains_key(file.path.as_str()) {
-            let remote = Remote {
-                download: &file.download,
-                content: Some(&entry.content),
-                chunked: file.chunked,
-                chunks: &file.chunks,
-            };
-            lay_out(
-                &context.http,
-                &context.cache,
-                &view,
-                &file.path,
-                entry.kind,
-                remote,
-            )
-            .await?;
-            view.recorded.insert(file.path.clone(), entry.clone());
-        }
-        view.base_files.insert(file.path, entry);
+        let changed = changed.contains_key(file.path.as_str());
+        lay_out_base(&context.http, &context.cache, &mut view, file, changed).await?;
     }
     for change in changed.into_values() {
         let Some(grant) = &change.download else {
@@ -134,7 +137,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
             chunked: change.chunked,
             chunks: &change.chunks,
         };
-        let entry = lay_out(
+        let laid = lay_out(
             &context.http,
             &context.cache,
             &view,
@@ -143,9 +146,46 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
             remote,
         )
         .await?;
-        view.recorded.insert(change.path.clone(), entry);
+        match laid {
+            Laid::Written(entry) => {
+                view.recorded.insert(change.path.clone(), entry);
+            }
+            Laid::HeldBack(why) => tell_held_back(&change.path, &why),
+        }
     }
     view.save()
+}
+
+/// Lays the base's `file` out in `view`, unless the workspace has `changed` it, records it where
+/// it is written, and keeps it among the base's files.
+async fn lay_out_base(
+    http: &Client,
+    cache: &Cache,
+    view: &mut View,
+    file: ListedFile,
+    changed: bool,
+) -> Result<(), Failure> {
+    let entry = Entry {
+        kind: file.kind,
+        chunked: file.chunked,
+        content: file.content,
+    };
+    if !changed {
+        let remote = Remote {
+            download: &file.download,
+            content: Some(&entry.content),
+            chunked: file.chunked,
+            chunks: &file.chunks,
+        };
+        match lay_out(http, cache, view, &file.path, entry.kind, remote).await? {
+            Laid::Written(_) => {
+                view.recorded.insert(file.path.clone(), entry.clone());
+            }
+            Laid::HeldBack(why) => tell_held_back(&file.path, &why),
+        }
+    }
+    view.base_files.insert(file.path, entry);
+    Ok(())
 }
 
 /// The version of the view's workspace, where it is still the instance the view was opened on.
@@ -339,7 +379,8 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
             view.prefix
         )));
     }
-    let target = file_path(&view.root, path)?;
+    // A path no view can hold is refused before the server is asked.
+    file_path(&view.root, path)?;
     let api = session.api(context);
     let held = view.base_files.get(path).cloned();
     let listed = match (&held, &view.base) {
@@ -354,37 +395,57 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
         (Some(_), None) | (None, _) => None,
     };
     api.restore(&view.repository, &view.draft, path).await?;
-    // The state is saved before the view's file changes, so a failed write leaves the edit for
-    // the next snapshot to send again.
-    match (held, listed) {
-        (Some(entry), Some(file)) => {
-            let remote = Remote {
-                download: &file.download,
-                content: Some(&entry.content),
-                chunked: file.chunked,
-                chunks: &file.chunks,
-            };
-            view.recorded.insert(path.to_owned(), entry.clone());
-            view.save()?;
-            lay_out(
-                &context.http,
-                &context.cache,
-                &view,
-                path,
-                entry.kind,
-                remote,
-            )
-            .await?;
-            Ok(())
+    put_back(
+        &context.http,
+        &context.cache,
+        &mut view,
+        path,
+        held.zip(listed),
+    )
+    .await
+}
+
+/// Puts `path` of `view` back as the server now holds it, the base's entry and file `base`: lays
+/// the base's file out, or removes the view's where the base lacks it. Nothing is recorded at
+/// `path` until the base's file is written there, so a write that fails leaves what the disk holds
+/// for the next snapshot to send as it stands. A place the layout rules hold back (ADR 0112) is
+/// left as it is and recorded as nothing: what the disk holds there is another file under a
+/// folded name, a file under a link, or a file no snapshot looks at. Where the base's link is held
+/// back for its target, the view's file there is the user's edit, which is removed.
+async fn put_back(
+    http: &Client,
+    cache: &Cache,
+    view: &mut View,
+    path: &str,
+    base: Option<(Entry, ListedFile)>,
+) -> Result<(), Failure> {
+    let target = file_path(&view.root, path)?;
+    let kind = base.as_ref().map_or(Kind::Regular, |(entry, _)| entry.kind);
+    let held_back = view.held_back(path, kind)?;
+    view.recorded.remove(path);
+    view.save()?;
+    if let Some(why) = held_back {
+        tell_held_back(path, &why);
+        return Ok(());
+    }
+    let Some((entry, file)) = base else {
+        return view.remove_file(&target);
+    };
+    let remote = Remote {
+        download: &file.download,
+        content: Some(&entry.content),
+        chunked: file.chunked,
+        chunks: &file.chunks,
+    };
+    match lay_out(http, cache, view, path, entry.kind, remote).await? {
+        Laid::Written(written) => {
+            view.recorded.insert(path.to_owned(), written);
+            view.save()
         }
-        (Some(_), None) | (None, _) => {
-            view.recorded.remove(path);
-            view.save()?;
-            match std::fs::remove_file(&target) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(Failure::Other(format!("{}: {error}", target.display()))),
-            }
+        Laid::HeldBack(why) => {
+            view.remove_file(&target)?;
+            tell_held_back(path, &why);
+            Ok(())
         }
     }
 }
@@ -430,8 +491,14 @@ pub(super) async fn discard(context: &Context, view: View) -> Result<(), Failure
 mod tests {
     use object_cache::Address;
 
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    use layout_rule::disk::{self, Names};
+
     use super::*;
     use crate::command::address;
+    use crate::view::Filesystem;
     use crate::wire::{TransferGrant, TransferMethod};
 
     #[tokio::test]
@@ -459,6 +526,7 @@ mod tests {
             phase: Phase::Open,
             base_files: BTreeMap::new(),
             recorded: BTreeMap::new(),
+            filesystem: on_disk(),
         };
         let remote = Remote {
             download: &grant,
@@ -494,6 +562,7 @@ mod tests {
             phase: Phase::Open,
             base_files: BTreeMap::new(),
             recorded: BTreeMap::new(),
+            filesystem: on_disk(),
         };
         let grant = TransferGrant {
             method: TransferMethod::Get,
@@ -511,7 +580,7 @@ mod tests {
         grant: &TransferGrant,
         path: &str,
         target: &[u8],
-    ) -> Result<Entry, Failure> {
+    ) -> Result<Laid, Failure> {
         cache.keep(Address::of(target), target);
         let content = address(target);
         let remote = Remote {
@@ -524,21 +593,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lays_out_a_link_that_keeps_inside_the_view_and_refuses_one_that_climbs_out() {
+    async fn lays_out_a_link_that_keeps_inside_the_view_and_holds_back_one_that_climbs_out() {
         let work = std::env::temp_dir().join(format!("ch-link-test-{}", std::process::id()));
         let (cache, view, grant) = cached_view(&work);
 
         let out = lay_link(&cache, &view, &grant, "lib/out", b"../../etc").await;
-        assert!(out.is_err());
+        assert!(
+            matches!(out, Ok(Laid::HeldBack(HeldBack::Link(_)))),
+            "{out:?}"
+        );
         assert!(std::fs::symlink_metadata(view.root.join("lib/out")).is_err());
         let root = lay_link(&cache, &view, &grant, "lib/root", b"/etc").await;
-        assert!(root.is_err());
+        assert!(
+            matches!(root, Ok(Laid::HeldBack(HeldBack::Link(_)))),
+            "{root:?}"
+        );
         assert!(std::fs::symlink_metadata(view.root.join("lib/root")).is_err());
 
         // The control: a target one level up from `lib/` is laid out as a link to it.
-        let entry = lay_link(&cache, &view, &grant, "lib/up", b"../b")
+        let Laid::Written(entry) = lay_link(&cache, &view, &grant, "lib/up", b"../b")
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("lib/up was held back");
+        };
         assert_eq!(entry.kind, Kind::Symlink);
         assert_eq!(entry.content, address(b"../b"));
         assert_eq!(
@@ -549,7 +627,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writes_no_file_through_a_link_in_place_of_a_directory() {
+    async fn holds_back_a_file_under_a_link_in_place_of_a_directory() {
         let work = std::env::temp_dir().join(format!("ch-through-test-{}", std::process::id()));
         let (cache, view, grant) = cached_view(&work);
         let http = Client::new();
@@ -567,13 +645,284 @@ mod tests {
         };
 
         let through = lay_out(&http, &cache, &view, "out/a.txt", Kind::Regular, remote).await;
-        assert!(through.is_err());
+        assert!(
+            matches!(through, Ok(Laid::HeldBack(HeldBack::ThroughALink))),
+            "{through:?}"
+        );
         assert!(std::fs::symlink_metadata(outside.join("a.txt")).is_err());
         // The control: the same file under a real directory is written.
         lay_out(&http, &cache, &view, "in/a.txt", Kind::Regular, remote)
             .await
             .unwrap();
         assert_eq!(std::fs::read(view.root.join("in/a.txt")).unwrap(), b"held");
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// A filesystem that folds case, as macOS's and a casefold directory do, over the one the test
+    /// runs on: a path resolves where each part stands, or else a name in its folder equal to it
+    /// but for case; a folder lists its names as they stand; and a file is removed under the name
+    /// the filesystem takes the path for. Writes are the real filesystem's, so a test asserts that
+    /// nothing was written under a folded name.
+    #[derive(Debug)]
+    struct Folding;
+
+    impl Folding {
+        fn resolve(path: &Path) -> Option<PathBuf> {
+            let mut at = PathBuf::new();
+            for part in path.components() {
+                let exact = at.join(part);
+                if std::fs::symlink_metadata(&exact).is_ok() {
+                    at = exact;
+                    continue;
+                }
+                let wanted = part.as_os_str().to_string_lossy().to_lowercase();
+                let found = std::fs::read_dir(&at)
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .find(|entry| entry.file_name().to_string_lossy().to_lowercase() == wanted)?;
+                at.push(found.file_name());
+            }
+            Some(at)
+        }
+    }
+
+    impl Names for Folding {
+        fn resolves(&self, path: &Path) -> std::io::Result<bool> {
+            Ok(Self::resolve(path).is_some())
+        }
+
+        fn lists(&self, folder: &Path, name: &OsStr) -> std::io::Result<bool> {
+            match Self::resolve(folder) {
+                Some(folder) => disk::Disk.lists(&folder, name),
+                None => Ok(false),
+            }
+        }
+    }
+
+    impl Filesystem for Folding {
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            match Self::resolve(path) {
+                Some(at) => std::fs::remove_file(at),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            }
+        }
+    }
+
+    /// The file `path` of the base, of `kind`, holding `bytes`, which the cache holds; nothing
+    /// answers its grant.
+    fn listed(cache: &Cache, path: &str, kind: Kind, bytes: &[u8]) -> ListedFile {
+        cache.keep(Address::of(bytes), bytes);
+        ListedFile {
+            path: path.to_owned(),
+            kind,
+            chunked: false,
+            content: address(bytes),
+            download: TransferGrant {
+                method: TransferMethod::Get,
+                url: "http://127.0.0.1:1/object".to_owned(),
+                headers: Vec::new(),
+                expires_at: 0,
+            },
+            chunks: Vec::new(),
+        }
+    }
+
+    /// The entry of the view the base's `file` is.
+    fn entry_of(file: &ListedFile) -> Entry {
+        Entry {
+            kind: file.kind,
+            chunked: file.chunked,
+            content: file.content.clone(),
+        }
+    }
+
+    /// The names in `directory`, the view's state aside.
+    fn names(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != ".ch")
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// What a snapshot of `view` would send now.
+    fn changes(view: &View) -> Vec<SnapshotChange> {
+        view.plan(view.scan(&Rules::read(&view.root).unwrap()).unwrap())
+            .changes
+    }
+
+    #[tokio::test]
+    async fn on_a_folding_filesystem_a_file_under_a_folder_held_back_is_held_back_too() {
+        let work = std::env::temp_dir().join(format!("ch-fold-open-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        view.filesystem = &Folding;
+        let http = Client::new();
+        for (path, bytes) in [("SRC/a", b"a"), ("src/b", b"b"), ("src/c", b"c")] {
+            let file = listed(&cache, path, Kind::Regular, bytes);
+            lay_out_base(&http, &cache, &mut view, file, false)
+                .await
+                .unwrap();
+        }
+        // The control: the first folder's file is laid out.
+        assert_eq!(std::fs::read(view.root.join("SRC/a")).unwrap(), b"a");
+        // `src/b` is held back for `SRC/`, and so is `src/c`, which the filesystem would write
+        // into `SRC/` under a name the view would then send as a new file.
+        assert_eq!(names(&view.root), ["SRC"]);
+        assert_eq!(names(&view.root.join("SRC")), ["a"]);
+        assert_eq!(view.recorded.keys().collect::<Vec<_>>(), ["SRC/a"]);
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_a_folding_filesystem_restoring_a_name_held_back_writes_over_no_other_file() {
+        let work =
+            std::env::temp_dir().join(format!("ch-fold-restore-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        view.filesystem = &Folding;
+        let http = Client::new();
+        let readme = || listed(&cache, "readme", Kind::Regular, b"two");
+        for file in [listed(&cache, "README", Kind::Regular, b"one"), readme()] {
+            lay_out_base(&http, &cache, &mut view, file, false)
+                .await
+                .unwrap();
+        }
+        assert_eq!(names(&view.root), ["README"]);
+
+        put_back(
+            &http,
+            &cache,
+            &mut view,
+            "readme",
+            Some((entry_of(&readme()), readme())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names(&view.root), ["README"]);
+        assert_eq!(std::fs::read(view.root.join("README")).unwrap(), b"one");
+        assert_eq!(view.recorded.keys().collect::<Vec<_>>(), ["README"]);
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_a_folding_filesystem_restoring_a_name_held_back_removes_no_other_file() {
+        let work = std::env::temp_dir().join(format!("ch-fold-remove-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        view.filesystem = &Folding;
+        let http = Client::new();
+        let file = listed(&cache, "README", Kind::Regular, b"one");
+        lay_out_base(&http, &cache, &mut view, file, false)
+            .await
+            .unwrap();
+        // The control: the folding filesystem removes `README` under the name `readme`.
+        assert!(Folding.resolves(&view.root.join("readme")).unwrap());
+
+        // `readme`, which the workspace added and the base lacks, was held back.
+        put_back(&http, &cache, &mut view, "readme", None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(view.root.join("README")).unwrap(), b"one");
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restoring_a_removed_file_whose_download_fails_sends_no_deletion_of_it() {
+        let work =
+            std::env::temp_dir().join(format!("ch-failed-restore-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        let http = Client::new();
+        let readme = || listed(&cache, "README", Kind::Regular, b"one");
+        lay_out_base(&http, &cache, &mut view, readme(), false)
+            .await
+            .unwrap();
+        std::fs::remove_file(view.root.join("README")).unwrap();
+        // The server now holds `README` at content the cache lacks, which nothing answers for.
+        let restored = ListedFile {
+            content: address(b"two"),
+            ..readme()
+        };
+
+        let put = put_back(
+            &http,
+            &cache,
+            &mut view,
+            "README",
+            Some((entry_of(&restored), restored)),
+        )
+        .await;
+        assert!(put.is_err(), "{put:?}");
+        assert!(std::fs::symlink_metadata(view.root.join("README")).is_err());
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restoring_a_link_held_back_for_its_target_removes_the_file_made_in_its_place() {
+        let work =
+            std::env::temp_dir().join(format!("ch-link-restore-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        let http = Client::new();
+        let link = || listed(&cache, "out", Kind::Symlink, b"/etc");
+        lay_out_base(&http, &cache, &mut view, link(), false)
+            .await
+            .unwrap();
+        // The user's file where the link is held back is an edit, which a snapshot sends.
+        std::fs::write(view.root.join("out"), "mine").unwrap();
+        assert_eq!(changes(&view).len(), 1);
+
+        put_back(
+            &http,
+            &cache,
+            &mut view,
+            "out",
+            Some((entry_of(&link()), link())),
+        )
+        .await
+        .unwrap();
+        assert!(std::fs::symlink_metadata(view.root.join("out")).is_err());
+        assert!(view.recorded.is_empty());
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restoring_a_place_held_back_for_its_name_leaves_the_users_file() {
+        let work = std::env::temp_dir().join(format!("ch-git-restore-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        let http = Client::new();
+        let config = || listed(&cache, ".git/config", Kind::Regular, b"hooks");
+        lay_out_base(&http, &cache, &mut view, config(), false)
+            .await
+            .unwrap();
+        assert!(!view.root.join(".git").exists());
+        // The user's own `.git`, which no snapshot sends.
+        std::fs::create_dir_all(view.root.join(".git")).unwrap();
+        std::fs::write(view.root.join(".git/config"), "mine").unwrap();
+        std::fs::write(view.root.join(".git/HEAD"), "ref").unwrap();
+        assert_eq!(changes(&view), []);
+
+        put_back(
+            &http,
+            &cache,
+            &mut view,
+            ".git/config",
+            Some((entry_of(&config()), config())),
+        )
+        .await
+        .unwrap();
+        put_back(&http, &cache, &mut view, ".git/HEAD", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(view.root.join(".git/config")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(std::fs::read(view.root.join(".git/HEAD")).unwrap(), b"ref");
+        assert_eq!(changes(&view), []);
         std::fs::remove_dir_all(&work).unwrap();
     }
 }

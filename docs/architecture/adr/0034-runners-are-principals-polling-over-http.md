@@ -1,6 +1,6 @@
 # ADR 0034: A runner is a registered principal that long-polls the HTTP API and runs jobs on its host
 
-> Status: accepted; "the only driver built is the host driver" superseded by ADR-0046; labels within an organisation or a repository as the only routing superseded by ADR-0080; "no mTLS" and the bearer token as a runner's only credential superseded by ADR-0093
+> Status: accepted; "the only driver built is the host driver" superseded by ADR-0046; labels within an organisation or a repository as the only routing superseded by ADR-0080; "no mTLS" and the bearer token as a runner's only credential superseded by ADR-0093; how a runner obtains its token as the issuer's and the runner's concern, client credentials among the ways, superseded by ADR-0068 and ADR-0124, which leave a runner a token file or its SVID
 > Date: 2026-11-12
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

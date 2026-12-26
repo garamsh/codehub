@@ -331,6 +331,14 @@ mod tests {
         })
     }
 
+    fn chunked(content: &str) -> Option<FileVersion> {
+        Some(FileVersion {
+            kind: FileKind::Regular,
+            chunked: true,
+            content: content.as_bytes().to_vec(),
+        })
+    }
+
     fn symlink(target: &str) -> Option<FileVersion> {
         Some(FileVersion {
             kind: FileKind::Symlink,
@@ -364,12 +372,6 @@ mod tests {
 
     #[test]
     fn treats_a_chunked_file_changed_on_both_sides_as_binary() {
-        let chunked = |content: &str| {
-            file(content).map(|version| FileVersion {
-                chunked: true,
-                ..version
-            })
-        };
         let base = chunked("a\nb\nc\n");
 
         assert_eq!(
@@ -383,6 +385,84 @@ mod tests {
         assert_eq!(
             merge_file(base.as_ref(), base.as_ref(), file("text\n").as_ref()),
             Ok(file("text\n"))
+        );
+    }
+
+    #[test]
+    fn treats_a_path_as_binary_where_any_one_of_its_versions_is_chunked() {
+        let (base, ours, theirs) = ("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n");
+
+        for (base, ours, theirs) in [
+            (chunked(base), file(ours), file(theirs)),
+            (file(base), chunked(ours), file(theirs)),
+            (file(base), file(ours), chunked(theirs)),
+        ] {
+            assert_eq!(
+                merge_file(base.as_ref(), ours.as_ref(), theirs.as_ref()),
+                Err(FileConflict::Binary)
+            );
+        }
+        // Control: the same edits with no version chunked merge by lines.
+        assert_eq!(
+            merge_file(
+                file(base).as_ref(),
+                file(ours).as_ref(),
+                file(theirs).as_ref()
+            ),
+            Ok(file("A\nb\nC\n"))
+        );
+    }
+
+    #[test]
+    fn takes_the_same_bytes_as_the_same_content_only_where_both_are_stored_alike() {
+        // Ours also makes the file executable, so no side equals another and the content is
+        // merged; a chunked version's bytes are its chunk list, not text.
+        assert_eq!(
+            merge_file(
+                file("a\n").as_ref(),
+                executable("b\n").as_ref(),
+                chunked("b\n").as_ref()
+            ),
+            Err(FileConflict::Binary)
+        );
+        // Control: the same bytes stored alike on both sides are one change, taken once.
+        assert_eq!(
+            merge_file(
+                file("a\n").as_ref(),
+                executable("b\n").as_ref(),
+                file("b\n").as_ref()
+            ),
+            Ok(executable("b\n"))
+        );
+    }
+
+    #[test]
+    fn keeps_a_chunked_files_content_change_beside_a_kind_change_on_the_other_side() {
+        let made_executable = chunked("a\n").map(|version| FileVersion {
+            kind: FileKind::Executable,
+            ..version
+        });
+        let changed = Some(FileVersion {
+            kind: FileKind::Executable,
+            chunked: true,
+            content: b"b\n".to_vec(),
+        });
+
+        assert_eq!(
+            merge_file(
+                chunked("a\n").as_ref(),
+                chunked("b\n").as_ref(),
+                made_executable.as_ref()
+            ),
+            Ok(changed.clone())
+        );
+        assert_eq!(
+            merge_file(
+                chunked("a\n").as_ref(),
+                made_executable.as_ref(),
+                chunked("b\n").as_ref()
+            ),
+            Ok(changed)
         );
     }
 

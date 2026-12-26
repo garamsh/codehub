@@ -15,7 +15,7 @@
 //! evaluation each. A failed read of the metadata is read again on the next call, and an answer
 //! with a different number of decisions than resources is a failure.
 //!
-//! Where the token client holds one token per organisation, the resources of a call are grouped
+//! The token client holds one token per organisation, so the resources of a call are grouped
 //! by the organisation each is asked for, each group is decided with its organisation's token,
 //! the groups are sent one after another, and the answers keep the order of the call. A token the
 //! decision point rejects with 401 is obtained again once. Where the token endpoint refuses an
@@ -57,8 +57,15 @@ pub struct Evaluation {
     pub context: Option<Value>,
 }
 
-/// One resource of a call: the organisation whose token asks for it, and what is asked. Where
-/// the token client holds one token for every organisation, the organisation is not read.
+/// The party acting for the subject as both profiles send it in an evaluation's context, under
+/// `actor`: `{"type": "bot", "id": <subject>, "properties": {"iss": <issuer>}}`, the actor's
+/// subject and issuer as its token's outermost `act` names them (ADR 0102).
+#[must_use]
+pub fn actor(subject: &str, issuer: &str) -> Value {
+    json!({"type": "bot", "id": subject, "properties": {"iss": issuer}})
+}
+
+/// One resource of a call: the organisation whose token asks for it, and what is asked.
 pub struct Asked<'a> {
     /// The organisation the resource is in.
     pub organisation: &'a str,
@@ -164,7 +171,7 @@ impl AuthzenClient {
     ) -> Result<Vec<bool>, String> {
         let mut decisions = vec![false; asked.len()];
         // The resources to ask about, grouped by the organisation whose token asks for them, in
-        // the order the organisations first appear; where one token serves all, one group.
+        // the order the organisations first appear.
         let mut groups: Vec<(&str, Vec<usize>, Vec<Evaluation>)> = Vec::new();
         for (index, one) in asked.into_iter().enumerate() {
             let Some(Asked {
@@ -173,11 +180,6 @@ impl AuthzenClient {
             }) = one
             else {
                 continue;
-            };
-            let organisation = if self.tokens.binds_organisation() {
-                organisation
-            } else {
-                ""
             };
             match groups.iter_mut().find(|(name, ..)| *name == organisation) {
                 Some((_, indexes, evaluations)) => {
@@ -268,14 +270,14 @@ impl AuthzenClient {
     ) -> Result<Option<T>, String> {
         let token = match self.tokens.token(organisation).await {
             Ok(token) => token,
-            Err(error) => return self.refusal(error),
+            Err(error) => return Self::refusal(error),
         };
         if let Answer::Decided(answer) = self.post(endpoint, token.as_str(), body).await? {
             return Ok(Some(answer));
         }
         let token = match self.tokens.renewed(organisation, &token).await {
             Ok(token) => token,
-            Err(error) => return self.refusal(error),
+            Err(error) => return Self::refusal(error),
         };
         match self.post(endpoint, token.as_str(), body).await? {
             Answer::Decided(answer) => Ok(Some(answer)),
@@ -285,12 +287,12 @@ impl AuthzenClient {
         }
     }
 
-    /// What a failure to obtain a token comes to: no answer where the endpoint refuses a client
-    /// that is one per organisation as `unauthorized_client`, and a failure otherwise.
-    fn refusal<T>(&self, error: TokenError) -> Result<Option<T>, String> {
+    /// What a failure to obtain a token comes to: no answer where the endpoint refuses the
+    /// organisation's client as `unauthorized_client`, and a failure otherwise.
+    fn refusal<T>(error: TokenError) -> Result<Option<T>, String> {
         match error {
-            TokenError::UnauthorizedClient if self.tokens.binds_organisation() => Ok(None),
-            TokenError::UnauthorizedClient | TokenError::Failed(_) => Err(error.to_string()),
+            TokenError::UnauthorizedClient => Ok(None),
+            TokenError::Failed(_) => Err(error.to_string()),
         }
     }
 

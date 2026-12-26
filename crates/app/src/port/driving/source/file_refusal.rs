@@ -4,7 +4,7 @@
 use std::fmt;
 
 pub use chunking::ListError;
-pub use link_target::TargetError;
+pub use layout_rule::link::TargetError;
 
 use crate::domain::source::address::Address;
 

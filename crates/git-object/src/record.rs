@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::{EntryKind, Folder};
+use crate::{EntryKind, Folder, gitmodules};
 
 /// The longest name of an entry, in bytes.
 pub const MAX_NAME: usize = 255;
@@ -39,9 +39,23 @@ pub enum RecordError {
     /// The path is longer than [`MAX_PATH`] bytes.
     PathTooLong,
     /// A link's target breaks ADR 0107's rule.
-    Link(link_target::TargetError),
+    Link(layout_rule::link::TargetError),
     /// `.gitmodules` would be a link or a folder.
     GitmodulesNotFile,
+    /// `.gitmodules` names a submodule that is empty or has a part `..` (`gitmodulesName`).
+    GitmodulesName,
+    /// `.gitmodules` gives a submodule URL that Git disallows (`gitmodulesUrl`).
+    GitmodulesUrl,
+    /// `.gitmodules` gives a submodule path that starts with `-` (`gitmodulesPath`).
+    GitmodulesPath,
+    /// `.gitmodules` gives a submodule an update command, a setting that starts with `!`
+    /// (`gitmodulesUpdate`).
+    GitmodulesUpdate,
+    /// `.gitmodules` is not a config file Git reads (`gitmodulesParse`).
+    GitmodulesParse {
+        /// The line, counted from 1, where reading failed.
+        line: usize,
+    },
     /// `.gitattributes` would be a folder.
     GitattributesFolder,
     /// A line of `.gitattributes` is [`MAX_ATTRIBUTES_LINE`] bytes or longer.
@@ -69,6 +83,20 @@ impl fmt::Display for RecordError {
             Self::PathTooLong => write!(f, "the path is longer than {MAX_PATH} bytes"),
             Self::Link(error) => error.fmt(f),
             Self::GitmodulesNotFile => f.write_str("`.gitmodules` would be a link or a folder"),
+            Self::GitmodulesName => f.write_str("`.gitmodules` names a submodule Git disallows"),
+            Self::GitmodulesUrl => f.write_str("`.gitmodules` gives a submodule URL Git disallows"),
+            Self::GitmodulesPath => {
+                f.write_str("`.gitmodules` gives a submodule path that starts with `-`")
+            }
+            Self::GitmodulesUpdate => {
+                f.write_str("`.gitmodules` gives a submodule an update command")
+            }
+            Self::GitmodulesParse { line } => {
+                write!(
+                    f,
+                    "`.gitmodules` is not a config file Git reads: line {line}"
+                )
+            }
             Self::GitattributesFolder => f.write_str("`.gitattributes` would be a folder"),
             Self::GitattributesLine => write!(
                 f,
@@ -115,6 +143,7 @@ pub fn check_record(names: &[&[u8]], kind: EntryKind, content: &[u8]) -> Result<
         EntryKind::Regular | EntryKind::Executable => {
             if is_gitmodules(last) {
                 check_git_file_size(content)?;
+                gitmodules::check(content)?;
             }
             if is_gitattributes(last) {
                 check_git_file_size(content)?;
@@ -131,7 +160,7 @@ pub fn check_record(names: &[&[u8]], kind: EntryKind, content: &[u8]) -> Result<
             if is_gitmodules(last) {
                 return Err(RecordError::GitmodulesNotFile);
             }
-            link_target::check(content, folders.len()).map_err(RecordError::Link)
+            layout_rule::link::check(content, folders.len()).map_err(RecordError::Link)
         }
         EntryKind::Folder => Err(RecordError::Folder),
         EntryKind::Submodule => Err(RecordError::Submodule),

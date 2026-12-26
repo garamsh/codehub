@@ -320,10 +320,17 @@ pub enum ChecksCommand {
 /// A verb on runners.
 #[derive(Debug, Subcommand)]
 pub enum RunnerCommand {
-    /// Register a principal as a runner of the organisation, and print the registration's id.
+    /// Register a principal as a runner of the organisation, or a workload by its SPIFFE ID, and
+    /// print the registration's id.
     Register {
         /// The runner's principal id, which `ch login` prints for the runner's own identity.
-        principal: String,
+        #[arg(required_unless_present = "spiffe_id")]
+        principal: Option<String>,
+        /// The SPIFFE ID of the runner's X.509-SVID, as `spiffe://example.org/runner/linux`, in
+        /// place of a principal id: the server makes the runner's principal and links the ID to
+        /// it, and the runner calls over the server's SPIFFE mTLS listener.
+        #[arg(long, conflicts_with = "principal")]
+        spiffe_id: Option<String>,
         /// A label the runner offers; a job runs only on a runner offering all of its labels.
         #[arg(long = "label")]
         labels: Vec<String>,
@@ -543,6 +550,11 @@ pub enum RepoCommand {
         /// The repository, as `<org>/<repo>`.
         repository: RepositoryRef,
     },
+    /// Print a repository's identity, which a job identity token's `sub` carries.
+    Show {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
     /// Delete a repository; undelete it until the purge is due.
     Delete {
         /// The repository, as `<org>/<repo>`.
@@ -600,6 +612,10 @@ pub enum MemberCommand {
         /// in a draft on the paths the member may read; for the whole repository only.
         #[arg(long)]
         propose: bool,
+        /// Grant the right to set, replace, remove and list the repository's job secrets, whose
+        /// values are never read back; for the whole repository only.
+        #[arg(long)]
+        secrets: bool,
     },
     /// Remove a member, or only the grants named.
     Remove {

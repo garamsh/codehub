@@ -7,10 +7,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adapter_memory::MemoryIdentityTokenIssuance;
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::PrincipalId;
 use app::domain::source::address::Address;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::identity_verification::Verified;
 use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
 use app::use_case::access::administration::Administration;
@@ -447,6 +451,132 @@ async fn answers_the_identity_of_a_repository_it_creates_and_none_for_an_organis
 }
 
 #[tokio::test]
+async fn answers_a_repositorys_identity_to_a_reader_and_404_to_others_as_for_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let carol = api.token("carol");
+    api.post("/v1/orgs", &ada, json!({"name": "acme"})).await;
+    let created = api
+        .post("/v1/orgs/acme/repos", &ada, json!({"name": "app"}))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let found = api.get("/v1/orgs/acme/repos/app", &ada).await;
+    assert_eq!(found.status, StatusCode::OK);
+    assert_eq!(found.body, created.body);
+
+    let hidden = api.get("/v1/orgs/acme/repos/app", &carol).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &carol).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        hidden.body["detail"]
+            .as_str()
+            .map(|d| d.replace("app", "ghost")),
+        missing.body["detail"].as_str().map(str::to_owned),
+        "a hidden repository reads as a missing one"
+    );
+}
+
+/// The `detail` of a 404 for `/v1/orgs/acme/repos/{name}`, with the repository's name made
+/// `ghost`, so a hidden repository's answer compares with a missing one's.
+#[cfg(test)]
+fn not_found_detail(reply: &Reply, name: &str) -> Option<String> {
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    reply.body["detail"]
+        .as_str()
+        .map(|detail| detail.replace(name, "ghost"))
+}
+
+#[tokio::test]
+async fn answers_a_repositorys_identity_to_a_member_who_may_read_part_of_it() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    let whole = api.get("/v1/orgs/acme/repos/app", &ada).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &bob).await;
+    // The control: a member granted nothing on the repository is answered as for a missing one.
+    assert_eq!(
+        not_found_detail(&api.get("/v1/orgs/acme/repos/app", &bob).await, "app"),
+        not_found_detail(&missing, "ghost")
+    );
+
+    grant(&api, Method::PUT, &ada, "bob", "src").await;
+    let found = api.get("/v1/orgs/acme/repos/app", &bob).await;
+
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.body, whole.body);
+}
+
+#[tokio::test]
+async fn answers_a_deleted_repository_as_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    assert_eq!(
+        api.get("/v1/orgs/acme/repos/app", &ada).await.status,
+        StatusCode::OK
+    );
+
+    let deleted = delete(&api, &ada, "/v1/orgs/acme/repos/app").await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+
+    assert_eq!(
+        not_found_detail(&api.get("/v1/orgs/acme/repos/app", &ada).await, "app"),
+        not_found_detail(&api.get("/v1/orgs/acme/repos/ghost", &ada).await, "ghost")
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_repositorys_identity_to_a_bot_not_delegated_repo_read() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bot = |token: &str, scope: &str| {
+        let act = Act::from_entries(
+            "https://id.test",
+            [ActEntry {
+                issuer: None,
+                subject: BOT,
+            }],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .delegated(Delegation::new(Scope::parse(scope), u64::MAX));
+        api.stores.identity.register_verified(
+            &token.parse().unwrap(),
+            Verified {
+                identity: Api::identity("ada"),
+                act: Some(act),
+                binding: None,
+            },
+        );
+        token.to_owned()
+    };
+    let writer = bot("token-bot-write", "codehub:repo.write");
+    let reader = bot("token-bot-read", "codehub:repo.read");
+
+    let refused = api.get("/v1/orgs/acme/repos/app", &writer).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &writer).await;
+
+    assert_eq!(
+        not_found_detail(&refused, "app"),
+        not_found_detail(&missing, "ghost")
+    );
+    // The control: the same owner's bot delegated `codehub:repo.read` is answered.
+    let found = api.get("/v1/orgs/acme/repos/app", &reader).await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(
+        found.body,
+        api.get("/v1/orgs/acme/repos/app", &ada).await.body
+    );
+}
+
+#[tokio::test]
 async fn adds_and_removes_members_named_by_principal_id() {
     let api = Api::new();
     let ada = api.token("ada");
@@ -861,7 +991,7 @@ async fn documents_no_request_body_on_a_delete_operation() {
         }
     }
     // The control: the document has delete operations, and a put keeps its body.
-    assert_eq!(deletes, 18);
+    assert_eq!(deletes, 19);
     assert!(document["paths"]["/v1/orgs/{org}/members"]["put"]["requestBody"].is_object());
 }
 
@@ -875,6 +1005,8 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::HEALTH_ROUTES)
         .chain(adapter_http::METRICS_ROUTES)
         .chain(adapter_http::JWKS_ROUTES)
+        .chain(adapter_http::REGISTRY_JWKS_ROUTES)
+        .chain(adapter_http::JOB_KEYS_ROUTES)
         .flat_map(|(path, methods)| {
             methods.iter().map(|method| {
                 let path = path
@@ -905,8 +1037,8 @@ async fn documents_every_route_and_routes_every_documented_operation() {
             assert_eq!(scrape("/metrics").await.0, StatusCode::OK);
             continue;
         }
-        if uri == "/.well-known/jwks.json" {
-            // Its router holds a signer, not the API: the JWKS tests read it.
+        if uri.starts_with("/.well-known/") || uri == "/registry/jwks.json" {
+            // Their routers hold a signer, not the API: the JWKS tests read them.
             continue;
         }
         let probe = uri == "/healthz" || uri == "/readyz";
@@ -2444,13 +2576,9 @@ async fn releases_a_held_job_and_refuses_its_token() {
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
     assert_eq!(held(json!({"jobs": [id]})).await.body, json!({"held": []}));
 
-    // It is claimed again at once, with a new token; the old one stays refused.
-    let (again, fresh) = claim_with_token(&api, &other).await;
-    assert_eq!(again, id);
-    assert_ne!(fresh, token);
+    // It is not claimed again at once (ADR 0111), and its old token stays refused.
+    assert_eq!(claim(&api, &other).await.status, StatusCode::NO_CONTENT);
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
-    let described = api.get(&format!("/v1/job/{id}"), &fresh).await;
-    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
 #[tokio::test]
@@ -2493,4 +2621,230 @@ async fn takes_a_runs_report_from_its_agent_and_answers_ended() {
         .await;
     assert_eq!(heartbeat.body, json!({"action": "ended"}));
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
+}
+
+#[cfg(test)]
+const SECRETS: &str = "/v1/orgs/acme/repos/app/secrets";
+
+/// Gives `name` the `access` grant on the whole of `acme/app`, as `admin`.
+#[cfg(test)]
+async fn grant_whole(api: &Api, admin: &str, name: &str, access: &str) {
+    let reply = api
+        .put(
+            "/v1/orgs/acme/repos/app/grants",
+            admin,
+            json!({"principal": api.principal_id(name).await, "prefix": "", "access": access}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bob = api.token("bob");
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant_whole(&api, &ada, "bob", "read").await;
+    grant_whole(&api, &ada, "bob", "secrets").await;
+
+    let set = api
+        .put(
+            &format!("{SECRETS}/NPM_TOKEN"),
+            &bob,
+            json!({"value": "npm-value"}),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    assert_eq!(set.body, Value::Null);
+    let listed = api.get(SECRETS, &bob).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body, json!({"secrets": [{"name": "NPM_TOKEN"}]}));
+
+    let bad_name = api
+        .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))
+        .await;
+    assert_eq!(bad_name.status, StatusCode::BAD_REQUEST);
+    let reserved = api
+        .put(
+            &format!("{SECRETS}/LD_PRELOAD"),
+            &bob,
+            json!({"value": "v"}),
+        )
+        .await;
+    assert_eq!(
+        reserved.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        reserved.body
+    );
+    let bad_value = api
+        .put(&format!("{SECRETS}/EMPTY"), &bob, json!({"value": ""}))
+        .await;
+    assert_eq!(bad_value.status, StatusCode::BAD_REQUEST);
+    let quoted = api
+        .put(
+            &format!("{SECRETS}/NUMBER"),
+            &bob,
+            json!({"value": 123_456_789}),
+        )
+        .await;
+    assert_eq!(quoted.status, StatusCode::BAD_REQUEST);
+    assert!(
+        !quoted.body.to_string().contains("123456789"),
+        "{}",
+        quoted.body
+    );
+
+    let removed = delete(&api, &bob, &format!("{SECRETS}/NPM_TOKEN")).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    let again = delete(&api, &bob, &format!("{SECRETS}/NPM_TOKEN")).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
+    assert_eq!(api.get(SECRETS, &bob).await.body, json!({"secrets": []}));
+}
+
+#[tokio::test]
+async fn refuses_job_secrets_to_a_bot_acting_for_an_administrator() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bot = api.bot_token("ada", "deployer");
+    let uri = format!("{SECRETS}/TOKEN");
+
+    let listed = api.get(SECRETS, &bot).await;
+    assert_eq!(listed.status, StatusCode::FORBIDDEN, "{}", listed.body);
+    let set = api.put(&uri, &bot, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::FORBIDDEN, "{}", set.body);
+    let removed = delete(&api, &bot, &uri).await;
+    assert_eq!(removed.status, StatusCode::FORBIDDEN, "{}", removed.body);
+    assert_eq!(api.get(SECRETS, &ada).await.body, json!({"secrets": []}));
+}
+
+#[tokio::test]
+async fn refuses_job_secrets_to_a_principal_without_the_secrets_action() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bob = api.token("bob");
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant_whole(&api, &ada, "bob", "write").await;
+    let uri = format!("{SECRETS}/TOKEN");
+
+    assert_eq!(api.get(SECRETS, &bob).await.status, StatusCode::FORBIDDEN);
+    let set = api.put(&uri, &bob, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::FORBIDDEN);
+    assert_eq!(delete(&api, &bob, &uri).await.status, StatusCode::FORBIDDEN);
+    // A prefix grant of `secrets` is refused, as for every whole-repository action.
+    let prefixed = api
+        .put(
+            "/v1/orgs/acme/repos/app/grants",
+            &ada,
+            json!({"principal": api.principal_id("bob").await, "prefix": "src", "access": "secrets"}),
+        )
+        .await;
+    assert_eq!(prefixed.status, StatusCode::BAD_REQUEST);
+
+    // The control: the same member with `secrets` is let through.
+    grant_whole(&api, &ada, "bob", "secrets").await;
+    let set = api.put(&uri, &bob, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+}
+
+#[tokio::test]
+async fn issues_a_check_job_its_identity_token_uncached_and_refuses_a_run() {
+    let issuance = Arc::new(MemoryIdentityTokenIssuance::default());
+    let api = Api::issuing_identity_tokens(Arc::clone(&issuance), "sts.example.com");
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let issued = api
+        .get(&format!("/v1/job/{id}/identity-token"), &token)
+        .await;
+    assert_eq!(issued.status, StatusCode::OK, "{}", issued.body);
+    assert_eq!(issued.cache_control, "no-store");
+    let claims = issuance
+        .carried_by(issued.body["token"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        (claims.job.value(), claims.audience.as_str(), claims.trusted),
+        (id, "sts.example.com", true)
+    );
+
+    api.stage(&ada, "acme", "work", "src/b.txt", "b\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let bot = register_runner(&api, &ada, "bot", &[]).await;
+    let (run, run_token) = claim_with_token(&api, &bot).await;
+    let refused = api
+        .get(&format!("/v1/job/{run}/identity-token"), &run_token)
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.content_type, PROBLEM);
+}
+
+#[tokio::test]
+async fn answers_404_for_an_identity_token_where_none_is_issued() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let refused = api
+        .get(&format!("/v1/job/{id}/identity-token"), &token)
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    assert_eq!(refused.content_type, PROBLEM);
+    // The control: the same claim's token is taken by the job API.
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
+    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
+}
+
+#[tokio::test]
+async fn hands_a_check_job_its_secrets_uncached_and_refuses_a_run() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let set = api
+        .put(
+            &format!("{SECRETS}/DEPLOY_KEY"),
+            &ada,
+            json!({"value": "deploy-value"}),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let handed = api.get(&format!("/v1/job/{id}/secrets"), &token).await;
+    assert_eq!(handed.status, StatusCode::OK, "{}", handed.body);
+    assert_eq!(
+        handed.body,
+        json!({"secrets": [{"name": "DEPLOY_KEY", "value": "deploy-value"}]})
+    );
+    assert_eq!(handed.cache_control, "no-store");
+
+    api.stage(&ada, "acme", "work", "src/b.txt", "b\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let bot = register_runner(&api, &ada, "bot", &[]).await;
+    let (run, run_token) = claim_with_token(&api, &bot).await;
+    let refused = api.get(&format!("/v1/job/{run}/secrets"), &run_token).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(!refused.body.to_string().contains("deploy-value"));
 }

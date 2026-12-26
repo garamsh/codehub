@@ -10,6 +10,8 @@ use chunking::{ChunkList, WHOLE_FILE_MAX};
 pub use object_cache::{Address, AddressError};
 use sha2::{Digest, Sha256};
 
+use crate::identity::IdentityFile;
+
 /// Names a job on the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct JobId(u64);
@@ -256,6 +258,43 @@ pub struct RunWork {
     pub caches: Vec<RunCache>,
 }
 
+/// A trusted job's repository's secrets, each passed to the command as the environment variable
+/// of its name (ADR 0095). Its `Debug` shows the names alone, and no value reaches the report:
+/// each is masked out of the output's tail.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secrets(Vec<(String, String)>);
+
+impl Secrets {
+    /// `secrets`, each a name and a value.
+    #[must_use]
+    pub const fn new(secrets: Vec<(String, String)>) -> Self {
+        Self(secrets)
+    }
+
+    /// Each name with its value.
+    pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+
+    /// The values, longest first, so that a value holding another is masked whole.
+    #[must_use]
+    pub fn values(&self) -> Vec<&str> {
+        let mut values: Vec<&str> = self.0.iter().map(|(_, value)| value.as_str()).collect();
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        values
+    }
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
 /// A job as the job API describes it.
 ///
 /// A run's job fills the check fields as far as they mean the same: `outputs` and `caches` are
@@ -276,6 +315,10 @@ pub struct Job {
     pub files: Vec<JobFile>,
     /// What makes the job a run's.
     pub run: Option<RunWork>,
+    /// The repository's secrets, which a trusted job is handed and no other.
+    pub secrets: Secrets,
+    /// The file of a check's job's identity token, where the job API issued one.
+    pub identity: Option<IdentityFile>,
 }
 
 /// Why the agent was told to stop its job.

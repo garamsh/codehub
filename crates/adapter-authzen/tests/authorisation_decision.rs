@@ -1,6 +1,6 @@
-//! The AuthZEN adapter against the test decision point (Cerbos, with Keycloak issuing its bearer
-//! token), and against a stub server for the requests it sends and the answers the decision point
-//! cannot be made to give.
+//! The AuthZEN adapter against the test decision point (Cerbos, with a token endpoint inside the
+//! test issuing its bearer token by `private_key_jwt`), and against a stub server for the requests
+//! it sends and the answers the decision point cannot be made to give.
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,17 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
-use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
 use app::domain::source::path::{Component, Path};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
+use jwt_signer::Signer;
 use oauth_client::{Authentication, PinnedCa, TokenClient};
 use serde_json::{Value, json};
+use test_support::TokenEndpoint;
 use test_support::tls::{Authority, TlsServer};
-use test_support::wait_for_token_endpoint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -59,39 +61,49 @@ fn path(organisation_name: &str, name: &str, path: &str) -> Resource {
 /// A principal known by the identity `subject` of `issuer`. Its id is fixed: the adapter sends the
 /// identity and never the id.
 #[cfg(test)]
-fn principal_of(issuer: &str, subject: &str) -> Principal {
-    Principal::new(
+fn principal_of(issuer: &str, subject: &str) -> Caller {
+    Caller::from(Principal::new(
         PrincipalId::new_v7(1, [0; 10]),
         Identity::new(issuer, subject).unwrap(),
-    )
+    ))
 }
 
 /// The principal `subject` of the test identity provider.
 #[cfg(test)]
-fn principal(subject: &str) -> Principal {
+fn principal(subject: &str) -> Caller {
     principal_of(&env("CODEHUB_TEST_KEYCLOAK_ISSUER"), subject)
 }
 
 #[cfg(test)]
-fn alice() -> Principal {
+fn alice() -> Caller {
     principal(&env("CODEHUB_TEST_KEYCLOAK_SUBJECT_ALICE"))
 }
 
 #[cfg(test)]
-fn bob() -> Principal {
+fn bob() -> Caller {
     principal(&env("CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB"))
 }
 
-/// A token client for `token_endpoint` that authenticates as `client_id` with `secret`.
+/// The client id template of the clients the adapter authenticates as, one per organisation.
 #[cfg(test)]
-fn secret_tokens(token_endpoint: &str, client_id: &str, secret: &str) -> Arc<TokenClient> {
+const TEMPLATE: &str = "codehub-{organisation}";
+
+/// A token client for `token_endpoint` of the server `issuer` that authenticates by assertions
+/// `signer` signs.
+#[cfg(test)]
+fn assertion_tokens(
+    token_endpoint: &str,
+    issuer: &str,
+    signer: Arc<dyn Signer>,
+) -> Arc<TokenClient> {
     Arc::new(
         TokenClient::new(
             token_endpoint,
             None,
-            Authentication::ClientSecret {
-                client_id: client_id.to_owned(),
-                client_secret: secret.to_owned(),
+            Authentication::PrivateKeyJwt {
+                client_id_template: TEMPLATE.to_owned(),
+                signer,
+                issuer: issuer.to_owned(),
             },
             None,
             Duration::from_secs(10),
@@ -100,41 +112,40 @@ fn secret_tokens(token_endpoint: &str, client_id: &str, secret: &str) -> Arc<Tok
     )
 }
 
+/// An adapter for the decision point at `url`, with tokens from `endpoint` by assertions `signer`
+/// signs.
 #[cfg(test)]
-fn keycloak_token_endpoint() -> String {
-    format!(
-        "{}/protocol/openid-connect/token",
-        env("CODEHUB_TEST_KEYCLOAK_ISSUER")
-    )
-}
-
-/// An adapter for the test decision point, with a token from the test identity provider as the
-/// client with `secret`, made once the identity provider answers a token request.
-#[cfg(test)]
-async fn real_adapter_with_secret(secret: &str) -> AuthzenAuthorisationDecision {
-    wait_for_token_endpoint().await;
+fn adapter_of(
+    url: &str,
+    endpoint: &TokenEndpoint,
+    signer: Arc<dyn Signer>,
+) -> AuthzenAuthorisationDecision {
     AuthzenAuthorisationDecision::new(
-        &env("CODEHUB_TEST_AUTHZEN_URL"),
-        secret_tokens(
-            &keycloak_token_endpoint(),
-            &env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID"),
-            secret,
-        ),
+        url,
+        assertion_tokens(endpoint.url(), endpoint.issuer(), signer),
         None,
         Duration::from_secs(10),
     )
     .unwrap()
 }
 
+/// An adapter for the test decision point, with tokens from a token endpoint of its own that holds
+/// the adapter's key; the endpoint is returned to be kept for as long as the adapter is used.
 #[cfg(test)]
-async fn real_adapter() -> AuthzenAuthorisationDecision {
-    real_adapter_with_secret(&env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET")).await
+async fn real_adapter() -> (TokenEndpoint, AuthzenAuthorisationDecision) {
+    let endpoint = TokenEndpoint::start(TEMPLATE).await;
+    let adapter = adapter_of(
+        &env("CODEHUB_TEST_AUTHZEN_URL"),
+        &endpoint,
+        endpoint.signer(),
+    );
+    (endpoint, adapter)
 }
 
 #[cfg(test)]
 async fn decide(
     adapter: &AuthzenAuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     action: Action,
     resource: &Resource,
 ) -> Decision {
@@ -143,7 +154,7 @@ async fn decide(
 
 #[tokio::test]
 async fn decides_actions_on_organisations() {
-    let adapter = real_adapter().await;
+    let (_tokens, adapter) = real_adapter().await;
 
     assert_eq!(
         decide(&adapter, &alice(), Action::CreateOrganisation, &org("acme")).await,
@@ -180,7 +191,7 @@ async fn decides_actions_on_organisations() {
 
 #[tokio::test]
 async fn decides_actions_on_repositories() {
-    let adapter = real_adapter().await;
+    let (_tokens, adapter) = real_adapter().await;
     let app = repository("acme", "app");
 
     assert_eq!(
@@ -210,7 +221,7 @@ async fn decides_actions_on_repositories() {
 
 #[tokio::test]
 async fn decides_a_path_by_whole_components_of_the_granted_prefix() {
-    let adapter = real_adapter().await;
+    let (_tokens, adapter) = real_adapter().await;
     let write = |p: &str| path("acme", "app", p);
 
     for granted in ["docs", "docs/x", "docs/x/y.md"] {
@@ -241,8 +252,11 @@ async fn decides_a_path_by_whole_components_of_the_granted_prefix() {
 
 #[tokio::test]
 async fn decides_for_the_principal_of_its_issuer_and_subject_together() {
-    let adapter = real_adapter().await;
-    let elsewhere = principal_of("https://elsewhere.example", alice().identity().subject());
+    let (_tokens, adapter) = real_adapter().await;
+    let elsewhere = principal_of(
+        "https://elsewhere.example",
+        alice().principal().identity().subject(),
+    );
 
     assert_eq!(
         decide(&adapter, &alice(), Action::Read, &repository("acme", "app")).await,
@@ -261,23 +275,29 @@ async fn decides_for_the_principal_of_its_issuer_and_subject_together() {
 }
 
 #[tokio::test]
-async fn fails_where_the_token_endpoint_refuses_the_client() {
-    let refused = real_adapter_with_secret("wrong-secret")
-        .await
+async fn fails_where_the_token_endpoint_refuses_an_assertion_signed_with_another_key() {
+    let endpoint = TokenEndpoint::start(TEMPLATE).await;
+    let decision_point = env("CODEHUB_TEST_AUTHZEN_URL");
+    let other = test_support::signer(&test_support::signing_key());
+
+    let refused = adapter_of(&decision_point, &endpoint, other)
         .decide(&alice(), Action::Read, &repository("acme", "app"))
         .await;
 
     assert!(
-        matches!(&refused, Err(AuthorisationError::Backend(text)) if !text.contains("wrong-secret")),
+        matches!(&refused, Err(AuthorisationError::Backend(_))),
         "{refused:?}"
     );
+    assert_eq!(endpoint.refusals(), ["kid"]);
+    assert_eq!(endpoint.issued(), 0);
+    // The control: the key the endpoint holds gets a token, with which the decision point allows.
     assert_eq!(
-        real_adapter()
-            .await
+        adapter_of(&decision_point, &endpoint, endpoint.signer())
             .decide(&alice(), Action::Read, &repository("acme", "app"))
             .await,
         Ok(Decision::Allow)
     );
+    assert_eq!(endpoint.issued(), 1);
 }
 
 #[tokio::test]
@@ -285,18 +305,8 @@ async fn fails_where_the_decision_point_is_unreachable() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
-    wait_for_token_endpoint().await;
-    let adapter = AuthzenAuthorisationDecision::new(
-        &url,
-        secret_tokens(
-            &keycloak_token_endpoint(),
-            &env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID"),
-            &env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET"),
-        ),
-        None,
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let endpoint = TokenEndpoint::start(TEMPLATE).await;
+    let adapter = adapter_of(&url, &endpoint, endpoint.signer());
 
     let result = adapter
         .decide(&alice(), Action::Read, &repository("acme", "app"))
@@ -347,10 +357,10 @@ impl Stub {
     fn adapter(&self) -> AuthzenAuthorisationDecision {
         AuthzenAuthorisationDecision::new(
             &self.url,
-            secret_tokens(
+            assertion_tokens(
                 &format!("{}/token", self.url),
-                "resource-client",
-                "resource-secret",
+                &self.url,
+                test_support::signer(&test_support::signing_key()),
             ),
             None,
             Duration::from_secs(10),
@@ -581,7 +591,7 @@ async fn reads_the_decision_member_as_allow_or_deny() {
 }
 
 #[tokio::test]
-async fn obtains_its_token_by_client_credentials_and_presents_it_as_a_bearer() {
+async fn obtains_its_token_by_an_assertion_and_presents_it_as_a_bearer() {
     let stub = stub_with(3600, decision_reply(true)).await;
     let subject = principal_of("https://issuer.example", "user-1");
 
@@ -592,14 +602,19 @@ async fn obtains_its_token_by_client_credentials_and_presents_it_as_a_bearer() {
 
     let token_requests = stub.requests_to("/token");
     let token_request = token_requests.first().unwrap();
-    // base64 of `resource-client:resource-secret`
+    let (head, form) = token_request.split_once("\r\n\r\n").unwrap();
+    assert!(!head.contains("authorization:"), "{token_request}");
+    for pair in [
+        "grant_type=client_credentials",
+        "client_id=codehub-acme",
+        "client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer",
+    ] {
+        assert!(form.split('&').any(|sent| sent == pair), "{pair}: {form}");
+    }
     assert!(
-        token_request.contains("authorization: Basic cmVzb3VyY2UtY2xpZW50OnJlc291cmNlLXNlY3JldA=="),
-        "{token_request}"
-    );
-    assert!(
-        token_request.ends_with("grant_type=client_credentials"),
-        "{token_request}"
+        form.split('&')
+            .any(|sent| sent.starts_with("client_assertion=ey")),
+        "{form}"
     );
     let evaluations = stub.requests_to("/access/v1/evaluation");
     let evaluation = evaluations.first().unwrap();
@@ -629,9 +644,10 @@ async fn trusts_only_the_authority_pinned_for_the_decision_point() {
             TokenClient::new(
                 &format!("{}/token", server.url),
                 None,
-                Authentication::ClientSecret {
-                    client_id: "codehub".to_owned(),
-                    client_secret: "secret".to_owned(),
+                Authentication::PrivateKeyJwt {
+                    client_id_template: TEMPLATE.to_owned(),
+                    signer: test_support::signer(&test_support::signing_key()),
+                    issuer: server.url.clone(),
                 },
                 Some(&PinnedCa::from_pem(decision_authority.pem().as_bytes()).unwrap()),
                 Duration::from_secs(10),
@@ -659,32 +675,6 @@ async fn trusts_only_the_authority_pinned_for_the_decision_point() {
         decides(&other).await,
         Err(AuthorisationError::Backend(_))
     ));
-}
-
-#[tokio::test]
-async fn form_urlencodes_the_client_credentials_before_basic_encoding_them() {
-    let stub = stub_with(3600, decision_reply(true)).await;
-    let adapter = AuthzenAuthorisationDecision::new(
-        &stub.url,
-        secret_tokens(&format!("{}/token", stub.url), "cli:ent", "p:w%d s"),
-        None,
-        Duration::from_secs(10),
-    )
-    .unwrap();
-    let subject = principal_of("https://issuer.example", "user-1");
-
-    adapter
-        .decide(&subject, Action::Read, &repository("acme", "app"))
-        .await
-        .unwrap();
-
-    let token_requests = stub.requests_to("/token");
-    let token_request = token_requests.first().unwrap();
-    // base64 of `cli%3Aent:p%3Aw%25d+s`
-    assert!(
-        token_request.contains("authorization: Basic Y2xpJTNBZW50OnAlM0F3JTI1ZCtz"),
-        "{token_request}"
-    );
 }
 
 #[tokio::test]
@@ -824,7 +814,7 @@ async fn fails_where_the_token_endpoint_issues_no_usable_token() {
 }
 
 #[tokio::test]
-async fn names_no_secret_in_a_failure() {
+async fn names_neither_its_token_nor_its_assertion_in_a_failure() {
     let stub = stub_with(3600, ("500 Internal Server Error", "{}".to_owned())).await;
     let subject = principal_of("https://issuer.example", "user-1");
 
@@ -836,8 +826,15 @@ async fn names_no_secret_in_a_failure() {
         panic!("expected a backend failure");
     };
 
+    let token_requests = stub.requests_to("/token");
+    let assertion = token_requests
+        .first()
+        .unwrap()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("client_assertion="))
+        .unwrap();
     assert!(
-        !text.contains("resource-secret") && !text.contains("token-1"),
+        !text.contains(assertion) && !text.contains("token-1"),
         "{text}"
     );
 }
@@ -910,8 +907,86 @@ fn three_paths() -> Vec<Resource> {
 }
 
 #[cfg(test)]
-fn user() -> Principal {
+fn user() -> Caller {
     principal_of("https://issuer.example", "user-1")
+}
+
+/// `user-1` with the bot `grn:acme/iam/bot/b`, of the issuer `https://login.example`, acting for
+/// it, and an earlier bot nested below.
+#[cfg(test)]
+fn users_bot() -> Caller {
+    let act = Act::from_entries(
+        "https://issuer.example",
+        [
+            ActEntry {
+                issuer: Some("https://login.example"),
+                subject: "grn:acme/iam/bot/b",
+            },
+            ActEntry {
+                issuer: None,
+                subject: "grn:acme/iam/bot/earlier",
+            },
+        ],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    Caller::acting(user().principal().clone(), act)
+}
+
+/// The context a bot's evaluation carries: the outermost actor alone (ADR 0102).
+#[cfg(test)]
+fn bots_context() -> Value {
+    json!({"actor": {
+        "type": "bot",
+        "id": "grn:acme/iam/bot/b",
+        "properties": {"iss": "https://login.example"},
+    }})
+}
+
+#[tokio::test]
+async fn sends_a_bots_call_for_its_principal_with_the_bot_as_context_actor() {
+    let stub = stub_with(3600, decision_reply(true)).await;
+    let adapter = stub.adapter();
+
+    adapter
+        .decide(&users_bot(), Action::Read, &path("acme", "app", "docs/a"))
+        .await
+        .unwrap();
+    adapter
+        .decide(&user(), Action::Read, &path("acme", "app", "docs/a"))
+        .await
+        .unwrap();
+
+    let sent: Vec<Value> = stub
+        .requests_to("/access/v1/evaluation")
+        .iter()
+        .map(|request| body_of(request))
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["subject"], sent[1]["subject"]);
+    assert_eq!(sent[0]["context"], bots_context());
+    // The control: the principal's own call carries no context.
+    assert!(sent[1].get("context").is_none(), "{}", sent[1]);
+}
+
+#[tokio::test]
+async fn sends_the_bot_as_context_actor_in_every_evaluation_of_a_batch() {
+    let stub = decision_point(true, answers_each_evaluation).await;
+    let adapter = stub.adapter_with_evaluations();
+
+    adapter
+        .decide_all(&users_bot(), Action::Write, &three_paths())
+        .await
+        .unwrap();
+
+    let sent = body_of(stub.requests_to("/evaluations").first().unwrap());
+    let evaluations = sent["evaluations"].as_array().unwrap();
+    assert_eq!(evaluations.len(), 3);
+    for evaluation in evaluations {
+        assert_eq!(evaluation["context"], bots_context());
+    }
 }
 
 #[cfg(test)]
@@ -1142,7 +1217,7 @@ async fn reads_the_metadata_again_after_a_failed_read() {
 
 #[tokio::test]
 async fn denies_the_path_the_policy_denies_among_many_against_the_test_decision_point() {
-    let adapter = real_adapter().await;
+    let (_tokens, adapter) = real_adapter().await;
     let docs = path("acme", "app", "docs/x");
     let src = path("acme", "app", "src/main.rs");
 
@@ -1164,6 +1239,40 @@ async fn denies_the_path_the_policy_denies_among_many_against_the_test_decision_
         decide(&adapter, &bob(), Action::Write, &docs).await,
         Decision::Allow
     );
+}
+
+/// The whole contents of `acme/app`.
+#[cfg(test)]
+fn contents() -> Resource {
+    Resource::Contents {
+        organisation: organisation("acme"),
+        name: RepositoryName::from_str("app").unwrap(),
+        repository: RepositoryId::new(7),
+    }
+}
+
+#[tokio::test]
+async fn denies_a_repositorys_whole_contents_without_asking() {
+    let stub = stub_with(3600, decision_reply(true)).await;
+    let adapter = stub.adapter();
+
+    assert_eq!(
+        adapter.decide(&user(), Action::Read, &contents()).await,
+        Ok(Decision::Deny)
+    );
+    // Not even a token was asked for.
+    assert!(stub.requests.lock().unwrap().is_empty());
+
+    // Control: beside it, a path is asked and allowed.
+    let decisions = adapter
+        .decide_all(
+            &user(),
+            Action::Read,
+            &[contents(), path("acme", "app", "docs/a")],
+        )
+        .await;
+    assert_eq!(decisions, Ok(vec![Decision::Deny, Decision::Allow]));
+    assert_eq!(stub.requests_to("/access/v1/evaluation").len(), 1);
 }
 
 /// A path whose second component is not valid UTF-8.

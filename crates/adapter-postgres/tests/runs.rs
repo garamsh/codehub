@@ -32,6 +32,23 @@ async fn seeding_a_cache_needs_read_on_the_whole_repository() {
 }
 
 #[tokio::test]
+async fn a_cache_built_from_a_deleted_folder_seeds_no_run_of_one_who_may_not_read_it() {
+    runs::a_cache_built_from_a_deleted_folder_seeds_no_run_of_one_who_may_not_read_it::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn a_run_under_an_outside_decision_point_starts_with_no_seed() {
+    runs::a_run_under_an_outside_decision_point_starts_with_no_seed::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name() {
+    runs::a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_cache_main_has_no_ref_for_starts_empty_without_a_read_check() {
     runs::a_cache_main_has_no_ref_for_starts_empty_without_a_read_check::<Harness>().await;
 }
@@ -44,6 +61,16 @@ async fn another_principals_run_is_not_found() {
 #[tokio::test]
 async fn cancelling_ends_a_run_and_the_latest_is_the_latest_ended() {
     runs::cancelling_ends_a_run_and_the_latest_is_the_latest_ended::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_bots_run_writes_back_only_where_its_scope_names_write() {
+    runs::a_bots_run_writes_back_only_where_its_scope_names_write::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_bot_cancels_a_run_only_where_its_scope_names_run() {
+    runs::a_bot_cancels_a_run_only_where_its_scope_names_run::<Harness>().await;
 }
 
 #[tokio::test]
@@ -154,4 +181,9 @@ async fn discarding_a_workspace_cancels_its_run() {
 #[tokio::test]
 async fn a_pool_routes_runs_by_kind_repository_and_isolation() {
     runs::a_pool_routes_runs_by_kind_repository_and_isolation::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_run_seeds_only_from_a_ref_its_check_still_declares() {
+    runs::a_run_seeds_only_from_a_ref_its_check_still_declares::<Harness>().await;
 }

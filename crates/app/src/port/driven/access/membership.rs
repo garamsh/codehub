@@ -17,8 +17,8 @@ pub enum Role {
     Member,
 }
 
-/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull`, `ImagePush`, `Release` and
-/// `Propose` include nothing else.
+/// What a grant allows; `Write` includes `Read`; `Run`, `ImagePull`, `ImagePush`, `Release`,
+/// `Propose` and `Secrets` include nothing else.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Access {
     /// Read.
@@ -40,6 +40,9 @@ pub enum Access {
     /// Create, move and delete the repository's proposal refs, and work in a draft on the paths
     /// the holder may read (ADR 0105); held for the whole repository only.
     Propose,
+    /// Set, replace, remove and list the repository's job secrets, never reading a value back
+    /// (ADR 0111); held for the whole repository only.
+    Secrets,
 }
 
 /// Permission for a member or a team over the paths of one repository under a prefix.

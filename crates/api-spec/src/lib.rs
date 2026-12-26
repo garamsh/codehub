@@ -44,7 +44,9 @@ mod tests {
             job_paths,
             [
                 "/v1/job/{id}",
+                "/v1/job/{id}/identity-token",
                 "/v1/job/{id}/result",
+                "/v1/job/{id}/secrets",
                 "/v1/job/{id}/uploads"
             ]
         );

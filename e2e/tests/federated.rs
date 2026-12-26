@@ -94,7 +94,7 @@ async fn ch_with_a_revoked_token_is_rejected_at_once_in_introspection_mode_with_
 #[tokio::test]
 async fn applies_the_decision_points_allow_to_land_and_deny_naming_the_denied_path() {
     let database = TestDatabase::new().await;
-    let server = Server::start_external(&database);
+    let (_tokens, server) = Server::start_external(&database).await;
     let alice = TokenUser::new(&server, "TEST", "alice").await;
     let bob = TokenUser::new(&server, "TEST", "bob").await;
     alice.ok(&["repo", "create", "acme/app"]).await;
@@ -125,7 +125,7 @@ async fn applies_the_decision_points_allow_to_land_and_deny_naming_the_denied_pa
 #[tokio::test]
 async fn refuses_member_add_and_remove_in_external_mode_saying_members_are_administered_outside() {
     let database = TestDatabase::new().await;
-    let server = Server::start_external(&database);
+    let (_tokens, server) = Server::start_external(&database).await;
     let alice = TokenUser::new(&server, "TEST", "alice").await;
     alice.ok(&["repo", "create", "acme/app"]).await;
     alice.ok(&["use", "acme/app"]).await;
@@ -157,7 +157,7 @@ async fn refuses_member_add_and_remove_in_external_mode_saying_members_are_admin
 #[tokio::test]
 async fn creates_an_organisation_on_first_use_when_the_decision_point_allows_it() {
     let database = TestDatabase::new().await;
-    let server = Server::start_external(&database);
+    let (_tokens, server) = Server::start_external(&database).await;
     let alice = TokenUser::new(&server, "TEST", "alice").await;
 
     // No `ch org create`: the repository's creation creates `acme`.
@@ -172,7 +172,7 @@ async fn creates_an_organisation_on_first_use_when_the_decision_point_allows_it(
 #[tokio::test]
 async fn does_not_create_an_organisation_when_the_decision_point_denies_it() {
     let database = TestDatabase::new().await;
-    let server = Server::start_external(&database);
+    let (_tokens, server) = Server::start_external(&database).await;
     let alice = TokenUser::new(&server, "TEST", "alice").await;
 
     // alice may create repositories in beta, and not the organisation.

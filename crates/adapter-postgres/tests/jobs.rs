@@ -14,6 +14,7 @@ use app::domain::checks::pool::RunnerStatement;
 use app::domain::checks::runner::{NewRegistration, Placement, Registration};
 use app::domain::source::changeset::Changeset;
 use app::domain::tenancy::name::Label;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::source::changeset_log::ChangesetLog;
@@ -76,10 +77,10 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
             ),
         })
         .collect();
-    harness.queue.queue(new).await.unwrap();
+    harness.planning.queue(new).await.unwrap();
     // A queued job waits until it is resolved; these have no needs, so each is queued as it is.
     let waiting = harness
-        .queue
+        .planning
         .of_changeset(repo.id, changeset)
         .await
         .unwrap();
@@ -88,14 +89,14 @@ async fn queued(harness: &Harness, count: usize, timeout: u64) -> (Registration,
         let key = CheckKey::new(&job.check, &[], &[]);
         assert!(
             harness
-                .queue
+                .planning
                 .resolve(job.id, Resolution::Queue { key })
                 .await
                 .unwrap()
         );
     }
     let held = harness
-        .queue
+        .planning
         .of_changeset(repo.id, changeset)
         .await
         .unwrap();
@@ -296,7 +297,7 @@ async fn a_claimed_job_keeps_only_the_hash_of_its_token_until_it_stops_running()
     assert_eq!(stored, Some(token.hash().bytes().to_vec()));
     harness
         .queue
-        .release(job.id, &[registration.id])
+        .release(job.id, &[registration.id], 0)
         .await
         .unwrap();
     let stored: Option<Vec<u8>> = sqlx::query_scalar(query)

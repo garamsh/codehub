@@ -1,4 +1,4 @@
-//! Source control in the domain ring: content addresses, changesets, trees, drafts,
+//! Source control in the domain ring: content addresses, changesets, trees, drafts, uploads,
 //! merge and the derivations over them.
 
 pub mod address;
@@ -17,3 +17,4 @@ pub mod proposal;
 pub mod release;
 pub mod revert;
 pub mod tree;
+pub mod upload;

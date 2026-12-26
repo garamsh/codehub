@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::tenancy::name::OrganisationName;
 use app::domain::tenancy::repository::RepositoryId;
@@ -9,16 +10,39 @@ use app::port::driven::tenancy::directory_purge::{
 use crate::lock;
 use crate::repository_directory::{Directory, PurgeLease};
 
+/// The clock a [`MemoryDirectoryPurge`] renews claims by, in seconds since the Unix epoch.
+pub type DirectoryClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
 /// The purge of a [`MemoryRepositoryDirectory`](crate::MemoryRepositoryDirectory)'s deletions.
 /// The other stores in memory are apart from it, so it holds no rows beyond the directory's own.
+/// It renews a claim by its own clock, as a database does by its own.
 pub struct MemoryDirectoryPurge {
     directory: Arc<Mutex<Directory>>,
+    clock: DirectoryClock,
 }
 
 impl MemoryDirectoryPurge {
     pub(crate) fn new(directory: Arc<Mutex<Directory>>) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            clock: Arc::new(system_now),
+        }
     }
+
+    /// This purge, renewing claims by `clock` in place of the system's.
+    #[must_use]
+    pub fn with_clock(self, clock: DirectoryClock) -> Self {
+        Self { clock, ..self }
+    }
+}
+
+/// The system's clock in seconds since the Unix epoch; 0 before it.
+fn system_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 /// A repository whose purge is due: when its claim lapses, since when it has been due, and what a
@@ -61,11 +85,13 @@ impl Directory {
                         },
                         Some(_) | None => return None,
                     };
+                    let held = self.repository_leases.get(&repository);
+                    let looked = held.and_then(|held| held.looked);
+                    if looked.is_some_and(|at| at > due.looked) {
+                        return None;
+                    }
                     Some(Due {
-                        lease: self
-                            .repository_leases
-                            .get(&repository)
-                            .map(|held| held.until),
+                        lease: held.map(|held| held.until),
                         since,
                         repository,
                         organisation: organisation.clone(),
@@ -73,6 +99,7 @@ impl Directory {
                             repository,
                             organisation: organisation.clone(),
                             name: name.clone(),
+                            looked: looked.is_some(),
                         },
                         ends_undeletion,
                     })
@@ -87,6 +114,7 @@ impl Directory {
         let lease = PurgeLease {
             until,
             token: Some(token),
+            looked: None,
         };
         (token, lease)
     }
@@ -131,9 +159,14 @@ impl Directory {
                 .or_insert(PurgeLease {
                     until: now,
                     token: None,
+                    looked: None,
                 });
         }
-        let (token, lease) = self.lease(now.saturating_add(lease));
+        let (token, mut lease) = self.lease(now.saturating_add(lease));
+        lease.looked = self
+            .repository_leases
+            .get(&claimed.repository)
+            .and_then(|held| held.looked);
         self.repository_leases.insert(claimed.repository, lease);
         Some(Claim {
             condemned: claimed.condemned,
@@ -181,7 +214,8 @@ impl DirectoryPurge for MemoryDirectoryPurge {
         Ok(claimed.or_else(|| directory.claim_organisation(due.deletion, now, lease)))
     }
 
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError> {
+        let until = (self.clock)().saturating_add(lease);
         lock(&self.directory)
             .held(&claim.condemned, claim.token)?
             .until = until;
@@ -195,6 +229,21 @@ impl DirectoryPurge for MemoryDirectoryPurge {
     ) -> Result<u64, DirectoryPurgeError> {
         lock(&self.directory).holds_repository(repository, token)?;
         Ok(0)
+    }
+
+    async fn record_look(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+        now: i64,
+    ) -> Result<(), DirectoryPurgeError> {
+        let mut directory = lock(&self.directory);
+        directory.holds_repository(repository, token)?;
+        if let Some(held) = directory.repository_leases.get_mut(&repository) {
+            held.looked = Some(now);
+            held.until = now;
+        }
+        Ok(())
     }
 
     async fn remove_repository(

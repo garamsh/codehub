@@ -8,10 +8,10 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresCheckPlanning, PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData,
+    PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets,
+    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -48,6 +48,10 @@ pub struct Harness {
     pub principals: Arc<PostgresPrincipalDirectory>,
     /// The collection marks.
     pub marks: Arc<PostgresCollectionMarks>,
+    /// The grants and holds of uploads.
+    pub holds: Arc<PostgresContentHolds>,
+    /// The job secrets.
+    pub job_secrets: Arc<PostgresJobSecrets>,
     /// Organisation membership and grants.
     pub membership: Arc<PostgresMembership>,
     /// The authorisation decision.
@@ -56,6 +60,8 @@ pub struct Harness {
     pub registry: Arc<PostgresRunnerRegistry>,
     /// The job queue.
     pub queue: Arc<PostgresJobQueue>,
+    /// The check planning, over the queue's jobs.
+    pub planning: Arc<PostgresCheckPlanning>,
     /// The cache refs.
     pub cache_refs: Arc<PostgresCacheRefs>,
     /// The release refs.
@@ -101,11 +107,14 @@ impl Harness {
             identity: Arc::new(MemoryIdentityVerification::default()),
             principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
             marks: Arc::new(PostgresCollectionMarks::new(&database)),
+            holds: Arc::new(PostgresContentHolds::new(&database)),
+            job_secrets: Arc::new(PostgresJobSecrets::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
             // One run a page, so a test with more than one run reads more than one page.
             queue: Arc::new(PostgresJobQueue::new(&database).reading_runs_by(1)),
+            planning: Arc::new(PostgresCheckPlanning::new(&database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
             releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
@@ -136,12 +145,15 @@ impl Deployment for Harness {
     type Delivery = ();
     type Registry = PostgresRunnerRegistry;
     type Queue = PostgresJobQueue;
+    type Planning = PostgresCheckPlanning;
     type CacheRefs = PostgresCacheRefs;
     type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
     type Principals = PostgresPrincipalDirectory;
     type Packages = PostgresPackageIndex;
     type Marks = PostgresCollectionMarks;
+    type Holds = PostgresContentHolds;
+    type Secrets = PostgresJobSecrets;
 
     async fn start() -> Self {
         Self::new().await
@@ -191,6 +203,14 @@ impl Deployment for Harness {
         &self.marks
     }
 
+    fn holds(&self) -> &Arc<PostgresContentHolds> {
+        &self.holds
+    }
+
+    fn job_secrets(&self) -> &Arc<PostgresJobSecrets> {
+        &self.job_secrets
+    }
+
     fn membership(&self) -> &Arc<PostgresMembership> {
         &self.membership
     }
@@ -217,6 +237,10 @@ impl Deployment for Harness {
 
     fn queue(&self) -> &Arc<PostgresJobQueue> {
         &self.queue
+    }
+
+    fn planning(&self) -> &Arc<PostgresCheckPlanning> {
+        &self.planning
     }
 
     fn cache_refs(&self) -> &Arc<PostgresCacheRefs> {

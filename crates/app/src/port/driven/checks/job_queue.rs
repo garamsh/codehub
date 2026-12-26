@@ -1,4 +1,6 @@
-//! The job queue: the jobs of landed changesets, handed to runners one at a time (ADR 0034).
+//! The job queue: the jobs of landed changesets, handed to runners one at a time (ADR 0034), and
+//! the runs of workspaces. Which job waits, is queued, passes from the result cache or is skipped
+//! is the check planning's to record (`check_planning.rs`).
 //!
 //! Every operation that depends on time takes `now` in seconds since 1970-01-01T00:00:00Z. The
 //! queue never reads a clock, and it never moves a job on its own: a lapsed lease or a passed
@@ -7,8 +9,7 @@
 use std::fmt;
 
 use crate::domain::access::principal::PrincipalId;
-use crate::domain::checks::check::CheckKey;
-use crate::domain::checks::job::{Heartbeat, Job, JobId, JobResult, NewJob, Resolution};
+use crate::domain::checks::job::{Heartbeat, Job, JobId, JobResult};
 use crate::domain::checks::job_token::JobTokenHash;
 use crate::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
 use crate::domain::checks::run::{NewRun, Run, RunId, RunResult};
@@ -16,7 +17,6 @@ use crate::domain::checks::runner::RegistrationId;
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::Instance;
 use crate::domain::source::file::File;
-use crate::domain::source::revert::Revert;
 use crate::domain::tenancy::name::{DraftName, OrganisationName};
 use crate::domain::tenancy::repository::RepositoryId;
 
@@ -24,7 +24,10 @@ use crate::domain::tenancy::repository::RepositoryId;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
     /// A check's job.
-    Check,
+    Check {
+        /// How many times a runner has claimed it, this claim included (ADR 0094).
+        attempt: u32,
+    },
     /// A run's job.
     Run,
 }
@@ -53,53 +56,11 @@ pub enum Reporter {
 /// Holds the jobs.
 #[async_trait::async_trait]
 pub trait JobQueue: Send + Sync {
-    /// Records `jobs` as waiting, for [`JobQueue::resolve`] to queue, and returns their identifiers
-    /// in the order given. Identifiers grow with the order recorded. A waiting job is not claimed.
-    ///
-    /// A job is unique by its repository, changeset and check, the check by folder and name:
-    /// where one is held already it is left as it is, and its identifier is returned.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::Backend`] where the queue fails; no job is then queued.
-    async fn queue(&self, jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError>;
-
-    /// Settles the waiting `job` as `resolution` says: queued for a runner under its key, passed
-    /// from the cache with the output tree of the run that passed, or skipped. Returns whether it
-    /// did; `false` where `job` is no longer waiting, which leaves it as it is.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::NotFound`] where there is no such job.
-    async fn resolve(&self, job: JobId, resolution: Resolution) -> Result<bool, JobQueueError>;
-
-    /// The output tree of a run in `repository` that passed with `key`; `None` where none did.
-    /// Only a run that passed answers: a failed, timed-out or cancelled run is never cached, and
-    /// neither is a result taken from the cache, which stands for the run it took it from.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::Backend`] where the queue fails.
-    async fn passed_with_key(
-        &self,
-        repository: RepositoryId,
-        key: CheckKey,
-    ) -> Result<Option<Address>, JobQueueError>;
-
-    /// Records `job` as failed without running it, with `output` as what it says, and returns it
-    /// as recorded.
-    ///
-    /// Where the check already has a job in the changeset, that job is returned unchanged.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::Backend`] where the queue fails.
-    async fn record_failed(&self, job: NewJob, output: Vec<u8>) -> Result<Job, JobQueueError>;
-
-    /// Gives the oldest queued job that one of `registrations` matches to that registration for
-    /// `lease` seconds from `now`, and returns it as running. Its deadline is its check's timeout
-    /// from `now`. `None` where no queued job matches. `token` and the instance `runner` names are
-    /// recorded with the claim in place of any earlier ones.
+    /// Gives the oldest queued job that one of `registrations` matches, and that its last
+    /// [`JobQueue::release`] does not hold back at `now`, to that registration for `lease` seconds
+    /// from `now`, and returns it as running. Its deadline is its check's timeout from `now`. `None`
+    /// where no queued job matches. `token` and the instance `runner` names are recorded with the
+    /// claim in place of any earlier ones.
     ///
     /// The registrations and their pools count as they are when the job is taken: one that was
     /// removed, or whose pool asks more isolation than `runner` states, matches nothing.
@@ -168,36 +129,6 @@ pub trait JobQueue: Send + Sync {
         organisation: &OrganisationName,
         job: JobId,
     ) -> Result<Job, JobQueueError>;
-
-    /// Reserves the revert of the changeset `job` belongs to, for `job`. Of all the jobs of one
-    /// changeset, however many ask at once, exactly one is answered `true`; the others are
-    /// answered `false`. A reservation is never released, so a revert that failed after it is not
-    /// tried again.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::NotFound`] where there is no such job.
-    async fn reserve_revert(&self, job: JobId) -> Result<bool, JobQueueError>;
-
-    /// Records `revert` with the result of `job` and returns the job as it now stands, which
-    /// completes the reservation of the revert. A later record for the same job replaces the
-    /// earlier one.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::NotFound`] where there is no such job.
-    async fn record_revert(&self, job: JobId, revert: Revert) -> Result<Job, JobQueueError>;
-
-    /// The jobs of `changeset` in `repository`, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// [`JobQueueError::Backend`] where the queue fails.
-    async fn of_changeset(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Vec<Job>, JobQueueError>;
 
     /// Records `run` as queued for a runner and returns it as recorded. Its identifier comes from
     /// the sequence the jobs are numbered by.
@@ -380,12 +311,19 @@ pub trait JobQueue: Send + Sync {
     ) -> Result<Vec<InstanceRecord>, JobQueueError>;
 
     /// Gives the running job or run `job` back to the queue, unchanged and with no runner, where
-    /// one of `runners` holds it.
+    /// one of `runners` holds it. A job, not a run, is then not claimed before `now` and the
+    /// [`release_wait`](crate::domain::checks::job::release_wait) of the times it has been given
+    /// back, this one included.
     ///
     /// # Errors
     ///
     /// [`JobQueueError::NotFound`] where `job` is not running under one of `runners`.
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError>;
+    async fn release(
+        &self,
+        job: JobId,
+        runners: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError>;
 
     /// Those of `jobs` that are jobs or runs of one of `organisations` which a runner holds: running,
     /// or a run being written back.

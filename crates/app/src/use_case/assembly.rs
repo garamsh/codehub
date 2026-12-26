@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::domain::access::spiffe::SpiffeGrants;
 use crate::domain::tenancy::deletion::Retention;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::identity_verification::IdentityVerification;
@@ -11,6 +12,7 @@ use crate::port::driven::access::membership::Membership;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
@@ -30,6 +32,7 @@ use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
+use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
 use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
 use crate::use_case::source::kept_objects::KeptObjects;
@@ -65,6 +68,8 @@ pub struct Assembly {
     pub releases: Arc<dyn ReleaseRefs>,
     /// Holds the jobs.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks of each landing, over the same jobs.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Holds the cache refs.
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Finds the callers' registrations.
@@ -94,6 +99,8 @@ pub struct Assembly {
     /// How long a workspace is held without a record before it expires; `None` where expiry is
     /// off. Source control tells it; [`crate::use_case::source::expiry`] does the closing.
     pub idle_expiry: Option<Duration>,
+    /// Which SPIFFE IDs each organisation may register a runner by.
+    pub spiffe: SpiffeGrants,
 }
 
 /// The source control the application ships: the landing of checks queued after each landing.
@@ -173,6 +180,7 @@ impl Assembly {
                 releases: Arc::clone(&self.releases),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
+                definitions: Arc::clone(&self.definitions),
             },
             self.max_upload_size,
         )
@@ -200,6 +208,7 @@ impl Assembly {
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),
+            planning: Arc::clone(&self.planning),
             definitions: Arc::clone(&self.definitions),
             owed: Arc::clone(&self.owed),
         }
@@ -213,6 +222,7 @@ impl Assembly {
             directory: Arc::clone(&self.directory),
             authorisation: Arc::clone(&self.authorisation),
             principals: Arc::clone(&self.principals),
+            spiffe: self.spiffe.clone(),
         })
     }
 
@@ -222,6 +232,7 @@ impl Assembly {
             JobsAdapters {
                 registry: Arc::clone(&self.registry),
                 queue: Arc::clone(&self.queue),
+                planning: Arc::clone(&self.planning),
                 cache_refs: Arc::clone(&self.cache_refs),
                 objects: Arc::clone(&self.objects),
                 derived: Arc::clone(&self.derived),
@@ -238,11 +249,23 @@ impl Assembly {
         .with_max_file_size(self.max_file_size)
     }
 
+    /// The secrets port over `vault`, where the job secrets are kept and sealed (ADR 0111); the
+    /// jobs port hands the same vault's secrets to trusted jobs through
+    /// [`JobsService::with_secrets`].
+    pub fn secrets(&self, vault: JobSecretVault) -> SecretsService {
+        SecretsService::new(SecretsAdapters {
+            directory: Arc::clone(&self.directory),
+            authorisation: Arc::clone(&self.authorisation),
+            vault,
+        })
+    }
+
     /// The checks port.
     pub fn checks(&self) -> ChecksService {
         ChecksService::new(
             ChecksAdapters {
                 queue: Arc::clone(&self.queue),
+                planning: Arc::clone(&self.planning),
                 log: Arc::clone(&self.log),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),

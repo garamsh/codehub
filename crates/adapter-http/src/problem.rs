@@ -6,6 +6,7 @@ use app::port::driven::access::authorisation_decision::AuthorisationError;
 use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driven::access::membership::{Access, MembershipError};
 use app::port::driven::access::principal_directory::PrincipalDirectoryError;
+use app::port::driven::checks::check_planning::CheckPlanningError;
 use app::port::driven::checks::job_queue::JobQueueError;
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driven::source::changeset_log::ChangesetLogError;
@@ -19,6 +20,7 @@ use app::port::driving::access::members::MembersError;
 use app::port::driving::checks::jobs::JobsError;
 use app::port::driving::checks::runners::RunnersError;
 use app::port::driving::checks::runs::RunsError;
+use app::port::driving::checks::secrets::SecretsError;
 use app::port::driving::checks::{ChecksError, PlanError};
 use app::port::driving::registry::registry_token::RegistryTokenError;
 use app::port::driving::source::source_control::BlameError;
@@ -386,6 +388,7 @@ impl From<AccessError> for Problem {
                     Access::ImagePush => "image_push",
                     Access::Release => "release",
                     Access::Propose => "propose",
+                    Access::Secrets => "secrets",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,
@@ -624,6 +627,22 @@ impl From<ProposalError> for Problem {
     }
 }
 
+impl From<SecretsError> for Problem {
+    fn from(error: SecretsError) -> Self {
+        match error {
+            SecretsError::Access(error) => error.into(),
+            SecretsError::Full => Self::conflict(error.to_string()),
+            SecretsError::Disabled => Self::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "job secrets are off: no key to seal them with is configured",
+            ),
+            SecretsError::NotFound(_) => Self::not_found(error.to_string()),
+            SecretsError::Sealer(_) => Self::unavailable("the job secrets' key cannot be reached"),
+            SecretsError::Store(_) => Self::failed(&error),
+        }
+    }
+}
+
 impl From<ReleaseError> for Problem {
     fn from(error: ReleaseError) -> Self {
         match error {
@@ -670,6 +689,17 @@ impl From<JobQueueError> for Problem {
     }
 }
 
+impl From<CheckPlanningError> for Problem {
+    fn from(error: CheckPlanningError) -> Self {
+        match error {
+            CheckPlanningError::NotFound(id) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no job {id}"))
+            }
+            CheckPlanningError::Backend(_) => Self::failed(&error),
+        }
+    }
+}
+
 impl From<RunnersError> for Problem {
     fn from(error: RunnersError) -> Self {
         match error {
@@ -678,6 +708,8 @@ impl From<RunnersError> for Problem {
             RunnersError::Registry(error) => error.into(),
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
+            RunnersError::Entropy => Self::failed(&error),
+            RunnersError::NotGranted => Self::forbidden(error.to_string()),
         }
     }
 }
@@ -685,6 +717,7 @@ impl From<RunnersError> for Problem {
 impl From<JobsError> for Problem {
     fn from(error: JobsError) -> Self {
         match error {
+            JobsError::Acting => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::NotRegistered => Self::new(
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
@@ -695,6 +728,7 @@ impl From<JobsError> for Problem {
                 Self::bad_request("the report names an object the store does not hold")
             }
             JobsError::Queue(error) => error.into(),
+            JobsError::Planning(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
             JobsError::Drafts(error) => error.into(),
@@ -710,6 +744,16 @@ impl From<JobsError> for Problem {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
+            JobsError::Untrusted(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
+            JobsError::Secrets(_) => Self::unavailable("the job secrets cannot be read now"),
+            JobsError::NoIdentityTokens => Self::not_found(error.to_string()),
+            JobsError::NotACheck(_) | JobsError::FolderNotText(_) => {
+                Self::new(StatusCode::FORBIDDEN, error.to_string())
+            }
+            // The reason names where the key is kept, which is no business of a job.
+            JobsError::IdentityToken(_) => {
+                Self::unavailable("the identity token cannot be signed now").because(&error)
+            }
             JobsError::Entropy
             | JobsError::CacheRefs(_)
             | JobsError::Objects(_)
@@ -726,9 +770,11 @@ impl From<ChecksError> for Problem {
         match error {
             ChecksError::Access(error) => error.into(),
             ChecksError::Queue(error) => error.into(),
+            ChecksError::Planning(error) => error.into(),
             ChecksError::Log(error) => error.into(),
             ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
+            ChecksError::Derived(error) => error.into(),
         }
     }
 }
@@ -740,12 +786,15 @@ impl From<PlanError> for Problem {
             PlanError::Drafts(error) => error.into(),
             PlanError::Derived(error) => error.into(),
             PlanError::Objects(error) => error.into(),
-            PlanError::Queue(error) => error.into(),
+            PlanError::Planning(error) => error.into(),
             PlanError::Log(error) => error.into(),
             PlanError::Definitions { file, reason } => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("{file}: {reason}"),
             ),
+            hidden @ PlanError::HiddenDefinitions => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, hidden.to_string())
+            }
         }
     }
 }

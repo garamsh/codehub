@@ -107,6 +107,26 @@ impl Repository {
         self.folder(&[(kind, name, object)])
     }
 
+    /// The line Git names where it cannot read `content` as a config file (`git config --blob`,
+    /// read as `fsck` reads a `.gitmodules`), or `None` where it reads it.
+    #[cfg(test)]
+    fn config_line(&self, content: &[u8]) -> Option<usize> {
+        let blob = self.write(ObjectKind::File, content).to_hex();
+        let output = self
+            .git(&["config", "--blob", &blob, "--list"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("error: bad config line "))
+            .and_then(|rest| rest.split(' ').next())
+            .map(|number| number.parse().unwrap());
+        assert_eq!(line.is_some(), !output.status.success(), "{stderr}");
+        line
+    }
+
     /// The lines of `git fsck` that report an error or a warning.
     #[cfg(test)]
     fn fsck(&self) -> Vec<String> {
@@ -264,11 +284,11 @@ fn refuses_a_name_not_in_utf8_and_names_and_paths_too_long_where_git_checks_less
 fn refuses_a_link_whose_target_breaks_the_rule_of_adr_0107() {
     assert_eq!(
         check_record(&[b"l"], EntryKind::Symlink, b"../x"),
-        Err(RecordError::Link(link_target::TargetError::Escapes))
+        Err(RecordError::Link(layout_rule::link::TargetError::Escapes))
     );
     assert_eq!(
         check_record(&[b"l"], EntryKind::Symlink, b"/etc"),
-        Err(RecordError::Link(link_target::TargetError::Absolute))
+        Err(RecordError::Link(layout_rule::link::TargetError::Absolute))
     );
     // Control: the same target from a folder one below the root stays inside the repository.
     assert_eq!(
@@ -424,4 +444,353 @@ fn refuses_a_folder_above_32_mib() {
     let larger = Folder::new(vec![entry; count + 1]).unwrap();
     assert!(larger.to_bytes().len() > MAX_FOLDER);
     assert_eq!(check_folder(&larger), Err(RecordError::FolderTooLarge));
+}
+
+/// A `.gitmodules` of one submodule `a` at path `a`, with `line` after its path.
+#[cfg(test)]
+fn modules(line: &[u8]) -> Vec<u8> {
+    [&b"[submodule \"a\"]\n\tpath = a\n\t"[..], line, b"\n"].concat()
+}
+
+/// Asserts that `.gitmodules` of `content` is refused with `error`, and that `git fsck` reports
+/// `message` of it.
+#[cfg(test)]
+fn assert_refused_as_git_fsck(content: &[u8], error: RecordError, message: &str) {
+    let shown = String::from_utf8_lossy(content);
+    assert_eq!(
+        check_record(&[b".gitmodules"], EntryKind::Regular, content),
+        Err(error),
+        "{shown:?}"
+    );
+    let report = fsck_of(EntryKind::Regular, b".gitmodules", content);
+    assert!(reports(&report, message), "{shown:?}: {report:?}");
+}
+
+/// Asserts that `.gitmodules` of `content` is recorded, and that `git fsck` reports nothing of
+/// it.
+#[cfg(test)]
+fn assert_taken_as_git_fsck(content: &[u8]) {
+    let shown = String::from_utf8_lossy(content);
+    assert_eq!(
+        check_record(&[b".gitmodules"], EntryKind::Regular, content),
+        Ok(()),
+        "{shown:?}"
+    );
+    assert_eq!(
+        fsck_of(EntryKind::Regular, b".gitmodules", content),
+        Vec::<String>::new(),
+        "{shown:?}"
+    );
+}
+
+/// Whether the `git` on the path checks a URL `git-remote-curl` would take with
+/// `url_normalize`, as Git 2.44.0 and later do, rather than with `credential_from_url_gently`.
+#[cfg(test)]
+fn git_normalizes_urls() -> bool {
+    let output = Command::new("git").arg("--version").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut numbers = text
+        .trim()
+        .strip_prefix("git version ")
+        .unwrap()
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    (numbers.next().unwrap(), numbers.next().unwrap()) >= (2, 44)
+}
+
+#[test]
+fn takes_a_plain_dot_gitmodules_as_git_fsck_does() {
+    let plain = b"# Submodules\n\
+        [submodule \"lib/one\"]\n\
+        \tpath = lib/one\n\
+        \turl = ../one.git\n\
+        \tupdate = rebase\n\
+        [submodule \"two\"]\n\
+        \tpath = two ; a comment\n\
+        \turl = \"https://example.com/two.git\"\r\n\
+        \tbranch = main\n\
+        \tshallow\n\
+        [submodule.three]\n\
+        \tURL = git@example.com:three.git\n\
+        \tupdate = merge\n";
+    assert_taken_as_git_fsck(plain);
+    // The same file that the parser checks in another folder.
+    assert_eq!(
+        check_record(&[b"a", b".gitmodules"], EntryKind::Regular, plain),
+        Ok(())
+    );
+}
+
+#[test]
+fn refuses_a_submodule_name_git_fsck_disallows() {
+    for name in [
+        &b""[..],
+        b"..",
+        b"../a",
+        b"a/..",
+        b"a/../b",
+        b"a\\\\..",
+        b"..\\\\a",
+    ] {
+        let content = [&b"[submodule \""[..], name, b"\"]\n\tpath = a\n"].concat();
+        assert_refused_as_git_fsck(&content, RecordError::GitmodulesName, "gitmodulesName");
+    }
+    // Any key names the submodule, one with no value included; the name comes before the URL.
+    assert_refused_as_git_fsck(
+        b"[submodule \"..\"]\n\tshallow\n",
+        RecordError::GitmodulesName,
+        "gitmodulesName",
+    );
+    assert_refused_as_git_fsck(
+        b"[submodule \"..\"]\n\turl = -x\n",
+        RecordError::GitmodulesName,
+        "gitmodulesName",
+    );
+    // A `.gitmodules` in a folder is checked too.
+    assert_eq!(
+        check_record(
+            &[b"a", b".gitmodules"],
+            EntryKind::Executable,
+            b"[submodule \"..\"]\n\tpath = a\n"
+        ),
+        Err(RecordError::GitmodulesName)
+    );
+    // Control: names with dots that are no part `..`, and a variable of no submodule.
+    for name in [&b"."[..], b"..a", b"a..", b"a/..b", b"...", b"a.b"] {
+        let content = [&b"[submodule \""[..], name, b"\"]\n\tpath = a\n"].concat();
+        assert_taken_as_git_fsck(&content);
+    }
+    assert_taken_as_git_fsck(b"[submodule]\n\tpath = -a\n[other \"..\"]\n\tpath = -a\n");
+    // Git reads a variable's name up to a NUL, so this one names no submodule.
+    assert_taken_as_git_fsck(b"[submodule \"a\0b\"]\n\tpath = -a\n");
+    // The same name in another file is no submodule's.
+    assert_eq!(
+        check_record(
+            &[b"modules"],
+            EntryKind::Regular,
+            b"[submodule \"..\"]\n\tpath = a\n"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn refuses_a_submodule_url_git_fsck_disallows() {
+    for url in [
+        &b"-x"[..],
+        b"--upload-pack=x",
+        // A newline once decoded, in a relative URL or a `git://` one.
+        b"./a%0ab",
+        b"../a%0A",
+        b"git://example.com/%0a",
+        b"./a\\nb",
+        // `../` that reach past the root to a `:` or a `/`.
+        b"../:x",
+        b"..//x",
+        b"./../../:x",
+        b"..\\\\/x",
+        // A URL `git-remote-curl` would take, with no host or a newline.
+        b"https:///example.com/a",
+        b"http::https:///a",
+        b"https://example.com/%0a",
+        b"https://a%0a@example.com/",
+        // The value ends at a NUL, and the host with it.
+        b"http://\0@example.com/",
+    ] {
+        assert_refused_as_git_fsck(
+            &modules(&[b"url = ", url].concat()),
+            RecordError::GitmodulesUrl,
+            "gitmodulesUrl",
+        );
+    }
+    // Keys are read without case, quotes, escapes and continued lines are read, and a section of
+    // the old form names a submodule.
+    for content in [
+        &b"[Submodule \"a\"]\n\tURL = -x\n"[..],
+        b"[submodule \"a\"]\n\turl = \"-x\"\n",
+        b"[submodule.a]\n\turl = -x\n",
+        b"[submodule \"a\"]\n\turl = ./a\\\n%0a\n",
+    ] {
+        assert_refused_as_git_fsck(content, RecordError::GitmodulesUrl, "gitmodulesUrl");
+    }
+    // Control: relative URLs whose `../` stay below the root, or that only start with `./`, and
+    // URLs of the forms Git takes, and a dash after an escaped quote.
+    for url in [
+        &b"../a"[..],
+        b"../../a/b",
+        b"./:x",
+        b"../a:b",
+        b"a-",
+        b"%0a",
+        b"ssh://example.com/%0a",
+        b"git://example.com/a",
+        b"https://example.com/a.git",
+        b"https://user:pass@example.com:8443/a?b#c",
+        b"http::https://example.com/a",
+        b"ftp://example.com/a",
+        b"\\\"-x",
+    ] {
+        assert_taken_as_git_fsck(&modules(&[b"url = ", url].concat()));
+    }
+}
+
+#[test]
+fn refuses_a_curl_url_that_either_git_2_43_or_git_2_56_disallows() {
+    // Git 2.44.0 and later refuse what `url_normalize` does not take; Git 2.43.0 took these.
+    for url in [
+        &b"https://exa mple.com/"[..],
+        b"https://example.com:99999/",
+        b"https://example.com:0/",
+        b"https://example.com/%zz",
+        b"https://example.com/../a",
+        // Git 2.43.0 decodes a part only after its first `:`.
+        b"https://example.com/a%0a:b",
+    ] {
+        let content = modules(&[b"url = ", url].concat());
+        assert_eq!(
+            check_record(&[b".gitmodules"], EntryKind::Regular, &content),
+            Err(RecordError::GitmodulesUrl),
+            "{url:?}"
+        );
+        let report = fsck_of(EntryKind::Regular, b".gitmodules", &content);
+        assert_eq!(
+            reports(&report, "gitmodulesUrl"),
+            git_normalizes_urls(),
+            "{url:?}"
+        );
+    }
+    // Git 2.43.0 refuses, where `credential_from_url_gently` reads the URL, an empty host and a
+    // newline that a later `..` takes away; Git 2.44.0 and later take them.
+    for url in [&b"http::file:///a"[..], b"https://example.com/%0a/.."] {
+        let content = modules(&[b"url = ", url].concat());
+        assert_eq!(
+            check_record(&[b".gitmodules"], EntryKind::Regular, &content),
+            Err(RecordError::GitmodulesUrl),
+            "{url:?}"
+        );
+        let report = fsck_of(EntryKind::Regular, b".gitmodules", &content);
+        assert_eq!(
+            reports(&report, "gitmodulesUrl"),
+            !git_normalizes_urls(),
+            "{url:?}"
+        );
+    }
+    // Control: what both take, escapes and dot segments included.
+    for url in [
+        &b"https://EXAMPLE.com:443/a/./b/../c"[..],
+        b"https://example.com:00080/%41",
+        b"https://[::1]:8080/a",
+        b"http::http://example.com/a%20b",
+    ] {
+        assert_taken_as_git_fsck(&modules(&[b"url = ", url].concat()));
+    }
+}
+
+#[test]
+fn refuses_a_submodule_path_starting_with_a_dash_as_git_fsck_does() {
+    assert_refused_as_git_fsck(
+        b"[submodule \"a\"]\n\tpath = -a\n",
+        RecordError::GitmodulesPath,
+        "gitmodulesPath",
+    );
+    assert_refused_as_git_fsck(
+        b"[submodule \"a\"]\n\tpath =   \"-a\"  \n",
+        RecordError::GitmodulesPath,
+        "gitmodulesPath",
+    );
+    // Control: a dash further on, and a path with no value.
+    assert_taken_as_git_fsck(b"[submodule \"a\"]\n\tpath = a-\n");
+    assert_taken_as_git_fsck(b"[submodule \"a\"]\n\tpath\n");
+}
+
+#[test]
+fn refuses_a_submodule_update_command_as_git_fsck_does() {
+    for setting in [&b"!sh -c x"[..], b"!", b"\"!x\""] {
+        assert_refused_as_git_fsck(
+            &modules(&[b"update = ", setting].concat()),
+            RecordError::GitmodulesUpdate,
+            "gitmodulesUpdate",
+        );
+    }
+    // Control: the settings Git takes, a `!` further on, and an update with no value.
+    for setting in [
+        &b"update = checkout"[..],
+        b"update = rebase",
+        b"update = merge",
+        b"update = none",
+        b"update = x!",
+        b"update",
+    ] {
+        assert_taken_as_git_fsck(&modules(setting));
+    }
+}
+
+#[test]
+fn refuses_a_dot_gitmodules_git_cannot_read_at_the_line_git_could_not_read() {
+    let repository = Repository::new("config");
+    // Each case with the line refused at and the line `git config` names, one more where the
+    // section header is not closed at its newline or at the end.
+    for (content, line, git_line) in [
+        (&b"[submodule \"a\"\n\tpath = a\n"[..], 1, 2),
+        (b"[submodule \"a]\n", 1, 1),
+        (b"[submodule \"a\"]\n\tpath = \"a\n", 2, 2),
+        (b"[submodule \"a\"]\n\tpath = \\q\n", 2, 2),
+        (b"[submodule \"a\"]\n\t1path = a\n", 2, 2),
+        (b"[submodule \"a\"]\n\tpath a\n", 2, 2),
+        (b"[]\n", 1, 1),
+        (b"[submodule \"a\"]\n\tpath = a\n[", 3, 4),
+        (
+            b"[submodule \"a\"]\r\n\tpath = a\r\n\n\t1path = a\r\n",
+            4,
+            4,
+        ),
+        // Where `char` is signed, Git does not skip a byte order mark.
+        (b"\xef\xbb\xbf[submodule \"a\"]\n\tpath = a\n", 1, 1),
+    ] {
+        let shown = String::from_utf8_lossy(content);
+        let refused = check_record(&[b".gitmodules"], EntryKind::Regular, content);
+        assert_eq!(
+            refused,
+            Err(RecordError::GitmodulesParse { line }),
+            "{shown:?}"
+        );
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .ends_with(&format!(": line {line}")),
+            "{shown:?}"
+        );
+        let report = fsck_of(EntryKind::Regular, b".gitmodules", content);
+        if cfg!(target_arch = "x86_64") || !content.starts_with(b"\xef") {
+            assert!(reports(&report, "gitmodulesParse"), "{shown:?}: {report:?}");
+            assert_eq!(repository.config_line(content), Some(git_line), "{shown:?}");
+        }
+    }
+    // Where `char` is signed, Git reads the byte 0xff as the end, so Gits read it differently;
+    // the line is the one that holds it.
+    assert_eq!(
+        check_record(
+            &[b".gitmodules"],
+            EntryKind::Regular,
+            &modules(b"url = ../\xff")
+        ),
+        Err(RecordError::GitmodulesParse { line: 3 })
+    );
+    // What breaks a rule before Git stops reading is that rule's.
+    assert_refused_as_git_fsck(
+        b"[submodule \"a\"]\n\turl = -x\n[broken\n",
+        RecordError::GitmodulesUrl,
+        "gitmodulesUrl",
+    );
+    // Control: an empty file, one of comments, a value continued over two lines, and bytes
+    // beyond ASCII in a value.
+    for content in [
+        &b""[..],
+        b"; only\n# comments",
+        b"[submodule \"a\"]\n\tpath = a\\\nb\n",
+        b"[submodule \"a\"]\n\tpath = \xc3\xa9\n",
+    ] {
+        assert_taken_as_git_fsck(content);
+    }
 }

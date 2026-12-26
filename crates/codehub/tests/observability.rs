@@ -353,7 +353,20 @@ async fn first_error(server: &Server) -> Value {
 async fn a_decision_point_that_refuses_or_is_down_is_logged_with_the_action_and_why_and_no_token() {
     let bearers = Arc::new(Mutex::new(Vec::new()));
     let stub = refusing_decision_point(Arc::clone(&bearers)).await;
-    let secret = "decision-point-client-secret-91d0";
+    let key = test_support::signing_key();
+    let key_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "{}.pem",
+        test_support::unique("decision-point-key")
+    ));
+    std::fs::write(&key_file, &key).unwrap();
+    let key_file = key_file.to_str().unwrap();
+    // A line of the key's PEM body, which no log line may hold.
+    let key_line = String::from_utf8(key.clone())
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
     // Nothing listens on the discard port.
     for (decision_point, why) in [
         (stub.clone(), "400 Bad Request"),
@@ -367,8 +380,9 @@ async fn a_decision_point_that_refuses_or_is_down_is_logged_with_the_action_and_
                 ("CODEHUB_AUTHORISATION", "authzen"),
                 ("CODEHUB_AUTHZEN_URL", &decision_point),
                 ("CODEHUB_AUTHZEN_TOKEN_ENDPOINT", &token_endpoint),
-                ("CODEHUB_AUTHZEN_CLIENT_ID", "codehub"),
-                ("CODEHUB_AUTHZEN_CLIENT_SECRET", secret),
+                ("CODEHUB_AUTHZEN_CLIENT_ID", "codehub-{organisation}"),
+                ("CODEHUB_AUTHZEN_KEY_FILE", key_file),
+                ("CODEHUB_AUTHZEN_ISSUER", &stub),
             ],
         );
         let token = token("alice").await;
@@ -395,7 +409,7 @@ async fn a_decision_point_that_refuses_or_is_down_is_logged_with_the_action_and_
         for (what, held) in [
             ("the caller's token", token.as_str()),
             ("the decision point's token", DECISION_TOKEN),
-            ("the client secret", secret),
+            ("the client's key", key_line.as_str()),
         ] {
             assert!(!lines.contains(held), "{what} is logged: {lines}");
         }

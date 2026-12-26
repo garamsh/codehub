@@ -17,7 +17,7 @@ use crate::port::driven::tenancy::repository_directory::{DirectoryError, Reposit
 use crate::port::driving::access::AccessError;
 use crate::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
 use crate::use_case::access::administration::Administration;
-use crate::use_case::access::{allowed, require};
+use crate::use_case::access::{allowed, decide, require};
 use crate::use_case::tenancy::relay::Delivery;
 
 /// The driven ports the repositories are built over.
@@ -90,7 +90,7 @@ impl RepositoriesService {
         let resource = Resource::Organisation(organisation.clone());
         let may_create = allowed(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::CreateOrganisation,
             &resource,
         )
@@ -141,7 +141,7 @@ impl RepositoriesService {
             name: repository.clone(),
             repository: id,
         };
-        let subject = caller.principal();
+        let subject = caller;
         let may = |action| allowed(&*self.authorisation, subject, action, &resource);
         if may(Action::DeleteRepository)
             .await
@@ -163,7 +163,7 @@ impl RepositoriesService {
     ) -> Result<(), RepositoriesError> {
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::DeleteOrganisation,
             &Resource::Organisation(name.clone()),
         )
@@ -187,7 +187,7 @@ impl Repositories for RepositoriesService {
     ) -> Result<(), RepositoriesError> {
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::CreateOrganisation,
             &Resource::Organisation(name.clone()),
         )
@@ -215,7 +215,7 @@ impl Repositories for RepositoriesService {
     ) -> Result<RepositoryId, RepositoriesError> {
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::CreateRepository,
             &Resource::Organisation(organisation.clone()),
         )
@@ -256,9 +256,7 @@ impl Repositories for RepositoriesService {
             name: repository.clone(),
             repository: id,
         };
-        match self
-            .authorisation
-            .decide(caller.principal(), Action::Read, &resource)
+        match decide(&*self.authorisation, caller, Action::Read, &resource)
             .await
             .map_err(AccessError::from)?
         {
