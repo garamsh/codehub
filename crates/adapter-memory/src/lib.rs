@@ -39,7 +39,7 @@ pub use collection_marks::MemoryCollectionMarks;
 pub use derived_data::MemoryDerivedData;
 pub use directory_changes::{MemoryDirectoryChanges, ReceivedChange};
 pub use directory_outbox::MemoryDirectoryOutbox;
-pub use directory_purge::MemoryDirectoryPurge;
+pub use directory_purge::{DirectoryClock, MemoryDirectoryPurge};
 pub use draft_store::MemoryDraftStore;
 pub use identity_verification::MemoryIdentityVerification;
 pub use job_queue::MemoryJobQueue;

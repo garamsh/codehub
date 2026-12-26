@@ -13,7 +13,9 @@ use adapter_zot::{Settings, Store, ZotImages};
 use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
-use app::port::driven::registry::repository_images::{RepositoryImages, RepositoryImagesError};
+use app::port::driven::registry::repository_images::{
+    Holding, RepositoryImages, RepositoryImagesError,
+};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
@@ -22,6 +24,12 @@ use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 const IMAGE: &str = "application/vnd.oci.image.manifest.v1+json";
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
+
+#[cfg(test)]
+/// A hold that never runs short.
+fn held_long<'a>() -> Holding<'a> {
+    Box::pin(async { Duration::MAX })
+}
 
 #[cfg(test)]
 fn env(name: &str) -> String {
@@ -312,11 +320,11 @@ async fn removes_every_manifest_of_the_repository_tagged_or_not_and_no_other_and
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
 
     let first = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     let after_one = left(&registry);
     let second = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     let deleted = registry.deleted.lock().unwrap().clone();
     layouts.remove().await;
@@ -370,7 +378,7 @@ async fn deletes_again_what_was_refused_while_an_index_listed_it() {
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
 
     let purged = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     layouts.remove().await;
 
@@ -399,7 +407,7 @@ async fn fails_where_an_index_outside_the_repository_keeps_listing_a_manifest() 
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
 
     let purged = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     layouts.remove().await;
 
@@ -417,12 +425,12 @@ async fn a_deletion_the_registry_refuses_fails_the_purge_and_the_next_one_finish
     *registry.broken.lock().unwrap() = true;
 
     let refused = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     let after_refusal = left(&registry);
     *registry.broken.lock().unwrap() = false;
     let finished = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     layouts.remove().await;
 
@@ -445,7 +453,10 @@ async fn sends_no_deletion_that_could_outlast_the_hold_on_the_name() {
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
     // Asked before each deletion, which may take a minute: long enough the first time only.
     let asked = AtomicU64::new(0);
-    let held = || Duration::from_secs(61 - asked.fetch_add(1, Ordering::Relaxed));
+    let held = || -> Holding<'_> {
+        let left = Duration::from_secs(61 - asked.fetch_add(1, Ordering::Relaxed));
+        Box::pin(async move { left })
+    };
 
     let purged = images.purge_repository(&organisation, &name, &held).await;
     layouts.remove().await;
@@ -461,7 +472,7 @@ async fn purges_nothing_where_the_repository_holds_no_layout() {
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
 
     images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await
         .unwrap();
 
@@ -483,7 +494,7 @@ async fn fails_where_the_catalogue_lists_a_name_whose_layout_is_not_where_zot_ke
     let (organisation, name) = (org.parse().unwrap(), "app".parse().unwrap());
 
     let purged = images
-        .purge_repository(&organisation, &name, &|| Duration::MAX)
+        .purge_repository(&organisation, &name, &held_long)
         .await;
     raw(Method::DELETE, &elsewhere, Vec::new()).await;
 
