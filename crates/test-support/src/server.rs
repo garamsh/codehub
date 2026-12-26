@@ -14,7 +14,7 @@ pub struct Server {
     child: Child,
     /// The URL the server answers on.
     pub base: String,
-    _stderr: Receiver<String>,
+    stderr: Receiver<String>,
     stdout: Arc<Mutex<Vec<String>>>,
 }
 
@@ -117,11 +117,11 @@ impl Server {
         let mut server = Self {
             child,
             base: String::new(),
-            _stderr: stderr,
+            stderr,
             stdout,
         };
         let line = server
-            ._stderr
+            .stderr
             .recv_timeout(BOUND)
             .expect("codehub printed a line to stderr within the bound");
         let Some(address) = line.strip_prefix("codehub listening on ") else {
@@ -129,6 +129,18 @@ impl Server {
         };
         server.base = format!("http://{address}");
         Ok(server)
+    }
+
+    /// The next line the process writes to standard error after the one that names its address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process writes none within the bound.
+    #[must_use]
+    pub fn next_stderr_line(&self) -> String {
+        self.stderr
+            .recv_timeout(BOUND)
+            .expect("codehub printed another line to stderr within the bound")
     }
 
     /// The lines the process has written to standard output so far.

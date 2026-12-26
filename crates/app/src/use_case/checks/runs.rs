@@ -23,7 +23,7 @@ use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::source::object_store::{Holder, ObjectStore};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::runs::{OutputFile, Runs, RunsError, StartRun, StreamDownloads};
 use crate::use_case::access::{readable_repository, require, require_paths};
@@ -402,7 +402,7 @@ impl Runs for RunsService {
                 Some(stream) => Ok(Some(
                     self.adapters
                         .objects
-                        .download_grant(repository, stream.address)
+                        .download_grant(repository, stream.address, Holder::Client)
                         .await?,
                 )),
                 None => Ok::<_, RunsError>(None),
@@ -433,11 +433,12 @@ impl Runs for RunsService {
                 let download = self
                     .adapters
                     .objects
-                    .download_grant(repository, file.content)
+                    .download_grant(repository, file.content, Holder::Client)
                     .await?;
-                let chunks = chunk_downloads(&*self.adapters.objects, repository, file)
-                    .await
-                    .map_err(RunsError::from)?;
+                let chunks =
+                    chunk_downloads(&*self.adapters.objects, repository, file, Holder::Client)
+                        .await
+                        .map_err(RunsError::from)?;
                 files.push(OutputFile {
                     path,
                     file,

@@ -13,6 +13,7 @@ pub mod post_land_checks;
 mod run_jobs;
 pub mod runners;
 pub mod runs;
+pub mod secrets;
 pub mod tree_checks;
 pub(crate) mod visibility;
 

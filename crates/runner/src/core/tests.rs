@@ -369,6 +369,29 @@ async fn an_agent_that_ended_without_reporting_is_reported_failed_with_its_log()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_job_its_agent_gave_back_is_released_and_not_reported_failed() {
+    // The agent could not fetch the job's secrets, as when OpenBao stalls: the job goes back to
+    // the queue, so no failure is reported and no revert follows from one.
+    let source = Arc::new(Source::with_job());
+    let driver = Arc::new(ends(End::Exited(75)));
+    once(&source, &driver).await.unwrap();
+    assert_eq!(source.reported(), []);
+    assert_eq!(*source.releases.lock().unwrap(), [JobId::new(7)]);
+    assert_eq!(*driver.removed.lock().unwrap(), ["job-7"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_its_agent_reported_is_not_released_whatever_the_agents_code() {
+    // A command may exit with the same code; its agent reports it, so it is not given back.
+    let source = Arc::new(Source::with_job().answering(Ok(Heartbeat::Ended)));
+    once(&source, &Arc::new(ends(End::Exited(75))))
+        .await
+        .unwrap();
+    assert_eq!(source.reported(), []);
+    assert_eq!(*source.releases.lock().unwrap(), []);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_executors_reason_for_the_end_is_reported_with_it() {
     let source = Arc::new(Source::with_job());
     let driver = Arc::new(Runs {

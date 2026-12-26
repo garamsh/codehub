@@ -29,11 +29,14 @@ pub trait ReleaseRefs: Send + Sync {
         name: &ReleaseName,
     ) -> Result<Option<ReleaseRef>, ReleaseRefsError>;
 
-    /// Adds `created` where the repository has no release ref of its name.
+    /// Adds `created` where the repository has no release ref of its name, and none whose name is
+    /// a folder of `created`'s or lies under it ([`ReleaseName::nests_with`]). Of two creations
+    /// that nest with each other, made at once, one is refused.
     ///
     /// # Errors
     ///
-    /// [`ReleaseRefsError::Moved`] where it has one.
+    /// [`ReleaseRefsError::Moved`] where it has one of that name, and
+    /// [`ReleaseRefsError::Nested`] where it has one that nests with it.
     async fn create(
         &self,
         repository: RepositoryId,
@@ -75,6 +78,8 @@ pub enum ReleaseRefsError {
         /// Where the ref points; `None` where there is none of that name.
         current: Option<Address>,
     },
+    /// A release ref whose name nests with the one to be created is held; carries its name.
+    Nested(ReleaseName),
     /// The backend failed; carries a description.
     Backend(String),
 }
@@ -86,6 +91,7 @@ impl fmt::Display for ReleaseRefsError {
                 current: Some(current),
             } => write!(f, "the release ref is at {current}"),
             Self::Moved { current: None } => f.write_str("there is no such release ref"),
+            Self::Nested(held) => write!(f, "the release ref {held} nests with this name"),
             Self::Backend(description) => write!(f, "release refs failed: {description}"),
         }
     }

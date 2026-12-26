@@ -136,6 +136,7 @@ const fn action_name(action: Action) -> &'static str {
         Action::DeleteRepository => "delete_repository",
         Action::Release => "release",
         Action::Propose => "propose",
+        Action::Secrets => "secrets",
     }
 }
 

@@ -29,6 +29,7 @@ const fn action(access: Access) -> Action {
         Access::ImagePush => Action::ImagePush,
         Access::Release => Action::Release,
         Access::Propose => Action::Propose,
+        Access::Secrets => Action::Secrets,
     }
 }
 

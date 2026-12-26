@@ -36,7 +36,7 @@ const REMOVE_POOL: &str = "with own as ( \
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
 /// have been delivered yet.
-const REMOVALS: [&str; 27] = [
+const REMOVALS: [&str; 28] = [
     batch!("collection_marks"),
     batch!("revert_reservations"),
     batch!("npm_dist_tags"),
@@ -49,6 +49,7 @@ const REMOVALS: [&str; 27] = [
     batch!("grants"),
     batch!("team_grants"),
     batch!("public_repositories"),
+    batch!("job_secrets"),
     batch!("cache_refs"),
     batch!("workspace_cache_refs"),
     batch!("drafts"),
@@ -234,26 +235,28 @@ impl DirectoryPurge for PostgresDirectoryPurge {
         }
     }
 
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError> {
         let renewal = match &claim.condemned {
             Condemned::Repository { repository, .. } => self
                 .statements
                 .query(
-                    "update repositories set purge_lease_expires_at = $3 \
+                    "update repositories set purge_lease_expires_at = \
+                     floor(extract(epoch from now()))::bigint + $3 \
                      where id = $1 and purge_claim = $2 and (deleted_at is not null or hidden)",
                 )
                 .bind(conversion::repository_column(*repository).map_err(backend)?),
             Condemned::Organisation(organisation) => self
                 .statements
                 .query(
-                    "update organisations set purge_lease_expires_at = $3 \
+                    "update organisations set purge_lease_expires_at = \
+                     floor(extract(epoch from now()))::bigint + $3 \
                      where name = $1 and purge_claim = $2 and deleted_at is not null",
                 )
                 .bind(organisation.as_str()),
         };
         let renewed = renewal
             .bind(token_column(claim.token)?)
-            .bind(until)
+            .bind(lease)
             .execute(&self.pool)
             .await
             .map_err(backend)?

@@ -378,3 +378,122 @@ async fn refuses_to_start_where_the_lease_does_not_exceed_the_heartbeat_interval
     };
     assert!(line.contains("CODEHUB_RUNNER_LEASE"), "{line}");
 }
+
+/// The SPIFFE ID of the server's X.509-SVID in the mTLS test.
+const SERVER_ID: &str = "spiffe://example.org/codehub/runner-api";
+
+/// The SPIFFE ID of the runner's X.509-SVID in the mTLS test.
+const RUNNER_ID: &str = "spiffe://example.org/runner/linux";
+
+#[tokio::test]
+async fn a_runner_registered_by_its_spiffe_id_runs_a_check_over_mtls_with_no_token() {
+    let dir = std::env::temp_dir().join(format!(
+        "codehub-runner-mtls-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let authority = test_support::tls::Authority::new("example.org");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let bundle = write("bundle.pem", &authority.pem());
+    let server_svid = authority.svid(&[SERVER_ID]);
+    let server_certificate = write("server.pem", &server_svid.certificate);
+    let server_key = write("server-key.pem", &server_svid.key);
+    let runner_svid = authority.svid(&[RUNNER_ID]);
+    let runner_certificate = write("runner.pem", &runner_svid.certificate);
+    let runner_key = write("runner-key.pem", &runner_svid.key);
+    let database = TestDatabase::new().await;
+    let server = Server::start_with(
+        &database,
+        &[
+            ("CODEHUB_RUNNER_MTLS_LISTEN", "127.0.0.1:0"),
+            ("CODEHUB_RUNNER_MTLS_ONLY", "true"),
+            (
+                "CODEHUB_RUNNER_SPIFFE_ORGS",
+                "spiffe://example.org/runner/=acme",
+            ),
+            ("CODEHUB_SPIFFE_TRUST_DOMAIN", "example.org"),
+            ("CODEHUB_SPIFFE_CERTIFICATE", &server_certificate),
+            ("CODEHUB_SPIFFE_KEY", &server_key),
+            ("CODEHUB_SPIFFE_BUNDLE", &bundle),
+        ],
+    );
+    let line = server.next_stderr_line();
+    let mtls = line
+        .strip_prefix("codehub serving the runner API over SPIFFE mTLS on ")
+        .unwrap_or_else(|| panic!("{line}"))
+        .to_owned();
+    let alice = Client::new(&server.base, Some(token("alice").await));
+    alice.create_repository("acme", "app").await;
+    let (status, body) = alice
+        .send(
+            Method::POST,
+            "/v1/orgs/acme/runners",
+            Some(json!({"spiffe_id": RUNNER_ID, "labels": []})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let changeset = alice
+        .land_files(
+            "acme",
+            "app",
+            "work",
+            &[(
+                ".codehub/checks.toml",
+                "version = 1\n\n[[check]]\nname = \"unit\"\ncommand = \"echo over-mtls\"\ntimeout = 60\n",
+            )],
+        )
+        .await;
+    // Under mTLS only, a bearer token on the HTTP listener's runner routes is refused before it
+    // is read: an unregistered principal would otherwise be answered 403.
+    let bob = Client::new(&server.base, Some(token("bob").await));
+    let (refused, _) = bob.send(Method::POST, "/v1/runner/jobs/claim", None).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+
+    let work = dir.join("work");
+    let config = Config::try_parse_from([
+        "codehub-runner",
+        "--server",
+        &format!("https://{mtls}"),
+        "--spiffe-certificate",
+        &runner_certificate,
+        "--spiffe-key",
+        &runner_key,
+        "--spiffe-bundle",
+        &bundle,
+        "--server-spiffe-id",
+        SERVER_ID,
+        "--job-server-url",
+        &server.base,
+        "--work-dir",
+        work.to_str().unwrap(),
+        "--job-agent-command",
+        test_support::job_agent().to_str().unwrap(),
+        "--once",
+    ])
+    .unwrap();
+    let _ = tokio::time::timeout(RUN_BOUND, codehub_runner::run(config))
+        .await
+        .expect("the runner did not finish in time")
+        .unwrap();
+
+    let (status, body) = alice
+        .send(
+            Method::GET,
+            &format!("/v1/orgs/acme/repos/app/changesets/{changeset}/checks"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let check = &body["checks"][0];
+    assert_eq!(check["state"], "passed", "{check}");
+    assert!(
+        check["output_tail"].as_str().unwrap().contains("over-mtls"),
+        "{check}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

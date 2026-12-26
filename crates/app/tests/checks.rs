@@ -198,6 +198,11 @@ async fn a_check_is_rekeyed_when_the_output_of_a_check_it_needs_changes() {
 }
 
 #[tokio::test]
+async fn a_jobs_grants_are_signed_for_a_job_and_a_clients_for_a_client() {
+    checks::a_jobs_grants_are_signed_for_a_job_and_a_clients_for_a_client::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_pass_with_files_the_store_lacks_is_a_failure() {
     checks::a_pass_with_files_the_store_lacks_is_a_failure::<Harness>().await;
 }

@@ -8,7 +8,7 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 
-use crate::job::{Download, JobId, RunCache, StopReason};
+use crate::job::{Download, JobId, RunCache, Secrets, StopReason};
 
 use super::*;
 
@@ -38,6 +38,7 @@ fn job(command: &str) -> Job {
         command: command.into(),
         files: Vec::new(),
         run: None,
+        secrets: Secrets::default(),
     }
 }
 
@@ -439,7 +440,7 @@ fn the_kept_output_is_cut_at_a_character_boundary() {
     let mut tail = Tail::default();
     tail.push("é".repeat(OUTPUT_LIMIT).as_bytes());
     tail.push(b"a");
-    let kept = tail.text();
+    let kept = tail.masked(&[]);
     assert!(kept.len() <= OUTPUT_LIMIT);
     assert!(kept.len() >= OUTPUT_LIMIT - 2);
     assert!(kept.ends_with("éa"));
@@ -731,6 +732,59 @@ async fn a_run_keeps_stdout_and_stderr_apart_and_whole_beyond_the_check_limit() 
     assert!(!out.cut && !err.cut);
     assert_eq!(out.address, address_of(&out.bytes));
     std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[test]
+fn a_value_is_masked_out_of_the_tail_where_the_cut_falls_inside_it() {
+    let mut tail = Tail::with_margin(10, 6);
+    tail.push(b"aaaas3cr3tbbbbbbb");
+    assert_eq!(tail.masked(&["s3cr3t"]), "***bbbbbbb");
+    // The control: unmasked, the last ten bytes hold the value's end.
+    assert_eq!(tail.masked(&[]), "r3tbbbbbbb");
+}
+
+#[test]
+fn a_value_is_masked_whole_however_the_stream_was_cut_before_it() {
+    let mut stream = "x".repeat(1000).into_bytes();
+    stream.extend_from_slice(b"s3cr3tyyyyy");
+    for split in 1..=17 {
+        let mut tail = Tail::with_margin(10, 6);
+        for chunk in stream.chunks(split) {
+            tail.push(chunk);
+        }
+        assert_eq!(tail.masked(&["s3cr3t"]), "***yyyyy", "{split}");
+    }
+}
+
+#[test]
+fn no_part_of_a_value_written_many_times_is_left_in_the_tail() {
+    let value = "S3CRET-abcdefghijklmnop";
+    let mut tail = Tail::with_margin(64, value.len());
+    for _ in 0..40 {
+        tail.push(value.as_bytes());
+    }
+    assert_eq!(tail.masked(&[value]), "***");
+    // Every part of the value two bytes or longer, looked for in tails of every length, the
+    // stream written in pieces of several sizes.
+    let parts: Vec<&str> = (0..value.len())
+        .flat_map(|from| (from + 2..=value.len()).filter_map(move |to| value.get(from..to)))
+        .collect();
+    let stream = format!("{value}:").repeat(40);
+    for limit in 4..=100 {
+        for split in [1, 7, 25, 1000] {
+            let mut tail = Tail::with_margin(limit, value.len());
+            for chunk in stream.as_bytes().chunks(split) {
+                tail.push(chunk);
+            }
+            let masked = tail.masked(&[value]);
+            assert!(masked.len() <= limit, "{limit}: {masked}");
+            assert!(
+                parts.iter().all(|part| !masked.contains(part)),
+                "{limit}, {split}: {masked}"
+            );
+            assert!(masked.ends_with("***:"), "{limit}: {masked}");
+        }
+    }
 }
 
 #[test]

@@ -15,6 +15,13 @@ use crate::domain::tenancy::repository::RepositoryId;
 /// The most output a job keeps, in bytes: the tail of what the runner reported.
 pub const OUTPUT_LIMIT: usize = 65_536;
 
+/// How long, in seconds, a job given back to the queue for the first time waits before it can be
+/// claimed again.
+pub const FIRST_RELEASE_WAIT: i64 = 10;
+
+/// The longest a job given back to the queue waits before it can be claimed again, in seconds.
+pub const MAX_RELEASE_WAIT: i64 = 300;
+
 /// A job: opaque, assigned by the job queue.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct JobId(u64);
@@ -377,9 +384,30 @@ pub fn output_tail(output: &[u8]) -> Vec<u8> {
     output.get(start..).unwrap_or_default().to_vec()
 }
 
+/// How long, in seconds, a job given back to the queue for the `releases`th time waits before it
+/// can be claimed again: [`FIRST_RELEASE_WAIT`], doubled with each release after the first, up to
+/// [`MAX_RELEASE_WAIT`]. A job that cannot run, as where its secrets cannot be opened (ADR 0111),
+/// so leaves the front of the queue to the jobs behind it.
+#[must_use]
+pub fn release_wait(releases: u32) -> i64 {
+    // 32 doublings pass the most wait by far, and keep the shift in range.
+    let doublings = releases.saturating_sub(1).min(32);
+    FIRST_RELEASE_WAIT
+        .saturating_mul(1 << doublings)
+        .min(MAX_RELEASE_WAIT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_wait_doubles_from_the_first_to_the_most() {
+        let waits: Vec<i64> = (1..=7).map(release_wait).collect();
+        assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(release_wait(0), FIRST_RELEASE_WAIT);
+        assert_eq!(release_wait(u32::MAX), MAX_RELEASE_WAIT);
+    }
 
     #[test]
     fn keeps_the_end_of_output_past_the_limit() {

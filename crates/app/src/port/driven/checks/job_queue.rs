@@ -96,10 +96,11 @@ pub trait JobQueue: Send + Sync {
     /// [`JobQueueError::Backend`] where the queue fails.
     async fn record_failed(&self, job: NewJob, output: Vec<u8>) -> Result<Job, JobQueueError>;
 
-    /// Gives the oldest queued job that one of `registrations` matches to that registration for
-    /// `lease` seconds from `now`, and returns it as running. Its deadline is its check's timeout
-    /// from `now`. `None` where no queued job matches. `token` and the instance `runner` names are
-    /// recorded with the claim in place of any earlier ones.
+    /// Gives the oldest queued job that one of `registrations` matches, and that its last
+    /// [`JobQueue::release`] does not hold back at `now`, to that registration for `lease` seconds
+    /// from `now`, and returns it as running. Its deadline is its check's timeout from `now`. `None`
+    /// where no queued job matches. `token` and the instance `runner` names are recorded with the
+    /// claim in place of any earlier ones.
     ///
     /// The registrations and their pools count as they are when the job is taken: one that was
     /// removed, or whose pool asks more isolation than `runner` states, matches nothing.
@@ -380,12 +381,19 @@ pub trait JobQueue: Send + Sync {
     ) -> Result<Vec<InstanceRecord>, JobQueueError>;
 
     /// Gives the running job or run `job` back to the queue, unchanged and with no runner, where
-    /// one of `runners` holds it.
+    /// one of `runners` holds it. A job, not a run, is then not claimed before `now` and the
+    /// [`release_wait`](crate::domain::checks::job::release_wait) of the times it has been given
+    /// back, this one included.
     ///
     /// # Errors
     ///
     /// [`JobQueueError::NotFound`] where `job` is not running under one of `runners`.
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError>;
+    async fn release(
+        &self,
+        job: JobId,
+        runners: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError>;
 
     /// Those of `jobs` that are jobs or runs of one of `organisations` which a runner holds: running,
     /// or a run being written back.
