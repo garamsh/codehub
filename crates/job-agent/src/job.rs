@@ -10,6 +10,8 @@ use chunking::{ChunkList, WHOLE_FILE_MAX};
 pub use object_cache::{Address, AddressError};
 use sha2::{Digest, Sha256};
 
+use crate::identity::IdentityFile;
+
 /// Names a job on the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct JobId(u64);
@@ -315,6 +317,8 @@ pub struct Job {
     pub run: Option<RunWork>,
     /// The repository's secrets, which a trusted job is handed and no other.
     pub secrets: Secrets,
+    /// The file of a check's job's identity token, where the job API issued one.
+    pub identity: Option<IdentityFile>,
 }
 
 /// Why the agent was told to stop its job.

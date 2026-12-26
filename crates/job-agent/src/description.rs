@@ -30,6 +30,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Job, ApiError> {
             files: files_of(files)?,
             run: None,
             secrets: Secrets::default(),
+            identity: None,
         }),
         JobDescription::Run {
             id,
@@ -54,6 +55,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Job, ApiError> {
                     caches,
                 }),
                 secrets: Secrets::default(),
+                identity: None,
             })
         }
     }
