@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryIdentityVerification, MemoryPrincipalDirectory};
 use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::principal::Identity;
 use app::port::driving::access::authentication::Authentication;
 use app::use_case::access::authentication::AuthenticationService;
@@ -81,14 +81,17 @@ async fn a_bots_call_is_audited_with_its_actor_chain_device_and_run() {
 
     // The control: the owner's own call is recorded as before, with no audit line of a bot.
     let principal = authentication
-        .authenticate(&own)
+        .authenticate(&Presentation::bearer(own))
         .await
         .unwrap()
         .principal()
         .id();
     assert!(records.0.lock().unwrap().is_empty());
 
-    authentication.authenticate(&bot).await.unwrap();
+    authentication
+        .authenticate(&Presentation::bearer(bot))
+        .await
+        .unwrap();
 
     let audited = records.0.lock().unwrap().clone();
     let expected = BTreeMap::from(

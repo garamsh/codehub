@@ -6,6 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::domain::source::address::Address;
+use crate::domain::source::file::FileKind;
 use crate::domain::source::path::{Component, Path, Prefix};
 use crate::domain::tenancy::name::{CheckName, Label};
 
@@ -173,6 +174,85 @@ impl Pattern {
     }
 }
 
+impl Pattern {
+    /// The fixed leading part of the pattern for a check of `folder`: its base, the folder or the
+    /// root for a pattern from the root, followed by the pattern's components up to the first that
+    /// holds a `*`. It is cut by whole components, so `//secret-*/x` has the root (ADR 0112).
+    #[must_use]
+    pub fn fixed_part(&self, folder: &Prefix) -> Prefix {
+        let mut components = if self.from_root {
+            Vec::new()
+        } else {
+            folder.components().to_vec()
+        };
+        for part in self.text.split('/') {
+            if part.contains('*') {
+                break;
+            }
+            let Ok(component) = Component::new(part.as_bytes().to_vec()) else {
+                break;
+            };
+            components.push(component);
+        }
+        Prefix::new(components)
+    }
+}
+
+/// What a check could ever read (ADR 0112): the fixed leading part of each of its input patterns
+/// and of those of every check it needs, directly or not, each prefix that another covers left
+/// out. A caller may read the scope where it may read each of its prefixes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct CheckScope(BTreeSet<Prefix>);
+
+impl CheckScope {
+    /// The scope of `check`, whose needs are found among `definitions`; a need that is none of
+    /// them adds nothing, since such a check is recorded as failed (`needs_fault`).
+    #[must_use]
+    pub fn of(check: &CheckDefinition, definitions: &[CheckDefinition]) -> Self {
+        let by_id: BTreeMap<CheckId, &CheckDefinition> = definitions
+            .iter()
+            .map(|definition| (definition.id(), definition))
+            .collect();
+        let mut seen = BTreeSet::from([check.id()]);
+        let mut pending = vec![check];
+        let mut prefixes = BTreeSet::new();
+        while let Some(definition) = pending.pop() {
+            prefixes.extend(
+                definition
+                    .inputs
+                    .iter()
+                    .map(|pattern| pattern.fixed_part(&definition.folder)),
+            );
+            for need in definition.needed() {
+                if let Some(needed) = by_id.get(&need)
+                    && seen.insert(need)
+                {
+                    pending.push(needed);
+                }
+            }
+        }
+        let covered: Vec<Prefix> = prefixes
+            .iter()
+            .filter(|prefix| {
+                prefixes.iter().any(|other| {
+                    other.components().len() < prefix.components().len()
+                        && prefix.components().starts_with(other.components())
+                })
+            })
+            .cloned()
+            .collect();
+        for prefix in &covered {
+            prefixes.remove(prefix);
+        }
+        Self(prefixes)
+    }
+
+    /// The prefixes of the scope, none covering another, in order.
+    pub fn prefixes(&self) -> impl Iterator<Item = &Prefix> {
+        self.0.iter()
+    }
+}
+
 /// Whether some path of components `names` followed by at least one more matches the pattern
 /// components `parts`.
 fn parts_lead(parts: &[&str], names: &[&[u8]]) -> bool {
@@ -332,8 +412,8 @@ impl fmt::Display for CheckId {
     }
 }
 
-/// What a check's result depends on: a digest of its definition, the files its inputs select and
-/// the keys and output trees of the checks it needs (ADR 0049). A check whose key passed need not
+/// What a check's result depends on: a digest of its definition, the files its inputs select, each
+/// with its mode, and the keys and output trees of the checks it needs (ADR 0049, ADR 0112). A check whose key passed need not
 /// run again.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CheckKey(Address);
@@ -351,7 +431,7 @@ impl CheckKey {
         self.0
     }
 
-    /// The key of `definition` given `inputs`, the path and content address of each file its
+    /// The key of `definition` given `inputs`, the path, mode and content address of each file its
     /// patterns select in the landed tree, and `needed`, the key and output tree of each check it
     /// needs, in the order of the definition's `needs`. Neither list is reordered, so `inputs` is
     /// given sorted by path. The definition's caches are not part of the key: a cache makes a run
@@ -359,7 +439,7 @@ impl CheckKey {
     #[must_use]
     pub fn new(
         definition: &CheckDefinition,
-        inputs: &[(Path, Address)],
+        inputs: &[(Path, FileKind, Address)],
         needed: &[(CheckKey, Address)],
     ) -> Self {
         let mut bytes = KeyBytes(Vec::new());
@@ -388,8 +468,13 @@ impl CheckKey {
             bytes.text(&output.to_string());
         }
         bytes.count(inputs.len());
-        for (path, content) in inputs {
+        for (path, kind, content) in inputs {
             bytes.text(&path.to_string());
+            bytes.text(match kind {
+                FileKind::Regular => "regular",
+                FileKind::Executable => "executable",
+                FileKind::Symlink => "symlink",
+            });
             bytes.0.extend_from_slice(content.digest());
         }
         bytes.count(needed.len());
@@ -653,8 +738,72 @@ mod tests {
         check
     }
 
-    fn file(path: &str) -> (Path, Address) {
-        (path.parse().unwrap(), Address::of(path.as_bytes()))
+    fn file(path: &str) -> (Path, FileKind, Address) {
+        (
+            path.parse().unwrap(),
+            FileKind::Regular,
+            Address::of(path.as_bytes()),
+        )
+    }
+
+    fn prefixes(scope: &CheckScope) -> Vec<String> {
+        scope
+            .prefixes()
+            .map(|prefix| {
+                prefix
+                    .components()
+                    .iter()
+                    .map(|component| String::from_utf8_lossy(component.as_bytes()).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_patterns_fixed_part_stops_at_the_first_component_holding_a_star() {
+        let folder = Prefix::from("app".parse::<Path>().unwrap());
+        let fixed = |pattern: &str| {
+            let prefix = pattern.parse::<Pattern>().unwrap().fixed_part(&folder);
+            prefixes(&CheckScope(BTreeSet::from([prefix])))
+        };
+
+        assert_eq!(fixed("src/**"), ["app/src"]);
+        assert_eq!(fixed("src/*.rs"), ["app/src"]);
+        assert_eq!(fixed("**"), ["app"]);
+        assert_eq!(fixed("//lib/a.txt"), ["lib/a.txt"]);
+        // Cut by whole components: `secret-` is no prefix, so the root is.
+        assert_eq!(fixed("//secret-*/x"), [""]);
+    }
+
+    #[test]
+    fn a_checks_scope_spans_its_needs_directly_or_not_and_drops_covered_prefixes() {
+        let mut unit = named("app", "unit", &["build"]);
+        unit.inputs = vec!["src/**".parse().unwrap()];
+        let mut build = named("app", "build", &["//lib:gen"]);
+        build.inputs = vec!["**".parse().unwrap()];
+        let mut gen_check = named("lib", "gen", &[]);
+        gen_check.inputs = vec!["//lib/schema/**".parse().unwrap(), "//b/x".parse().unwrap()];
+        let lone = named("docs", "lint", &[]);
+        let definitions = [unit.clone(), build, gen_check, lone.clone()];
+
+        assert_eq!(
+            prefixes(&CheckScope::of(&unit, &definitions)),
+            ["app", "b/x", "lib/schema"]
+        );
+        // A check without inputs has its folder.
+        assert_eq!(prefixes(&CheckScope::of(&lone, &definitions)), ["docs"]);
+    }
+
+    #[test]
+    fn a_need_on_a_cycle_or_missing_adds_nothing_twice() {
+        let mut a = named("", "a", &["b", "missing"]);
+        a.inputs = vec!["//x/**".parse().unwrap()];
+        let mut b = named("", "b", &["a"]);
+        b.inputs = vec!["//y/**".parse().unwrap()];
+        let definitions = [a.clone(), b];
+
+        assert_eq!(prefixes(&CheckScope::of(&a, &definitions)), ["x", "y"]);
     }
 
     #[test]
@@ -712,8 +861,23 @@ mod tests {
         assert_ne!(key, CheckKey::new(&other, &inputs, &[]));
         assert_ne!(key, CheckKey::new(&named("", "lint", &[]), &inputs, &[]));
         assert_ne!(key, CheckKey::new(&check, &[file("a")], &[]));
-        let changed = [file("a"), (inputs[1].0.clone(), Address::of(b"new"))];
+        let changed = [
+            file("a"),
+            (inputs[1].0.clone(), FileKind::Regular, Address::of(b"new")),
+        ];
         assert_ne!(key, CheckKey::new(&check, &changed, &[]));
+        // The mode alone changes it too.
+        let (path, _, content) = file("b");
+        for kind in [FileKind::Executable, FileKind::Symlink] {
+            let moded = [file("a"), (path.clone(), kind, content)];
+            assert_ne!(key, CheckKey::new(&check, &moded, &[]), "{kind:?}");
+        }
+        let executable = [file("a"), (path.clone(), FileKind::Executable, content)];
+        let symlink = [file("a"), (path, FileKind::Symlink, content)];
+        assert_ne!(
+            CheckKey::new(&check, &executable, &[]),
+            CheckKey::new(&check, &symlink, &[])
+        );
 
         let needs = named("", "ship", &["unit"]);
         let before = CheckKey::new(&needs, &[], &[(key, Address::of(b"one"))]);

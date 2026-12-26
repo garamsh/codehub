@@ -471,7 +471,7 @@ impl PostLandChecks {
     ) -> Result<(), RevertError> {
         let adapters = &self.adapters;
         let repository = job.repository;
-        let Some(message) = revert::message(job.changeset, &job.check.name, job.state) else {
+        let Some(message) = revert::message(job.changeset, job.state) else {
             return Ok(());
         };
         let changeset = adapters.log.get(repository, job.changeset).await?;

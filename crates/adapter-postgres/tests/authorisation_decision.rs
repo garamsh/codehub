@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::principal::Caller;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -31,8 +31,8 @@ fn app() -> RepositoryName {
 
 /// The principal of the identity `subject`, which authenticating gives it.
 #[cfg(test)]
-async fn principal(harness: &Harness, subject: &str) -> Principal {
-    harness.caller(subject).await.principal().clone()
+async fn principal(harness: &Harness, subject: &str) -> Caller {
+    harness.caller(subject).await
 }
 
 /// `ada`, an admin; `bob`, a member with write on `src`, read on `docs` and run on the whole
@@ -51,12 +51,20 @@ async fn setup(harness: &Harness) -> RepositoryId {
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), principal(harness, "ada").await.id(), Role::Admin)
+        .grant_role(
+            &acme(),
+            principal(harness, "ada").await.principal().id(),
+            Role::Admin,
+        )
         .await
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), principal(harness, "bob").await.id(), Role::Member)
+        .grant_role(
+            &acme(),
+            principal(harness, "bob").await.principal().id(),
+            Role::Member,
+        )
         .await
         .unwrap();
     for (prefix, access) in [
@@ -68,7 +76,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
             .membership
             .add_grant(
                 &acme(),
-                principal(harness, "bob").await.id(),
+                principal(harness, "bob").await.principal().id(),
                 Grant {
                     repository,
                     prefix,
@@ -172,8 +180,18 @@ async fn deciding_many_paths_answers_each_as_a_single_call_does() {
                     .unwrap(),
             );
         }
-        assert_eq!(batch, singles, "{} {action:?}", subject.identity());
-        assert_eq!(batch, expected, "{} {action:?}", subject.identity());
+        assert_eq!(
+            batch,
+            singles,
+            "{} {action:?}",
+            subject.principal().identity()
+        );
+        assert_eq!(
+            batch,
+            expected,
+            "{} {action:?}",
+            subject.principal().identity()
+        );
     }
 }
 

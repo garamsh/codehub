@@ -80,13 +80,14 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 
 ## Built
 
-- One application, `crates/app`, divided by concern and not by system (`structure.md`), over one PostgreSQL schema, `public`.
+- One application, `crates/app`, divided by concern and not by system (`structure.md`), over the PostgreSQL schema `public`.
+- The ledger's crate, `crates/ledger`, and its records in the schema `ledger` (ADR 0114, ADR 0115), which nothing calls yet (`source-control.md`).
 - The roles of the server binary (`operations.md`), which share PostgreSQL and the object store.
 
 ## Decided, not built
 
-- The schemas, the `ledger` crate, the modules by system and the test of their boundaries (ADR 0114).
-- The ledger's records and its order (ADR 0115), rules and parts (ADR 0116), the copy of permissions (ADR 0117), checks by position with a confirmed revert (ADR 0118), and the index that follows (ADR 0119).
+- The schemas of the other systems, the modules by system and the test of their boundaries (ADR 0114).
+- The ledger in use and its order (ADR 0115), rules and parts (ADR 0116), the copy of permissions (ADR 0117), checks by position with a confirmed revert (ADR 0118), and the index that follows (ADR 0119).
 - Caches in front of the store, and passes for many objects (ADR 0114, ADR 0117).
 
 ## Rationale

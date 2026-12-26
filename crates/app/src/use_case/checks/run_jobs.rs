@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::domain::access::actor::Act;
+use crate::domain::access::principal::Caller;
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{
@@ -400,10 +402,20 @@ impl RunJobs {
         else {
             return Err(AccessError::RepositoryNotFound(repository).into());
         };
+        // The write-back is decided for the call that started the run: its principal, and the
+        // actor and its token's scope, which the run keeps since the token has expired by now
+        // (ADR 0102).
         let principal = known_principal(&*self.principals, request.principal).await?;
+        let starter = match &request.actor {
+            None => Caller::from(principal),
+            Some(actor) => Caller::acting(
+                principal,
+                Act::recorded(actor.clone(), request.scope.clone()),
+            ),
+        };
         match require_paths(
             &*self.authorisation,
-            &principal,
+            &starter,
             &organisation,
             &name,
             repository,
@@ -417,6 +429,13 @@ impl RunJobs {
                 return Ok(refused(
                     NotWritten::WriteDenied,
                     paths.into_iter().collect(),
+                ));
+            }
+            // A bot's token that did not delegate `write` is denied every changed path.
+            Err(AccessError::Denied(_)) => {
+                return Ok(refused(
+                    NotWritten::WriteDenied,
+                    changes.keys().cloned().collect(),
                 ));
             }
             Err(error) => return Err(error.into()),

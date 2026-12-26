@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::Principal;
+use crate::domain::access::principal::Caller;
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
@@ -68,6 +68,30 @@ impl Action {
         Self::Release,
         Self::Propose,
     ];
+
+    /// The action's name in the `grn` profile (ADR 0043), which is also the value that names it in
+    /// the `scope` of a token with `act`, whichever profile is configured (ADR 0102). The profile
+    /// has none for administering members, which external mode never asks (ADR 0030), so no
+    /// scope names it and an actor never administers members.
+    #[must_use]
+    pub const fn scope_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::CreateOrganisation => "codehub:org.use",
+            Self::CreateRepository => "codehub:repo.create",
+            Self::AdministerRunners => "codehub:runner.administer",
+            Self::Read => "codehub:repo.read",
+            Self::Write => "codehub:repo.write",
+            Self::Run => "codehub:repo.run",
+            Self::ImagePull => "codehub:repo.image_pull",
+            Self::ImagePush => "codehub:repo.image_push",
+            Self::DeleteOrganisation => "codehub:org.delete",
+            Self::DeleteRepository => "codehub:repo.delete",
+            Self::Release => "codehub:repo.release",
+            Self::Propose => "codehub:repo.propose",
+            Self::Secrets => "codehub:repo.secrets",
+            Self::AdministerMembers => return None,
+        })
+    }
 }
 
 /// What the action is on.
@@ -106,11 +130,14 @@ pub enum Decision {
     Deny,
 }
 
-/// Decides whether an action on a resource is allowed.
+/// Decides whether an action on a resource is allowed. Every decision is asked for the caller's
+/// principal, with the party acting for it as context where one acts (ADR 0102); what the token
+/// of such a caller does not delegate is denied before the port is asked
+/// (`crate::use_case::access`).
 #[async_trait::async_trait]
 pub trait AuthorisationDecision: Send + Sync {
-    /// Whether `subject` may take `action` on `resource`. A pairing the action does not apply to
-    /// is denied.
+    /// Whether `subject`'s principal, with its actor where one acts, may take `action` on
+    /// `resource`. A pairing the action does not apply to is denied.
     ///
     /// # Errors
     ///
@@ -118,12 +145,13 @@ pub trait AuthorisationDecision: Send + Sync {
     /// the request as a server error and allows nothing (ADR 0033).
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError>;
 
-    /// Whether `subject` may take `action` on each of `resources`: one decision per resource, in
+    /// Whether `subject`'s principal, with its actor where one acts, may take `action` on each of
+    /// `resources`: one decision per resource, in
     /// the order given, a resource given twice decided twice, and none for no resources. The
     /// provided body decides each resource in turn; an adapter whose decision point decides many
     /// at once overrides it (ADR 0038).
@@ -134,7 +162,7 @@ pub trait AuthorisationDecision: Send + Sync {
     /// [`AuthorisationDecision::decide`]; no decision is returned then.
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {

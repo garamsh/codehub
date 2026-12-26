@@ -3,5 +3,6 @@
 
 pub mod actor;
 pub mod credential;
+pub mod delegation;
 pub mod principal;
 pub mod spiffe;
