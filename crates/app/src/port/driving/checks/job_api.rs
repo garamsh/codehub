@@ -48,6 +48,14 @@ pub trait JobApi: Send + Sync {
         now: i64,
     ) -> Result<Vec<UploadAnswer>, JobsError>;
 
+    /// Whether `token` speaks for `job` at `now`, as each other operation asks first; a caller that
+    /// counts the job's calls asks this before it counts one.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says.
+    async fn authorise(&self, job: JobId, token: &JobToken, now: i64) -> Result<(), JobsError>;
+
     /// Accepts each of `uploads` for the job, which then holds what each brought, answering each
     /// in order; an upload granted to another, or to none, is missing alike (ADR 0113).
     ///

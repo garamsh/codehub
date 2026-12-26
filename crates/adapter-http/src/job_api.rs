@@ -205,6 +205,9 @@ pub async fn accept_uploads(
 ) -> Result<Json<AcceptedBody>, Problem> {
     let uploads = upload_ids(&request.uploads)?;
     let job = JobId::new(job);
+    let now = now();
+    // Counted only for the job's own token, so that no other caller spends the job's bucket.
+    ports.job_api.authorise(job, &token, now).await?;
     ports
         .limits
         .accepts
@@ -212,7 +215,7 @@ pub async fn accept_uploads(
         .map_err(Problem::rate_limited)?;
     let answers = ports
         .job_api
-        .accept_uploads(job, &token, uploads, now())
+        .accept_uploads(job, &token, uploads, now)
         .await?;
     Ok(Json(answers.into()))
 }

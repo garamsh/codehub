@@ -737,6 +737,10 @@ impl JobApi for JobsService {
         self.grants(repository, job, &sent, files, now).await
     }
 
+    async fn authorise(&self, job: JobId, token: &JobToken, now: i64) -> Result<(), JobsError> {
+        self.authorised(job, token, now).await.map(|_| ())
+    }
+
     async fn accept_uploads(
         &self,
         job: JobId,

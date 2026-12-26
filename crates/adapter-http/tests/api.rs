@@ -2435,6 +2435,11 @@ async fn answers_too_many_requests_past_the_accept_burst_of_a_job() {
         }
     };
 
+    // A token that is not the job's is refused before the bucket is counted.
+    for _ in 0..3 {
+        let foreign = accept(id, &other_token).await;
+        assert_eq!(foreign.status, StatusCode::UNAUTHORIZED, "{}", foreign.body);
+    }
     assert_eq!(accept(id, &token).await.status, StatusCode::OK);
     let refused = accept(id, &token).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
