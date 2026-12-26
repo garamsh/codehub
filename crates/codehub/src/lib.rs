@@ -28,8 +28,7 @@ use adapter_postgres::{
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
     PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
-    PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs};

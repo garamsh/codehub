@@ -10,9 +10,8 @@ use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
     PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
-    PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
