@@ -13,6 +13,7 @@ use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::PeopleStore;
+use login::port::driven::provider::suspensions::Suspensions;
 use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
 
 /// The Unix time the tests start at.
@@ -50,7 +51,7 @@ fn invitation(token: &str, name: &str) -> Invitation {
         token: SecretHash::of(token),
         name: name.parse().unwrap(),
         admin: false,
-        invited_by: ADMIN.parse().unwrap(),
+        invited_by: Some(ADMIN.parse().unwrap()),
         expires_at: NOW + 100,
     }
 }
@@ -91,6 +92,7 @@ async fn an_invitation_is_accepted_once_into_a_signed_in_person_with_codes() {
         subject: subject(1),
         name: "Ada".parse().unwrap(),
         admin: false,
+        suspended: false,
         created_at: NOW + 1,
     };
     assert_eq!(accepted, Some(ada.clone()));
@@ -229,7 +231,119 @@ async fn a_session_reads_back_until_it_ends_or_is_ended() {
 }
 
 #[tokio::test]
-async fn attempts_are_admitted_up_to_the_limit_within_the_window_and_forgotten() {
+async fn an_invitation_no_person_made_is_kept_and_accepted() {
+    let (store, _database) = store().await;
+    let first = Invitation {
+        invited_by: None,
+        admin: true,
+        ..invitation("invite-first", "First")
+    };
+
+    assert_eq!(store.put_invitation(&first, NOW).await, Ok(true));
+    let accepted = store
+        .accept_invitation(
+            &SecretHash::of("invite-first"),
+            &subject(1),
+            &[],
+            &session("session-1"),
+            NOW + 1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(accepted.admin);
+}
+
+#[tokio::test]
+async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until_it_ends() {
+    let (store, database) = store().await;
+    store
+        .put_invitation(
+            &Invitation {
+                admin: true,
+                ..invitation("invite-ada", "Ada")
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let ada = subject(1);
+    store
+        .accept_invitation(
+            &SecretHash::of("invite-ada"),
+            &ada,
+            &[SecretHash::of("ada-code")],
+            &session("ada-session"),
+            NOW,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let by_ada = Invitation {
+        invited_by: Some(ada),
+        ..invitation("invite-bob", "Bob")
+    };
+    assert_eq!(store.put_invitation(&by_ada, NOW).await, Ok(true));
+
+    assert_eq!(store.suspend(&ada).await, Ok(true));
+    assert_eq!(store.suspended(&ada).await, Ok(true));
+    assert!(store.person(&ada).await.unwrap().unwrap().suspended);
+    assert_eq!(
+        store.session(&SecretHash::of("ada-session"), NOW).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(&SecretHash::of("ada-code"), &session("ada-2"), NOW)
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .accept_invitation(
+                &SecretHash::of("invite-bob"),
+                &subject(2),
+                &[],
+                &session("bob-session"),
+                NOW,
+            )
+            .await,
+        Ok(None)
+    );
+    let again = Invitation {
+        invited_by: Some(ada),
+        ..invitation("invite-carol", "Carol")
+    };
+    assert_eq!(store.put_invitation(&again, NOW).await, Ok(false));
+    database
+        .run(
+            "do $$ begin \
+               if exists (select from login.sessions) or exists (select from login.invitations) \
+               then raise exception 'the suspension left a session or an invitation'; \
+               end if; \
+             end $$",
+        )
+        .await;
+
+    assert_eq!(store.unsuspend(&ada).await, Ok(true));
+    assert_eq!(store.suspended(&ada).await, Ok(false));
+    assert_eq!(
+        store.session(&SecretHash::of("ada-session"), NOW).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store
+            .redeem_recovery_code(&SecretHash::of("ada-code"), &session("ada-3"), NOW)
+            .await,
+        Ok(Some(ada))
+    );
+    assert_eq!(store.suspend(&subject(9)).await, Ok(false));
+    assert_eq!(store.unsuspend(&subject(9)).await, Ok(false));
+    assert_eq!(store.suspended(&subject(9)).await, Ok(false));
+}
+
+#[tokio::test]
+async fn attempts_are_admitted_up_to_the_limit_within_the_window_and_one_is_withdrawn() {
     let (store, _database) = store().await;
     let limit = AttemptLimit { max: 2, window: 60 };
     let key = AttemptKey::recovery("10.0.0.1");
@@ -242,8 +356,25 @@ async fn attempts_are_admitted_up_to_the_limit_within_the_window_and_forgotten()
     assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(true));
     assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
 
-    store.forget_attempts(&key).await.unwrap();
+    store.withdraw_attempt(&key, NOW + 30).await.unwrap();
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
+    store.withdraw_attempt(&key, NOW + 60).await.unwrap();
     assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW + 60).await, Ok(false));
+}
+
+#[tokio::test]
+async fn a_withdrawal_takes_back_one_attempt_and_leaves_the_others_counted() {
+    let (store, _database) = store().await;
+    let limit = AttemptLimit { max: 3, window: 60 };
+    let key = AttemptKey::user_code(&subject(1));
+    for _ in 0..3 {
+        assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
+    }
+
+    store.withdraw_attempt(&key, NOW).await.unwrap();
+    assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(true));
+    assert_eq!(store.admit_attempt(&key, limit, NOW).await, Ok(false));
 }
 
 #[tokio::test]

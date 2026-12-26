@@ -20,7 +20,9 @@ pub trait PeopleStore: Send + Sync {
     /// [`PeopleStoreError::Unavailable`] where the store fails.
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError>;
 
-    /// Keeps `invitation`, and forgets the invitations that expired by `now`.
+    /// Keeps `invitation`, and forgets the invitations that expired by `now`; whether it was kept.
+    /// An invitation whose inviter is not kept or is suspended is not, so that none outlives a
+    /// suspension that ran beside it.
     ///
     /// # Errors
     ///
@@ -29,7 +31,7 @@ pub trait PeopleStore: Send + Sync {
         &self,
         invitation: &Invitation,
         now: i64,
-    ) -> Result<(), PeopleStoreError>;
+    ) -> Result<bool, PeopleStoreError>;
 
     /// Accepts the invitation whose token hashes to `token`, where it has not expired by `now`: it
     /// is forgotten, and in the same step a person named `subject` is kept with its name and admin
@@ -50,7 +52,8 @@ pub trait PeopleStore: Send + Sync {
 
     /// Redeems the recovery code that hashes to `code`: it is forgotten, so that it is used once,
     /// and in the same step `session` is kept for its person, whose subject is answered, and the
-    /// sessions that ended by `now` are forgotten. `None` where no such code is kept.
+    /// sessions that ended by `now` are forgotten. `None` where no such code is kept or its person
+    /// is suspended, and the code is kept then.
     ///
     /// # Errors
     ///
@@ -74,7 +77,8 @@ pub trait PeopleStore: Send + Sync {
         codes: &[SecretHash],
     ) -> Result<(), PeopleStoreError>;
 
-    /// The session whose token hashes to `token`, where it has not ended by `now`, and its person.
+    /// The session whose token hashes to `token`, where it has not ended by `now` and its person is
+    /// not suspended, and its person.
     ///
     /// # Errors
     ///
@@ -92,6 +96,22 @@ pub trait PeopleStore: Send + Sync {
     /// [`PeopleStoreError::Unavailable`] where the store fails.
     async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError>;
 
+    /// Suspends the person named `subject`, and in the same step forgets their sessions and the
+    /// invitations they made; whether they are kept.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError>;
+
+    /// Ends the suspension of the person named `subject`; whether they are kept. What the
+    /// suspension forgot stays forgotten.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError>;
+
     /// Admits one more attempt counted under `key` at `now`, unless `limit.max` attempts were
     /// admitted under it within the last `limit.window` seconds; admitting and counting are one
     /// step, so concurrent attempts cannot pass the limit together. Whether it was admitted.
@@ -106,12 +126,17 @@ pub trait PeopleStore: Send + Sync {
         now: i64,
     ) -> Result<bool, PeopleStoreError>;
 
-    /// Forgets the attempts counted under `key`, after one succeeded.
+    /// Withdraws one attempt counted under `key` and admitted at `admitted_at`, after it
+    /// succeeded, so that a success is not counted; the attempts before it stay counted.
     ///
     /// # Errors
     ///
     /// [`PeopleStoreError::Unavailable`] where the store fails.
-    async fn forget_attempts(&self, key: &AttemptKey) -> Result<(), PeopleStoreError>;
+    async fn withdraw_attempt(
+        &self,
+        key: &AttemptKey,
+        admitted_at: i64,
+    ) -> Result<(), PeopleStoreError>;
 }
 
 /// Why the store did not do what it was asked.

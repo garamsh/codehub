@@ -78,6 +78,16 @@ impl Accounts {
             .ok_or(PeopleError::NotSignedIn)
     }
 
+    /// The admin `session` signs in, or [`PeopleError::NotSignedIn`] or [`PeopleError::NotAdmin`].
+    async fn admin_of(&self, session: &str, now: i64) -> Result<Person, PeopleError> {
+        let person = self.person_of(session, now).await?;
+        if person.admin {
+            Ok(person)
+        } else {
+            Err(PeopleError::NotAdmin)
+        }
+    }
+
     /// A new session's token and what the store keeps of it.
     fn new_session(&self, now: i64) -> Result<(Secret, SessionStart), PeopleError> {
         let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
@@ -127,24 +137,27 @@ impl People for Accounts {
         admin: bool,
         now: i64,
     ) -> Result<Secret, PeopleError> {
-        let inviter = self.person_of(session, now).await?;
-        if !inviter.admin {
-            return Err(PeopleError::NotAdmin);
-        }
+        let inviter = self.admin_of(session, now).await?;
         let name: PersonName = name.parse().map_err(PeopleError::InvalidName)?;
         let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
         let invitation = Invitation {
             token: token.hash(),
             name,
             admin,
-            invited_by: inviter.subject,
+            invited_by: Some(inviter.subject),
             expires_at: now + i64::from(self.settings.invitation_lifetime),
         };
-        self.store
+        // An inviter suspended since their session was read keeps no invitation.
+        if self
+            .store
             .put_invitation(&invitation, now)
             .await
-            .map_err(PeopleError::Store)?;
-        Ok(token)
+            .map_err(PeopleError::Store)?
+        {
+            Ok(token)
+        } else {
+            Err(PeopleError::NotSignedIn)
+        }
     }
 
     async fn accept(&self, token: &str, now: i64) -> Result<Accepted, PeopleError> {
@@ -178,7 +191,7 @@ impl People for Accounts {
             return Err(PeopleError::UnknownCode);
         }
         self.store
-            .forget_attempts(&key)
+            .withdraw_attempt(&key, now)
             .await
             .map_err(PeopleError::Store)?;
         Ok(session)
@@ -233,13 +246,46 @@ impl People for Accounts {
         match self.devices.decide(user_code, decision, now).await {
             Ok(()) => self
                 .store
-                .forget_attempts(&key)
+                .withdraw_attempt(&key, now)
                 .await
                 .map_err(PeopleError::Store),
             Err(DeviceDecisionError::UnknownCode) => Err(PeopleError::UnknownCode),
             Err(DeviceDecisionError::Store(error)) => Err(PeopleError::Store(
                 PeopleStoreError::Unavailable(error.to_string()),
             )),
+        }
+    }
+
+    async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError> {
+        self.admin_of(session, now).await?;
+        if self
+            .store
+            .suspend(subject)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PeopleError::UnknownPerson)
+        }
+    }
+
+    async fn unsuspend(
+        &self,
+        session: &str,
+        subject: &Subject,
+        now: i64,
+    ) -> Result<(), PeopleError> {
+        self.admin_of(session, now).await?;
+        if self
+            .store
+            .unsuspend(subject)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PeopleError::UnknownPerson)
         }
     }
 }

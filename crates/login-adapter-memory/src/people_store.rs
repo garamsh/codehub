@@ -1,4 +1,5 @@
-//! The people's state in a mutex, forgotten with the process.
+//! The people's state in a mutex, forgotten with the process; it answers the provider's
+//! [`Suspensions`] too.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -10,8 +11,9 @@ use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
 
-/// A [`PeopleStore`] in memory.
+/// A [`PeopleStore`] in memory, which serves [`Suspensions`] from the people it keeps.
 #[derive(Debug, Default)]
 pub struct MemoryPeopleStore {
     state: Mutex<State>,
@@ -44,6 +46,13 @@ impl MemoryPeopleStore {
 }
 
 impl State {
+    /// Whether the person named `subject` is kept and not suspended.
+    fn in_good_standing(&self, subject: &Subject) -> bool {
+        self.people
+            .get(subject)
+            .is_some_and(|person| !person.suspended)
+    }
+
     /// Keeps `session` for `subject`, and forgets the sessions that ended by `now`.
     fn start_session(&mut self, subject: Subject, session: &SessionStart, now: i64) {
         self.sessions.retain(|_, kept| kept.expires_at > now);
@@ -68,11 +77,17 @@ impl PeopleStore for MemoryPeopleStore {
         &self,
         invitation: &Invitation,
         now: i64,
-    ) -> Result<(), PeopleStoreError> {
+    ) -> Result<bool, PeopleStoreError> {
         let mut state = self.state();
         state.invitations.retain(|kept| kept.expires_at > now);
+        if invitation
+            .invited_by
+            .is_some_and(|inviter| !state.in_good_standing(&inviter))
+        {
+            return Ok(false);
+        }
         state.invitations.push(invitation.clone());
-        Ok(())
+        Ok(true)
     }
 
     async fn accept_invitation(
@@ -96,6 +111,7 @@ impl PeopleStore for MemoryPeopleStore {
             subject: *subject,
             name: invitation.name,
             admin: invitation.admin,
+            suspended: false,
             created_at: now,
         };
         state.people.insert(*subject, person.clone());
@@ -113,9 +129,15 @@ impl PeopleStore for MemoryPeopleStore {
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError> {
         let mut state = self.state();
-        let Some(subject) = state.codes.remove(code) else {
+        let Some(subject) = state
+            .codes
+            .get(code)
+            .copied()
+            .filter(|subject| state.in_good_standing(subject))
+        else {
             return Ok(None);
         };
+        state.codes.remove(code);
         state.start_session(subject, session, now);
         Ok(Some(subject))
     }
@@ -147,6 +169,7 @@ impl PeopleStore for MemoryPeopleStore {
                 state
                     .people
                     .get(&session.subject)
+                    .filter(|person| !person.suspended)
                     .map(|person| (*session, person.clone()))
             }))
     }
@@ -154,6 +177,30 @@ impl PeopleStore for MemoryPeopleStore {
     async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError> {
         self.state().sessions.remove(token);
         Ok(())
+    }
+
+    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+        let mut state = self.state();
+        let Some(person) = state.people.get_mut(subject) else {
+            return Ok(false);
+        };
+        person.suspended = true;
+        state
+            .sessions
+            .retain(|_, session| session.subject != *subject);
+        state
+            .invitations
+            .retain(|invitation| invitation.invited_by != Some(*subject));
+        Ok(true)
+    }
+
+    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+        Ok(self
+            .state()
+            .people
+            .get_mut(subject)
+            .map(|person| person.suspended = false)
+            .is_some())
     }
 
     async fn admit_attempt(
@@ -172,8 +219,27 @@ impl PeopleStore for MemoryPeopleStore {
         Ok(true)
     }
 
-    async fn forget_attempts(&self, key: &AttemptKey) -> Result<(), PeopleStoreError> {
-        self.state().attempts.remove(key);
+    async fn withdraw_attempt(
+        &self,
+        key: &AttemptKey,
+        admitted_at: i64,
+    ) -> Result<(), PeopleStoreError> {
+        if let Some(attempts) = self.state().attempts.get_mut(key)
+            && let Some(index) = attempts.iter().position(|at| *at == admitted_at)
+        {
+            attempts.remove(index);
+        }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl Suspensions for MemoryPeopleStore {
+    async fn suspended(&self, subject: &Subject) -> Result<bool, SuspensionsError> {
+        Ok(self
+            .state()
+            .people
+            .get(subject)
+            .is_some_and(|person| person.suspended))
     }
 }

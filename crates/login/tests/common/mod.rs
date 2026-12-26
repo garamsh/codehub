@@ -105,7 +105,12 @@ pub fn harness_with(slip: Slip) -> Harness {
 fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
     let signing = Arc::new(RecordingAccessTokenSigning::new());
     Harness {
-        provider: Provider::new(store, signing.clone(), settings()),
+        provider: Provider::new(
+            store,
+            signing.clone(),
+            Arc::new(MemoryPeopleStore::new()),
+            settings(),
+        ),
         signing,
     }
 }
@@ -298,6 +303,7 @@ pub async fn people() -> PeopleHarness {
         subject: subject(9),
         name: "Admin".parse().unwrap(),
         admin: true,
+        suspended: false,
         created_at: NOW,
     });
     store
@@ -307,6 +313,7 @@ pub async fn people() -> PeopleHarness {
     let provider = Arc::new(Provider::new(
         Arc::new(MemoryGrantStore::new()),
         Arc::new(RecordingAccessTokenSigning::new()),
+        store.clone(),
         settings(),
     ));
     PeopleHarness {

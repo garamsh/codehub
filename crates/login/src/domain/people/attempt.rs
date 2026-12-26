@@ -28,8 +28,8 @@ impl AttemptKey {
     }
 }
 
-/// At most `max` attempts within the last `window` seconds; a success forgets the attempts before
-/// it.
+/// At most `max` attempts within the last `window` seconds. A success is not counted, and the
+/// failures before it stay counted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AttemptLimit {
     /// The most attempts admitted within the window.

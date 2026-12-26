@@ -15,8 +15,9 @@ pub struct Invitation {
     pub name: PersonName,
     /// Whether the person is made an admin.
     pub admin: bool,
-    /// The admin who made it.
-    pub invited_by: Subject,
+    /// The admin who made it; `None` for one no person made, as the operator's command makes the
+    /// first admin's.
+    pub invited_by: Option<Subject>,
     /// When it expires, in seconds since 1970.
     pub expires_at: i64,
 }

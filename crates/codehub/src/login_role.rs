@@ -20,6 +20,7 @@ use login_adapter_http::{Bounds, DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady
 use login_adapter_jwt::JwtAccessTokenSigning;
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseError, LoginDatabaseOptions, PostgresGrantStore,
+    PostgresPeopleStore,
 };
 use tokio::time::timeout;
 
@@ -308,6 +309,7 @@ pub(crate) async fn server(
     let provider = Arc::new(Provider::new(
         Arc::new(PostgresGrantStore::new(&database)),
         Arc::new(JwtAccessTokenSigning::new(Arc::clone(&signer))),
+        Arc::new(PostgresPeopleStore::new(&database)),
         ProviderSettings {
             issuer: configured.issuer.clone(),
             audience: configured.audience,

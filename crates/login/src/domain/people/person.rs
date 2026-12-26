@@ -68,8 +68,11 @@ pub struct Person {
     pub subject: Subject,
     /// What the pages call them.
     pub name: PersonName,
-    /// Whether they may invite people.
+    /// Whether they may invite people and suspend them.
     pub admin: bool,
+    /// Whether an admin suspended them: while they are, they sign in by no session or recovery
+    /// code, and introspection answers their tokens inactive.
+    pub suspended: bool,
     /// When they accepted their invitation, in seconds since 1970.
     pub created_at: i64,
 }

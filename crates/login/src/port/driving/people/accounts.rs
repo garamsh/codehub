@@ -1,10 +1,12 @@
-//! Inviting people, accepting an invitation, signing in with a recovery code, sessions, and a
-//! signed-in person's decision on a device authorization (ADR 0108, step 2).
+//! Inviting people, accepting an invitation, signing in with a recovery code, sessions, a
+//! signed-in person's decision on a device authorization, and an admin's suspension of a person
+//! (ADR 0108, step 2).
 
 use std::fmt;
 
 use crate::domain::people::person::{InvalidName, Person};
 use crate::domain::people::recovery_code::RecoveryCode;
+use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::Secret;
 use crate::port::driven::people::people_store::PeopleStoreError;
 
@@ -41,7 +43,7 @@ pub trait People: Send + Sync {
     /// # Errors
     ///
     /// [`PeopleError::TooManyAttempts`] where `source` tried too many codes lately,
-    /// [`PeopleError::UnknownCode`] where no kept code matches, and [`PeopleError::Entropy`] or
+    /// [`PeopleError::UnknownCode`] where no kept code matches or its person is suspended, and [`PeopleError::Entropy`] or
     /// [`PeopleError::Store`].
     async fn recover(&self, code: &str, source: &str, now: i64) -> Result<Secret, PeopleError>;
 
@@ -57,7 +59,7 @@ pub trait People: Send + Sync {
         now: i64,
     ) -> Result<Vec<RecoveryCode>, PeopleError>;
 
-    /// The person `session` signs in, if it has not ended.
+    /// The person `session` signs in, if it has not ended and they are not suspended.
     ///
     /// # Errors
     ///
@@ -86,6 +88,31 @@ pub trait People: Send + Sync {
         approve: bool,
         now: i64,
     ) -> Result<(), PeopleError>;
+
+    /// Suspends the person named `subject` on behalf of the admin signed in by `session`: their
+    /// sessions and the invitations they made are forgotten at once, no recovery code signs them
+    /// in, and introspection answers their tokens inactive, until [`People::unsuspend`].
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleError::NotSignedIn`], [`PeopleError::NotAdmin`], [`PeopleError::UnknownPerson`]
+    /// and [`PeopleError::Store`].
+    async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError>;
+
+    /// Ends the suspension of the person named `subject` on behalf of the admin signed in by
+    /// `session`. They sign in again with a recovery code: the sessions the suspension forgot stay
+    /// forgotten.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleError::NotSignedIn`], [`PeopleError::NotAdmin`], [`PeopleError::UnknownPerson`]
+    /// and [`PeopleError::Store`].
+    async fn unsuspend(
+        &self,
+        session: &str,
+        subject: &Subject,
+        now: i64,
+    ) -> Result<(), PeopleError>;
 }
 
 /// An accepted invitation: the new person, the token of their session and their recovery codes.
@@ -111,6 +138,8 @@ pub enum PeopleError {
     InvalidName(InvalidName),
     /// No invitation that has not expired has the token.
     UnknownInvitation,
+    /// No person has the subject.
+    UnknownPerson,
     /// No kept recovery code, or no pending device authorization, matches the code.
     UnknownCode,
     /// Too many attempts lately; the caller may try again once the limit's window has passed.
@@ -128,6 +157,7 @@ impl fmt::Display for PeopleError {
             Self::NotAdmin => f.write_str("only an admin may do this"),
             Self::InvalidName(error) => write!(f, "{error}"),
             Self::UnknownInvitation => f.write_str("the invitation is unknown, used or expired"),
+            Self::UnknownPerson => f.write_str("no person has the subject"),
             Self::UnknownCode => f.write_str("the code matches nothing"),
             Self::TooManyAttempts => f.write_str("too many attempts; try again later"),
             Self::Entropy => f.write_str("no random bytes could be drawn"),
