@@ -15,6 +15,19 @@ jobs:
     steps:
       - name: Record runner image
         run: echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM. The run
+      # uses none of what it removes; Go, which installs crane, is a pre-installed runtime and stays.
+      - uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
+      - name: Record free disk
+        run: df -h
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -26,8 +39,16 @@ jobs:
       # of their versions. crane is pinned here, by hand, by the .github/ owner.
       - name: Install crane
         run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+      - name: Build the server image and the binaries
+        run: make kind-faults-build
+      # Here and not in the Makefile, so that a developer's `make kind-faults` keeps their build cache:
+      # the cache holds the image's release build, which the run no longer needs.
+      - name: Drop the Docker build cache
+        run: |
+          docker builder prune --all --force
+          df -h
       - name: Run the fault runs
         run: |
           kind version
           helm version --short
-          make kind-faults
+          make kind-faults-run
