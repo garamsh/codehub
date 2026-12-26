@@ -120,6 +120,11 @@ async fn an_attempt_id_with_other_content_is_refused() {
 }
 
 #[tokio::test]
+async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
+    contract::a_scope_that_is_not_utf8_is_kept_as_it_came::<Postgres>().await;
+}
+
+#[tokio::test]
 async fn an_attempt_that_did_nothing_is_judged_afresh() {
     contract::an_attempt_that_did_nothing_is_judged_afresh::<Postgres>().await;
 }

@@ -308,7 +308,7 @@ pub async fn a_removed_body_leaves_the_digest_valid<H: LedgerHarness>() {
     let used = Body::new(
         [0x22; 32],
         Used {
-            paths: vec!["a.txt".to_owned()],
+            paths: vec![Text::from("a.txt")],
             permissions: Permissions::Grants {
                 copy: count(9),
                 grants: Vec::new(),
@@ -455,6 +455,31 @@ pub async fn an_attempt_id_with_other_content_is_refused<H: LedgerHarness>() {
         .await
         .unwrap();
     assert_eq!(accepted.record.generation, count(2));
+}
+
+/// A scope whose element is not UTF-8 is kept byte for byte, so the record read back gives the
+/// digest it was written with.
+pub async fn a_scope_that_is_not_utf8_is_kept_as_it_came<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let mut change = NewChange {
+        header: header(0),
+        owner: id(1),
+    };
+    change.header.who.scope = vec![Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())];
+    let recorded = ledger.open_change(None, change.clone()).await.unwrap();
+    assert_eq!(recorded.record.given, change);
+    let history = ledger
+        .change(REPOSITORY, recorded.record.change)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        history.change.record.given.header.who.scope,
+        change.header.who.scope
+    );
+    assert!(history.change.holds());
+    assert_eq!(history.change.digest, recorded.digest);
 }
 
 /// An attempt that did nothing is not remembered, so the same id is judged afresh.

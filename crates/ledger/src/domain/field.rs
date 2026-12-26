@@ -400,6 +400,29 @@ impl Text {
         }
         object.set(name, Value::Text(shown));
     }
+
+    /// Sets `name` in `object` to the list of `texts`, each shown as [`Text::set_in`] shows one;
+    /// where any is not UTF-8, also `<name>_base64` to the list of every one's exact bytes, in the
+    /// same order (issue #506, decision 2). An empty list is no value.
+    pub fn set_list_in(texts: &[Self], object: &mut Object, name: &str) {
+        let shown: Vec<(String, bool)> = texts.iter().map(Self::shown).collect();
+        if shown.iter().any(|(_, wrong)| *wrong) {
+            object.set_list(
+                format!("{name}_base64"),
+                texts
+                    .iter()
+                    .map(|text| Value::Text(STANDARD.encode(&text.0)))
+                    .collect(),
+            );
+        }
+        object.set_list(
+            name,
+            shown
+                .into_iter()
+                .map(|(text, _)| Value::Text(text))
+                .collect(),
+        );
+    }
 }
 
 impl From<&str> for Text {
@@ -492,6 +515,22 @@ mod tests {
         assert_eq!(
             Value::Object(object).canonical(),
             b"{\"ref\":\"\xef\xbf\xbd\xef\xbf\xbda\",\"ref_base64\":\"4oJh\"}"
+        );
+    }
+
+    #[test]
+    fn a_list_with_text_that_is_not_utf8_has_every_ones_bytes_beside_it() {
+        let mut object = Object::new();
+        Text::set_list_in(
+            &[Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())],
+            &mut object,
+            "scope",
+        );
+        Text::set_list_in(&[Text::from("a"), Text::from("b")], &mut object, "paths");
+        Text::set_list_in(&[], &mut object, "none");
+        assert_eq!(
+            String::from_utf8(Value::Object(object).canonical()).unwrap(),
+            "{\"paths\":[\"a\",\"b\"],\"scope\":[\"repo:read\",\"\u{fffd}write\"],\"scope_base64\":[\"cmVwbzpyZWFk\",\"/3dyaXRl\"]}"
         );
     }
 

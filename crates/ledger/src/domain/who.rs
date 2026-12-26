@@ -62,8 +62,8 @@ pub struct Who {
     pub session: Option<Id>,
     /// How and when they were verified.
     pub proof: Option<Proof>,
-    /// For a bot, the scope of its token (ADR 0117).
-    pub scope: Vec<String>,
+    /// For a bot, the scope of its token (ADR 0117), each as it came.
+    pub scope: Vec<Text>,
 }
 
 impl Who {
@@ -87,13 +87,7 @@ impl Who {
         object.set_some("actor", self.actor.as_ref().map(Actor::value));
         object.set_some("session", self.session.as_ref().map(Id::value));
         object.set_some("proof", self.proof.as_ref().map(Proof::value));
-        object.set_list(
-            "scope",
-            self.scope
-                .iter()
-                .map(|scope| Value::Text(scope.clone()))
-                .collect(),
-        );
+        Text::set_list_in(&self.scope, &mut object, "scope");
         Value::Object(object)
     }
 }

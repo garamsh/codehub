@@ -115,8 +115,8 @@ pub enum Permissions {
 /// The permissions a statement or a move used, kept as a body of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Used {
-    /// The paths they were used for.
-    pub paths: Vec<String>,
+    /// The paths they were used for, each as it came.
+    pub paths: Vec<Text>,
     /// The permissions.
     pub permissions: Permissions,
 }
@@ -126,13 +126,7 @@ impl Used {
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         let mut object = Object::new();
-        object.set_list(
-            "paths",
-            self.paths
-                .iter()
-                .map(|path| Value::Text(path.clone()))
-                .collect(),
-        );
+        Text::set_list_in(&self.paths, &mut object, "paths");
         match &self.permissions {
             Permissions::Grants { copy, grants } => {
                 object.set("copy", copy.value());
@@ -184,7 +178,7 @@ pub(crate) mod tests {
     pub(crate) fn vector_used() -> Used {
         let principal: Id = "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap();
         Used {
-            paths: vec!["docs/link".to_owned(), "src/run".to_owned()],
+            paths: vec![Text::from("docs/link"), Text::from("src/run")],
             permissions: Permissions::Grants {
                 copy: Count::new(9).unwrap(),
                 grants: vec![
@@ -222,6 +216,16 @@ pub(crate) mod tests {
         assert_eq!(
             Body::new([0x22; 32], bytes).digest().to_string(),
             "body-v1:2899e2e760228f3b37d0275448f9735df59c9f0a08a86de14b72fad297a9fd66"
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_has_every_paths_bytes_beside_the_list() {
+        let mut used = vector_used();
+        used.paths[1] = Text::new(b"src/\xffrun".to_vec());
+        assert_eq!(
+            String::from_utf8(used.bytes()).unwrap(),
+            "{\"copy\":9,\"grants\":[{\"action\":\"write\",\"prefix\":\"docs\",\"principal\":\"01890a5d-ac96-774b-bcce-b302099a8057\"},{\"action\":\"write\",\"prefix\":\"src\",\"principal\":\"01890a5d-ac96-774b-bcce-b302099a8057\"}],\"paths\":[\"docs/link\",\"src/\u{fffd}run\"],\"paths_base64\":[\"ZG9jcy9saW5r\",\"c3JjL/9ydW4=\"]}"
         );
     }
 

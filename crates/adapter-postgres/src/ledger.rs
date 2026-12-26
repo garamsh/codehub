@@ -127,7 +127,12 @@ fn bind_who<'q>(query: Statement<'q>, who: Option<&Who>) -> Statement<'q> {
                 .map(Time::unix_micros),
         )
         .bind(proof.map(|proof| proof.for_this))
-        .bind(who.map(|who| who.scope.clone()))
+        .bind(who.map(|who| {
+            who.scope
+                .iter()
+                .map(|scope| scope.as_bytes().to_vec())
+                .collect::<Vec<_>>()
+        }))
 }
 
 fn get<'r, T>(row: &'r PgRow, column: &str) -> Result<T, LedgerError>
@@ -222,7 +227,11 @@ fn who_some(row: &PgRow, prefix: &str) -> Result<Option<Who>, LedgerError> {
         actor,
         session: parsed(row, &column("session"))?,
         proof,
-        scope: get::<Option<Vec<String>>>(row, &column("scope"))?.unwrap_or_default(),
+        scope: get::<Option<Vec<Vec<u8>>>>(row, &column("scope"))?
+            .unwrap_or_default()
+            .into_iter()
+            .map(Text::new)
+            .collect(),
     }))
 }
 

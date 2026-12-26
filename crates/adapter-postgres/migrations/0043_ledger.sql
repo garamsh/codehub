@@ -48,7 +48,7 @@ create table ledger.takeovers (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -72,7 +72,7 @@ create table ledger.changes (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -100,7 +100,7 @@ create table ledger.versions (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -151,7 +151,7 @@ create table ledger.statements (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -192,7 +192,7 @@ create table ledger.sessions (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -246,7 +246,7 @@ create table ledger.moves (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
@@ -271,7 +271,7 @@ create table ledger.moves (
     carried_by_proof_verified_at timestamptz,
     carried_by_proof_signed_in_at timestamptz,
     carried_by_proof_for_this boolean,
-    carried_by_scope text[],
+    carried_by_scope bytea[],
     check ((carried_by_actor_issuer is null) = (carried_by_actor_subject is null)),
     check ((carried_by_proof_method is null) = (carried_by_proof_issuer is null)
         and (carried_by_proof_method is null) = (carried_by_proof_verified_at is null)
@@ -335,7 +335,7 @@ create table ledger.removals (
     who_proof_verified_at timestamptz,
     who_proof_signed_in_at timestamptz,
     who_proof_for_this boolean,
-    who_scope text[],
+    who_scope bytea[],
     check ((who_actor_issuer is null) = (who_actor_subject is null)),
     check ((who_proof_method is null) = (who_proof_issuer is null)
         and (who_proof_method is null) = (who_proof_verified_at is null)
