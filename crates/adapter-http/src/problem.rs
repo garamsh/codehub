@@ -705,6 +705,7 @@ impl From<RunnersError> for Problem {
 impl From<JobsError> for Problem {
     fn from(error: JobsError) -> Self {
         match error {
+            JobsError::Acting => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::NotRegistered => Self::new(
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
