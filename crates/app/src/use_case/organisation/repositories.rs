@@ -26,6 +26,10 @@ use crate::use_case::organisation::administration::Administration;
 use crate::use_case::organisation::relay::Delivery;
 use crate::use_case::organisation::{allowed, decide, decide_all, require};
 
+/// The names a listing reads and has decided at a time, whatever the page's limit, so the number
+/// of decision calls does not grow as the page asked for shrinks.
+const LISTING_WINDOW: usize = 100;
+
 /// The driven ports the repositories are built over.
 pub struct RepositoriesAdapters {
     /// Keeps organisations and repositories.
@@ -158,7 +162,7 @@ impl RepositoriesService {
         if may(Action::Read).await.map_err(AccessError::from)? {
             Err(AccessError::Denied(Action::DeleteRepository).into())
         } else {
-            Err(AccessError::RepositoryNotFound(id).into())
+            Err(DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into())
         }
     }
 
@@ -242,9 +246,9 @@ impl RepositoriesService {
     }
 
     /// A page of the repositories of `organisation` that `caller` may read, in name order, and
-    /// none of an organisation that does not exist. The directory is read a window of one more
-    /// than the limit at a time, each window decided in one call, until one more than the limit is
-    /// readable or the directory has no more; so the page and its `next` depend only on the
+    /// none of an organisation that does not exist. The directory is read [`LISTING_WINDOW`] at a
+    /// time, each window decided in one call, until one more than the limit is readable or the
+    /// directory has no more; a window that fails fails the listing. So the page and its `next` depend only on the
     /// repositories `caller` may read, and nothing tells that one was left out (ADR 0064).
     ///
     /// # Errors
@@ -263,9 +267,9 @@ impl RepositoriesService {
         loop {
             let window = self
                 .directory
-                .repository_entries(organisation, after.as_ref(), wanted)
+                .repository_entries(organisation, after.as_ref(), LISTING_WINDOW)
                 .await?;
-            let exhausted = window.len() < wanted;
+            let exhausted = window.len() < LISTING_WINDOW;
             after = window.last().map(|entry| entry.name.clone());
             let resources: Vec<Resource> = window
                 .iter()
@@ -454,9 +458,9 @@ impl Repositories for RepositoriesService {
         let mut after = request.after.clone();
         loop {
             let (window, kept) = self
-                .organisation_window(caller, after.as_ref(), wanted)
+                .organisation_window(caller, after.as_ref(), LISTING_WINDOW)
                 .await?;
-            let exhausted = window.len() < wanted;
+            let exhausted = window.len() < LISTING_WINDOW;
             after = window.last().cloned();
             seen.extend(kept);
             if exhausted || seen.len() >= wanted {

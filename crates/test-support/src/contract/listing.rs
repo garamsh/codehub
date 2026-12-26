@@ -20,7 +20,7 @@ use app::port::driven::organisation::repository_directory::DirectoryError;
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
-use app::port::driving::workspaces::repository_list::RepositoryList;
+use app::port::driving::workspaces::repository_list::{RepositoryList, RepositoryListError};
 use app::use_case::assembly::Assembly;
 use app::use_case::organisation::administration::Administration;
 
@@ -36,15 +36,28 @@ fn organisation(text: &str) -> OrganisationName {
 }
 
 /// A decision point that allows `read` on the repositories it names, `CreateOrganisation` on the
-/// organisations it names, and nothing else, and counts how many times it is asked.
+/// organisations it names, and nothing else, counts how many times it is asked, and fails every
+/// question past the first `answers` where that is set.
 #[derive(Default)]
 struct Table {
     readable: BTreeSet<String>,
     used: BTreeSet<String>,
     asked: AtomicUsize,
+    answers: Option<usize>,
 }
 
 impl Table {
+    /// Counts one question, and fails it where it is past those answered.
+    fn count(&self) -> Result<(), AuthorisationError> {
+        let before = self.asked.fetch_add(1, Ordering::Relaxed);
+        match self.answers {
+            Some(answers) if before >= answers => {
+                Err(AuthorisationError::Backend("unreachable".to_owned()))
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
     fn answer(&self, action: Action, resource: &Resource) -> Decision {
         let allowed = match (action, resource) {
             (Action::Read, Resource::Repository { name, .. }) => {
@@ -71,7 +84,7 @@ impl AuthorisationDecision for Table {
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
-        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.count()?;
         Ok(self.answer(action, resource))
     }
 
@@ -81,7 +94,7 @@ impl AuthorisationDecision for Table {
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
-        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.count()?;
         Ok(resources
             .iter()
             .map(|resource| self.answer(action, resource))
@@ -511,14 +524,11 @@ pub async fn only_an_admin_describes_a_repository<H: Deployment>() {
             Action::DeleteRepository
         )))
     );
-    assert!(
-        matches!(
-            hidden,
-            Err(RepositoriesError::Access(AccessError::RepositoryNotFound(
-                _
-            )))
-        ),
-        "{hidden:?}"
+    assert_eq!(
+        hidden,
+        Err(RepositoriesError::Directory(
+            DirectoryError::RepositoryNotFound(acme.clone(), name("app"))
+        ))
     );
     let shown = repositories
         .repository(&bob, &acme, &name("app"))
@@ -564,4 +574,89 @@ pub async fn an_overview_is_refused_where_the_repository_is_not_read<H: Deployme
     assert_eq!(unread, missing);
     assert_eq!(read.unwrap().public, Some(false));
     assert_eq!(deleted, missing);
+}
+
+/// Under an outside decision point, the directory is asked about a hundred names at a time
+/// whatever the page's limit: a listing of one readable among 150 is two questions.
+pub async fn a_listing_is_asked_a_hundred_names_at_a_time_whatever_the_limit<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let others: Vec<String> = (0..148).map(|index| format!("r{index:03}")).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).chain(["z"]).collect();
+    create_all(&harness, &ada, &others).await;
+    let organisations: Vec<String> = (0..149).map(|index| format!("o{index:03}")).collect();
+    for name in &organisations {
+        harness
+            .repositories()
+            .create_organisation(&ada, &organisation(name))
+            .await
+            .unwrap();
+    }
+    let table = Arc::new(Table {
+        readable: ["z"].map(String::from).into(),
+        used: ["o148"].map(String::from).into(),
+        ..Table::default()
+    });
+    let assembly = external(&harness, Arc::clone(&table));
+
+    let repositories = assembly
+        .repository_list()
+        .repositories(&ada, &organisation("acme"), &request(None, 1))
+        .await
+        .unwrap();
+    let asked_for_repositories = table.asked.swap(0, Ordering::Relaxed);
+    let organisations = assembly
+        .repositories()
+        .organisations(&ada, &request(None, 1))
+        .await
+        .unwrap();
+
+    let [listed] = repositories.entries.as_slice() else {
+        panic!("{repositories:?}");
+    };
+    assert_eq!(listed.repository.name, name("z"));
+    assert_eq!(repositories.next, None);
+    assert_eq!(asked_for_repositories, 2);
+    assert_eq!(organisations.entries, [organisation("o148")]);
+    assert_eq!(organisations.next, None);
+    assert_eq!(table.asked.load(Ordering::Relaxed), 2);
+}
+
+/// A window the decision point cannot decide fails the listing, rather than answering the part
+/// the windows before it held.
+pub async fn a_window_that_cannot_be_decided_fails_the_listing<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let others: Vec<String> = (0..100).map(|index| format!("r{index:03}")).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    create_all(&harness, &ada, &others).await;
+    let table = |answers| {
+        Arc::new(Table {
+            readable: ["app"].map(String::from).into(),
+            answers,
+            ..Table::default()
+        })
+    };
+    let listing = async |answers| {
+        external(&harness, table(answers))
+            .repository_list()
+            .repositories(&ada, &organisation("acme"), &request(None, 5))
+            .await
+    };
+
+    let answered = listing(None).await;
+    let failed = listing(Some(1)).await;
+
+    assert_eq!(answered.unwrap().entries.len(), 1);
+    assert!(
+        matches!(
+            failed,
+            Err(RepositoryListError::Repositories(
+                RepositoriesError::Access(_)
+            ))
+        ),
+        "{failed:?}"
+    );
 }

@@ -45,3 +45,13 @@ async fn only_an_admin_describes_a_repository() {
 async fn an_overview_is_refused_where_the_repository_is_not_read() {
     listing::an_overview_is_refused_where_the_repository_is_not_read::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_listing_is_asked_a_hundred_names_at_a_time_whatever_the_limit() {
+    listing::a_listing_is_asked_a_hundred_names_at_a_time_whatever_the_limit::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_window_that_cannot_be_decided_fails_the_listing() {
+    listing::a_window_that_cannot_be_decided_fails_the_listing::<Harness>().await;
+}

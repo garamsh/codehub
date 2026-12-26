@@ -133,6 +133,7 @@ async fn describes_a_repository_and_refuses_a_description_that_is_not_one_line_o
         json!({"description": "a\u{7}bell"}),
         json!({"description": "가".repeat(351)}),
         json!({}),
+        json!({"description": null}),
     ] {
         let reply = api
             .send(Method::PATCH, uri, Some(&ada), Some(refused.clone()))
@@ -214,4 +215,172 @@ async fn answers_null_for_public_where_an_outside_decision_point_decides() {
         api.get("/v1/orgs/acme/repos/app", &ada).await.body["public"],
         false
     );
+}
+
+/// Asserts that `value` is what `schema` of `document` admits, for the keywords the listing's
+/// schemas use. `pattern` is not checked, and any other keyword it does not know fails.
+#[cfg(test)]
+fn assert_admits(document: &Value, schema: &Value, value: &Value, at: &str) {
+    for (keyword, rule) in schema.as_object().unwrap() {
+        match keyword.as_str() {
+            "description" => {}
+            "$ref" => {
+                let named = rule.as_str().unwrap().strip_prefix('#').unwrap();
+                assert_admits(document, document.pointer(named).unwrap(), value, at);
+            }
+            "allOf" => {
+                for part in rule.as_array().unwrap() {
+                    assert_admits(document, part, value, at);
+                }
+            }
+            "type" => {
+                let is = |name: &str| match name {
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "string" => value.is_string(),
+                    "integer" => value.is_u64() || value.is_i64(),
+                    "boolean" => value.is_boolean(),
+                    "null" => value.is_null(),
+                    other => panic!("unknown type {other}"),
+                };
+                let admitted = match rule.as_array() {
+                    Some(names) => names.iter().any(|name| is(name.as_str().unwrap())),
+                    None => is(rule.as_str().unwrap()),
+                };
+                assert!(admitted, "{at}: {value} is not {rule}");
+            }
+            "required" => {
+                for name in rule.as_array().unwrap() {
+                    let name = name.as_str().unwrap();
+                    assert!(value.get(name).is_some(), "{at}: no {name} in {value}");
+                }
+            }
+            "properties" => {
+                for (name, property) in rule.as_object().unwrap() {
+                    if let Some(member) = value.get(name) {
+                        assert_admits(document, property, member, &format!("{at}.{name}"));
+                    }
+                }
+            }
+            "items" => {
+                for item in value.as_array().into_iter().flatten() {
+                    assert_admits(document, rule, item, &format!("{at}[]"));
+                }
+            }
+            "maxLength" => {
+                if let Some(text) = value.as_str() {
+                    let most = usize::try_from(rule.as_u64().unwrap()).unwrap();
+                    assert!(text.chars().count() <= most, "{at}: too long");
+                }
+            }
+            "minimum" => {
+                if let Some(number) = value.as_i64() {
+                    assert!(number >= rule.as_i64().unwrap(), "{at}: {number}");
+                }
+            }
+            "pattern" => {}
+            other => panic!("{at}: a keyword this does not check: {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn sends_and_takes_the_bodies_the_openapi_document_describes() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let document: Value = serde_json::from_str(api_spec::OPENAPI).unwrap();
+    let body = |path: &str, method: &str, part: &str| {
+        let pointer = format!(
+            "/paths/{}/{method}/{part}/content/application~1json/schema",
+            path.replace('/', "~1")
+        );
+        document.pointer(&pointer).unwrap().clone()
+    };
+    let listing = "/v1/orgs/{org}/repos";
+    let one = "/v1/orgs/{org}/repos/{repo}";
+    let new = json!({"name": "docs", "description": "The docs."});
+    let change = json!({"description": "Changed."});
+
+    assert_admits(
+        &document,
+        &body(listing, "post", "requestBody"),
+        &new,
+        "POST",
+    );
+    let created = api.post("/v1/orgs/acme/repos", &ada, new).await;
+    assert_admits(
+        &document,
+        &body(one, "patch", "requestBody"),
+        &change,
+        "PATCH",
+    );
+    let described = api
+        .send(
+            Method::PATCH,
+            "/v1/orgs/acme/repos/docs",
+            Some(&ada),
+            Some(change),
+        )
+        .await;
+    let shown = api.get("/v1/orgs/acme/repos/docs", &ada).await;
+    let listed = api.get("/v1/orgs/acme/repos", &ada).await;
+    let organisations = api.get("/v1/orgs", &ada).await;
+
+    assert_eq!(created.status, StatusCode::CREATED);
+    for (reply, path, method) in [
+        (&described, one, "patch"),
+        (&shown, one, "get"),
+        (&listed, listing, "get"),
+        (&organisations, "/v1/orgs", "get"),
+    ] {
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "{method} {path}: {}",
+            reply.body
+        );
+        let schema = body(path, method, "responses/200");
+        assert_admits(&document, &schema, &reply.body, &format!("{method} {path}"));
+    }
+}
+
+#[tokio::test]
+async fn answers_the_same_for_a_repository_it_cannot_read_a_deleted_one_and_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    let created = api
+        .post("/v1/orgs/acme/repos", &ada, json!({"name": "gone"}))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let deleted = api
+        .send(Method::DELETE, "/v1/orgs/acme/repos/gone", Some(&ada), None)
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    // `app` is there and bob reads nothing of it, `gone` is deleted and `none` never was.
+    for (method, suffix, body) in [
+        (Method::PATCH, "", Some(json!({"description": "bob's"}))),
+        (Method::DELETE, "", None),
+        (Method::POST, "/undelete", None),
+        (Method::GET, "", None),
+    ] {
+        let mut answers = Vec::new();
+        for name in ["app", "gone", "none"] {
+            let reply = api
+                .send(
+                    method.clone(),
+                    &format!("/v1/orgs/acme/repos/{name}{suffix}"),
+                    Some(&bob),
+                    body.clone(),
+                )
+                .await;
+            let named = reply.body.to_string().replace(&format!("acme/{name}"), "?");
+            answers.push((reply.status, named));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{method}{suffix}");
+        assert_eq!(answers[0], answers[1], "{method}{suffix}");
+        assert_eq!(answers[0], answers[2], "{method}{suffix}");
+    }
 }
