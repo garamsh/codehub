@@ -1,0 +1,14 @@
+[package]
+name = "adapter-git"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2.workspace = true
+git-object = { path = "../git-object" }
+sha1-checked.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

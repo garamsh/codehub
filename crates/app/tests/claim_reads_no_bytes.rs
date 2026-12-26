@@ -10,7 +10,9 @@ use adapter_memory::MemoryObjectStore;
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
+use app::port::driven::source::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use app::port::driving::checks::jobs::Jobs;
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
@@ -84,16 +86,20 @@ impl ObjectStore for CountingObjects {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.upload_grant(repository, address, size).await
+        self.inner
+            .upload_grant(repository, address, size, holder)
+            .await
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.download_grant(repository, address).await
+        self.inner.download_grant(repository, address, holder).await
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {

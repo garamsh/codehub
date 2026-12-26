@@ -8,13 +8,17 @@ rust-version.workspace = true
 app = { path = "../app" }
 async-trait.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
+rustls.workspace = true
 rusty-s3.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
-tokio = { workspace = true, features = ["macros", "net", "rt"] }
+spiffe-tls = { path = "../spiffe-tls" }
+test-support = { path = "../test-support" }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true

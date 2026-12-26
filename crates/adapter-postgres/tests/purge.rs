@@ -114,6 +114,7 @@ const ROWS: &str = "
     insert into workspace_cache_refs (repository, instance, cache_path, tree)
         values ($r, 1, 'c', $h);
     insert into public_repositories (repository) values ($r);
+    insert into job_secrets (repository, name, sealed, size) values ($r, 'TOKEN', decode('00', 'hex'), 8);
     insert into team_grants (organisation, team, repository, prefix, access)
         values ('acme', 'crew', $r, '', 'propose');
     insert into grants (organisation, principal, repository, prefix, access)
@@ -367,7 +368,7 @@ async fn a_pool_that_admits_another_repository_outlives_the_one_it_was_made_for(
 #[cfg(test)]
 async fn assert_lost(purge: &PostgresDirectoryPurge, claim: &Claim) {
     let lost = Err(DirectoryPurgeError::Lost);
-    assert_eq!(purge.renew(claim, LATER).await, lost);
+    assert_eq!(purge.renew(claim, LEASE).await, lost);
     match &claim.condemned {
         Condemned::Repository { repository, .. } => {
             let rows = purge.remove_rows(*repository, claim.token).await;
@@ -393,9 +394,10 @@ async fn a_lapsed_claim_taken_again_is_the_later_holders_alone() {
     };
     let rows = rows_of(&mut connection, purged).await;
     let earlier = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
-    // The control: until it is taken again the claim is its holder's.
-    purge.renew(&earlier, NOW + LEASE).await.unwrap();
-    let later = purge.claim(due, NOW + LEASE, LEASE).await.unwrap().unwrap();
+    // The control: until it is taken again the claim is its holder's. The renewal holds it for a
+    // lease from the database's clock, which a claim from far later still takes again.
+    purge.renew(&earlier, LEASE).await.unwrap();
+    let later = purge.claim(due, LATER, LEASE).await.unwrap().unwrap();
     assert_eq!(later.condemned, earlier.condemned);
 
     assert_lost(&purge, &earlier).await;
@@ -407,10 +409,50 @@ async fn a_lapsed_claim_taken_again_is_the_later_holders_alone() {
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(until, NOW + 2 * LEASE);
+    assert_eq!(until, LATER + LEASE);
     while purge.remove_rows(purged, later.token).await.unwrap() > 0 {}
     purge.remove_repository(purged, later.token).await.unwrap();
     assert_lost(&purge, &later).await;
+}
+
+#[tokio::test]
+async fn a_renewal_writes_the_expiry_by_the_databases_clock_and_not_the_workers() {
+    let harness = Harness::new().await;
+    let (mut connection, _) = two_full_repositories(&harness).await;
+    let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    // A worker whose clock reads `NOW`, long before the database's.
+    let claim = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    let database_now = "select floor(extract(epoch from now()))::bigint";
+    let before: i64 = sqlx::query_scalar(database_now)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+
+    purge.renew(&claim, LEASE).await.unwrap();
+
+    let after: i64 = sqlx::query_scalar(database_now)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let until: i64 = sqlx::query_scalar(
+        "select purge_lease_expires_at from repositories where purge_claim is not null",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        (before + LEASE..=after + LEASE).contains(&until),
+        "{before} {until} {after}"
+    );
+    // Another worker whose clock reads a lease past the worker's own finds the claim still held.
+    assert_eq!(
+        purge.claim(due, NOW + 2 * LEASE, LEASE).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

@@ -44,6 +44,11 @@ postgres:
 
 s3:
   endpoint: ""
+  # The store's URL as clients outside the cluster reach it, such as `ch` on a person's computer,
+  # over https (issue #495). Where set, the api signs the upload and download grants it answers for
+  # it; the job API's grants and the server's own requests stay at `endpoint`. Empty signs every
+  # grant for `endpoint`.
+  publicEndpoint: ""
   region: ""
   bucket: ""
   accessKey: ""
@@ -98,6 +103,35 @@ runnerApi:
     maxUnavailable: null
   antiAffinity: soft
   service: {type: ClusterIP, port: 8080, nodePort: null}
+  # The runner API over SPIFFE mTLS (ADR 0093): a second port, also on the Service, that answers
+  # only /v1/runner/, to runners presenting an X.509-SVID of trustDomain that were registered by
+  # their SPIFFE ID. The pod's own SVID comes from a kubernetes.io/tls-shaped Secret and the trust
+  # domain's bundle from a ConfigMap, which whatever issues SVIDs keeps current; the server reads
+  # them again as they change. Runners in the cluster reach the Service; runners outside it reach
+  # the port through tlsRoute.
+  mtls:
+    enabled: false
+    port: 8443
+    # Refuses a runner's bearer token on the http port, so that runners call over mTLS alone.
+    only: false
+    trustDomain: ""
+    svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
+    bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE IDs each organisation may register a runner by, each entry
+    # `<SPIFFE ID or prefix ending in '/'>=<organisation>`, as `spiffe://example.org/ci/acme/=acme`.
+    # The api role refuses a registration by any other SPIFFE ID; empty refuses every one.
+    orgs: []
+    # A Gateway API TLSRoute to the port, for runners outside the cluster. Its parent must be a
+    # listener of protocol TLS in mode Passthrough, so that runner-api terminates the TLS; the
+    # runner then calls https://<one of hostnames>, its SNI choosing the route.
+    tlsRoute:
+      enabled: false
+      # The version of TLSRoute that the cluster's Gateway API serves.
+      apiVersion: gateway.networking.k8s.io/v1alpha2
+      # Passed verbatim, [{name: public, namespace: gateway, sectionName: runner-tls}]; required.
+      parentRefs: []
+      # The hosts runners call; required.
+      hostnames: []
   # A runner's claim holds a request open for CODEHUB_RUNNER_CLAIM_HOLD seconds, so a pod gets longer.
   terminationGracePeriodSeconds: 90
   probes:
@@ -152,10 +186,10 @@ backup:
 # The worker's collection of the objects nothing references (ADR 0083): a sweep of each repository
 # every `intervalHours` marks what was written more than `graceDays` ago and is not referenced, and
 # deletes it at the first sweep a grace later. `graceDays` is at least 2, and longer than the
-# database's backups are kept. Off unless `enabled`: two installations sharing one bucket would
-# delete each other's objects.
+# database's backups are kept. A sweep deletes nothing from a bucket that is not marked as this
+# installation's (docs/guide/deployment.md, "The object store's mark").
 collection:
-  enabled: false
+  enabled: true
   intervalHours: 24
   graceDays: 7
 
@@ -314,6 +348,16 @@ runner:
   tokenEndpoint: ""
   clientId: ""
   clientSecretSecret: {name: "", key: client-secret}
+  # In place of the grant above, the pod's X.509-SVID, presented to runner-api's mTLS port
+  # (runnerApi.mtls, ADR 0093). The runner is registered with `ch runner register --spiffe-id`.
+  # The server is then the runner-api Service's mTLS port where runner.server is empty, and jobs
+  # reach its http port, since the mTLS port answers no job agent.
+  spiffe:
+    enabled: false
+    svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
+    bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE ID the server's SVID names, whole; any other server is refused.
+    serverSpiffeId: ""
   extraEnv: []
   nodeSelector: {}
   tolerations: []

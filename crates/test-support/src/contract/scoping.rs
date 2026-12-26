@@ -9,7 +9,7 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driven::access::authorisation_decision::Action;
 use app::port::driven::access::membership::Role;
 use app::port::driven::source::draft_store::DraftStoreError;
-use app::port::driven::source::object_store::{GrantMethod, ObjectStore};
+use app::port::driven::source::object_store::{GrantMethod, Holder, ObjectStore};
 use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::access::AccessError;
 use app::port::driving::access::members::Members;
@@ -144,12 +144,12 @@ pub async fn staging_then_landing_then_reading_returns_the_download_grant_of_the
     assert_eq!(read.download.method, GrantMethod::Get);
     let staged = harness
         .objects()
-        .download_grant(repo.id, content)
+        .download_grant(repo.id, content, Holder::Client)
         .await
         .unwrap();
     let unrelated = harness
         .objects()
-        .download_grant(repo.id, Address::of(b"other"))
+        .download_grant(repo.id, Address::of(b"other"), Holder::Client)
         .await
         .unwrap();
     assert_eq!(read.download.url, staged.url);

@@ -51,6 +51,7 @@ const fn covers(held: Access, asked: Action) -> bool {
         Action::ImagePull => matches!(held, Access::ImagePull),
         Action::ImagePush => matches!(held, Access::ImagePush),
         Action::Release => matches!(held, Access::Release),
+        Action::Secrets => matches!(held, Access::Secrets),
         Action::CreateOrganisation
         | Action::CreateRepository
         | Action::AdministerMembers
@@ -85,6 +86,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::DeleteRepository
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -100,6 +102,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::ImagePush
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             ) && grants
                 .iter()
                 .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))

@@ -1,0 +1,27 @@
+{{- /*
+The runner API's mTLS port behind a Gateway (ADR 0093, issue #436): a TLSRoute that hands the
+connection to runner-api's `mtls` Service port by SNI, so that runner-api, not the gateway,
+terminates TLS and sees the runner's SVID. Its parent must be a listener of protocol TLS in mode
+Passthrough; a header forwarded by a gateway would be an identity the server cannot check.
+*/ -}}
+{{- $mtls := .Values.runnerApi.mtls }}
+{{- if $mtls.tlsRoute.enabled }}
+{{- if not $mtls.enabled }}
+{{- fail "runnerApi.mtls.tlsRoute needs runnerApi.mtls.enabled: it routes to the mTLS port" }}
+{{- end }}
+apiVersion: {{ $mtls.tlsRoute.apiVersion }}
+kind: TLSRoute
+metadata:
+  name: {{ include "codehub.fullname" . }}-runner-mtls
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    {{- include "codehub.nonEmpty" (dict "value" $mtls.tlsRoute.parentRefs "what" "runnerApi.mtls.tlsRoute.parentRefs") | nindent 4 }}
+  hostnames:
+    {{- include "codehub.nonEmpty" (dict "value" $mtls.tlsRoute.hostnames "what" "runnerApi.mtls.tlsRoute.hostnames") | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ include "codehub.fullname" . }}-runner-api
+          port: {{ $mtls.port }}
+{{- end }}

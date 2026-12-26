@@ -182,7 +182,9 @@ pub struct CheckExecutor {
     name = "codehub-runner",
     about = "Runs the checks of a codehub server on this machine",
     subcommand_negates_reqs = true,
-    group = ArgGroup::new("credentials").required(true).args(["token_file", "token_endpoint"]),
+    group = ArgGroup::new("credentials")
+        .required(true)
+        .args(["token_file", "token_endpoint", "spiffe_certificate"]),
 )]
 pub struct Config {
     /// A mode other than claiming jobs.
@@ -216,6 +218,43 @@ pub struct Config {
         requires = "token_endpoint"
     )]
     pub client_secret_env: Option<String>,
+
+    /// A file holding this runner's X.509-SVID, PEM, leaf first, presented to the server's SPIFFE
+    /// mTLS listener in place of a bearer token (ADR 0093); read again when it changes. The
+    /// server's URL is then the mTLS listener's, `https://`, which answers no job agent, so
+    /// `--job-server-url` names the server's HTTP listener.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_SPIFFE_CERTIFICATE",
+        requires_all = ["spiffe_key", "spiffe_bundle", "server_spiffe_id", "job_server_url"]
+    )]
+    pub spiffe_certificate: Option<PathBuf>,
+
+    /// The file holding the X.509-SVID's private key, PEM; read again with the certificate.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_SPIFFE_KEY",
+        requires = "spiffe_certificate"
+    )]
+    pub spiffe_key: Option<PathBuf>,
+
+    /// The file holding the trust domain's CA certificates, PEM, which the server's SVID chains
+    /// to; read again with the certificate.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_SPIFFE_BUNDLE",
+        requires = "spiffe_certificate"
+    )]
+    pub spiffe_bundle: Option<PathBuf>,
+
+    /// The SPIFFE ID the server's X.509-SVID must name, whole, as
+    /// `spiffe://example.org/codehub/runner-api`; any other server is refused.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_SERVER_SPIFFE_ID",
+        requires = "spiffe_certificate"
+    )]
+    pub server_spiffe_id: Option<String>,
 
     /// Where jobs' directories are made; the system's temporary directory where absent.
     #[arg(long, env = "CODEHUB_RUNNER_WORK_DIR")]
@@ -324,6 +363,10 @@ impl fmt::Debug for Config {
             token_endpoint,
             client_id,
             client_secret_env,
+            spiffe_certificate,
+            spiffe_key,
+            spiffe_bundle,
+            server_spiffe_id,
             work_dir,
             job_agent_command,
             job_agent_image,
@@ -345,6 +388,10 @@ impl fmt::Debug for Config {
             .field("token_endpoint", token_endpoint)
             .field("client_id", client_id)
             .field("client_secret_env", client_secret_env)
+            .field("spiffe_certificate", spiffe_certificate)
+            .field("spiffe_key", spiffe_key)
+            .field("spiffe_bundle", spiffe_bundle)
+            .field("server_spiffe_id", server_spiffe_id)
             .field("work_dir", work_dir)
             .field("job_agent_command", job_agent_command)
             .field("job_agent_image", job_agent_image)
@@ -456,6 +503,37 @@ mod tests {
             "S",
         ];
         assert!(parse(&without_id).is_err());
+    }
+
+    #[test]
+    fn an_svid_comes_whole_with_the_servers_id_and_the_job_agents_url_and_without_a_token() {
+        let whole = [
+            "--server",
+            "https://s:8443",
+            "--spiffe-certificate",
+            "/c",
+            "--spiffe-key",
+            "/k",
+            "--spiffe-bundle",
+            "/b",
+            "--server-spiffe-id",
+            "spiffe://example.org/runner-api",
+            "--job-server-url",
+            "http://s:8080",
+        ];
+        assert!(parse(&whole).is_ok());
+        for missing in [
+            "--spiffe-key",
+            "--spiffe-bundle",
+            "--server-spiffe-id",
+            "--job-server-url",
+        ] {
+            let at = whole.iter().position(|word| *word == missing).unwrap();
+            let without = [&whole[..at], &whole[at + 2..]].concat();
+            assert!(parse(&without).is_err(), "without {missing}");
+        }
+        let with_token = [&whole[..], &["--token-file", "/t"]].concat();
+        assert!(parse(&with_token).is_err());
     }
 
     #[test]
