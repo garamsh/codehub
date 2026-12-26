@@ -2335,6 +2335,7 @@ mod tests {
                 max_body_size: NonZeroUsize::MIN,
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
+                file_registration_concurrency: NonZeroUsize::MIN,
                 identity_timeout_seconds: 1,
                 objects: ObjectTimeoutOptions {
                     s3_connect_timeout_seconds: 1,
@@ -2612,7 +2613,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 127, "{all:?}");
+        assert_eq!(all.len(), 128, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2680,6 +2681,7 @@ mod tests {
             "max-body-size",
             "request-timeout-seconds",
             "max-in-flight",
+            "file-registration-concurrency",
             "identity-timeout-seconds",
         ];
         let owed_checks = ["owed-checks-grace-seconds"];

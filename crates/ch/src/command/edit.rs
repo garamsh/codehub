@@ -1,6 +1,5 @@
 //! `edit`: replaces exact text in one file of a draft, for a caller without a view (ADR 0062).
 
-use std::collections::BTreeSet;
 use std::io::Write;
 
 use serde::Serialize;
@@ -30,26 +29,17 @@ struct Held {
     /// Whether the server keeps it as chunks.
     chunked: bool,
     bytes: Vec<u8>,
-    /// The chunks of those bytes the server keeps.
-    chunks: BTreeSet<[u8; 32]>,
 }
 
 impl Held {
     async fn receive(context: &Context, kind: Kind, remote: Remote<'_>) -> Result<Self, Failure> {
         let mut bytes = Vec::new();
         let identity = receive(&context.http, &context.cache, remote, &mut bytes).await?;
-        let chunks = identity
-            .list
-            .iter()
-            .flat_map(|list| list.chunks())
-            .map(|chunk| chunk.digest)
-            .collect();
         Ok(Self {
             kind,
             chunked: identity.chunked(),
             content: identity.content,
             bytes,
-            chunks,
         })
     }
 }
@@ -138,7 +128,7 @@ pub(super) async fn edit(
         chunked: file.chunked,
         content: file.content.clone(),
     };
-    let identity = store.add_bytes(&bytes, file.chunks)?;
+    let identity = store.add_bytes(path, &bytes)?;
     store.send().await?;
     let staged = StagedFile {
         kind: file.kind,

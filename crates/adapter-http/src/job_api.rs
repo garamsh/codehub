@@ -6,23 +6,27 @@ use std::sync::Arc;
 
 use app::domain::checks::job::{End, Job, JobId, Produced};
 use app::domain::checks::run::Run;
+use app::domain::source::upload::RegisteredFileId;
 use app::port::driving::checks::job_api::{AgentReport, Description};
 use app::port::driving::checks::jobs::{ClaimedCache, ClaimedFile};
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Body, JobBearer, Params};
+use crate::extract::{Body, JobBearer, Params, Queried, read_up_to};
 use crate::jobs::{
     ChangeIn, JobFileBody, ObjectCountsBody, ProducedBody, RunCacheBody, StreamIn, UploadsBody,
     run_env, text,
 };
 use crate::overload::Accepter;
 use crate::problem::Problem;
-use crate::source_control::{AcceptedBody, UploadGrantsBody, now, upload_ids};
+use crate::source_control::{
+    AcceptedBody, FileRegistrationBody, FileWaitQuery, RegisteredFileBody, UploadGrantsBody, now,
+    registration_place, upload_ids, waiting,
+};
 
 /// A job as its agent is told of it.
 #[derive(Serialize)]
@@ -219,6 +223,46 @@ pub async fn accept_uploads(
         .accept_uploads(job, &token, uploads, now)
         .await?;
     Ok(Json(answers.into()))
+}
+
+/// `POST /v1/job/{id}/uploads/files`: registers a file above 8 MiB for the job. The body is read
+/// only for the job's own token, in a place of its own.
+pub async fn register_file(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+    request: Request,
+) -> Result<Json<RegisteredFileBody>, Problem> {
+    let job = JobId::new(job);
+    let now = now();
+    ports.job_api.authorise(job, &token, now).await?;
+    let _place = registration_place(&ports)?;
+    let bytes = read_up_to(request.into_body(), ports.limits.registration_bytes).await?;
+    let body = FileRegistrationBody::read(&bytes)?;
+    drop(bytes);
+    let file = body.file()?;
+    drop(body);
+    let (id, registered) = ports.job_api.register_file(job, &token, file, now).await?;
+    Ok(Json(RegisteredFileBody::new(id, registered)))
+}
+
+/// `GET /v1/job/{id}/uploads/files/{file}`: where a file the job registered stands, waiting up to
+/// `wait` seconds while it is pending. Another's is 404, as one that never was.
+pub async fn registered_file(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params((job, id)): Params<(u64, String)>,
+    Queried(query): Queried<FileWaitQuery>,
+) -> Result<Json<RegisteredFileBody>, Problem> {
+    let job = JobId::new(job);
+    let Ok(id) = id.parse::<RegisteredFileId>() else {
+        ports.job_api.authorise(job, &token, now()).await?;
+        return Err(Problem::not_found("no such registered file"));
+    };
+    waiting(&ports, id, query.wait(), || {
+        ports.job_api.registered_file(job, &token, id, now())
+    })
+    .await
 }
 
 #[derive(Deserialize)]

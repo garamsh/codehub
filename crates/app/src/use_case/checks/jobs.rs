@@ -21,7 +21,7 @@ use crate::domain::source::encoding::DecodeError;
 use crate::domain::source::file::File;
 use crate::domain::source::path::{Path, PathError, Prefix};
 use crate::domain::source::tree::{Tree, derive};
-use crate::domain::source::upload::{HeldBy, UploadId};
+use crate::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
@@ -34,7 +34,7 @@ use crate::port::driven::checks::job_queue::{
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
 use crate::port::driven::source::changeset_log::ChangesetLog;
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
-use crate::port::driven::source::content_holds::ContentHolds;
+use crate::port::driven::source::content_holds::{ContentHolds, Registered};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::incoming_uploads::IncomingUploads;
@@ -46,13 +46,14 @@ use crate::port::driving::checks::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadAnswer,
 };
 use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use crate::port::driving::source::upload::Acceptance;
+use crate::port::driving::source::upload::{Acceptance, Registering};
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
 use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
+use crate::use_case::source::large_files::{register, registered};
 use crate::use_case::source::stored_file::{
     self, Nameable, chunk_addresses, chunk_downloads, first_defect,
 };
@@ -401,6 +402,46 @@ impl JobsService {
             now,
         )
         .await?)
+    }
+
+    /// The repository of `job`, which `token` speaks for at `now`.
+    async fn repository_of(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<RepositoryId, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        Ok(match claim.kind {
+            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Run => {
+                self.queue
+                    .run(RunId::new(job.value()))
+                    .await?
+                    .request
+                    .repository
+            }
+        })
+    }
+
+    /// The repository of `job`, which `token` speaks for at `now`, and what the job was sent.
+    async fn sent_to(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<(RepositoryId, BTreeSet<Address>), JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        Ok(match claim.kind {
+            JobKind::Check { .. } => {
+                let held = self.queue.running(job, &[claim.runner]).await?;
+                (held.repository, self.sent(&held).await?)
+            }
+            JobKind::Run => {
+                let run = self.queue.run(RunId::new(job.value())).await?;
+                (run.request.repository, self.runs.sent(&run).await?)
+            }
+        })
     }
 
     /// What `held`, a running check's job, was sent: the files it is granted, and each chunk of
@@ -784,22 +825,44 @@ impl JobApi for JobsService {
         files: Vec<Upload>,
         now: i64,
     ) -> Result<Vec<UploadAnswer>, JobsError> {
-        let claim = self.authorised(job, token, now).await?;
-        let (repository, sent) = match claim.kind {
-            JobKind::Check { .. } => {
-                let held = self.queue.running(job, &[claim.runner]).await?;
-                (held.repository, self.sent(&held).await?)
-            }
-            JobKind::Run => {
-                let run = self.queue.run(RunId::new(job.value())).await?;
-                (run.request.repository, self.runs.sent(&run).await?)
-            }
-        };
+        let (repository, sent) = self.sent_to(job, token, now).await?;
         self.grants(repository, job, &sent, files, now).await
     }
 
     async fn authorise(&self, job: JobId, token: &JobToken, now: i64) -> Result<(), JobsError> {
         self.authorised(job, token, now).await.map(|_| ())
+    }
+
+    async fn register_file(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        file: Registering,
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), JobsError> {
+        let (repository, sent) = self.sent_to(job, token, now).await?;
+        Ok(register(
+            &self.uploads(),
+            repository,
+            &HeldBy::Job(job),
+            &sent,
+            file,
+            self.max_file_size,
+            now,
+        )
+        .await?)
+    }
+
+    async fn registered_file(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        id: RegisteredFileId,
+        now: i64,
+    ) -> Result<Option<Registered>, JobsError> {
+        let repository = self.repository_of(job, token, now).await?;
+        let holder = |held_by: &HeldBy| *held_by == HeldBy::Job(job);
+        Ok(registered(&self.uploads(), repository, holder, id).await?)
     }
 
     async fn accept_uploads(
@@ -809,17 +872,7 @@ impl JobApi for JobsService {
         uploads: Vec<UploadId>,
         now: i64,
     ) -> Result<Vec<(UploadId, Acceptance)>, JobsError> {
-        let claim = self.authorised(job, token, now).await?;
-        let repository = match claim.kind {
-            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
-            JobKind::Run => {
-                self.queue
-                    .run(RunId::new(job.value()))
-                    .await?
-                    .request
-                    .repository
-            }
-        };
+        let repository = self.repository_of(job, token, now).await?;
         Ok(accept(
             &self.uploads(),
             repository,

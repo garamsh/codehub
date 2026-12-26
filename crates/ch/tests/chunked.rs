@@ -49,9 +49,28 @@ async fn lands_a_change_to_a_large_file_by_uploading_the_chunks_that_differ() {
     ada.ok(&["put", "big.bin", &file(&bytes), "--draft", "default"])
         .await;
     ada.ok(&["land", "-m", "base"]).await;
-    let mut uploaded: BTreeSet<String> = server.take_uploads().into_iter().collect();
-    assert!(uploaded.remove(&list_before));
+    // The chunks are uploaded, and the list is not: the server writes it once it has named the
+    // file (ADR 0126).
+    let uploaded: BTreeSet<String> = server.take_uploads().into_iter().collect();
     assert_eq!(uploaded, before);
+    assert!(!uploaded.contains(&list_before));
+    // The chunks the registration misses are accepted as soon as they are uploaded, so that a file
+    // uploaded more slowly than a grant stands is resumed from what was held (ADR 0126).
+    let requests = server.take_requests();
+    let registered = requests
+        .iter()
+        .position(|seen| seen == "POST /uploads/files")
+        .unwrap();
+    assert_eq!(
+        requests[registered..registered + 4],
+        [
+            "POST /uploads/files",
+            "POST /uploads",
+            "POST /uploads/accept",
+            "POST /uploads/files",
+        ],
+        "{requests:?}"
+    );
 
     let view = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(unique("chunked"));
     ada.ok(&["open", view.to_str().unwrap()]).await;
@@ -66,9 +85,9 @@ async fn lands_a_change_to_a_large_file_by_uploading_the_chunks_that_differ() {
     let output = command.spawn().unwrap().wait_with_output().await.unwrap();
     assert!(output.status.success(), "{output:?}");
 
-    let mut expected: BTreeSet<String> = after.difference(&before).cloned().collect();
+    let expected: BTreeSet<String> = after.difference(&before).cloned().collect();
     assert!(expected.len() < after.len(), "no chunk is shared");
-    expected.insert(list_after);
+    assert!(!expected.contains(&list_after));
     let uploaded = server.take_uploads();
     assert_eq!(uploaded.len(), expected.len(), "{uploaded:?}");
     assert_eq!(uploaded.into_iter().collect::<BTreeSet<_>>(), expected);

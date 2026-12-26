@@ -1,6 +1,5 @@
 //! What each verb does: reads the local state, calls the API and prints the result.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -268,7 +267,7 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
         (false, Some(file)) => {
             let identity = identify_file(file)?;
             let mut store = Store::new(context, &api, repository, &arguments.draft);
-            store.add_file(file, &identity, BTreeSet::new())?;
+            store.add_file(&arguments.path, file, &identity)?;
             store.send().await?;
             let staged = StagedFile {
                 kind: if arguments.executable {

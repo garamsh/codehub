@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use chunking::ChunkList;
+
 use crate::domain::source::address::Address;
 use crate::domain::source::upload::UploadId;
 use crate::port::driven::source::content_holds::ContentHoldsError;
@@ -21,6 +23,16 @@ pub struct Upload {
     /// The address of the bytes.
     pub address: Address,
     /// Their size in bytes.
+    pub size: u64,
+}
+
+/// A file above 8 MiB a holder registers (ADR 0113 "Large files"): its chunks, and the size it
+/// states.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Registering {
+    /// The chunks, in file order.
+    pub list: ChunkList,
+    /// The file's size as its holder states it, which must be what the chunks add up to.
     pub size: u64,
 }
 
