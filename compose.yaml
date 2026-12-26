@@ -406,6 +406,13 @@ configs:
               "issuer": "${CODEHUB_TEST_REGISTRY_ISSUER:?set from dev/test.env}",
               "cert": "/keys/registry-jwks.json"
             }
+          },
+          "accessControl": {
+            "repositories": {
+              "**": {
+                "defaultPolicy": []
+              }
+            }
           }
         },
         "log": {
