@@ -1,7 +1,7 @@
 //! A view: a directory that holds one workspace's files and keeps its own state in `.ch/`
 //! (ADR 0048).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -10,14 +10,14 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use chunking::{ChunkList, WHOLE_FILE_MAX};
+use chunking::WHOLE_FILE_MAX;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use layout_rule::disk::{self, Names};
 use layout_rule::entry::{self, HeldBack, Layout};
 use serde::{Deserialize, Serialize};
 
 use crate::command::address;
-use crate::content::{Identity, identify_file};
+use crate::content::identify_file;
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
 use crate::wire::{Kind, SnapshotChange};
@@ -25,8 +25,6 @@ use crate::wire::{Kind, SnapshotChange};
 /// The directory a view keeps its state in, at its root; never snapshotted.
 const STATE_DIRECTORY: &str = ".ch";
 const STATE_FILE: &str = "view.json";
-/// The chunk lists of content the server holds, by address.
-const LISTS_DIRECTORY: &str = "lists";
 /// The repository's ignore rules, in gitignore syntax.
 const IGNORE_FILE: &str = ".codehub/ignore";
 
@@ -401,40 +399,6 @@ impl View {
     /// Where a download is written before it takes the place of a file of the view.
     pub(crate) fn staging(&self) -> PathBuf {
         self.root.join(STATE_DIRECTORY).join("download")
-    }
-
-    /// Keeps the chunk list of content the server holds, so that a later snapshot of the same
-    /// path uploads only the chunks that differ.
-    pub(crate) fn keep_list(&self, identity: &Identity) -> Result<(), Failure> {
-        let Some(list) = &identity.list else {
-            return Ok(());
-        };
-        let target = self.list_file(&identity.content);
-        let directory = self.root.join(STATE_DIRECTORY).join(LISTS_DIRECTORY);
-        fs::create_dir_all(&directory).map_err(|error| failure(&directory, &error))?;
-        fs::write(&target, list.encode()).map_err(|error| failure(&target, &error))
-    }
-
-    fn list_file(&self, content: &str) -> PathBuf {
-        self.root
-            .join(STATE_DIRECTORY)
-            .join(LISTS_DIRECTORY)
-            .join(content.trim_start_matches("sha256:"))
-    }
-
-    /// The chunks the server keeps for `path`: those of the base's file and of the last
-    /// snapshot's, as far as their lists are kept here. A list that is missing or unreadable
-    /// costs an upload and nothing else.
-    pub(crate) fn held_chunks(&self, path: &str) -> BTreeSet<[u8; 32]> {
-        [self.base_files.get(path), self.recorded.get(path)]
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry.chunked)
-            .filter_map(|entry| fs::read(self.list_file(&entry.content)).ok())
-            .filter_map(|bytes| ChunkList::decode(&bytes).ok())
-            .flat_map(|list| list.chunks().to_vec())
-            .map(|chunk| chunk.digest)
-            .collect()
     }
 
     /// Whether `path`, relative to the root, is the prefix or lies under it.

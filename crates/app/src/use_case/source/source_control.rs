@@ -18,7 +18,7 @@ use crate::domain::source::draft::{Draft, DraftId, Edit, Precondition};
 use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::proposal::ProposalName;
 use crate::domain::source::release::{ReleaseName, ReleaseRef};
-use crate::domain::source::upload::{HeldBy, UploadId};
+use crate::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
 use crate::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::observability;
@@ -31,7 +31,7 @@ use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
-use crate::port::driven::source::content_holds::ContentHolds;
+use crate::port::driven::source::content_holds::{ContentHolds, Registered};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::source::incoming_uploads::IncomingUploads;
@@ -46,7 +46,7 @@ use crate::port::driving::source::source_control::{
     ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
     Walk, Workspace, WorkspaceError,
 };
-use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
+use crate::port::driving::source::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::use_case::access::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
@@ -60,6 +60,7 @@ use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::land::{LandingJudge, land_judged};
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::landing_gates::LandingGates;
+use crate::use_case::source::large_files::{register, registered};
 use crate::use_case::source::list_files::files_under;
 use crate::use_case::source::proposal_refs::Proposing;
 use crate::use_case::source::read_file::read_file;
@@ -67,7 +68,7 @@ use crate::use_case::source::release_refs::Releasing;
 use crate::use_case::source::stored_file::chunk_downloads;
 use crate::use_case::source::upload::{UploadPorts, accept, grant_uploads};
 use crate::use_case::source::workspace::{
-    Recording, changed, diffs, record_if, record_now, require_uploaded, workspace,
+    Recording, changed, diffs, readable_at, record_if, record_now, require_uploaded, workspace,
 };
 
 /// The driven ports source control is built over.
@@ -733,6 +734,63 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             now,
         )
         .await?)
+    }
+
+    async fn may_register_files(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(), SourceControlError> {
+        Ok(self.require_drafting(caller, repository).await?)
+    }
+
+    async fn register_file(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        path: Path,
+        file: Registering,
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), SourceControlError> {
+        self.require_drafting(caller, repository).await?;
+        let (organisation, name) = self.names(caller, repository).await?;
+        let recording = Recording {
+            objects: &*self.objects,
+            marks: &*self.marks,
+            holds: &*self.holds,
+            drafts: &*self.drafts,
+            derived: &*self.derived,
+            log: &*self.log,
+            authorisation: &*self.authorisation,
+            caller,
+            organisation: &organisation,
+            name: &name,
+        };
+        let draft = draft_id(caller, draft);
+        let readable = readable_at(&recording, repository, &draft, vec![&path]).await?;
+        Ok(register(
+            &self.uploads(),
+            repository,
+            &HeldBy::Draft(draft),
+            &readable,
+            file,
+            self.max_file_size,
+            now,
+        )
+        .await?)
+    }
+
+    async fn registered_file(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: RegisteredFileId,
+    ) -> Result<Option<Registered>, SourceControlError> {
+        self.require_drafting(caller, repository).await?;
+        let principal = caller.principal().id();
+        let holder = |held_by: &HeldBy| matches!(held_by, HeldBy::Draft(draft) if draft.principal == principal);
+        Ok(registered(&self.uploads(), repository, holder, id).await?)
     }
 
     async fn stage(

@@ -1,12 +1,15 @@
-//! Who holds what (ADR 0113): a row for each upload granted, and a hold for each content a holder
-//! uploaded and the server accepted. These rows are the database's alone; the stored object carries
-//! nothing of them, and another holder's upload of the same bytes changes nothing of the first's.
+//! Who holds what (ADR 0113): a row for each upload granted, a hold for each content a holder
+//! uploaded and the server accepted, and a registration for each file above 8 MiB a holder asked
+//! the `worker` to name. These rows are the database's alone; the stored object carries nothing of
+//! them, and another holder's upload of the same bytes changes nothing of the first's.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use chunking::ChunkList;
+
 use crate::domain::source::address::Address;
-use crate::domain::source::upload::{HeldBy, UploadId};
+use crate::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
 use crate::domain::tenancy::repository::RepositoryId;
 
 /// One upload granted to a holder: content of `size` bytes whose SHA-256 is `address`'s, to go to
@@ -37,6 +40,52 @@ pub struct GrantedUpload {
     pub size: u64,
 }
 
+/// A file above 8 MiB that a holder registered (ADR 0113 "Large files"): its chunks, in file order,
+/// which the `worker` reads to name the whole file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Registration {
+    /// Its id: the one drawn for it where it is new, and else the one it was given then.
+    pub id: RegisteredFileId,
+    /// Who registered it, and holds it once it is named.
+    pub held_by: HeldBy,
+    /// Its chunks.
+    pub list: ChunkList,
+}
+
+impl Registration {
+    /// The address of the chunk list, which names the file in a tree.
+    #[must_use]
+    pub fn address(&self) -> Address {
+        Address::of(&self.list.encode())
+    }
+}
+
+/// Where a registration stands.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Registered {
+    /// The `worker` has yet to name it, or is naming it.
+    Pending,
+    /// Its holder neither holds these chunks nor uploaded them under a grant that still stands.
+    Missing(Vec<Address>),
+    /// It cannot be named however often it is asked again: carries why, such as a chunk whose
+    /// bytes are not what the list says.
+    Refused(String),
+    /// Named: its holder holds it, and the whole file's bytes have this SHA-256.
+    Named([u8; 32]),
+}
+
+/// A registration a `worker` claimed, until its claim ends: `attempt` counts the claims of it, so
+/// that a `worker` whose claim another took over writes nothing more of it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClaimedRegistration {
+    /// The repository it is in.
+    pub repository: RepositoryId,
+    /// What was registered.
+    pub registration: Registration,
+    /// Which claim of it this is.
+    pub attempt: i64,
+}
+
 /// The grants and holds of every repository.
 #[async_trait::async_trait]
 pub trait ContentHolds: Send + Sync {
@@ -63,6 +112,19 @@ pub trait ContentHolds: Send + Sync {
         held_by: &HeldBy,
         uploads: &[UploadId],
     ) -> Result<Vec<GrantedUpload>, ContentHoldsError>;
+
+    /// The grants of `held_by` in `repository` of content at one of `addresses`, whichever has
+    /// expired or not.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the rows could not be read.
+    async fn uploads_of(
+        &self,
+        repository: RepositoryId,
+        held_by: &HeldBy,
+        addresses: &[Address],
+    ) -> Result<Vec<UploadGrant>, ContentHoldsError>;
 
     /// Writes that `held_by` holds each of `addresses`, accepted at `now`, in seconds since
     /// 1970-01-01T00:00:00Z; a hold already there takes the later time.
@@ -98,7 +160,7 @@ pub trait ContentHolds: Send + Sync {
     async fn holds(&self, repository: RepositoryId) -> Result<Vec<Address>, ContentHoldsError>;
 
     /// Up to `limit` grants of any repository whose URL expired before `before`, in seconds since
-    /// 1970-01-01T00:00:00Z.
+    /// 1970-01-01T00:00:00Z, other than those a pending registration keeps.
     ///
     /// # Errors
     ///
@@ -120,15 +182,95 @@ pub trait ContentHolds: Send + Sync {
         uploads: &[UploadId],
     ) -> Result<(), ContentHoldsError>;
 
-    /// Every holder, of any repository, with a hold accepted before `before`.
+    /// Writes `registration` in `repository` at `now`, in seconds since 1970-01-01T00:00:00Z, and
+    /// answers its id and where it stands then. One not there is written as `found` says it
+    /// stands, and so is one the `worker` found missing; any other stands as it was. Where it
+    /// stands pending then, each of `kept`, the holder's uploads of its chunks under grants that
+    /// still stand, is not swept while it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the rows could not be written; then none is.
+    async fn register(
+        &self,
+        repository: RepositoryId,
+        registration: &Registration,
+        found: &Registered,
+        kept: &[UploadId],
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), ContentHoldsError>;
+
+    /// Who registered the file `id` in `repository`, and where it stands; `None` where no
+    /// registration has that id.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the row could not be read.
+    async fn registration(
+        &self,
+        repository: RepositoryId,
+        id: RegisteredFileId,
+    ) -> Result<Option<(HeldBy, Registered)>, ContentHoldsError>;
+
+    /// Those of the chunk lists `lists` whose files `held_by` registered and the `worker` named.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the rows could not be read.
+    async fn named(
+        &self,
+        repository: RepositoryId,
+        held_by: &HeldBy,
+        lists: &[Address],
+    ) -> Result<BTreeSet<Address>, ContentHoldsError>;
+
+    /// Claims, until `until`, one pending registration of any repository that no claim holds at
+    /// `now`, both in seconds since 1970-01-01T00:00:00Z; `None` where there is none. Two callers
+    /// never hold one at once.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the rows could not be read or written.
+    async fn claim_registration(
+        &self,
+        now: i64,
+        until: i64,
+    ) -> Result<Option<ClaimedRegistration>, ContentHoldsError>;
+
+    /// Holds `claimed` until `until`, and answers whether it was still that claim's.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the row could not be written.
+    async fn renew_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError>;
+
+    /// Ends `claimed` with `outcome`, or, for [`Registered::Pending`], leaves it pending with no
+    /// claim from `until` on, and answers whether it was still that claim's.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the row could not be written.
+    async fn finish_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        outcome: &Registered,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError>;
+
+    /// Every holder, of any repository, with a hold accepted or a file registered before
+    /// `before`.
     ///
     /// # Errors
     ///
     /// [`ContentHoldsError`] where the holds could not be read.
     async fn holders(&self, before: i64) -> Result<Vec<(RepositoryId, HeldBy)>, ContentHoldsError>;
 
-    /// Removes the holds of `held_by` in `repository` accepted before `before`, and returns how
-    /// many.
+    /// Removes the holds of `held_by` in `repository` accepted before `before`, and the files it
+    /// registered before then, and returns how many holds.
     ///
     /// # Errors
     ///

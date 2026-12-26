@@ -1,6 +1,6 @@
 # ADR 0113: Git objects are indexed in PostgreSQL by name, and file content is kept in the object store, one object each, by its SHA-256
 
-> Status: accepted
+> Status: partly superseded; resuming the upload of a large file superseded by ADR-0126
 > Date: 2026-12-23
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

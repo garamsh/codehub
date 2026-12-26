@@ -166,6 +166,47 @@ pub struct UploadAcceptance {
     pub missing: Vec<String>,
 }
 
+/// A file above 8 MiB registered for a draft, for the server's `worker` to name (ADR 0126).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DraftFileRegistration {
+    /// The name of the caller's draft the file is registered for.
+    pub draft: String,
+    /// The path it is to be recorded at.
+    pub path: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its chunks, in file order.
+    pub chunks: Vec<Upload>,
+}
+
+/// Where a registered file stands.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisteredFile {
+    /// The registration's id.
+    pub id: String,
+    /// Where it stands.
+    pub state: RegisteredState,
+    /// The chunks missing, where it is missing.
+    pub missing: Vec<String>,
+    /// Why it was refused, where it was.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Where a registered file stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisteredState {
+    /// Chunks are missing: upload them and register again.
+    Missing,
+    /// The server has yet to name it.
+    Pending,
+    /// Named and held by the draft: it may be recorded.
+    Accepted,
+    /// It can never be named.
+    Refused,
+}
+
 /// The method of a transfer grant.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]

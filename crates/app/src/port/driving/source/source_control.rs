@@ -20,12 +20,13 @@ use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::proposal::ProposalName;
 use crate::domain::source::release::{RefNameError, ReleaseName, ReleaseRef};
 use crate::domain::source::tree::DeriveError;
-use crate::domain::source::upload::UploadId;
+use crate::domain::source::upload::{RegisteredFileId, UploadId};
 use crate::domain::tenancy::name::DraftName;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::cache_refs::CacheRefsError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::source::changeset_log::ChangesetLogError;
+use crate::port::driven::source::content_holds::Registered;
 use crate::port::driven::source::derived_data::DerivedDataError;
 use crate::port::driven::source::draft_store::DraftStoreError;
 use crate::port::driven::source::object_store::{Grant, ObjectStoreError};
@@ -33,7 +34,9 @@ use crate::port::driven::source::release_refs::ReleaseRefsError;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::source::chunk_download::ChunkDownload;
 use crate::port::driving::source::file_refusal::FileRefusal;
-use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer, UploadsError};
+use crate::port::driving::source::upload::{
+    Acceptance, Registering, Upload, UploadAnswer, UploadsError,
+};
 
 /// What the outside asks of the application's source control, for a caller. A caller with no read
 /// on a repository is told it does not exist ([`AccessError::RepositoryNotFound`]), as for one
@@ -75,6 +78,53 @@ pub trait SourceControl: Send + Sync {
         uploads: Vec<UploadId>,
         now: i64,
     ) -> Result<Vec<(UploadId, Acceptance)>, SourceControlError>;
+
+    /// Whether the caller may register files for its drafts in `repository`, which it is asked
+    /// before the body of a registration, which can be large, is read.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] as for [`SourceControl::request_uploads`].
+    async fn may_register_files(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(), SourceControlError>;
+
+    /// Registers, for the caller's draft `draft` at `now`, in seconds since 1970-01-01T00:00:00Z,
+    /// the file above 8 MiB that `file` describes, to be recorded at `path`, and answers its id and
+    /// where it stands; registered again, the same file has the same id (ADR 0113 "Large files",
+    /// ADR 0126). Each chunk must be held by the draft, uploaded for it under a grant that still
+    /// stands, or be one of the file the draft or its base holds at `path` where the caller may read
+    /// it now; otherwise it is answered missing. The `worker` then names the file, and only then may
+    /// the draft record it.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] as for [`SourceControl::request_uploads`], and
+    /// [`SourceControlError::Upload`] where the file exceeds the largest the server takes.
+    async fn register_file(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        path: Path,
+        file: Registering,
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), SourceControlError>;
+
+    /// Where the file `id`, which the caller registered for one of its drafts, stands; `None` where
+    /// it registered none of that id, whether or not another did.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] as for [`SourceControl::request_uploads`].
+    async fn registered_file(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: RegisteredFileId,
+    ) -> Result<Option<Registered>, SourceControlError>;
 
     /// Records `change` at `path` in the caller's draft `draft`, creating the draft on `main` as it
     /// stands now where it does not exist, where every one of `preconditions` holds at the version

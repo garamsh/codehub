@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use app::domain::source::address::Address;
-use app::domain::source::upload::{HeldBy, UploadId};
+use app::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::content_holds::{
-    ContentHolds, ContentHoldsError, GrantedUpload, UploadGrant,
+    ClaimedRegistration, ContentHolds, ContentHoldsError, GrantedUpload, Registered, Registration,
+    UploadGrant,
 };
 
 use crate::lock;
@@ -21,6 +22,48 @@ struct State {
     grants: BTreeMap<(RepositoryId, UploadId), UploadGrant>,
     /// When each holder last accepted each content.
     holds: BTreeMap<(RepositoryId, HeldBy, Address), i64>,
+    /// Each holder's registered files, by their chunk lists' addresses.
+    registrations: BTreeMap<(RepositoryId, HeldBy, Address), Registering>,
+    /// The chunk list whose registration keeps each upload from the sweep, by the upload.
+    kept: BTreeMap<(RepositoryId, UploadId), Address>,
+}
+
+impl State {
+    /// Whether a pending registration of `held_by` keeps `upload` of `repository`.
+    fn keeps(&self, repository: RepositoryId, upload: UploadId, held_by: &HeldBy) -> bool {
+        self.kept.get(&(repository, upload)).is_some_and(|list| {
+            self.registrations
+                .get(&(repository, held_by.clone(), *list))
+                .is_some_and(|registering| registering.state == Registered::Pending)
+        })
+    }
+}
+
+/// One registered file as it stands.
+struct Registering {
+    registration: Registration,
+    registered_at: i64,
+    state: Registered,
+    claimed_until: Option<i64>,
+    attempt: i64,
+}
+
+impl Registering {
+    fn claim(&self, repository: RepositoryId) -> ClaimedRegistration {
+        ClaimedRegistration {
+            repository,
+            registration: self.registration.clone(),
+            attempt: self.attempt,
+        }
+    }
+}
+
+fn key(claimed: &ClaimedRegistration) -> (RepositoryId, HeldBy, Address) {
+    (
+        claimed.repository,
+        claimed.registration.held_by.clone(),
+        claimed.registration.address(),
+    )
 }
 
 #[async_trait::async_trait]
@@ -65,6 +108,23 @@ impl ContentHolds for MemoryContentHolds {
                 address: grant.address,
                 size: grant.size,
             })
+            .collect())
+    }
+
+    async fn uploads_of(
+        &self,
+        repository: RepositoryId,
+        held_by: &HeldBy,
+        addresses: &[Address],
+    ) -> Result<Vec<UploadGrant>, ContentHoldsError> {
+        let addresses: BTreeSet<&Address> = addresses.iter().collect();
+        Ok(lock(&self.state)
+            .grants
+            .iter()
+            .filter(|((of, _), grant)| {
+                *of == repository && grant.held_by == *held_by && addresses.contains(&grant.address)
+            })
+            .map(|(_, grant)| grant.clone())
             .collect())
     }
 
@@ -124,7 +184,9 @@ impl ContentHolds for MemoryContentHolds {
         let mut expired: Vec<(i64, RepositoryId, UploadId)> = state
             .grants
             .iter()
-            .filter(|(_, grant)| grant.expires_at < before)
+            .filter(|((repository, upload), grant)| {
+                grant.expires_at < before && !state.keeps(*repository, *upload, &grant.held_by)
+            })
             .map(|((repository, upload), grant)| (grant.expires_at, *repository, *upload))
             .collect();
         expired.sort();
@@ -143,16 +205,156 @@ impl ContentHolds for MemoryContentHolds {
         let mut state = lock(&self.state);
         for upload in uploads {
             state.grants.remove(&(repository, *upload));
+            state.kept.remove(&(repository, *upload));
         }
         Ok(())
     }
 
-    async fn holders(&self, before: i64) -> Result<Vec<(RepositoryId, HeldBy)>, ContentHoldsError> {
+    async fn register(
+        &self,
+        repository: RepositoryId,
+        registration: &Registration,
+        found: &Registered,
+        kept: &[UploadId],
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), ContentHoldsError> {
+        let mut state = lock(&self.state);
+        let list = registration.address();
+        let key = (repository, registration.held_by.clone(), list);
+        if !state.registrations.contains_key(&key)
+            && state.registrations.iter().any(|((of, _, _), registering)| {
+                *of == repository && registering.registration.id == registration.id
+            })
+        {
+            return Err(ContentHoldsError(
+                "a registered file's id is given already".to_owned(),
+            ));
+        }
+        let registering = state.registrations.entry(key).or_insert(Registering {
+            registration: registration.clone(),
+            registered_at: now,
+            state: found.clone(),
+            claimed_until: None,
+            attempt: 0,
+        });
+        registering.registered_at = registering.registered_at.max(now);
+        if matches!(registering.state, Registered::Missing(_)) {
+            registering.state = found.clone();
+            registering.claimed_until = None;
+        }
+        let answer = (registering.registration.id, registering.state.clone());
+        if answer.1 == Registered::Pending {
+            for upload in kept {
+                state.kept.insert((repository, *upload), list);
+            }
+        }
+        Ok(answer)
+    }
+
+    async fn registration(
+        &self,
+        repository: RepositoryId,
+        id: RegisteredFileId,
+    ) -> Result<Option<(HeldBy, Registered)>, ContentHoldsError> {
         Ok(lock(&self.state)
+            .registrations
+            .iter()
+            .find(|((of, _, _), registering)| {
+                *of == repository && registering.registration.id == id
+            })
+            .map(|((_, held_by, _), registering)| (held_by.clone(), registering.state.clone())))
+    }
+
+    async fn named(
+        &self,
+        repository: RepositoryId,
+        held_by: &HeldBy,
+        lists: &[Address],
+    ) -> Result<BTreeSet<Address>, ContentHoldsError> {
+        let state = lock(&self.state);
+        Ok(lists
+            .iter()
+            .filter(|list| {
+                state
+                    .registrations
+                    .get(&(repository, held_by.clone(), **list))
+                    .is_some_and(|registering| matches!(registering.state, Registered::Named(_)))
+            })
+            .copied()
+            .collect())
+    }
+
+    async fn claim_registration(
+        &self,
+        now: i64,
+        until: i64,
+    ) -> Result<Option<ClaimedRegistration>, ContentHoldsError> {
+        let mut state = lock(&self.state);
+        let claimable = state.registrations.iter_mut().find(|(_, registering)| {
+            registering.state == Registered::Pending
+                && registering
+                    .claimed_until
+                    .is_none_or(|claimed| claimed < now)
+        });
+        Ok(claimable.map(|((repository, _, _), registering)| {
+            registering.claimed_until = Some(until);
+            registering.attempt += 1;
+            registering.claim(*repository)
+        }))
+    }
+
+    async fn renew_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError> {
+        let mut state = lock(&self.state);
+        Ok(match state.registrations.get_mut(&key(claimed)) {
+            Some(registering)
+                if registering.attempt == claimed.attempt
+                    && registering.state == Registered::Pending =>
+            {
+                registering.claimed_until = Some(until);
+                true
+            }
+            Some(_) | None => false,
+        })
+    }
+
+    async fn finish_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        outcome: &Registered,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError> {
+        let mut state = lock(&self.state);
+        Ok(match state.registrations.get_mut(&key(claimed)) {
+            Some(registering)
+                if registering.attempt == claimed.attempt
+                    && registering.state == Registered::Pending =>
+            {
+                registering.state = outcome.clone();
+                registering.claimed_until = Some(until);
+                true
+            }
+            Some(_) | None => false,
+        })
+    }
+
+    async fn holders(&self, before: i64) -> Result<Vec<(RepositoryId, HeldBy)>, ContentHoldsError> {
+        let state = lock(&self.state);
+        let held = state
             .holds
             .iter()
             .filter(|(_, accepted)| **accepted < before)
-            .map(|((repository, held_by, _), _)| (*repository, held_by.clone()))
+            .map(|((repository, held_by, _), _)| (*repository, held_by.clone()));
+        let registered = state
+            .registrations
+            .iter()
+            .filter(|(_, registering)| registering.registered_at < before)
+            .map(|((repository, held_by, _), _)| (*repository, held_by.clone()));
+        Ok(held
+            .chain(registered)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect())
@@ -168,6 +370,9 @@ impl ContentHolds for MemoryContentHolds {
         let held = state.holds.len();
         state.holds.retain(|(of, by, _), accepted| {
             !(*of == repository && by == held_by && *accepted < before)
+        });
+        state.registrations.retain(|(of, by, _), registering| {
+            !(*of == repository && by == held_by && registering.registered_at < before)
         });
         Ok(u64::try_from(held.saturating_sub(state.holds.len())).unwrap_or(u64::MAX))
     }

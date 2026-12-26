@@ -24,6 +24,19 @@ pub fn accept_path(job: u64) -> String {
     format!("/v1/job/{job}/uploads/accept")
 }
 
+/// The path that registers a job's file above 8 MiB (ADR 0126).
+#[must_use]
+pub fn files_path(job: u64) -> String {
+    format!("/v1/job/{job}/uploads/files")
+}
+
+/// The path that answers where a job's registered file `file` stands, holding the read up to
+/// `wait` seconds while it is pending.
+#[must_use]
+pub fn file_path(job: u64, file: &str, wait: u64) -> String {
+    format!("/v1/job/{job}/uploads/files/{file}?wait={wait}")
+}
+
 /// The path that takes a job's report.
 #[must_use]
 pub fn result_path(job: u64) -> String {
@@ -199,6 +212,43 @@ pub struct UploadAcceptance {
     pub accepted: Vec<String>,
     /// The uploads not accepted: no bytes arrived, or they do not match the grant.
     pub missing: Vec<String>,
+}
+
+/// `JobFileRegistration`: a file above 8 MiB a job registers, for the `worker` to name.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct JobFileRegistration {
+    /// The file's size in bytes, which the chunks add up to.
+    pub size: u64,
+    /// Its chunks, in file order.
+    pub chunks: Vec<Upload>,
+}
+
+/// `RegisteredFile`: where a registered file stands.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RegisteredFile {
+    /// The registration's id.
+    pub id: String,
+    /// `missing`, `pending`, `accepted` or `refused`.
+    pub state: RegisteredState,
+    /// The chunks missing, where it is missing.
+    pub missing: Vec<String>,
+    /// Why it was refused, where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Where a registered file stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisteredState {
+    /// Chunks are missing: upload them and register again.
+    Missing,
+    /// The `worker` has yet to name it.
+    Pending,
+    /// Named and held: it may be recorded.
+    Accepted,
+    /// It can never be named.
+    Refused,
 }
 
 /// `End`: how the command ended.

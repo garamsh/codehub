@@ -1,7 +1,7 @@
 //! The verbs on a workspace and its view (ADR 0048): `open`, and the verbs that snapshot the view
 //! first.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -65,7 +65,6 @@ pub(super) async fn lay_out(
         )
         .await?
     };
-    view.keep_list(&identity)?;
     Ok(Laid::Written(Entry {
         kind,
         chunked: identity.chunked(),
@@ -230,7 +229,7 @@ pub(super) async fn snapshot(
                     "{path} changed while it was being snapshotted; run the command again"
                 )));
             }
-            store.add_bytes(&bytes, BTreeSet::new())?;
+            store.add_bytes(path, &bytes)?;
             continue;
         }
         let identity = identify_file(&target)?;
@@ -239,8 +238,7 @@ pub(super) async fn snapshot(
                 "{path} changed while it was being snapshotted; run the command again"
             )));
         }
-        store.add_file(&target, &identity, view.held_chunks(path))?;
-        view.keep_list(&identity)?;
+        store.add_file(path, &target, &identity)?;
     }
     store.send().await?;
     let snapshot = Snapshot {

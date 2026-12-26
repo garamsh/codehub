@@ -7702,6 +7702,240 @@
           }
         }
       }
+    },
+    "/v1/orgs/{org}/repos/{repo}/uploads/files": {
+      "post": {
+        "summary": "Register a file above 8 MiB for a draft, for the `worker` to name. A file above 8 MiB is registered once its chunks are uploaded, and the `worker` then reads them in order, checks their sizes, puts each at its own key and computes the whole file's SHA-256; only then may it be recorded (ADR 0113 \"Large files\", ADR 0126). Registering the same chunks again answers the same registration, and one found missing is pending again once none is missing.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftFileRegistration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The registration's id and where it stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, address, path or body is malformed, or the chunks are no chunk list.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not write to the repository; the body is then not read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller may not read the repository, or it does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the chunks of the largest file the server takes, or the file is larger than that file.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is reading as many registrations as it may at once; `Retry-After` says when to register again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/uploads/files/{id}": {
+      "get": {
+        "summary": "Where a file the caller registered for one of its drafts stands (ADR 0126).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The registered file's id.",
+            "schema": {
+              "$ref": "#/components/schemas/RegisteredFileId"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "description": "Seconds to hold the read while the file is pending, at most 60; the registration as it is when the time passes. Absent or 0 answers at once.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registration's id and where it stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`wait` is above 60.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not write to the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller registered no file of that id, whether or not another did, may not read the repository, or it does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -10417,6 +10651,76 @@
             "maxItems": 1000,
             "items": {
               "$ref": "#/components/schemas/UploadId"
+            }
+          }
+        }
+      },
+      "RegisteredFileId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "A registered file's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0126). The same holder's registration of the same chunks keeps one id."
+      },
+      "RegisteredFile": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "missing"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RegisteredFileId"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "pending",
+              "accepted",
+              "refused"
+            ],
+            "description": "`missing`: the chunks in `missing` are neither held, uploaded under a grant that still stands, nor readable at the path; upload them and register again. `pending`: the `worker` has yet to name the file; ask again. `accepted`: the file is named and held, and may be recorded. `refused`: it can never be named, as `reason` says, however often it is registered again."
+          },
+          "missing": {
+            "type": "array",
+            "description": "The chunks missing, where `state` is `missing`; otherwise empty.",
+            "items": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the file was refused, where `state` is `refused`."
+          }
+        }
+      },
+      "DraftFileRegistration": {
+        "type": "object",
+        "required": [
+          "draft",
+          "path",
+          "size",
+          "chunks"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "description": "The name of the caller's draft the file is registered for."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path the file is to be recorded at. A chunk of the file the draft or its base holds there is not uploaded again, where the caller may read the path now."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The file's size in bytes, which must be what the chunks add up to and above 8 MiB."
+          },
+          "chunks": {
+            "type": "array",
+            "description": "The file's chunks, in file order: FastCDC boundaries of ADR 0082, each at most 8 MiB and each but the last at least 512 KiB.",
+            "items": {
+              "$ref": "#/components/schemas/Upload"
             }
           }
         }

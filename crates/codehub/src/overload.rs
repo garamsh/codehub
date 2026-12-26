@@ -6,7 +6,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_http::{AcceptRate, Admission, InFlight, Limits};
+use adapter_http::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 use adapter_s3::Timeouts;
 use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance};
 use app::use_case::tenancy::relay::LEASE;
@@ -36,6 +36,9 @@ const DEFAULT_ACCEPT_BURST: NonZeroU32 = NonZeroU32::MIN.saturating_add(99);
 
 /// The default of `--max-body-size`, one mebibyte.
 const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 1024 - 1);
+
+/// The default of `--file-registration-concurrency`.
+const DEFAULT_REGISTRATIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 /// The default of `--max-in-flight`, and of the login module's `--login-max-in-flight`.
 pub(crate) const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
@@ -110,6 +113,15 @@ pub struct OverloadOptions {
     /// The most requests this process serves at once; one more is answered 503 with `Retry-After`.
     #[arg(long, env = "CODEHUB_MAX_IN_FLIGHT", default_value_t = DEFAULT_IN_FLIGHT)]
     pub max_in_flight: NonZeroUsize,
+    /// The registrations of files above 8 MiB a process reads the bodies of at once, each up to
+    /// what the largest file's chunks take; one more is answered 503 with `Retry-After` before its
+    /// body is read (ADR 0126).
+    #[arg(
+        long,
+        env = "CODEHUB_FILE_REGISTRATION_CONCURRENCY",
+        default_value_t = DEFAULT_REGISTRATIONS
+    )]
+    pub file_registration_concurrency: NonZeroUsize,
     /// How long a request to the identity provider (its key set or its introspection endpoint) may
     /// take, in seconds. A timeout fails the caller's request as a server error.
     #[arg(long, env = "CODEHUB_IDENTITY_TIMEOUT_SECONDS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=3600))]
@@ -121,7 +133,7 @@ pub struct OverloadOptions {
 
 impl OverloadOptions {
     /// The limits the router applies, taking from `allowance` where the scope is the replicas'.
-    pub(crate) fn limits(&self, allowance: Arc<dyn RateAllowance>) -> Limits {
+    pub(crate) fn limits(&self, allowance: Arc<dyn RateAllowance>, max_file_size: u64) -> Limits {
         let shape = BucketShape {
             per_second: self.rate_limit_per_second,
             burst: self.rate_limit_burst,
@@ -135,6 +147,8 @@ impl OverloadOptions {
             in_flight: InFlight::new(self.max_in_flight),
             request_timeout: Duration::from_secs(self.request_timeout_seconds),
             body_bytes: self.max_body_size.get(),
+            registrations: InFlight::new(self.file_registration_concurrency),
+            registration_bytes: registration_body_bytes(max_file_size),
         }
     }
 

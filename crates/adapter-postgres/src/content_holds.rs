@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 
 use app::domain::source::address::Address;
 use app::domain::source::draft::DraftId;
-use app::domain::source::upload::{HeldBy, UploadId};
+use app::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::content_holds::{
-    ContentHolds, ContentHoldsError, GrantedUpload, UploadGrant,
+    ClaimedRegistration, ContentHolds, ContentHoldsError, GrantedUpload, Registered, Registration,
+    UploadGrant,
 };
+use chunking::ChunkList;
 use sqlx::PgPool;
 
 use crate::conversion;
@@ -14,8 +16,9 @@ use crate::database::Database;
 use crate::statements::Statements;
 
 /// The grants and holds in PostgreSQL: a row of `upload_grants` for each upload granted and one of
-/// `content_holds` for each content a holder holds (migration 0049). A holder is stored as a
-/// principal and a draft's name, or as a job.
+/// `content_holds` for each content a holder holds (migration 0049), and one of `chunked_files` for
+/// each file a holder registered (migration 0050). A holder is stored as a principal and a draft's
+/// name, or as a job.
 pub struct PostgresContentHolds {
     pool: PgPool,
     statements: Statements,
@@ -104,6 +107,61 @@ fn address(bytes: Vec<u8>) -> Result<Address, ContentHoldsError> {
     conversion::address(bytes).map_err(backend)
 }
 
+/// Where a registration stands, from its `sha256`, `missing` and `refused` columns.
+fn registered(
+    sha256: Option<Vec<u8>>,
+    missing: Option<Vec<u8>>,
+    refused: Option<String>,
+) -> Result<Registered, ContentHoldsError> {
+    match (sha256, missing, refused) {
+        (Some(sha256), None, None) => <[u8; 32]>::try_from(sha256.as_slice())
+            .map(Registered::Named)
+            .map_err(|_| backend("a stored SHA-256 is not 32 bytes")),
+        (None, Some(missing), None) => {
+            let (digests, rest) = missing.as_chunks::<32>();
+            if !rest.is_empty() {
+                return Err(backend("stored missing chunks are not 32 bytes each"));
+            }
+            Ok(Registered::Missing(
+                digests
+                    .iter()
+                    .map(|digest| Address::from_digest(*digest))
+                    .collect(),
+            ))
+        }
+        (None, None, Some(reason)) => Ok(Registered::Refused(reason)),
+        (None, None, None) => Ok(Registered::Pending),
+        _ => Err(backend("a registration is stored as more than one outcome")),
+    }
+}
+
+/// The `sha256`, `missing` and `refused` columns of `outcome`.
+type OutcomeColumns = (Option<Vec<u8>>, Option<Vec<u8>>, Option<String>);
+
+fn outcome_columns(outcome: &Registered) -> OutcomeColumns {
+    match outcome {
+        Registered::Pending => (None, None, None),
+        Registered::Missing(addresses) => (
+            None,
+            Some(
+                addresses
+                    .iter()
+                    .flat_map(|address| *address.digest())
+                    .collect(),
+            ),
+            None,
+        ),
+        Registered::Refused(reason) => (None, None, Some(reason.clone())),
+        Registered::Named(sha256) => (Some(sha256.to_vec()), None, None),
+    }
+}
+
+fn registered_file(bytes: &[u8]) -> Result<RegisteredFileId, ContentHoldsError> {
+    <[u8; 16]>::try_from(bytes)
+        .map(RegisteredFileId::from_bytes)
+        .map_err(|_| backend("a stored registration id is not 16 bytes"))
+}
+
 /// The statement `$head`, then a match of the holder's columns against `$2`, `$3` and `$4`, then
 /// `$tail`.
 macro_rules! of_holder {
@@ -175,6 +233,40 @@ impl ContentHolds for PostgresContentHolds {
                     upload: upload(&id)?,
                     address: address(digest)?,
                     size: u64::try_from(size).map_err(backend)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn uploads_of(
+        &self,
+        repository_id: RepositoryId,
+        held_by: &HeldBy,
+        addresses: &[Address],
+    ) -> Result<Vec<UploadGrant>, ContentHoldsError> {
+        let holder = holder(held_by)?;
+        let rows = self
+            .statements
+            .query_as::<(Vec<u8>, Vec<u8>, i64, i64)>(of_holder!(
+                "select id, address, size, expires_at from upload_grants where repository = $1 and",
+                "and address = any($5)"
+            ))
+            .bind(repository(repository_id)?)
+            .bind(holder.principal)
+            .bind(holder.draft)
+            .bind(holder.job)
+            .bind(digests(addresses))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        rows.into_iter()
+            .map(|(id, digest, size, expires_at)| {
+                Ok(UploadGrant {
+                    upload: upload(&id)?,
+                    held_by: held_by.clone(),
+                    address: address(digest)?,
+                    size: u64::try_from(size).map_err(backend)?,
+                    expires_at,
                 })
             })
             .collect()
@@ -253,8 +345,13 @@ impl ContentHolds for PostgresContentHolds {
         let rows = self
             .statements
             .query_as::<(i64, Vec<u8>)>(
-                "select repository, id from upload_grants where expires_at < $1 \
-                 order by expires_at, repository, id limit $2",
+                "select g.repository, g.id from upload_grants g where g.expires_at < $1 \
+                 and not exists (select 1 from chunked_files f \
+                     where f.repository = g.repository and f.list = g.kept_for \
+                     and f.principal is not distinct from g.principal \
+                     and f.draft is not distinct from g.draft and f.job is not distinct from g.job \
+                     and f.sha256 is null and f.missing is null and f.refused is null) \
+                 order by g.expires_at, g.repository, g.id limit $2",
             )
             .bind(before)
             .bind(i64::try_from(limit).map_err(backend)?)
@@ -286,12 +383,242 @@ impl ContentHolds for PostgresContentHolds {
         Ok(())
     }
 
+    async fn register(
+        &self,
+        repository_id: RepositoryId,
+        registration: &Registration,
+        found: &Registered,
+        kept: &[UploadId],
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), ContentHoldsError> {
+        let holder = holder(&registration.held_by)?;
+        let encoded = registration.list.encode();
+        let list = Address::of(&encoded).digest().to_vec();
+        let (_, missing, refused) = outcome_columns(found);
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        // Only a row found missing takes what was found now; any other stands as it was.
+        let (id, sha256, missing, refused) = self
+            .statements
+            .query_as::<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, Option<String>)>(
+                "insert into chunked_files (repository, id, principal, draft, job, list, chunks, \
+                     missing, refused, registered_at) \
+                 values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10) \
+                 on conflict (repository, principal, draft, job, list) do update \
+                 set registered_at = greatest(chunked_files.registered_at, excluded.registered_at), \
+                     claimed_until = case when chunked_files.missing is null \
+                         then chunked_files.claimed_until end, \
+                     refused = case when chunked_files.missing is null \
+                         then chunked_files.refused else excluded.refused end, \
+                     missing = case when chunked_files.missing is null \
+                         then null else excluded.missing end \
+                 returning id, sha256, missing, refused",
+            )
+            .bind(repository(repository_id)?)
+            .bind(registration.id.bytes().to_vec())
+            .bind(holder.principal.clone())
+            .bind(holder.draft.clone())
+            .bind(holder.job)
+            .bind(list.clone())
+            .bind(encoded)
+            .bind(missing)
+            .bind(refused)
+            .bind(now)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        let answer = (registered_file(&id)?, registered(sha256, missing, refused)?);
+        if answer.1 == Registered::Pending && !kept.is_empty() {
+            self.statements
+                .query(of_holder!(
+                    "update upload_grants set kept_for = $6 where repository = $1 and",
+                    "and id = any($5)"
+                ))
+                .bind(repository(repository_id)?)
+                .bind(holder.principal)
+                .bind(holder.draft)
+                .bind(holder.job)
+                .bind(ids(kept))
+                .bind(list)
+                .execute(&mut *transaction)
+                .await
+                .map_err(backend)?;
+        }
+        transaction.commit().await.map_err(backend)?;
+        Ok(answer)
+    }
+
+    async fn registration(
+        &self,
+        repository_id: RepositoryId,
+        id: RegisteredFileId,
+    ) -> Result<Option<(HeldBy, Registered)>, ContentHoldsError> {
+        type Row = (
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<String>,
+        );
+        let row = self
+            .statements
+            .query_as::<Row>(
+                "select principal::text, draft, job, sha256, missing, refused from chunked_files \
+                 where repository = $1 and id = $2",
+            )
+            .bind(repository(repository_id)?)
+            .bind(id.bytes().to_vec())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
+        row.map(|(principal, draft, job, sha256, missing, refused)| {
+            Ok((
+                held_by(principal, draft, job)?,
+                registered(sha256, missing, refused)?,
+            ))
+        })
+        .transpose()
+    }
+
+    async fn named(
+        &self,
+        repository_id: RepositoryId,
+        held_by: &HeldBy,
+        lists: &[Address],
+    ) -> Result<BTreeSet<Address>, ContentHoldsError> {
+        let holder = holder(held_by)?;
+        let rows = self
+            .statements
+            .query_scalar::<Vec<u8>>(of_holder!(
+                "select list from chunked_files where repository = $1 and",
+                "and list = any($5) and sha256 is not null"
+            ))
+            .bind(repository(repository_id)?)
+            .bind(holder.principal)
+            .bind(holder.draft)
+            .bind(holder.job)
+            .bind(digests(lists))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        rows.into_iter().map(address).collect()
+    }
+
+    async fn claim_registration(
+        &self,
+        now: i64,
+        until: i64,
+    ) -> Result<Option<ClaimedRegistration>, ContentHoldsError> {
+        type ClaimRow = (
+            i64,
+            Vec<u8>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Vec<u8>,
+            i64,
+        );
+        let row = self
+            .statements
+            .query_as::<ClaimRow>(
+                "update chunked_files set claimed_until = $2, attempt = attempt + 1 \
+                 where ctid = (select ctid from chunked_files \
+                     where sha256 is null and missing is null and refused is null \
+                     and (claimed_until is null or claimed_until < $1) \
+                     order by claimed_until nulls first, registered_at \
+                     limit 1 for update skip locked) \
+                 returning repository, id, principal::text, draft, job, chunks, attempt",
+            )
+            .bind(now)
+            .bind(until)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
+        row.map(
+            |(repository_id, id, principal, draft, job, chunks, attempt)| {
+                Ok(ClaimedRegistration {
+                    repository: conversion::repository(repository_id).map_err(backend)?,
+                    registration: Registration {
+                        id: registered_file(&id)?,
+                        held_by: held_by(principal, draft, job)?,
+                        list: ChunkList::decode(&chunks).map_err(backend)?,
+                    },
+                    attempt,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    async fn renew_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError> {
+        let holder = holder(&claimed.registration.held_by)?;
+        Ok(self
+            .statements
+            .query(of_holder!(
+                "update chunked_files set claimed_until = $7 where repository = $1 and",
+                "and list = $5 and attempt = $6 \
+                 and sha256 is null and missing is null and refused is null"
+            ))
+            .bind(repository(claimed.repository)?)
+            .bind(holder.principal)
+            .bind(holder.draft)
+            .bind(holder.job)
+            .bind(claimed.registration.address().digest().to_vec())
+            .bind(claimed.attempt)
+            .bind(until)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?
+            .rows_affected()
+            == 1)
+    }
+
+    async fn finish_registration(
+        &self,
+        claimed: &ClaimedRegistration,
+        outcome: &Registered,
+        until: i64,
+    ) -> Result<bool, ContentHoldsError> {
+        let holder = holder(&claimed.registration.held_by)?;
+        let (sha256, missing, refused) = outcome_columns(outcome);
+        Ok(self
+            .statements
+            .query(of_holder!(
+                "update chunked_files \
+                 set sha256 = $7, missing = $8, refused = $9, claimed_until = $10 \
+                 where repository = $1 and",
+                "and list = $5 and attempt = $6 \
+                 and sha256 is null and missing is null and refused is null"
+            ))
+            .bind(repository(claimed.repository)?)
+            .bind(holder.principal)
+            .bind(holder.draft)
+            .bind(holder.job)
+            .bind(claimed.registration.address().digest().to_vec())
+            .bind(claimed.attempt)
+            .bind(sha256)
+            .bind(missing)
+            .bind(refused)
+            .bind(until)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?
+            .rows_affected()
+            == 1)
+    }
+
     async fn holders(&self, before: i64) -> Result<Vec<(RepositoryId, HeldBy)>, ContentHoldsError> {
         let rows = self
             .statements
             .query_as::<(i64, Option<String>, Option<String>, Option<i64>)>(
-                "select distinct repository, principal::text, draft, job from content_holds \
-                 where accepted_at < $1",
+                "select repository, principal::text, draft, job from content_holds \
+                 where accepted_at < $1 \
+                 union select repository, principal::text, draft, job from chunked_files \
+                 where registered_at < $1",
             )
             .bind(before)
             .fetch_all(&self.pool)
@@ -314,6 +641,19 @@ impl ContentHolds for PostgresContentHolds {
         before: i64,
     ) -> Result<u64, ContentHoldsError> {
         let holder = holder(held_by)?;
+        self.statements
+            .query(of_holder!(
+                "delete from chunked_files where repository = $1 and",
+                "and registered_at < $5"
+            ))
+            .bind(repository(repository_id)?)
+            .bind(holder.principal.clone())
+            .bind(holder.draft.clone())
+            .bind(holder.job)
+            .bind(before)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
         Ok(self
             .statements
             .query(of_holder!(

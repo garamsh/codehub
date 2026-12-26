@@ -1,5 +1,5 @@
-//! The source-control use cases: uploads, workspaces, landing, refs, and reading files and
-//! history.
+//! The source-control use cases: uploads and large files, workspaces, landing, refs, and reading
+//! files and history.
 
 pub mod ancestry;
 pub mod blame;
@@ -11,6 +11,7 @@ pub(crate) mod kept_objects;
 pub mod land;
 pub mod landing_attempts;
 pub mod landing_gates;
+pub mod large_files;
 pub mod list_files;
 pub mod proposal_refs;
 pub mod read_file;

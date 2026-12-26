@@ -7,7 +7,9 @@
 //!
 //! Before either, each object a change names must be one its caller may name (ADR 0113): held by
 //! an accepted upload, or readable to it otherwise. Anything else is answered as missing before the
-//! store or the marks are asked, so the answer is the same whether or not the object is stored.
+//! store or the marks are asked, so the answer is the same whether or not the object is stored. A
+//! file above 8 MiB is recorded as source only once the `worker` has named it for its caller, or
+//! where the caller reads it at its path.
 
 use std::collections::BTreeSet;
 
@@ -69,6 +71,29 @@ impl Nameable<'_> {
             .await
             .map_err(|error| ObjectStoreError::Backend(error.to_string()))?;
         Ok(unread.into_iter().find(|address| !held.contains(address)))
+    }
+
+    /// The chunk list of the first of `files`, recorded as source, that the caller may not read and
+    /// whose file the `worker` has not named for it (ADR 0113 "Large files"), if any.
+    pub(crate) async fn first_unregistered(
+        &self,
+        repository: RepositoryId,
+        files: impl IntoIterator<Item = File>,
+    ) -> Result<Option<Address>, ObjectStoreError> {
+        let lists: Vec<Address> = files
+            .into_iter()
+            .filter(|file| file.chunked && !self.readable.contains(&file.content))
+            .map(|file| file.content)
+            .collect();
+        if lists.is_empty() {
+            return Ok(None);
+        }
+        let named = self
+            .holds
+            .named(repository, &self.held_by, &lists)
+            .await
+            .map_err(|error| ObjectStoreError::Backend(error.to_string()))?;
+        Ok(lists.into_iter().find(|list| !named.contains(list)))
     }
 }
 
