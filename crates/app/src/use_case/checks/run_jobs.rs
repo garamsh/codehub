@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::domain::access::principal::Caller;
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{
@@ -400,7 +401,9 @@ impl RunJobs {
         else {
             return Err(AccessError::RepositoryNotFound(repository).into());
         };
-        let principal = known_principal(&*self.principals, request.principal).await?;
+        // The write-back is decided for the run's principal, as before: the run keeps who started
+        // it, not the scope of a bot's token, which has expired by then.
+        let principal = Caller::from(known_principal(&*self.principals, request.principal).await?);
         match require_paths(
             &*self.authorisation,
             &principal,
