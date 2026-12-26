@@ -31,7 +31,7 @@ use app::port::driven::checks::check_definitions::CheckFileError;
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
 use app::port::driven::source::draft_store::DraftStore;
 use app::port::driving::access::AccessError;
-use app::port::driving::checks::jobs::{Jobs, JobsError, Upload};
+use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runners::PoolRequest;
 use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runners::Scope;
@@ -618,9 +618,9 @@ pub async fn an_exited_run_writes_its_changes_to_the_workspace<H: RunnerDeployme
     let before = workspace(&harness, &repo, &ada).await;
     let claimed = harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
     assert_eq!(claimed.run.id, run.id);
-    let a2 = repo.upload("a2").await;
-    let new = repo.upload("new").await;
-    let c = repo.upload("c").await;
+    let a2 = repo.upload_for_job(run.id.value(), "a2").await;
+    let new = repo.upload_for_job(run.id.value(), "new").await;
+    let c = repo.upload_for_job(run.id.value(), "c").await;
 
     let report = exited(vec![
         ("src/a", Change::File(regular(a2))),
@@ -692,7 +692,7 @@ pub async fn a_moved_workspace_takes_no_write_and_the_paths_are_named<H: RunnerD
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
     repo.stage(&ada, &draft("work"), &[("src/a", "y")]).await;
     let moved = workspace(&harness, &repo, &ada).await;
-    let new = repo.upload("new").await;
+    let new = repo.upload_for_job(run.id.value(), "new").await;
 
     harness
         .jobs()
@@ -733,8 +733,8 @@ pub async fn a_denied_write_writes_nothing_and_names_the_paths<H: RunnerDeployme
     admin.ungrant(&bob, "", Access::Write).await;
     admin.grant(&bob, "src", Access::Write).await;
     let before = workspace(&harness, &repo, &bob).await;
-    let new = repo.upload("new").await;
-    let other = repo.upload("other").await;
+    let new = repo.upload_for_job(run.id.value(), "new").await;
+    let other = repo.upload_for_job(run.id.value(), "other").await;
 
     harness
         .jobs()
@@ -765,12 +765,12 @@ pub async fn a_run_that_did_not_exit_writes_nothing<H: RunnerDeployment>() {
     let ada = harness.caller("ada").await;
     let (repo, bot) = runnable(&harness, &ada, &[("src/a", "a")], &[("src/a", "x")]).await;
     let before = workspace(&harness, &repo, &ada).await;
-    let new = repo.upload("new").await;
     for (outcome, reason) in [
         (RunOutcome::TimedOut, NotWritten::TimedOut),
         (RunOutcome::ExecutorFailed, NotWritten::ExecutorFailed),
     ] {
         let run = start(&repo, &ada, request(None, &[])).await.unwrap();
+        let new = repo.upload_for_job(run.id.value(), "new").await;
         harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
         let mut report = exited(vec![("src/a", Change::File(regular(new)))]);
         report.outcome = outcome;
@@ -840,8 +840,8 @@ pub async fn a_run_of_a_closed_instance_writes_nothing_and_moves_no_ref<H: Runne
     repo.stage(&ada, &draft("work"), &[("src/other", "o")])
         .await;
     let reopened = workspace(&harness, &repo, &ada).await;
-    let new = repo.upload("new").await;
-    let built = repo.upload("built").await;
+    let new = repo.upload_for_job(run.id.value(), "new").await;
+    let built = repo.upload_for_job(run.id.value(), "built").await;
     let mut report = exited(vec![("src/a", Change::File(regular(new)))]);
     report.caches = vec![ProducedFile {
         path: path("target/x"),
@@ -888,8 +888,8 @@ pub async fn cache_refs_move_by_compare_and_swap_and_a_landing_removes_them<H: R
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
     let instance = workspace(&harness, &repo, &ada).await.instance;
-    let one = repo.upload("one").await;
-    let two = repo.upload("two").await;
+    let one = repo.upload_for_job(first.id.value(), "one").await;
+    let two = repo.upload_for_job(second.id.value(), "two").await;
     let cache = |content| {
         let mut report = exited(vec![]);
         report.caches = vec![ProducedFile {
@@ -929,8 +929,8 @@ pub async fn a_run_lists_its_output_tree_under_a_prefix<H: RunnerDeployment>() {
     let (repo, bot) = runnable(&harness, &ada, &[("src/a", "a")], &[("src/a", "x")]).await;
     let run = start(&repo, &ada, request(None, &[])).await.unwrap();
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
-    let one = repo.upload("one").await;
-    let two = repo.upload("two").await;
+    let one = repo.upload_for_job(run.id.value(), "one").await;
+    let two = repo.upload_for_job(run.id.value(), "two").await;
     let mut report = exited(vec![]);
     report.outputs = vec![
         ProducedFile {
@@ -1000,7 +1000,7 @@ pub async fn a_run_gives_download_grants_for_the_streams_it_reported<H: RunnerDe
         Ok(StreamDownloads::default())
     );
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
-    let out = repo.upload("out").await;
+    let out = repo.upload_for_job(run.id.value(), "out").await;
     let mut report = exited(vec![]);
     report.stdout = Some(RunStream {
         address: out,
@@ -1167,10 +1167,10 @@ pub async fn a_run_left_reporting_fails_in_its_executor_once_its_deadline_passes
     assert_eq!(workspace(&harness, &repo, &ada).await, before);
 }
 
-/// A run that timed out or was cancelled while its runner held it takes that runner's upload grants
-/// and one report, which records its streams, counts and output tree; what it writes back stays
-/// the stop, and nothing is written.
-pub async fn a_stopped_run_takes_the_uploads_and_one_report_of_its_runner_and_writes_nothing<
+/// A run that timed out or was cancelled while its runner held it takes one report of that runner,
+/// which records its streams, counts and output tree; what it writes back stays the stop, and
+/// nothing is written.
+pub async fn a_stopped_run_takes_one_report_of_its_runner_and_writes_nothing<
     H: RunnerDeployment,
 >() {
     let harness = H::start().await;
@@ -1209,17 +1209,8 @@ pub async fn a_stopped_run_takes_the_uploads_and_one_report_of_its_runner_and_wr
         };
         assert_eq!(read(&harness, &repo, &ada, run.id).await.state, state);
 
-        let unseen = Upload {
-            address: Address::of(b"unseen"),
-            size: 6,
-        };
-        let grants = jobs
-            .upload_grants(&bot, JobId::new(run.id.value()), vec![unseen], now)
-            .await
-            .unwrap();
-        assert_eq!(grants.len(), 1);
-        let stdout = repo.upload("so").await;
-        let new = repo.upload("new").await;
+        let stdout = repo.upload_for_job(run.id.value(), "so").await;
+        let new = repo.upload_for_job(run.id.value(), "new").await;
         let mut report = exited(vec![("src/a", Change::File(regular(new)))]);
         report.outcome = outcome;
         report.exit_code = None;
@@ -1280,7 +1271,7 @@ pub async fn a_report_changing_a_path_the_run_could_not_change_is_refused<H: Run
     let before = workspace(&harness, &repo, &ada).await;
     let run = start(&repo, &ada, request(None, &["src"])).await.unwrap();
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
-    let new = repo.upload("new").await;
+    let new = repo.upload_for_job(run.id.value(), "new").await;
 
     for (changed, text) in [
         (Change::File(regular(new)), "src/cache/x"),
@@ -1352,7 +1343,7 @@ pub async fn cache_refs_move_after_a_non_zero_exit_and_stay_after_a_timeout_or_a
     ] {
         let run = start(&repo, &ada, request(None, &[])).await.unwrap();
         harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
-        let content = repo.upload(text).await;
+        let content = repo.upload_for_job(run.id.value(), text).await;
         let before = workspace_cache_ref(&harness, &repo, &ada).await;
         assert!(before.is_some());
 

@@ -15,9 +15,9 @@ use app::port::driving::access::AccessError;
 use app::port::driving::access::members::Members;
 use app::port::driving::source::source_control::LandError;
 use app::port::driving::source::source_control::ReadFileError;
-use app::port::driving::source::source_control::UploadError;
 use app::port::driving::source::source_control::WorkspaceError;
 use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::port::driving::source::upload::{Upload, UploadAnswer, UploadsError};
 use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
 use app::use_case::access::administration::Administration;
 use app::use_case::access::members::{MembersAdapters, MembersService};
@@ -98,13 +98,60 @@ pub async fn staging_a_file_whose_object_was_never_uploaded_is_rejected<H: Deplo
             WorkspaceError::ObjectMissing(content)
         ))
     );
+    // Stored here but not accepted for this draft it is answered the same (ADR 0113).
     assert_eq!(repo.upload("bytes").await, content);
+    assert_eq!(
+        source_control
+            .stage(&ada, repo.id, &draft, path(), file, Vec::new())
+            .await,
+        Err(SourceControlError::Workspace(
+            WorkspaceError::ObjectMissing(content)
+        ))
+    );
+    assert_eq!(repo.upload_for(&ada, &draft, "bytes").await, content);
     assert_eq!(
         source_control
             .stage(&ada, repo.id, &draft, path(), file, Vec::new())
             .await,
         Ok(())
     );
+}
+
+/// Content the draft's base holds at a path, which the caller may read, is staged at that path
+/// without an upload; at another path, where neither the draft nor its base holds it, it is
+/// answered as never uploaded, though the store holds it (ADR 0113).
+pub async fn content_the_base_holds_at_a_path_is_staged_there_without_an_upload<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("seed"), &[("a.txt", "base\n")])
+        .await;
+    repo.land(&ada, &draft("seed"), "seed").await.unwrap();
+    let content = Address::of(b"base\n");
+    let source_control = harness.source_control();
+    let stage = |path: &str| {
+        let path = path.parse().unwrap();
+        let (source_control, ada) = (&source_control, &ada);
+        let file = Change::File(File {
+            chunked: false,
+            kind: FileKind::Executable,
+            content,
+        });
+        async move {
+            source_control
+                .stage(ada, repo.id, &draft("work"), path, file, Vec::new())
+                .await
+        }
+    };
+
+    assert_eq!(
+        stage("b.txt").await,
+        Err(SourceControlError::Workspace(
+            WorkspaceError::ObjectMissing(content)
+        ))
+    );
+    // The control: at the path the base holds it, the same content is staged.
+    assert_eq!(stage("a.txt").await, Ok(()));
 }
 
 /// Staging then landing then reading returns the download grant of the staged content.
@@ -115,7 +162,7 @@ pub async fn staging_then_landing_then_reading_returns_the_download_grant_of_the
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let draft = draft("draft");
-    let content = repo.upload("#!/bin/sh\n").await;
+    let content = repo.upload_for(&ada, &draft, "#!/bin/sh\n").await;
     let source_control = harness.source_control();
     let path = "bin/run".parse().unwrap();
     source_control
@@ -292,22 +339,36 @@ pub async fn an_upload_grant_above_the_maximum_size_is_refused<H: Deployment>() 
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let source_control = harness.source_control();
-    let address = Address::of(b"big");
+    let upload = |size| {
+        vec![Upload {
+            address: Address::of(b"big"),
+            size,
+        }]
+    };
 
     assert_eq!(
         source_control
-            .request_upload(&ada, repo.id, address, MAX_UPLOAD_SIZE + 1)
+            .request_uploads(
+                &ada,
+                repo.id,
+                &draft("work"),
+                upload(MAX_UPLOAD_SIZE + 1),
+                0
+            )
             .await,
-        Err(SourceControlError::Upload(UploadError::TooLarge {
+        Err(SourceControlError::Upload(UploadsError::TooLarge {
             size: MAX_UPLOAD_SIZE + 1,
             max_size: MAX_UPLOAD_SIZE
         }))
     );
     // Control: a grant for the maximum size is issued, to put with that length.
-    let grant = source_control
-        .request_upload(&ada, repo.id, address, MAX_UPLOAD_SIZE)
+    let answers = source_control
+        .request_uploads(&ada, repo.id, &draft("work"), upload(MAX_UPLOAD_SIZE), 0)
         .await
         .unwrap();
+    let [UploadAnswer::Granted { grant, .. }] = &answers[..] else {
+        panic!("not granted: {answers:?}");
+    };
     assert_eq!(grant.method, GrantMethod::Put);
     assert_eq!(
         grant.headers,

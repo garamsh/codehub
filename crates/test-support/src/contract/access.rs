@@ -163,7 +163,7 @@ async fn try_stage<H: Deployment>(
     path: &str,
     content: &str,
 ) -> Result<(), SourceControlError> {
-    let content: Address = repo.upload(content).await;
+    let content: Address = repo.upload_for(caller, &draft(name), content).await;
     harness
         .source_control()
         .stage(
@@ -539,6 +539,8 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
     let down = SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
@@ -620,6 +622,8 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
     let source_control = SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),

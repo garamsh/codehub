@@ -93,7 +93,7 @@ async fn try_stage<H: Deployment>(
     path: &str,
     content: &str,
 ) -> Result<(), SourceControlError> {
-    let content: Address = repo.upload(content).await;
+    let content: Address = repo.upload_for(caller, &draft(name), content).await;
     harness
         .source_control()
         .stage(
@@ -591,6 +591,8 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
     let assembly = harness.assembly();
     let adapters = || SourceControlAdapters {
         objects: assembly.objects.clone(),
+        incoming: assembly.incoming.clone(),
+        holds: assembly.holds.clone(),
         log: assembly.log.clone(),
         derived: assembly.derived.clone(),
         drafts: assembly.drafts.clone(),
@@ -600,7 +602,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         directory: assembly.directory.clone(),
         authorisation: Arc::new(KnowsNoPropose(assembly.authorisation.clone())),
     };
-    let content = repo.upload("b\n").await;
+    let content = repo.upload_for(&bob, &draft("fix"), "b\n").await;
     let change = Change::File(File {
         chunked: false,
         kind: FileKind::Regular,

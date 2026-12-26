@@ -30,8 +30,8 @@ use app::port::driving::source::source_control::ProposalError;
 use app::port::driving::source::source_control::ReadFileError;
 use app::port::driving::source::source_control::ReleaseError;
 use app::port::driving::source::source_control::SourceControlError;
-use app::port::driving::source::source_control::UploadError;
 use app::port::driving::source::source_control::WorkspaceError;
+use app::port::driving::source::upload::UploadsError;
 use app::port::driving::tenancy::repositories::RepositoriesError;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -482,17 +482,37 @@ impl From<DraftStoreError> for Problem {
     }
 }
 
-impl From<UploadError> for Problem {
-    fn from(error: UploadError) -> Self {
+/// What a client older than the server is told where it takes an upload as before ADR 0113.
+pub(crate) const UPGRADE: &str = "a client older than this server uploads without having the \
+     upload accepted (ADR 0113): upgrade it to the server's version";
+
+impl From<UploadsError> for Problem {
+    fn from(error: UploadsError) -> Self {
         match error {
-            UploadError::TooLarge { size, max_size } => Self::new(
+            UploadsError::TooLarge { size, max_size } => Self::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("{size} bytes exceed the {max_size} byte maximum"),
             ),
-            UploadError::Objects(error) => error.into(),
+            UploadsError::TooMany(_) | UploadsError::TooManyBytes(_) => {
+                Self::bad_request(error.to_string())
+            }
+            UploadsError::Busy(_) => Self {
+                retry_after: Some(RETRY_AFTER_COLLECTED),
+                ..Self::unavailable(
+                    "content this acceptance puts is being collected; try again in a moment",
+                )
+            },
+            UploadsError::Objects(error) => error.into(),
+            UploadsError::Entropy | UploadsError::Holds(_) | UploadsError::Incoming(_) => {
+                Self::failed(&error)
+            }
         }
     }
 }
+
+/// The seconds an acceptance that met content being collected is told to wait: a sweep removes
+/// what it claimed in one step.
+const RETRY_AFTER_COLLECTED: u64 = 5;
 
 impl From<LandError> for Problem {
     fn from(error: LandError) -> Self {
@@ -562,7 +582,7 @@ impl From<WorkspaceError> for Problem {
     fn from(error: WorkspaceError) -> Self {
         match error {
             WorkspaceError::ObjectMissing(address) => Self::bad_request(format!(
-                "the content {address} is not uploaded to this repository"
+                "the content {address} is not uploaded and accepted for this draft; {UPGRADE}"
             )),
             WorkspaceError::FileRefused(address, refusal) => {
                 Self::bad_request(format!("the content {address} is refused: {refusal}"))
@@ -712,9 +732,11 @@ impl From<JobsError> for Problem {
             ),
             JobsError::BelowIsolation(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::TokenRefused => Self::unauthorised("the job token is refused"),
-            JobsError::Unstored => {
-                Self::bad_request("the report names an object the store does not hold")
-            }
+            JobsError::Unstored => Self::bad_request(format!(
+                "the report names an object the job neither holds by an accepted upload nor was \
+                 sent; {UPGRADE}"
+            )),
+            JobsError::Uploads(error) => error.into(),
             JobsError::Queue(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),

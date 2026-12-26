@@ -204,11 +204,7 @@ pub(super) async fn snapshot(
     if plan.changes.is_empty() {
         return Ok(());
     }
-    let store = Store {
-        context,
-        api,
-        repository: &view.repository,
-    };
+    let mut store = Store::new(context, api, &view.repository, &view.draft);
     for change in &plan.changes {
         let SnapshotChange::File {
             path,
@@ -228,7 +224,7 @@ pub(super) async fn snapshot(
                     "{path} changed while it was being snapshotted; run the command again"
                 )));
             }
-            store.upload_bytes(&bytes, BTreeSet::new()).await?;
+            store.add_bytes(&bytes, BTreeSet::new())?;
             continue;
         }
         let identity = identify_file(&target)?;
@@ -237,11 +233,10 @@ pub(super) async fn snapshot(
                 "{path} changed while it was being snapshotted; run the command again"
             )));
         }
-        store
-            .upload_file(&target, &identity, view.held_chunks(path))
-            .await?;
+        store.add_file(&target, &identity, view.held_chunks(path))?;
         view.keep_list(&identity)?;
     }
+    store.send().await?;
     let snapshot = Snapshot {
         changes: plan.changes,
         preconditions: Vec::new(),

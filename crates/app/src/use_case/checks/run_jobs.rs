@@ -1,9 +1,10 @@
 //! The jobs of runs: what a runner is sent when it takes one, and what the server does when the
 //! runner reports it (ADR 0051).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::domain::checks::job::JobId;
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{
@@ -15,6 +16,7 @@ use crate::domain::source::changeset::Change;
 use crate::domain::source::draft::{Draft, DraftId, Edit};
 use crate::domain::source::file::File;
 use crate::domain::source::path::{Path, Prefix};
+use crate::domain::source::upload::HeldBy;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::membership::Access;
@@ -22,6 +24,7 @@ use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driven::source::object_store::ObjectStore;
@@ -32,10 +35,10 @@ use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::use_case::access::principals::known_principal;
 use crate::use_case::access::require_paths;
 use crate::use_case::checks::cache_refs::{CacheOutcome, move_workspace_cache_refs};
-use crate::use_case::checks::jobs::{claimed_file, covered, relative, store_tree, walk_tree};
+use crate::use_case::checks::jobs::{claimed_file, covered, relative, sent, store_tree, walk_tree};
 use crate::use_case::checks::runs::workspace_files;
 use crate::use_case::source::list_files::files_under;
-use crate::use_case::source::stored_file::{first_defect, keep};
+use crate::use_case::source::stored_file::{Nameable, first_defect, keep};
 
 /// Hands out the jobs of runs and ends them.
 pub(crate) struct RunJobs {
@@ -47,6 +50,7 @@ pub(crate) struct RunJobs {
     authorisation: Arc<dyn AuthorisationDecision>,
     directory: Arc<dyn RepositoryDirectory>,
     principals: Arc<dyn PrincipalDirectory>,
+    holds: Arc<dyn ContentHolds>,
     marks: Arc<dyn CollectionMarks>,
     max_file_size: u64,
 }
@@ -65,6 +69,7 @@ impl RunJobs {
         authorisation: Arc<dyn AuthorisationDecision>,
         directory: Arc<dyn RepositoryDirectory>,
         principals: Arc<dyn PrincipalDirectory>,
+        holds: Arc<dyn ContentHolds>,
     ) -> Self {
         Self {
             queue,
@@ -75,6 +80,7 @@ impl RunJobs {
             authorisation,
             directory,
             principals,
+            holds,
             marks: Arc::new(Unmarked),
             max_file_size: DEFAULT_MAX_FILE_SIZE,
         }
@@ -163,7 +169,7 @@ impl RunJobs {
         lease: i64,
     ) -> Result<(), JobsError> {
         bound_changes(&held.request, &report.changes)?;
-        if !self.stored(held.request.repository, &report).await? {
+        if !self.stored(&held, &report).await? {
             return Err(JobsError::Unstored);
         }
         let held = match self
@@ -235,7 +241,7 @@ impl RunJobs {
         } else {
             RunResult::unreported(RunOutcome::TimedOut, NotWritten::TimedOut)
         };
-        if self.stored(held.request.repository, &report).await? {
+        if self.stored(&held, &report).await? {
             let (output_tree, _) = self.output_tree(&held.request, &report).await?;
             result.stdout = report.stdout;
             result.stderr = report.stderr;
@@ -271,7 +277,7 @@ impl RunJobs {
     ) -> Result<(), JobsError> {
         let request = &held.request;
         let repository = request.repository;
-        if !self.stored(repository, &report).await? {
+        if !self.stored(&held, &report).await? {
             let result =
                 RunResult::unreported(RunOutcome::ExecutorFailed, NotWritten::ExecutorFailed);
             self.queue.complete_run(held.id, runners, result).await?;
@@ -318,19 +324,39 @@ impl RunJobs {
         Ok(())
     }
 
-    /// Whether every stream `report` names is in the object store, and every file it names may
-    /// enter a tree.
-    async fn stored(
-        &self,
-        repository: RepositoryId,
-        report: &RunReport,
-    ) -> Result<bool, JobsError> {
+    /// What `run` may name in its report without holding it (ADR 0113): what it was sent, and
+    /// each chunk of that.
+    pub(crate) async fn sent(&self, run: &Run) -> Result<BTreeSet<Address>, JobsError> {
+        let (files, caches) = self.files(run).await?;
+        Ok(sent(
+            files
+                .iter()
+                .chain(caches.iter().flat_map(|cache| &cache.files)),
+        ))
+    }
+
+    /// Whether every stream the report of `run` names is in the object store, and every file it
+    /// names may enter a tree; each object one the run holds by an accepted upload or was sent.
+    async fn stored(&self, run: &Run, report: &RunReport) -> Result<bool, JobsError> {
+        let repository = run.request.repository;
+        let nameable = Nameable {
+            holds: &*self.holds,
+            held_by: HeldBy::Job(JobId::new(run.id.value())),
+            readable: self.sent(run).await?,
+        };
         let streams: Vec<Address> = report
             .stdout
             .iter()
             .chain(&report.stderr)
             .map(|stream| stream.address)
             .collect();
+        if nameable
+            .first_unnamed(repository, &streams)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
         if keep(&*self.marks, repository, &streams).await?.is_some() {
             return Ok(false);
         }
@@ -357,6 +383,7 @@ impl RunJobs {
             repository,
             produced.chain(changed),
             self.max_file_size,
+            &nameable,
         )
         .await?
         .is_none())

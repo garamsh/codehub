@@ -88,6 +88,23 @@ struct File {
     download: Grant,
 }
 
+/// What a draft is told of the content it asked to upload (ADR 0113).
+#[derive(Deserialize)]
+struct UploadGrants {
+    grants: Vec<UploadGrant>,
+}
+
+#[derive(Deserialize)]
+struct UploadGrant {
+    upload: String,
+    grant: Grant,
+}
+
+#[derive(Deserialize)]
+struct UploadAcceptance {
+    accepted: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Problem {
     detail: String,
@@ -191,11 +208,14 @@ impl Session<'_> {
             .map_err(|_| Status::MIN)
     }
 
-    /// Stages `content` at `path` in the draft `draft`: the grant, the upload to the object store
-    /// and the staging.
+    /// Stages `content` at `path` in the draft `draft`: the grant, the upload to the object store,
+    /// its acceptance (ADR 0113) and the staging. Content the draft holds is not uploaded again.
     pub async fn stage(&self, draft: &str, path: &str, content: &[u8]) -> Status {
         let address = address(content);
-        let upload = json!({ "address": address, "size": content.len() });
+        let upload = json!({
+            "draft": draft,
+            "contents": [{ "address": address, "size": content.len() }],
+        });
         let request = self
             .api
             .http
@@ -208,11 +228,30 @@ impl Session<'_> {
         if !succeeded(status) {
             return status;
         }
-        let Ok(grant) = answer.json::<Grant>().await else {
+        let Ok(granted) = answer.json::<UploadGrants>().await else {
             return 0;
         };
-        if let Err(status) = self.transfer(&grant, content.to_vec()).await {
-            return status;
+        if let Some(granted) = granted.grants.first() {
+            if let Err(status) = self.transfer(&granted.grant, content.to_vec()).await {
+                return status;
+            }
+            let acceptance = json!({ "draft": draft, "uploads": [granted.upload] });
+            let request = self
+                .api
+                .http
+                .post(self.repository_url("uploads/accept"))
+                .json(&acceptance);
+            let Some(answer) = self.send(request).await else {
+                return 0;
+            };
+            let status = answer.status().as_u16();
+            if !succeeded(status) {
+                return status;
+            }
+            match answer.json::<UploadAcceptance>().await {
+                Ok(accepted) if accepted.accepted.contains(&granted.upload) => {}
+                _ => return 0,
+            }
         }
         let staged = json!({ "kind": "regular", "content": address });
         let request = self

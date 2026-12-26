@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
 use app::domain::checks::job::{
-    CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile, StopReason,
-    empty_output_tree,
+    CacheRef, Heartbeat, Job, JobId, JobResult, JobState, Outcome, Produced, ProducedFile,
+    StopReason, empty_output_tree,
 };
 use app::domain::source::address::Address;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Component, Path, Prefix};
 use app::domain::source::tree::Entry;
+use app::domain::source::upload::HeldBy;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::cache_refs::CacheRefs;
@@ -28,7 +29,8 @@ use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::object_store::{Holder, ObjectStore};
 use app::port::driving::access::members::Members;
-use app::port::driving::checks::jobs::{Claimed, Jobs, Upload};
+use app::port::driving::checks::job_api::JobApi;
+use app::port::driving::checks::jobs::{Claimed, Jobs, Upload, UploadAnswer};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
@@ -1398,19 +1400,22 @@ fn granted(claimed: &Claimed) -> Vec<String> {
 async fn produce<H: RunnerDeployment>(
     harness: &H,
     repo: &crate::contract::Repo<'_, H>,
+    job: JobId,
     path: &str,
     bytes: &[u8],
 ) -> ProducedFile {
+    let content = harness
+        .objects()
+        .put(repo.id, bytes.to_vec())
+        .await
+        .unwrap();
+    repo.hold(&HeldBy::Job(job), content).await;
     ProducedFile {
         path: path.parse().unwrap(),
         file: File {
             chunked: false,
             kind: FileKind::Regular,
-            content: harness
-                .objects()
-                .put(repo.id, bytes.to_vec())
-                .await
-                .unwrap(),
+            content,
         },
     }
 }
@@ -1452,9 +1457,23 @@ async fn run_producing<H: RunnerDeployment>(
         let folder = folder_of(&claimed);
         let produced = Produced {
             outputs: vec![
-                produce(harness, repo, &format!("{folder}/dist/out"), bytes).await,
+                produce(
+                    harness,
+                    repo,
+                    claimed.job.id,
+                    &format!("{folder}/dist/out"),
+                    bytes,
+                )
+                .await,
                 // A file outside the declared outputs is not part of the output tree.
-                produce(harness, repo, &format!("{folder}/stray"), b"stray\n").await,
+                produce(
+                    harness,
+                    repo,
+                    claimed.job.id,
+                    &format!("{folder}/stray"),
+                    b"stray\n",
+                )
+                .await,
             ],
             caches: Vec::new(),
         };
@@ -1511,8 +1530,22 @@ async fn run_producing_first<H: RunnerDeployment>(
         let folder = folder_of(&next);
         let produced = Produced {
             outputs: vec![
-                produce(harness, repo, &format!("{folder}/dist/out"), b"built\n").await,
-                produce(harness, repo, &format!("{folder}/stray"), b"stray\n").await,
+                produce(
+                    harness,
+                    repo,
+                    next.job.id,
+                    &format!("{folder}/dist/out"),
+                    b"built\n",
+                )
+                .await,
+                produce(
+                    harness,
+                    repo,
+                    next.job.id,
+                    &format!("{folder}/stray"),
+                    b"stray\n",
+                )
+                .await,
             ],
             caches: Vec::new(),
         };
@@ -1582,30 +1615,28 @@ pub async fn a_jobs_grants_are_signed_for_a_job_and_a_clients_for_a_client<H: Ru
     };
     let uploads = harness
         .jobs()
-        .upload_grants(&bot, claimed.job.id, vec![lacking], 0)
+        .grant_uploads(claimed.job.id, &claimed.token, vec![lacking], 0)
         .await
         .unwrap();
-    let signed = |holder| objects.upload_grant(repo.id, lacking.address, lacking.size, holder);
-    let job = signed(Holder::Job).await.unwrap().url;
-    assert_eq!(
-        uploads
-            .iter()
-            .map(|upload| &upload.grant.url)
-            .collect::<Vec<_>>(),
-        [&job]
-    );
+    let [UploadAnswer::Granted { grant: job, .. }] = &uploads[..] else {
+        panic!("not granted: {uploads:?}");
+    };
+    // The in-memory store's grants name the holder they were signed for as their host.
+    assert!(job.url.starts_with("memory://job/"), "{}", job.url);
 
     let client = harness
         .source_control()
-        .request_upload(&ada, repo.id, lacking.address, lacking.size)
+        .request_uploads(&ada, repo.id, &draft("work"), vec![lacking], 0)
         .await
         .unwrap();
-    assert_eq!(client.url, signed(Holder::Client).await.unwrap().url);
-    assert_ne!(client.url, job);
+    let [UploadAnswer::Granted { grant: client, .. }] = &client[..] else {
+        panic!("not granted: {client:?}");
+    };
+    assert!(client.url.starts_with("memory://client/"), "{}", client.url);
 }
 
-/// A passed report whose files the object store lacks ends the job as failed, and the grants for
-/// uploads cover only the files the store lacks.
+/// A passed report naming a file the job does not hold ends the job as failed, and the job is
+/// granted an upload of each file it does not hold and told of the one it holds.
 pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
@@ -1615,7 +1646,7 @@ pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>
     let landed = land_checks_with(&repo, &ada, "first", folders, &[("a/src", "1\n")]).await;
     let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
 
-    let held = produce(&harness, &repo, "a/dist/held", b"held\n").await;
+    let held = produce(&harness, &repo, claimed.job.id, "a/dist/held", b"held\n").await;
     let lacking = Upload {
         address: Address::of(b"lacking\n"),
         size: 8,
@@ -1626,11 +1657,19 @@ pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>
     };
     let grants = harness
         .jobs()
-        .upload_grants(&bot, claimed.job.id, vec![held_upload, lacking], 0)
+        .grant_uploads(
+            claimed.job.id,
+            &claimed.token,
+            vec![held_upload, lacking],
+            0,
+        )
         .await
         .unwrap();
-    let addresses: Vec<Address> = grants.iter().map(|grant| grant.address).collect();
-    assert_eq!(addresses, [lacking.address], "the store holds the other");
+    assert!(
+        matches!(grants[..], [UploadAnswer::Held(held), UploadAnswer::Granted { address, .. }]
+            if held == held_upload.address && address == lacking.address),
+        "the job holds the one, and is granted the other: {grants:?}"
+    );
 
     let never_uploaded = ProducedFile {
         path: "a/dist/lacking".parse().unwrap(),
@@ -1651,6 +1690,55 @@ pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>
         .unwrap();
     let after = jobs(&harness, &ada, &repo, landed, 2).await;
     assert_eq!(job_of(&after, "a:build").state, JobState::Failed);
+}
+
+/// A passed report naming content the store holds under another holder's upload, which the job
+/// neither holds nor was sent, ends the job as failed, as content the store lacks does; the same
+/// content held by the job passes (ADR 0113).
+pub async fn a_pass_naming_content_the_job_neither_holds_nor_was_sent_is_a_failure<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("a", &[check("build").producing(&["dist"])])];
+    let first = land_checks_with(&repo, &ada, "first", folders, &[("a/src", "1\n")]).await;
+    let stored = repo.upload_for(&ada, &draft("other"), "stored\n").await;
+    let report = |job: JobId| {
+        let produced = Produced {
+            outputs: vec![ProducedFile {
+                path: "a/dist/stored".parse().unwrap(),
+                file: File {
+                    chunked: false,
+                    kind: FileKind::Regular,
+                    content: stored,
+                },
+            }],
+            caches: Vec::new(),
+        };
+        let harness = &harness;
+        let bot = &bot;
+        async move {
+            harness
+                .jobs()
+                .report(bot, job, passed(), produced, 1)
+                .await
+                .unwrap();
+        }
+    };
+    let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    report(claimed.job.id).await;
+    let after = jobs(&harness, &ada, &repo, first, 2).await;
+    assert_eq!(job_of(&after, "a:build").state, JobState::Failed);
+
+    // The control: a job that holds the content passes.
+    let second = land_checks_with(&repo, &ada, "second", folders, &[("a/src", "2\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 2).await.unwrap().unwrap();
+    repo.hold(&HeldBy::Job(claimed.job.id), stored).await;
+    report(claimed.job.id).await;
+    let after = jobs(&harness, &ada, &repo, second, 3).await;
+    assert_eq!(job_of(&after, "a:build").state, JobState::Passed);
 }
 
 /// The cache ref of `path` of the check at `folder` in `repo`.
@@ -1684,7 +1772,7 @@ async fn report_caching<H: RunnerDeployment>(
     };
     let produced = Produced {
         outputs: Vec::new(),
-        caches: vec![produce(harness, repo, "lib/target/out", bytes).await],
+        caches: vec![produce(harness, repo, claimed.job.id, "lib/target/out", bytes).await],
     };
     harness
         .jobs()
@@ -1875,6 +1963,8 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             queue: harness.queue().clone(),
             cache_refs: harness.cache_refs().clone(),
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             derived: counting.clone(),
             log: harness.log().clone(),
             drafts: harness.drafts().clone(),

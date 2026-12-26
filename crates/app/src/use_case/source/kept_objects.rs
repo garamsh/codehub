@@ -59,18 +59,6 @@ impl ObjectStore for KeptObjects {
         self.objects.exists(repository, address).await
     }
 
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        self.objects
-            .upload_grant(repository, address, size, holder)
-            .await
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,

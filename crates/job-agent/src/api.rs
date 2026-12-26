@@ -7,9 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobSecrets, JobUploadGrants,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobAcceptance, JobSecrets,
     JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange, RunStream,
-    TransferGrant, Upload, describe_path, result_path, secrets_path, uploads_path,
+    TransferGrant, Upload, UploadAcceptance, UploadGrants, accept_path, describe_path, result_path,
+    secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -27,6 +28,12 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one upload to the object store may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// How many uploads one acceptance names at most, as the job API takes.
+const ACCEPT_LIMIT: usize = 1000;
+
+/// How many bytes the uploads of one acceptance hold at most, as the job API takes.
+const ACCEPT_BYTES: u64 = 256 << 20;
+
 /// Why a call of the job API failed.
 #[derive(Debug)]
 pub(crate) enum ApiError {
@@ -36,6 +43,8 @@ pub(crate) enum ApiError {
     Status(u16),
     /// The answer is not what the job API describes.
     Malformed(String),
+    /// The server did not accept the upload of the object at this address.
+    Unaccepted(String),
 }
 
 impl fmt::Display for ApiError {
@@ -44,6 +53,9 @@ impl fmt::Display for ApiError {
             Self::Transport(reason) => write!(f, "the call failed: {reason}"),
             Self::Status(status) => write!(f, "the server answered {status}"),
             Self::Malformed(reason) => write!(f, "the answer is malformed: {reason}"),
+            Self::Unaccepted(address) => {
+                write!(f, "the server did not accept the upload of {address}")
+            }
         }
     }
 }
@@ -173,7 +185,9 @@ impl JobApi {
             .map(|_| ())
     }
 
-    /// Uploads the objects among `objects` that the object store lacks, each once.
+    /// Uploads the objects among `objects` that the job neither holds nor was sent, each once, and
+    /// has the server accept them (ADR 0113), at most [`ACCEPT_LIMIT`] uploads and
+    /// [`ACCEPT_BYTES`] at a time.
     async fn upload(&self, objects: &[(Address, Cow<'_, [u8]>)]) -> Result<(), ApiError> {
         let mut seen = HashSet::new();
         let objects: Vec<&(Address, Cow<'_, [u8]>)> = objects
@@ -192,7 +206,7 @@ impl JobApi {
                 })
                 .collect(),
         };
-        let granted: JobUploadGrants = self
+        let granted: UploadGrants = self
             .call(
                 Method::POST,
                 &uploads_path(self.job.value()),
@@ -202,13 +216,51 @@ impl JobApi {
             .json()
             .await
             .map_err(|error| ApiError::Malformed(error.to_string()))?;
+        let mut batch: Vec<(String, String)> = Vec::new();
+        let mut bytes_of_batch = 0_u64;
         for grant in granted.grants {
             let wanted = address(&grant.address)?;
-            if let Some((_, bytes)) = objects.iter().find(|(address, _)| *address == wanted) {
-                self.put(&grant.grant, bytes).await?;
+            let Some((_, bytes)) = objects.iter().find(|(address, _)| *address == wanted) else {
+                continue;
+            };
+            let size = bytes.len() as u64;
+            if batch.len() == ACCEPT_LIMIT || bytes_of_batch.saturating_add(size) > ACCEPT_BYTES {
+                self.accept(std::mem::take(&mut batch)).await?;
+                bytes_of_batch = 0;
             }
+            self.put(&grant.grant, bytes).await?;
+            batch.push((grant.upload, grant.address));
+            bytes_of_batch = bytes_of_batch.saturating_add(size);
         }
-        Ok(())
+        self.accept(batch).await
+    }
+
+    /// Has the server accept `uploads`, each an upload's id with its object's address.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unaccepted`] naming the first object whose upload the server did not accept.
+    async fn accept(&self, uploads: Vec<(String, String)>) -> Result<(), ApiError> {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        let request = JobAcceptance {
+            uploads: uploads.iter().map(|(upload, _)| upload.clone()).collect(),
+        };
+        let accepted: UploadAcceptance = self
+            .call(Method::POST, &accept_path(self.job.value()), Some(&request))
+            .await?
+            .json()
+            .await
+            .map_err(|error| ApiError::Malformed(error.to_string()))?;
+        let accepted: HashSet<String> = accepted.accepted.into_iter().collect();
+        match uploads
+            .into_iter()
+            .find(|(upload, _)| !accepted.contains(upload))
+        {
+            Some((_, address)) => Err(ApiError::Unaccepted(address)),
+            None => Ok(()),
+        }
     }
 
     /// Uploads what the report of `job` names, then reports. A report names only objects the

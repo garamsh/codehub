@@ -198,7 +198,7 @@ async fn a_file_above_the_largest_source_control_was_given_is_refused() {
         )
     };
 
-    let five = repo.upload("12345").await;
+    let five = repo.upload_for(&ada, &draft, "12345").await;
     assert_eq!(
         stage(five).await,
         Err(SourceControlError::Workspace(WorkspaceError::FileRefused(
@@ -207,5 +207,8 @@ async fn a_file_above_the_largest_source_control_was_given_is_refused() {
         )))
     );
     // Control: a file of the largest size is taken.
-    assert_eq!(stage(repo.upload("1234").await).await, Ok(()));
+    assert_eq!(
+        stage(repo.upload_for(&ada, &draft, "1234").await).await,
+        Ok(())
+    );
 }

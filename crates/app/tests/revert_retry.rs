@@ -199,6 +199,8 @@ async fn report(
             queue: harness.queue.clone(),
             cache_refs: harness.cache_refs.clone(),
             objects: harness.objects.clone(),
+            incoming: harness.objects.clone(),
+            holds: harness.holds.clone(),
             derived: harness.derived.clone(),
             log: log.clone(),
             drafts: harness.drafts.clone(),

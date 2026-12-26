@@ -9,8 +9,10 @@ use crate::domain::checks::run::{ObjectCounts, Run, RunStream};
 use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::changeset::Change;
 use crate::domain::source::path::Path;
-use crate::port::driving::checks::job_files::{ClaimedCache, ClaimedFile, Upload, UploadGrant};
+use crate::domain::source::upload::UploadId;
+use crate::port::driving::checks::job_files::{ClaimedCache, ClaimedFile};
 use crate::port::driving::checks::jobs::JobsError;
+use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
 
 /// What a job's agent asks of the application. Each operation is refused with
 /// [`JobsError::TokenRefused`] unless `token` is the one the claim now holding `job` issued, and
@@ -30,18 +32,36 @@ pub trait JobApi: Send + Sync {
         now: i64,
     ) -> Result<Description, JobsError>;
 
-    /// Grants uploads of those of `files` the object store lacks.
+    /// What the job is told of each of `files`: what it holds or was sent is not granted again,
+    /// and every other is granted an upload of its own (ADR 0113), whether or not the store holds
+    /// it.
     ///
     /// # Errors
     ///
-    /// [`JobsError::TokenRefused`] as the trait says.
+    /// [`JobsError::TokenRefused`] as the trait says, and [`JobsError::Uploads`] where the uploads
+    /// were not granted.
     async fn grant_uploads(
         &self,
         job: JobId,
         token: &JobToken,
         files: Vec<Upload>,
         now: i64,
-    ) -> Result<Vec<UploadGrant>, JobsError>;
+    ) -> Result<Vec<UploadAnswer>, JobsError>;
+
+    /// Accepts each of `uploads` for the job, which then holds what each brought, answering each
+    /// in order; an upload granted to another, or to none, is missing alike (ADR 0113).
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says, and [`JobsError::Uploads`] where the uploads
+    /// were not accepted.
+    async fn accept_uploads(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        uploads: Vec<UploadId>,
+        now: i64,
+    ) -> Result<Vec<(UploadId, Acceptance)>, JobsError>;
 
     /// Ends the job as `report` says; the token is refused from then on.
     ///

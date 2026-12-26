@@ -17,6 +17,7 @@ use crate::domain::source::draft::{Draft, DraftId, Edit, Precondition};
 use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::proposal::ProposalName;
 use crate::domain::source::release::{ReleaseName, ReleaseRef};
+use crate::domain::source::upload::{HeldBy, UploadId};
 use crate::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::observability;
@@ -28,9 +29,11 @@ use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::object_store::{Grant, Holder, ObjectStore};
+use crate::port::driven::source::incoming_uploads::IncomingUploads;
+use crate::port::driven::source::object_store::{Holder, ObjectStore};
 use crate::port::driven::source::release_refs::ReleaseRefs;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
@@ -41,6 +44,7 @@ use crate::port::driving::source::source_control::{
     ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
     Walk, Workspace, WorkspaceError,
 };
+use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
 use crate::use_case::access::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
@@ -57,15 +61,19 @@ use crate::use_case::source::proposal_refs::Proposing;
 use crate::use_case::source::read_file::read_file;
 use crate::use_case::source::release_refs::Releasing;
 use crate::use_case::source::stored_file::chunk_downloads;
-use crate::use_case::source::upload::request_upload;
+use crate::use_case::source::upload::{UploadPorts, accept, grant_uploads};
 use crate::use_case::source::workspace::{
-    changed, diffs, record_if, record_now, require_uploaded, workspace,
+    Recording, changed, diffs, record_if, record_now, require_uploaded, workspace,
 };
 
 /// The driven ports source control is built over.
 pub struct SourceControlAdapters {
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// The store's `incoming/`, where uploads go until they are accepted.
+    pub incoming: Arc<dyn IncomingUploads>,
+    /// Who holds what each accepted upload brought.
+    pub holds: Arc<dyn ContentHolds>,
     /// Stores changesets and `main`.
     pub log: Arc<dyn ChangesetLog>,
     /// Stores derived data.
@@ -158,6 +166,8 @@ impl AfterLanding for NoAfterLanding {
 /// each landing.
 pub struct SourceControlService<P = NoAfterLanding> {
     objects: Arc<dyn ObjectStore>,
+    incoming: Arc<dyn IncomingUploads>,
+    holds: Arc<dyn ContentHolds>,
     log: Arc<dyn ChangesetLog>,
     derived: Arc<dyn DerivedData>,
     drafts: Arc<dyn DraftStore>,
@@ -188,6 +198,8 @@ impl SourceControlService {
     pub fn new(adapters: SourceControlAdapters, max_upload_size: u64) -> Self {
         let SourceControlAdapters {
             objects,
+            incoming,
+            holds,
             log,
             derived,
             drafts,
@@ -199,6 +211,8 @@ impl SourceControlService {
         } = adapters;
         Self {
             objects,
+            incoming,
+            holds,
             log,
             derived,
             drafts,
@@ -278,6 +292,8 @@ impl<P> SourceControlService<P> {
     pub fn with_after_landing<N>(self, after_landing: N) -> SourceControlService<N> {
         let Self {
             objects,
+            incoming,
+            holds,
             log,
             derived,
             drafts,
@@ -297,6 +313,8 @@ impl<P> SourceControlService<P> {
         } = self;
         SourceControlService {
             objects,
+            incoming,
+            holds,
             log,
             derived,
             drafts,
@@ -350,6 +368,68 @@ impl<P> SourceControlService<P> {
             repository,
             access,
             [path],
+        )
+        .await
+    }
+
+    /// Requires that `caller` may work in its own draft of `repository` (ADR 0105).
+    async fn require_drafting(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+    ) -> Result<(), AccessError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        require_drafting(
+            &*self.authorisation,
+            self.proposers_draft,
+            caller.principal(),
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await
+    }
+
+    /// The ports uploads are granted and accepted through.
+    fn uploads(&self) -> UploadPorts {
+        UploadPorts {
+            incoming: Arc::clone(&self.incoming),
+            objects: Arc::clone(&self.objects),
+            marks: Arc::clone(&self.marks),
+            holds: Arc::clone(&self.holds),
+        }
+    }
+
+    /// Requires that every file `edits` records in `caller`'s draft `draft` may enter a tree, and
+    /// is content the draft may name (ADR 0113).
+    async fn require_uploaded(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        edits: &BTreeMap<Path, Edit>,
+    ) -> Result<(), SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let recording = Recording {
+            objects: &*self.objects,
+            marks: &*self.marks,
+            holds: &*self.holds,
+            drafts: &*self.drafts,
+            derived: &*self.derived,
+            log: &*self.log,
+            authorisation: &*self.authorisation,
+            caller: caller.principal(),
+            organisation: &organisation,
+            name: &name,
+        };
+        require_uploaded(
+            &recording,
+            repository,
+            &draft_id(caller, draft),
+            edits,
+            self.max_file_size,
         )
         .await
     }
@@ -498,31 +578,42 @@ fn draft_id(caller: &Caller, draft: &DraftName) -> DraftId {
 
 #[async_trait::async_trait]
 impl<P: AfterLanding> SourceControl for SourceControlService<P> {
-    async fn request_upload(
+    async fn request_uploads(
         &self,
         caller: &Caller,
         repository: RepositoryId,
-        address: Address,
-        size: u64,
-    ) -> Result<Grant, SourceControlError> {
-        let (organisation, name) = self.names(caller, repository).await?;
-        require_drafting(
-            &*self.authorisation,
-            self.proposers_draft,
-            caller.principal(),
-            &Resource::Repository {
-                organisation,
-                name,
-                repository,
-            },
-        )
-        .await?;
-        Ok(request_upload(
-            &*self.objects,
+        draft: &DraftName,
+        contents: Vec<Upload>,
+        now: i64,
+    ) -> Result<Vec<UploadAnswer>, SourceControlError> {
+        self.require_drafting(caller, repository).await?;
+        Ok(grant_uploads(
+            &self.uploads(),
             repository,
-            address,
-            size,
+            &HeldBy::Draft(draft_id(caller, draft)),
+            Holder::Client,
+            &contents,
             self.max_upload_size,
+            now,
+        )
+        .await?)
+    }
+
+    async fn accept_uploads(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        uploads: Vec<UploadId>,
+        now: i64,
+    ) -> Result<Vec<(UploadId, Acceptance)>, SourceControlError> {
+        self.require_drafting(caller, repository).await?;
+        Ok(accept(
+            &self.uploads(),
+            repository,
+            &HeldBy::Draft(draft_id(caller, draft)),
+            &uploads,
+            now,
         )
         .await?)
     }
@@ -541,14 +632,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         self.require_readable(caller, repository, &preconditions)
             .await?;
         let edits = BTreeMap::from([(path, Edit::Record(change))]);
-        require_uploaded(
-            &*self.objects,
-            &*self.marks,
-            repository,
-            &edits,
-            self.max_file_size,
-        )
-        .await?;
+        self.require_uploaded(caller, repository, draft, &edits)
+            .await?;
         let draft = draft_id(caller, draft);
         let base = self
             .log
@@ -717,14 +802,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .await?;
         self.require_readable(caller, repository, &preconditions)
             .await?;
-        require_uploaded(
-            &*self.objects,
-            &*self.marks,
-            repository,
-            &edits,
-            self.max_file_size,
-        )
-        .await?;
+        self.require_uploaded(caller, repository, draft, &edits)
+            .await?;
         record_if(
             &*self.drafts,
             &*self.derived,

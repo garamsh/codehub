@@ -51,7 +51,7 @@ use crate::problem::Problem;
 
 pub use crate::extract::Workload;
 pub use crate::npm::{NpmRegistry, Publishing};
-pub use crate::overload::{Admission, InFlight, Limits};
+pub use crate::overload::{AcceptRate, Admission, InFlight, Limits};
 
 /// The dependencies the readiness probe asks about.
 #[async_trait]
@@ -175,7 +175,8 @@ routes! {
         put(members::add_team_grant), delete(members::remove_team_grant);
     "/v1/orgs/{org}/repos/{repo}/public" =>
         put(members::make_public), delete(members::make_private);
-    "/v1/orgs/{org}/repos/{repo}/uploads" => post(source_control::request_upload);
+    "/v1/orgs/{org}/repos/{repo}/uploads" => post(source_control::request_uploads);
+    "/v1/orgs/{org}/repos/{repo}/uploads/accept" => post(source_control::accept_uploads);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
@@ -248,7 +249,6 @@ routes! {
     "/v1/runner/jobs/claim" => post(jobs::claim);
     "/v1/runner/jobs/{id}/heartbeat" => post(jobs::heartbeat);
     "/v1/runner/jobs/{id}/result" => post(jobs::report);
-    "/v1/runner/jobs/{id}/uploads" => post(jobs::uploads);
     "/v1/runner/jobs/{id}/release" => post(jobs::release);
     "/v1/runner/jobs/held" => post(jobs::held);
 }
@@ -257,6 +257,7 @@ routes! {
     JOB_ROUTES, job_routed, Arc<ApiState>;
     "/v1/job/{id}" => get(job_api::describe);
     "/v1/job/{id}/uploads" => post(job_api::uploads);
+    "/v1/job/{id}/uploads/accept" => post(job_api::accept_uploads);
     "/v1/job/{id}/result" => post(job_api::report);
     "/v1/job/{id}/secrets" => get(secrets::job_secrets);
 }

@@ -176,7 +176,7 @@ async fn a_request_exports_one_trace_across_its_calls_and_names_it_in_the_log() 
         .post(format!("{}/v1/orgs/acme/repos/app/uploads", server.base))
         .bearer_auth(&bearer)
         .header("traceparent", format!("00-{trace}-{parent}-01"))
-        .json(&json!({"address": codehub_address(), "size": 1}))
+        .json(&json!({"draft": "work", "contents": [{"address": codehub_address(), "size": 1}]}))
         .send()
         .await
         .unwrap();

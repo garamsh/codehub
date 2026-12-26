@@ -20,6 +20,7 @@ use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::proposal::ProposalName;
 use crate::domain::source::release::{RefNameError, ReleaseName, ReleaseRef};
 use crate::domain::source::tree::DeriveError;
+use crate::domain::source::upload::UploadId;
 use crate::domain::tenancy::name::DraftName;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::cache_refs::CacheRefsError;
@@ -32,30 +33,53 @@ use crate::port::driven::source::release_refs::ReleaseRefsError;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::source::chunk_download::ChunkDownload;
 use crate::port::driving::source::file_refusal::FileRefusal;
+use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer, UploadsError};
 
 /// What the outside asks of the application's source control, for a caller. A caller with no read
 /// on a repository is told it does not exist ([`AccessError::RepositoryNotFound`]), as for one
 /// that does not.
 #[async_trait::async_trait]
 pub trait SourceControl: Send + Sync {
-    /// A grant to upload the `size` bytes of the object `address` to `repository`.
+    /// What the caller's draft `draft` is told of each of `contents` at `now`, in seconds since
+    /// 1970-01-01T00:00:00Z: what it holds already is not granted again, and its hold is taken
+    /// anew; every other is granted an upload of its own, to `repository`'s `incoming/`, whether
+    /// or not the store holds it (ADR 0113). The draft need not be open.
     ///
     /// # Errors
     ///
-    /// [`SourceControlError::Access`] where `caller` may not write to `repository`, and
+    /// [`SourceControlError::Access`] where `caller` may not work in a draft of `repository`, and
     /// [`SourceControlError::Upload`], naming why no grant was issued; a size above the server's
     /// maximum is one.
-    async fn request_upload(
+    async fn request_uploads(
         &self,
         caller: &Caller,
         repository: RepositoryId,
-        address: Address,
-        size: u64,
-    ) -> Result<Grant, SourceControlError>;
+        draft: &DraftName,
+        contents: Vec<Upload>,
+        now: i64,
+    ) -> Result<Vec<UploadAnswer>, SourceControlError>;
+
+    /// Accepts each of `uploads` for the caller's draft `draft` at `now`, in seconds since
+    /// 1970-01-01T00:00:00Z, answering each in order: the draft then holds what each brought, and
+    /// may record it (ADR 0113). An upload granted to another, or to none, is missing alike.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] as for [`SourceControl::request_uploads`], and
+    /// [`SourceControlError::Upload`], naming why the uploads were not accepted.
+    async fn accept_uploads(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        draft: &DraftName,
+        uploads: Vec<UploadId>,
+        now: i64,
+    ) -> Result<Vec<(UploadId, Acceptance)>, SourceControlError>;
 
     /// Records `change` at `path` in the caller's draft `draft`, creating the draft on `main` as it
     /// stands now where it does not exist, where every one of `preconditions` holds at the version
-    /// it is recorded at (ADR 0103). A file's content must already be uploaded.
+    /// it is recorded at (ADR 0103). A file's content must be held by the draft, by an accepted
+    /// upload, or be what the draft or its base holds at that path (ADR 0113).
     ///
     /// # Errors
     ///
@@ -547,8 +571,8 @@ impl From<LandError> for ProposalError {
 pub enum SourceControlError {
     /// The caller may not do it.
     Access(AccessError),
-    /// No upload grant was issued.
-    Upload(UploadError),
+    /// Uploads were not granted or accepted.
+    Upload(UploadsError),
     /// The draft did not land.
     Land(LandError),
     /// The file could not be read.
@@ -656,8 +680,8 @@ impl From<AccessError> for SourceControlError {
     }
 }
 
-impl From<UploadError> for SourceControlError {
-    fn from(error: UploadError) -> Self {
+impl From<UploadsError> for SourceControlError {
+    fn from(error: UploadsError) -> Self {
         Self::Upload(error)
     }
 }
@@ -969,39 +993,6 @@ impl From<DerivedDataError> for HistoryError {
     }
 }
 
-/// Why no upload grant was issued.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum UploadError {
-    /// The object is larger than the maximum the server accepts.
-    TooLarge {
-        /// The object's size, in bytes.
-        size: u64,
-        /// The largest size accepted, in bytes.
-        max_size: u64,
-    },
-    /// The object store failed.
-    Objects(ObjectStoreError),
-}
-
-impl fmt::Display for UploadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooLarge { size, max_size } => {
-                write!(f, "{size} bytes exceed the {max_size} byte maximum")
-            }
-            Self::Objects(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for UploadError {}
-
-impl From<ObjectStoreError> for UploadError {
-    fn from(error: ObjectStoreError) -> Self {
-        Self::Objects(error)
-    }
-}
-
 /// A workspace as the caller sees it: a draft with its base, its description and its changes
 /// against the base.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1083,7 +1074,8 @@ pub struct ListedFile {
 /// Why a workspace could not be read or changed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum WorkspaceError {
-    /// The object store holds no object with this address; it was never uploaded.
+    /// The draft neither holds the content with this address nor reads it at the path, or the
+    /// store holds no object with it; the two are answered alike (ADR 0113).
     ObjectMissing(Address),
     /// The content with this address may not be recorded as the change says.
     FileRefused(Address, FileRefusal),
@@ -1103,7 +1095,10 @@ pub enum WorkspaceError {
 impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ObjectMissing(address) => write!(f, "object {address} was not uploaded"),
+            Self::ObjectMissing(address) => write!(
+                f,
+                "object {address} was not uploaded and accepted for this draft"
+            ),
             Self::FileRefused(address, refusal) => write!(f, "object {address}: {refusal}"),
             Self::PreconditionsFailed(paths) => {
                 write!(f, "the preconditions on {} paths do not hold", paths.len())

@@ -28,6 +28,10 @@ struct Stub {
     secrets: Option<Value>,
     /// Whether the secrets route answers 503, as where the key that opens them cannot be reached.
     secrets_unavailable: bool,
+    /// The addresses an upload is answered as held for, which get no grant.
+    held: Vec<String>,
+    /// Whether an acceptance answers every upload missing, as where no bytes arrived.
+    unaccepting: bool,
     /// Every request: its method, path and body.
     seen: Vec<(Method, String, Vec<u8>)>,
 }
@@ -62,17 +66,35 @@ async fn answer(
         },
         ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let grants: Vec<Value> = request["files"]
-                .as_array()
-                .unwrap()
+            let files = request["files"].as_array().unwrap();
+            let (held, granted): (Vec<&Value>, Vec<&Value>) = files
                 .iter()
-                .map(|file| {
+                .partition(|file| stub.held.iter().any(|held| file["address"] == *held));
+            let grants: Vec<Value> = granted
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
                     let url = format!("{}/stored", stub.description["base"].as_str().unwrap());
-                    json!({"address": file["address"], "grant": grant(&url, "PUT")})
+                    json!({
+                        "address": file["address"],
+                        "upload": format!("{index:032x}"),
+                        "grant": grant(&url, "PUT"),
+                    })
                 })
                 .collect();
-            let body = serde_json::to_vec(&json!({ "grants": grants })).unwrap();
+            let held: Vec<&Value> = held.iter().map(|file| &file["address"]).collect();
+            let body = serde_json::to_vec(&json!({ "grants": grants, "held": held })).unwrap();
             (StatusCode::OK, body)
+        }
+        ("POST", "/v1/job/7/uploads/accept") => {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let uploads = request["uploads"].clone();
+            let answer = if stub.unaccepting {
+                json!({"accepted": [], "missing": uploads})
+            } else {
+                json!({"accepted": uploads, "missing": []})
+            };
+            (StatusCode::OK, serde_json::to_vec(&answer).unwrap())
         }
         ("PUT", "/stored") => (StatusCode::OK, Vec::new()),
         ("POST", "/v1/job/7/result") => {
@@ -194,6 +216,20 @@ async fn the_command_runs_its_outputs_are_uploaded_and_its_end_is_reported() {
         serve("runs", "mkdir out; cp input out/copy; echo done").await;
     assert_eq!(agent(&settings, QUICK).await, Ok(0));
     assert_eq!(requests(&stub, "PUT", "/stored"), [b"input bytes".to_vec()]);
+    // The upload is accepted before the report names it (ADR 0113).
+    let accepted = requests(&stub, "POST", "/v1/job/7/uploads/accept");
+    assert_eq!(accepted.len(), 1);
+    let accepted: Value = serde_json::from_slice(&accepted[0]).unwrap();
+    assert_eq!(accepted, json!({"uploads": [format!("{:032x}", 0)]}));
+    let paths: Vec<String> = stub
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .map(|(_, path, _)| path.clone())
+        .filter(|path| path.contains("/uploads/accept") || path.ends_with("/result"))
+        .collect();
+    assert_eq!(paths, ["/v1/job/7/uploads/accept", "/v1/job/7/result"]);
     let report = reported(&stub);
     assert_eq!(report["end"], json!({"kind": "exited", "code": 0}));
     assert_eq!(
@@ -303,6 +339,33 @@ async fn a_file_whose_bytes_do_not_match_its_address_stops_the_command_from_runn
     assert_eq!(report["end"], json!({"kind": "not_started"}));
     let tail = report["output_tail"].as_str().unwrap();
     assert!(tail.contains("input"), "{tail}");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// An upload the server does not accept is a failure, and nothing is reported: a report may name
+/// only what the job holds (ADR 0113).
+#[tokio::test]
+async fn an_upload_the_server_did_not_accept_is_a_failure_and_reports_nothing() {
+    let (stub, settings, directory) = serve("unaccepted", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().unaccepting = true;
+    let error = agent(&settings, QUICK).await.unwrap_err();
+    assert!(error.contains(&address_of(b"input bytes")), "{error}");
+    assert!(requests(&stub, "POST", "/v1/job/7/result").is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// What the job holds or was sent is neither uploaded nor accepted again, and is reported.
+#[tokio::test]
+async fn an_object_the_job_holds_is_not_uploaded_again() {
+    let (stub, settings, directory) = serve("held", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().held = vec![address_of(b"input bytes")];
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert!(requests(&stub, "PUT", "/stored").is_empty());
+    assert!(requests(&stub, "POST", "/v1/job/7/uploads/accept").is_empty());
+    assert_eq!(
+        reported(&stub)["outputs"][0]["address"],
+        address_of(b"input bytes")
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }
 

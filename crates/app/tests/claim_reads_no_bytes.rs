@@ -81,18 +81,6 @@ impl ObjectStore for CountingObjects {
         self.inner.exists(repository, address).await
     }
 
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        self.inner
-            .upload_grant(repository, address, size, holder)
-            .await
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,
@@ -147,6 +135,8 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
             queue: harness.queue.clone(),
             cache_refs: harness.cache_refs.clone(),
             objects: objects.clone(),
+            incoming: harness.objects.clone(),
+            holds: harness.holds.clone(),
             derived: harness.derived.clone(),
             log: harness.log.clone(),
             drafts: harness.drafts.clone(),

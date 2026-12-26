@@ -301,6 +301,8 @@ async fn land_through<H: Deployment>(
     SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log: log.clone(),
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
@@ -627,6 +629,8 @@ async fn most_landing_at_once<H: Deployment>(
     let service = SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log: log.clone(),
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
@@ -682,6 +686,8 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
     SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log,
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),

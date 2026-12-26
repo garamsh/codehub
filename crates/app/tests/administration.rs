@@ -629,6 +629,8 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
         SourceControlService::new(
             SourceControlAdapters {
                 objects: harness.objects.clone(),
+                incoming: harness.objects.clone(),
+                holds: harness.holds.clone(),
                 log: harness.log.clone(),
                 derived: harness.derived.clone(),
                 drafts: harness.drafts.clone(),

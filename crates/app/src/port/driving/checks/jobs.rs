@@ -18,10 +18,10 @@ use crate::port::driven::source::derived_data::DerivedDataError;
 use crate::port::driven::source::draft_store::DraftStoreError;
 use crate::port::driven::source::object_store::ObjectStoreError;
 use crate::port::driving::access::AccessError;
-pub use crate::port::driving::checks::job_files::{
-    Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
-};
+pub use crate::port::driving::checks::job_files::{Claimed, ClaimedCache, ClaimedFile, ClaimedRun};
 use crate::port::driving::checks::revert::RevertError;
+use crate::port::driving::source::upload::UploadsError;
+pub use crate::port::driving::source::upload::{Upload, UploadAnswer};
 
 /// What a registered runner asks of the application. Each operation is refused with
 /// [`JobsError::NotRegistered`] where the caller is not registered as a runner. Each takes `now`,
@@ -89,20 +89,6 @@ pub trait Jobs: Send + Sync {
         job: JobId,
         now: i64,
     ) -> Result<Heartbeat, JobsError>;
-
-    /// Grants uploads of those of `files` the object store lacks, for `job`, which is a check's
-    /// job or a run, which the caller holds. A file the store has is not granted.
-    ///
-    /// # Errors
-    ///
-    /// [`JobsError::Queue`] with [`JobQueueError::NotFound`] where the caller does not hold `job`.
-    async fn upload_grants(
-        &self,
-        caller: &Caller,
-        job: JobId,
-        files: Vec<Upload>,
-        now: i64,
-    ) -> Result<Vec<UploadGrant>, JobsError>;
 
     /// Ends `job`, which the caller holds, as `result` says, with the files it left, which the
     /// caller has uploaded. A pass records the tree of the files under the check's `outputs`, and
@@ -173,8 +159,11 @@ pub enum JobsError {
     BelowIsolation(Isolation),
     /// The job token is not the one of a claim that still holds the job.
     TokenRefused,
-    /// A job's report names an object the store does not hold; the job is not ended.
+    /// A job's report names an object the job neither holds by an accepted upload nor was sent,
+    /// or one the store does not hold; the job is not ended.
     Unstored,
+    /// Uploads were not granted or accepted.
+    Uploads(UploadsError),
     /// No random bytes were to be had for a job token.
     Entropy,
     /// The job queue refused or failed.
@@ -222,7 +211,10 @@ impl fmt::Display for JobsError {
                 isolation.as_str()
             ),
             Self::TokenRefused => f.write_str("the job token is refused"),
-            Self::Unstored => f.write_str("the report names an object the store does not hold"),
+            Self::Unstored => {
+                f.write_str("the report names an object the job neither holds nor was sent")
+            }
+            Self::Uploads(error) => write!(f, "{error}"),
             Self::Entropy => f.write_str("no random bytes were to be had for a job token"),
             Self::Queue(error) => write!(f, "{error}"),
             Self::CacheRefs(error) => write!(f, "{error}"),
@@ -274,7 +266,14 @@ impl std::error::Error for JobsError {
             Self::Access(error) => Some(error),
             Self::Drafts(error) => Some(error),
             Self::Principals(error) => Some(error),
+            Self::Uploads(error) => Some(error),
         }
+    }
+}
+
+impl From<UploadsError> for JobsError {
+    fn from(error: UploadsError) -> Self {
+        Self::Uploads(error)
     }
 }
 

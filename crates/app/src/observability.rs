@@ -241,18 +241,6 @@ impl<T: ObjectStore> ObjectStore for Observed<T> {
     }
 
     // A grant is signed here and sent nowhere: it is not an outbound call.
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        self.inner
-            .upload_grant(repository, address, size, holder)
-            .await
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,

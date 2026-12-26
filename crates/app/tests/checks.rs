@@ -203,6 +203,12 @@ async fn a_jobs_grants_are_signed_for_a_job_and_a_clients_for_a_client() {
 }
 
 #[tokio::test]
+async fn a_pass_naming_content_the_job_neither_holds_nor_was_sent_is_a_failure() {
+    checks::a_pass_naming_content_the_job_neither_holds_nor_was_sent_is_a_failure::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_pass_with_files_the_store_lacks_is_a_failure() {
     checks::a_pass_with_files_the_store_lacks_is_a_failure::<Harness>().await;
 }

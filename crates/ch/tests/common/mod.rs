@@ -13,7 +13,7 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 
-use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
+use adapter_http::{AcceptRate, Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::access::actor::{Act, ActEntry};
@@ -130,7 +130,9 @@ fn objects() -> S3ObjectStore {
 
 async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> Server {
     let mut assembly = stores.assembly();
-    assembly.objects = Arc::new(objects());
+    let objects = Arc::new(objects());
+    assembly.objects = objects.clone();
+    assembly.incoming = objects;
     assembly.identity = identity;
     assembly.max_upload_size = MAX_UPLOAD_SIZE;
     let router = adapter_http::router(ApiState {
@@ -154,6 +156,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
         },
         readiness: Arc::new(()),
         limits: Limits {
+            accepts: AcceptRate::new(NonZeroU32::MAX, NonZeroU32::MAX),
             rate: Admission::per_process(BucketShape {
                 per_second: NonZeroU32::MIN.saturating_add(999),
                 burst: NonZeroU32::MIN.saturating_add(999),
@@ -177,14 +180,17 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
 }
 
 async fn record(State(uploads): State<Uploads>, request: Request, next: Next) -> Response {
-    if !request.uri().path().ends_with("/uploads") {
+    let path = request.uri().path();
+    if !(path.starts_with("/v1/orgs/") && path.ends_with("/uploads")) {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
-    let upload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let address = upload["address"].as_str().unwrap().to_owned();
-    uploads.lock().unwrap().push(address);
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for content in request["contents"].as_array().unwrap() {
+        let address = content["address"].as_str().unwrap().to_owned();
+        uploads.lock().unwrap().push(address);
+    }
     next.run(Request::from_parts(parts, bytes.into())).await
 }
 
@@ -202,7 +208,7 @@ impl Server {
         &self.url
     }
 
-    /// The addresses upload grants were asked for since the last call.
+    /// The addresses upload grants were asked for over the user API since the last call.
     ///
     /// # Panics
     ///
@@ -562,6 +568,8 @@ pub struct Claimed {
     /// The job's, and the run's, identifier.
     pub id: u64,
     runner: String,
+    /// The job token of the claim, which the job API takes.
+    token: String,
 }
 
 impl Server {
@@ -597,30 +605,37 @@ impl Server {
                 return Claimed {
                     id: job["id"].as_u64().unwrap(),
                     runner: runner.to_owned(),
+                    token: job["token"].as_str().unwrap().to_owned(),
                 };
             }
         }
         panic!("no run was queued");
     }
 
-    /// Stores `bytes` in `org/app` as `owner` and returns their address.
+    /// Stands in for the job agent of `claimed`: uploads `bytes` over the job API, has the server
+    /// accept them (ADR 0113) and returns their address.
     ///
     /// # Panics
     ///
     /// Panics when the server refuses the upload or the object store the bytes.
-    pub async fn store(&self, owner: &str, org: &str, bytes: &[u8]) -> String {
+    pub async fn store(&self, claimed: &Claimed, bytes: &[u8]) -> String {
         let address = Address::of(bytes).to_string();
         let http = reqwest::Client::new();
-        let grant: serde_json::Value = http
-            .post(format!("{}/v1/orgs/{org}/repos/app/uploads", self.url))
-            .bearer_auth(owner)
-            .json(&json!({"address": address, "size": bytes.len()}))
+        let job = format!("{}/v1/job/{}", self.url, claimed.id);
+        let granted: serde_json::Value = http
+            .post(format!("{job}/uploads"))
+            .bearer_auth(&claimed.token)
+            .json(&json!({"files": [{"address": address, "size": bytes.len()}]}))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
+        let Some(granted) = granted["grants"].as_array().unwrap().first() else {
+            return address;
+        };
+        let grant = &granted["grant"];
         let mut put = http.put(grant["url"].as_str().unwrap());
         for header in grant["headers"].as_array().unwrap() {
             put = put.header(
@@ -630,23 +645,35 @@ impl Server {
         }
         let stored = put.body(bytes.to_vec()).send().await.unwrap();
         assert!(stored.status().is_success(), "{}", stored.status());
+        let accepted: serde_json::Value = http
+            .post(format!("{job}/uploads/accept"))
+            .bearer_auth(&claimed.token)
+            .json(&json!({"uploads": [granted["upload"]]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(accepted["accepted"], json!([granted["upload"]]));
         address
     }
 
-    /// Reports `report` of the run `claimed` to the server, with its objects stored by `owner` in
-    /// `org/app`.
+    /// Reports `report` of the run `claimed` to the server, with its objects uploaded by the job
+    /// agent: by the runner where it names no outputs, and else by the job agent, which alone
+    /// reports the files a run left.
     ///
     /// # Panics
     ///
-    /// Panics when the server refuses the report.
-    pub async fn report_run(&self, claimed: &Claimed, owner: &str, org: &str, report: &Report) {
+    /// Panics when the server refuses the report, or a report with outputs did not exit.
+    pub async fn report_run(&self, claimed: &Claimed, report: &Report) {
         let stream = |address: Option<String>| address.map(|a| json!({"address": a, "cut": false}));
         let stdout = match &report.stdout {
-            Some(text) => Some(self.store(owner, org, text.as_bytes()).await),
+            Some(text) => Some(self.store(claimed, text.as_bytes()).await),
             None => None,
         };
         let stderr = match &report.stderr {
-            Some(text) => Some(self.store(owner, org, text.as_bytes()).await),
+            Some(text) => Some(self.store(claimed, text.as_bytes()).await),
             None => None,
         };
         let mut changes = Vec::new();
@@ -659,7 +686,7 @@ impl Server {
                 } => json!({
                     "path": path,
                     "kind": if *executable { "executable" } else { "regular" },
-                    "address": self.store(owner, org, content).await,
+                    "address": self.store(claimed, content).await,
                 }),
                 Change::Deleted(path) => {
                     json!({"path": path, "kind": "deleted", "address": null})
@@ -670,24 +697,44 @@ impl Server {
         for output in &report.outputs {
             outputs.push(json!({
                 "path": output.path,
-                "address": self.store(owner, org, &output.content).await,
+                "address": self.store(claimed, &output.content).await,
                 "executable": output.executable,
             }));
         }
-        let body = json!({
-            "outcome": report.outcome,
-            "exit_code": report.exit_code,
-            "stdout": stream(stdout),
-            "stderr": stream(stderr),
-            "objects": {"downloaded": 0, "from_cache": 0},
-            "outputs": outputs,
-            "caches": [],
-            "changes": changes,
-            "refused": [],
-        });
+        let (url, token, body) = if outputs.is_empty() {
+            (
+                format!("{}/v1/runner/jobs/{}/result", self.url, claimed.id),
+                &claimed.runner,
+                json!({
+                    "outcome": report.outcome,
+                    "exit_code": report.exit_code,
+                    "stdout": stream(stdout),
+                    "stderr": stream(stderr),
+                    "objects": {"downloaded": 0, "from_cache": 0},
+                    "changes": changes,
+                    "refused": [],
+                }),
+            )
+        } else {
+            assert_eq!(report.outcome, "exited", "only an exit reports outputs");
+            (
+                format!("{}/v1/job/{}/result", self.url, claimed.id),
+                &claimed.token,
+                json!({
+                    "end": {"kind": "exited", "code": report.exit_code.unwrap()},
+                    "stdout": stream(stdout),
+                    "stderr": stream(stderr),
+                    "objects": {"downloaded": 0, "from_cache": 0},
+                    "outputs": outputs,
+                    "caches": [],
+                    "changes": changes,
+                    "refused": [],
+                }),
+            )
+        };
         let reported = reqwest::Client::new()
-            .post(format!("{}/v1/runner/jobs/{}/result", self.url, claimed.id))
-            .bearer_auth(&claimed.runner)
+            .post(url)
+            .bearer_auth(token)
             .json(&body)
             .send()
             .await
