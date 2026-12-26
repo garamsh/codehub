@@ -587,8 +587,14 @@ pub struct DatabaseOptions {
     pub postgres_url: String,
     /// The most connections this server process holds open to PostgreSQL. The sum over all server
     /// processes must stay below PostgreSQL's `max_connections`, less the connections other
-    /// clients use (ADR 0037).
-    #[arg(long, env = "CODEHUB_POSTGRES_POOL_SIZE", default_value_t = 40)]
+    /// clients use (ADR 0037). At least 2: a check of the object store's mark holds one
+    /// connection for its lock while it writes on another (issue #468).
+    #[arg(
+        long,
+        env = "CODEHUB_POSTGRES_POOL_SIZE",
+        default_value_t = 40,
+        value_parser = clap::value_parser!(u32).range(2..)
+    )]
     pub postgres_pool_size: u32,
     #[command(flatten)]
     /// How the pool to the primary behaves (ADR 0054).
@@ -1912,6 +1918,20 @@ mod tests {
             "--postgres-url=postgres://db.example/codehub",
         ]);
         assert!(Cli::try_from_args(missing).is_err());
+    }
+
+    #[test]
+    fn refuses_a_pool_of_one_connection_on_which_a_check_of_the_mark_cannot_run() {
+        let pool = |size: &str| {
+            command_line(&[
+                "migrate",
+                "--postgres-url=postgres://db.example/codehub",
+                &format!("--postgres-pool-size={size}"),
+            ])
+        };
+        assert!(Cli::try_from_args(pool("1")).is_err());
+        // The control: two connections are enough.
+        assert!(Cli::try_from_args(pool("2")).is_ok());
     }
 
     /// The command line of `words`, after the program's name.

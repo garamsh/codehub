@@ -101,9 +101,17 @@ async fn records_the_stamp_proposed_and_settles_only_the_one_still_proposed() {
     let installation = installation(&harness).await;
     let mut check = installation.begin().await.unwrap();
 
-    check.propose(Stamp(1)).await.unwrap();
+    assert!(check.propose(None, Stamp(1)).await.unwrap());
     check.settle(Stamp(1)).await.unwrap();
-    check.propose(Stamp(u128::MAX)).await.unwrap();
+    // Not over a proposal made since the value it was given was read.
+    assert!(!check.propose(None, Stamp(9)).await.unwrap());
+    assert!(!check.propose(Some(Stamp(9)), Stamp(9)).await.unwrap());
+    assert!(
+        check
+            .propose(Some(Stamp(1)), Stamp(u128::MAX))
+            .await
+            .unwrap()
+    );
     // Another stamp than the one proposed is not the mark's.
     check.settle(Stamp(7)).await.unwrap();
     let written = check.recorded().await.unwrap();
