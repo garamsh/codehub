@@ -51,12 +51,20 @@ async fn setup(harness: &Harness) -> RepositoryId {
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), principal(harness, "ada").await.id(), Role::Admin)
+        .grant_role(
+            &acme(),
+            principal(harness, "ada").await.principal().id(),
+            Role::Admin,
+        )
         .await
         .unwrap();
     harness
         .membership
-        .grant_role(&acme(), principal(harness, "bob").await.id(), Role::Member)
+        .grant_role(
+            &acme(),
+            principal(harness, "bob").await.principal().id(),
+            Role::Member,
+        )
         .await
         .unwrap();
     for (prefix, access) in [
@@ -68,7 +76,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
             .membership
             .add_grant(
                 &acme(),
-                principal(harness, "bob").await.id(),
+                principal(harness, "bob").await.principal().id(),
                 Grant {
                     repository,
                     prefix,
