@@ -32,19 +32,10 @@ use test_support::env;
 /// The actions `garam_answers_every_action_codehub_asks_it` does not ask garam, each with why. An
 /// action the pinned garam image does not know yet goes here, and leaves when an image that knows
 /// it is pinned.
-const NOT_ASKED: &[(Action, &str)] = &[
-    (
-        Action::AdministerMembers,
-        "the grn profile has no name for it, since external mode never asks it (ADR 0030)",
-    ),
-    (Action::ImagePull, PINNED_LACKS),
-    (Action::ImagePush, PINNED_LACKS),
-    (Action::Propose, PINNED_LACKS),
-];
-
-/// Why an action the pinned garam image refuses is not asked.
-const PINNED_LACKS: &str = "garam 0.1.0-dev.20 answers 400: its policy schema does not hold the \
-     action, which garam adds in a change of its own (issue #496)";
+const NOT_ASKED: &[(Action, &str)] = &[(
+    Action::AdministerMembers,
+    "the grn profile has no name for it, since external mode never asks it (ADR 0030)",
+)];
 
 #[tokio::test]
 async fn garam_token_authenticates_a_person_and_another_audience_does_not() {

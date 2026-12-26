@@ -10,9 +10,9 @@
 # `e2e-stack`) and the host user (CODEHUB_GARAM_E2E_USER) are set by `make e2e-garam` alone; the
 # directory defaults to `.` so the file validates without it.
 #
-# The garam images are garam 0.1.0-dev.20 (release v0.1.0-dev.20 at garamsh/garam
-# d6b7706d75825ad4a379ee3546ea3752e8637357), each pinned by the digest registry.garam.sh answers
-# for its tag, which is the digest that release records. Their mover is the PM, when garam
+# The garam images are garam 0.1.5-dev.4 (release v0.1.5-dev.4 of garamsh/garam-server), each
+# pinned by the digest registry.garam.sh answers for its tag, which is the digest that release
+# records. Their mover is the PM, when garam
 # releases. From that release garam has no `serve authz`: the api and the machine listener ask the
 # policy service, so both are given its address. The PostgreSQL image is the one garam's own stack
 # pins; the Caddy image is moved by Dependabot's docker-compose updates (.github/dependabot.yml),
@@ -24,12 +24,12 @@
 name: ${CODEHUB_GARAM_E2E_PROJECT:?set from dev/test.env}
 
 x-server: &server
-  image: registry.garam.sh/garam/server:0.1.0-dev.20@sha256:b0b9b2a398e58ea573856e62b4810c2a26b87b1b471a3e5b4ed97e93ef22cdc8
+  image: registry.garam.sh/garam/server:0.1.5-dev.4@sha256:3c0c43c831b7820801d8363168a1afd5906cc164adbd7338db6ceb57e0f91296
   user: "${CODEHUB_GARAM_E2E_USER:-}"
   pull_policy: never
 
 x-policy: &policy
-  image: registry.garam.sh/garam/policy:0.1.0-dev.20@sha256:c5e20c7e357c557c5889e1c763692cf1553dc0da35f06f258e3b06e2a443c127
+  image: registry.garam.sh/garam/policy:0.1.5-dev.4@sha256:aaa86d5dd8cf3b7ba03c89c2836450072ac12e545e6ed14f223f6a1a6d73eb56
   user: "${CODEHUB_GARAM_E2E_USER:-}"
   pull_policy: never
 
