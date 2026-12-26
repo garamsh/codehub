@@ -268,7 +268,12 @@ fn an_environment_with_no_image_or_a_file_at_the_root_is_unfit() {
 fn the_placement_given_is_on_the_pod_and_none_leaves_the_pod_as_it_was() {
     let unplaced = sandbox(&template(), "o", &environment()).unwrap();
     let spec = &unplaced["spec"]["podTemplate"]["spec"];
-    for key in ["nodeSelector", "tolerations", "priorityClassName"] {
+    for key in [
+        "nodeSelector",
+        "tolerations",
+        "priorityClassName",
+        "affinity",
+    ] {
         assert!(spec.get(key).is_none(), "{key}: {spec}");
     }
     let template = Template {
@@ -278,6 +283,7 @@ fn the_placement_given_is_on_the_pod_and_none_leaves_the_pod_as_it_was() {
                 .parse()
                 .unwrap(),
             priority_class_name: Some("codehub-jobs".into()),
+            affinity: ANTI_AFFINITY.parse().unwrap(),
         },
         ..template()
     };
@@ -292,6 +298,48 @@ fn the_placement_given_is_on_the_pod_and_none_leaves_the_pod_as_it_was() {
         json!([{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}])
     );
     assert_eq!(spec["priorityClassName"], "codehub-jobs");
+    assert_eq!(
+        spec["affinity"],
+        serde_json::from_str::<Value>(ANTI_AFFINITY).unwrap()
+    );
+    // The pool's label, which the anti-affinity selects, is on the Pod.
+    assert_eq!(
+        placed["spec"]["podTemplate"]["metadata"]["labels"][POOL_LABEL],
+        "main"
+    );
+}
+
+/// An anti-affinity that keeps each of the pool's jobs on a node of its own.
+const ANTI_AFFINITY: &str = r#"{"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+    "labelSelector": {"matchLabels": {"codehub.garam.sh/pool": "main"}},
+    "topologyKey": "kubernetes.io/hostname"
+}]}}"#;
+
+#[test]
+fn an_affinity_holds_only_its_three_kinds_and_leaves_what_they_hold_to_the_api_server() {
+    let affinity: Affinity = ANTI_AFFINITY.parse().unwrap();
+    assert_eq!(
+        json!(affinity),
+        serde_json::from_str::<Value>(ANTI_AFFINITY).unwrap()
+    );
+    let kinds: Affinity =
+        r#"{"nodeAffinity": {"any": 1}, "podAffinity": [], "podAntiAffinity": {}}"#
+            .parse()
+            .unwrap();
+    assert!(kinds.node_affinity.is_some() && kinds.pod_affinity.is_some());
+    assert!(!kinds.is_empty());
+    assert!("{}".parse::<Affinity>().unwrap().is_empty());
+    // A name outside the three is refused rather than dropped, which would leave the Pod unplaced;
+    // so is anything but an object, which a struct would otherwise take field by field.
+    for text in [
+        r#"{"podAntiAfinity": {}}"#,
+        r#"{"podAntiAffinity": {}, "topologySpreadConstraints": []}"#,
+        r#"[{"requiredDuringSchedulingIgnoredDuringExecution": []}]"#,
+        r#""podAntiAffinity""#,
+        "podAntiAffinity=x",
+    ] {
+        assert!(text.parse::<Affinity>().is_err(), "{text}");
+    }
 }
 
 #[test]
