@@ -251,7 +251,8 @@ authzen:
   caSecret: {name: "", key: ca.crt}
   tokenCaSecret: {name: "", key: ca.crt}
 
-# OpenBao Transit, where a key is held and signs (ADR 0068): read only where a signer is `transit`.
+# OpenBao Transit, where a key is held and signs (ADR 0068): read only where a signer is `transit`,
+# authzen's or jobToken's.
 # A pod logs in by Kubernetes auth at authPath as role, with the token of the ServiceAccount below.
 # caSecret is the CA OpenBao's certificate is pinned to, mounted read-only at
 # /etc/codehub/transit-ca/ca.crt; where it names none, the system roots are trusted.
@@ -262,10 +263,31 @@ transit:
   role: ""
   caSecret: {name: "", key: ca.crt}
 
+# Check jobs' identity tokens (ADR 0094, ADR 0122), the CODEHUB_JOB_TOKEN_* settings of api and
+# runner-api. Off where issuer is empty: then no route names their paths and nothing is mounted, and
+# an audience or a keySecret is refused. On, both routes send /.well-known/job-jwks.json and
+# /.well-known/openid-configuration exactly to api, and nothing else under /.well-known/ but
+# /.well-known/jwks.json (ADR 0060).
+#
+# issuer is the server's URL as the cloud that exchanges the tokens reaches it, an http or https
+# origin with nothing after it; audience is the aud that cloud expects; lifetimeSeconds is 60 to
+# 3600. The signer is `file`, the key of keySecret (PEM PKCS#8, RSA or P-256), mounted with mode
+# 0400 into api and runner-api alone and named by CODEHUB_JOB_TOKEN_KEY_FILE, or `transit`, the
+# OpenBao Transit key named transitKey, reached as `transit` above says; keySecret must then name no
+# Secret. Either key is one of its own, not authzen's or the registry's.
+jobToken:
+  issuer: ""
+  audience: ""
+  lifetimeSeconds: 300
+  signer: file
+  transitKey: codehub-job
+  keySecret: {name: "", key: key.pem}
+
 # The ServiceAccount api, runner-api and worker run as. OpenBao's Kubernetes auth role is bound to
 # its name and namespace, so the name is not derived from the release. Its token is mounted only
-# where a signer is `transit`; elsewhere the pods hold no Kubernetes credential. Where create is
-# false, the ServiceAccount must already exist.
+# into a role that signs in Transit: all three where authzen.signer is `transit`, api and runner-api
+# where jobToken's is; elsewhere the pods hold no Kubernetes credential. Where create is false, the
+# ServiceAccount must already exist.
 serviceAccount:
   create: true
   name: codehub-api

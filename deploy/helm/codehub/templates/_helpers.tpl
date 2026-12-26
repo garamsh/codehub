@@ -112,8 +112,8 @@ spec:
       {{- include "codehub.selector" . | nindent 6 }}
 {{- end -}}
 
-{{/* "true" where a key is signed with in OpenBao Transit, after refusing a signer the chart does not know. */}}
-{{- define "codehub.transit" -}}
+{{/* "true" where the AuthZEN client signs in OpenBao Transit, after refusing a signer the chart does not know. */}}
+{{- define "codehub.authzenTransit" -}}
 {{- $signer := .Values.authzen.signer -}}
 {{- if not (has $signer (list "file" "transit")) -}}
 {{- fail (printf "authzen.signer is file or transit, not %v" $signer) -}}
@@ -122,6 +122,47 @@ spec:
 {{- fail "authzen.keySecret goes with authzen.signer=file, not transit" -}}
 {{- end -}}
 {{- eq $signer "transit" -}}
+{{- end }}
+
+{{/*
+"true" where check jobs' identity tokens are on, that is where jobToken.issuer is given (ADR 0122),
+after refusing the values the server refuses: an audience or a key without an issuer, a signer the
+chart does not know, a key beside the Transit signer, and the file signer without its key.
+*/}}
+{{- define "codehub.jobToken" -}}
+{{- $values := .Values.jobToken -}}
+{{- if $values.issuer -}}
+{{- if not (has $values.signer (list "file" "transit")) -}}
+{{- fail (printf "jobToken.signer is file or transit, not %v" $values.signer) -}}
+{{- end -}}
+{{- if and (eq $values.signer "transit") $values.keySecret.name -}}
+{{- fail "jobToken.keySecret goes with jobToken.signer=file, not transit" -}}
+{{- end -}}
+{{- if and (eq $values.signer "file") (not $values.keySecret.name) -}}
+{{- fail "jobToken.keySecret.name is required where jobToken.signer is file" -}}
+{{- end -}}
+{{- else if or $values.audience $values.keySecret.name -}}
+{{- fail "jobToken.audience and jobToken.keySecret go with jobToken.issuer, which is empty" -}}
+{{- end -}}
+{{- not (empty $values.issuer) -}}
+{{- end }}
+
+{{/*
+"true" where the role `command` signs in OpenBao Transit, or, where `command` is empty, where any
+role does: every role where the AuthZEN client does, and api and runner-api where job identity
+tokens are signed there. Takes "root" and "command".
+*/}}
+{{- define "codehub.transit" -}}
+{{- $authzen := eq (include "codehub.authzenTransit" .root) "true" -}}
+{{- $job := and (eq (include "codehub.jobToken" .root) "true") (eq .root.Values.jobToken.signer "transit") -}}
+{{- $signsJobs := or (eq .command "") (has .command (list "api" "runner-api")) -}}
+{{- or $authzen (and $job $signsJobs) -}}
+{{- end }}
+
+{{/* "true" where the role `command` mounts the key of job identity tokens: api and runner-api, where the file signer signs them. Takes "root" and "command". */}}
+{{- define "codehub.jobTokenKey" -}}
+{{- $on := eq (include "codehub.jobToken" .root) "true" -}}
+{{- and $on (eq .root.Values.jobToken.signer "file") (has .command (list "api" "runner-api")) -}}
 {{- end }}
 
 {{/*
