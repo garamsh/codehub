@@ -387,6 +387,37 @@ mod tests {
     }
 
     #[test]
+    fn treats_a_path_as_binary_where_any_one_of_its_versions_is_chunked() {
+        let chunked = |content: &str| {
+            file(content).map(|version| FileVersion {
+                chunked: true,
+                ..version
+            })
+        };
+        let (base, ours, theirs) = ("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n");
+
+        for (base, ours, theirs) in [
+            (chunked(base), file(ours), file(theirs)),
+            (file(base), chunked(ours), file(theirs)),
+            (file(base), file(ours), chunked(theirs)),
+        ] {
+            assert_eq!(
+                merge_file(base.as_ref(), ours.as_ref(), theirs.as_ref()),
+                Err(FileConflict::Binary)
+            );
+        }
+        // Control: the same edits with no version chunked merge by lines.
+        assert_eq!(
+            merge_file(
+                file(base).as_ref(),
+                file(ours).as_ref(),
+                file(theirs).as_ref()
+            ),
+            Ok(file("A\nb\nC\n"))
+        );
+    }
+
+    #[test]
     fn keeps_changes_to_different_lines_from_both_sides() {
         assert_eq!(
             merge_text("a\nb\nc\nd\ne\n", "A\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n"),

@@ -277,6 +277,74 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_id_gives_back_the_number_it_was_made_from() {
+        assert_eq!(PoolId::new(7).value(), 7);
+    }
+
+    #[test]
+    fn a_pool_name_prints_as_its_text() {
+        let name: PoolName = "linux-builders".parse().unwrap();
+
+        assert_eq!(name.to_string(), "linux-builders");
+    }
+
+    #[test]
+    fn each_isolation_reads_back_from_its_word() {
+        for (isolation, word) in [
+            (Isolation::None, "none"),
+            (Isolation::Container, "container"),
+            (Isolation::Vm, "vm"),
+        ] {
+            assert_eq!(isolation.as_str(), word);
+            assert_eq!(word.parse(), Ok(isolation));
+        }
+    }
+
+    #[test]
+    fn an_isolation_word_outside_the_three_is_refused_naming_them() {
+        let refused = "docker".parse::<Isolation>().unwrap_err();
+
+        assert_eq!(refused.to_string(), "an isolation is none, container or vm");
+        // Control: one of the three is taken.
+        assert_eq!("container".parse(), Ok(Isolation::Container));
+    }
+
+    #[test]
+    fn each_pool_kinds_reads_back_from_its_word() {
+        for (kinds, word) in [
+            (PoolKinds::Checks, "checks"),
+            (PoolKinds::Runs, "runs"),
+            (PoolKinds::Both, "both"),
+        ] {
+            assert_eq!(kinds.as_str(), word);
+            assert_eq!(word.parse(), Ok(kinds));
+        }
+    }
+
+    #[test]
+    fn a_pool_kinds_word_outside_the_three_is_refused_naming_them() {
+        let refused = "jobs".parse::<PoolKinds>().unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "a pool's kinds are checks, runs or both"
+        );
+        // Control: one of the three is taken.
+        assert_eq!("runs".parse(), Ok(PoolKinds::Runs));
+    }
+
+    #[test]
+    fn a_pool_admits_checks_and_runs_as_its_kinds_say() {
+        for (kinds, checks, runs) in [
+            (PoolKinds::Checks, true, false),
+            (PoolKinds::Runs, false, true),
+            (PoolKinds::Both, true, true),
+        ] {
+            assert_eq!((kinds.checks(), kinds.runs()), (checks, runs), "{kinds:?}");
+        }
+    }
+
+    #[test]
     fn an_instance_name_may_be_a_host_name_but_not_hold_a_space() {
         assert!("Runner-1.example".parse::<InstanceName>().is_ok());
         assert!("a b".parse::<InstanceName>().is_err());
