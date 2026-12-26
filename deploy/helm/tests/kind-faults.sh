@@ -4,19 +4,24 @@
 # loadtest/. Each scenario passes where no acknowledged landing is lost and landings succeed
 # again within its stated time. The steps are straight-line; every wait is a `kubectl wait`.
 #
-# Needs kind, kubectl, helm, docker, aws, crane and cargo, and the images codehub/server:dev
-# (`make images`) and the loadtest binary (`cargo build -p loadtest`); a run also reaches the
-# network (ADR 0057). It refuses to start where a cluster of its name exists, and deletes only the
-# one it made. KEEP_CLUSTER=1 leaves the cluster up. SCENARIOS lists the ones to run, all five by
-# default. BREAK_RESTORED=1 deletes an object from the restored bucket and expects the restore
-# drill to fail on it, which is how the drill's own verdict is checked. Where a run fails, the pods' logs and the events are printed before the cluster goes.
+# Needs kind, kubectl, helm, docker, aws and crane, and the image codehub/server:dev and the loadtest
+# and e2e-stack binaries (`make kind-faults-build`); a run also reaches the network (ADR 0057). It
+# refuses to start where a cluster of its name exists, and deletes only the one it made.
+# KEEP_CLUSTER=1 leaves the cluster up. SCENARIOS lists the ones to run, all five by default.
+# BREAK_RESTORED=1 deletes an object from the restored bucket and expects the restore drill to fail
+# on it, which is how the drill's own verdict is checked. Each step prints its name and the free
+# disk. Where a run fails, the disk, the events, the pods' state and their logs are written
+# under kind-faults-evidence/ of the cargo target directory and printed before the cluster goes; a
+# file that holds a credential the run made is emptied first, so that none is printed or uploaded.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 cluster=${CLUSTER:-codehub-faults}
 work=$(mktemp -d)
-loadtest=${LOADTEST:-${CARGO_TARGET_DIR:-$root/target}/debug/loadtest}
+target=${CARGO_TARGET_DIR:-$root/target}
+loadtest=${LOADTEST:-$target/debug/loadtest}
+evidence_dir=$target/kind-faults-evidence
 scenarios=${SCENARIOS:-"api-kill failover pooler registry restore"}
 cnpg_version=1.30.0
 ns=codehub
@@ -26,15 +31,31 @@ if kind get clusters 2>/dev/null | grep -qx "$cluster"; then
 	exit 1
 fi
 created=
-evidence() { # what a failed run leaves to be read: events, pods, and the logs of every pod
-	local namespace pod
-	kubectl --context "kind-$cluster" get events -A --sort-by=.lastTimestamp || true
-	kubectl --context "kind-$cluster" get pods -A -o wide || true
+evidence() { # what a failed run leaves to be read: the disk, events, pods, and the logs of every pod
+	local namespace pod file
+	rm -rf "$evidence_dir"
+	mkdir -p "$evidence_dir"
+	df -h >"$evidence_dir/df.txt" || true
+	kubectl --context "kind-$cluster" get events -A --sort-by=.lastTimestamp >"$evidence_dir/events.txt" 2>&1 || true
+	kubectl --context "kind-$cluster" get pods -A -o wide >"$evidence_dir/pods.txt" 2>&1 || true
+	kubectl --context "kind-$cluster" describe pods -A >"$evidence_dir/pods-described.txt" 2>&1 || true
 	for namespace in "$ns" cnpg-system; do
 		for pod in $(kubectl --context "kind-$cluster" -n "$namespace" get pods -o name 2>/dev/null); do
-			printf '\n--- logs of %s/%s\n' "$namespace" "$pod"
-			kubectl --context "kind-$cluster" -n "$namespace" logs "$pod" --all-containers --tail=200 || true
+			kubectl --context "kind-$cluster" -n "$namespace" logs "$pod" --all-containers --tail=200 \
+				>"$evidence_dir/logs-$namespace-${pod#pod/}.txt" 2>&1 || true
 		done
+	done
+	# The credentials made here, one to a line: the passwords and the lines of the registry's key.
+	{
+		awk 1 "$work/rustfs-password" "$work/pg-password"
+		grep -hv -e '^-----' "$work/keys/registry.pem"
+	} 2>/dev/null | grep -v '^$' >"$work/made-credentials" || true
+	for file in "$evidence_dir"/*; do
+		if [ -s "$work/made-credentials" ] && grep -qF -f "$work/made-credentials" "$file"; then
+			echo "withheld: this file held a credential the run made" >"$file"
+		fi
+		printf '\n--- %s\n' "${file#"$evidence_dir"/}"
+		cat "$file"
 	done
 }
 cleanup() {
@@ -49,7 +70,7 @@ trap cleanup EXIT
 
 k() { kubectl --context "kind-$cluster" -n "$ns" "$@"; }
 h() { helm --kube-context "kind-$cluster" -n "$ns" "$@"; }
-say() { printf '\n== %s\n' "$*"; }
+say() { printf '\n== %s (disk: %s free)\n' "$*" "$(df -h --output=avail "$root" | tail -n 1 | tr -d ' ')"; }
 
 # The fixture credentials of the check services; the rest are made here and never printed.
 . "$root/dev/test.env"
@@ -71,7 +92,7 @@ say "secrets"
 # The passwords, the registry's signing key (ES256, PKCS#8), its id and the JWKS the registry trusts
 # it by are made by the check environment's own harness (e2e-stack, which `make e2e` runs the tests
 # under).
-stack() { (cd "$root" && cargo run --locked -q -p e2e --bin e2e-stack -- "$@"); }
+stack() { (cd "$root" && "$target/debug/e2e-stack" "$@"); }
 stack secret "$work/rustfs-password"
 stack secret "$work/pg-password"
 k create secret generic rustfs-credentials --from-literal=RUSTFS_ACCESS_KEY=codehub --from-file=RUSTFS_SECRET_KEY="$work/rustfs-password"

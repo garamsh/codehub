@@ -108,16 +108,17 @@ loadtest-rate: services
 build:
 	cargo build --workspace --all-targets --locked
 
-# Builds the server, runner and ch images (deploy/), then runs each image's binary with --help and
-# checks that the image's user is not root. The ch image holds no libc, so its --help runs, of ch
+# Builds the images IMAGES names (deploy/), all three by default, then runs each image's binary with
+# --help and checks that the image's user is not root. The ch image holds no libc, so its --help runs, of ch
 # and of actions-to-checks beside it, also fail where a binary is not statically linked. IMAGE_VERSION and IMAGE_REVISION are the
 # image's version and revision labels.
+IMAGES ?= server runner ch
 IMAGE_VERSION ?= dev
 IMAGE_REVISION ?= $(shell git rev-parse HEAD)
 
 images:
 	set -eu; \
-	for name in server runner ch; do \
+	for name in $(IMAGES); do \
 		image=codehub/$$name:$(IMAGE_VERSION); \
 		docker build -f deploy/$$name.Dockerfile \
 			--build-arg IMAGE_VERSION=$(IMAGE_VERSION) --build-arg IMAGE_REVISION=$(IMAGE_REVISION) \
@@ -160,11 +161,19 @@ helm-check:
 	cargo nextest run --workspace --locked --no-tests=fail -E 'binary_id(codehub::chart)'
 
 # The fault runs of the chart in a kind cluster (deploy/helm/tests, ADR 0057). Not part of `ci`: it
-# takes long and needs kind; the kind-faults workflow runs it on demand.
-.PHONY: kind-faults
+# takes long and needs kind; the kind-faults workflow runs it on demand. kind-faults-build makes what
+# the run needs, the server image and the loadtest and e2e-stack binaries, and kind-faults-run runs it,
+# so that the workflow can drop the Docker build cache between the two.
+.PHONY: kind-faults kind-faults-build kind-faults-run
 kind-faults:
-	$(MAKE) images
-	cargo build -p loadtest --locked
+	$(MAKE) kind-faults-build
+	$(MAKE) kind-faults-run
+
+kind-faults-build:
+	$(MAKE) images IMAGES=server
+	cargo build --locked -p loadtest -p e2e --bins
+
+kind-faults-run:
 	deploy/helm/tests/kind-faults.sh
 
 .PHONY: ci-compile

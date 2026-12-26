@@ -50,7 +50,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **A restore takes the database to a point no later than the copy of the objects.** The objects are copied after the base backup, so recover to the base backup's consistency point (`targetImmediate`) or to a target time at or before the object copy. Replaying all archived WAL past the object copy leaves landings that refer to missing objects, which the drill counts as dangling.
 - **A database is not taken back further than the collection's grace against a bucket that went on** (ADR 0113): content may have been collected since. Going further back needs the bucket's copy of that time, or a bundle. Once the store and the ledger are on two servers, the ledger is restored to a point no later than the store's.
 - **The limits are sums of their parts** derived from the settings in force, and are raised only with the part that explains it. The runs lift the rate limit (a test setting, not a bound) and set `synchronous` replication, without which a failover loses acknowledged landings.
-- **A run fails with evidence:** the events and every pod's logs are printed before its cluster is deleted, and it refuses to start where a cluster of its name exists.
+- **A run fails with evidence:** the disk, the events, the pods' state and every pod's logs are printed and written to files before its cluster is deleted, a file that holds a credential the run made emptied first, and the workflow uploads them as an artifact; every step prints the free disk; and it refuses to start where a cluster of its name exists.
 
 ## Built
 
@@ -61,7 +61,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
 - **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).
 - **The `login` role** (ADR 0108): its own listening address and database connection, schema `login` migrated by `migrate` and `all` where `--login-issuer` is given, `/readyz` 503 while that schema is older than the binary (`crates/codehub/src/login_role.rs`), and a chart Deployment and Service of its own, off by default (`templates/login.yaml`, `login` in the values); the privileges that keep its database user to schema `login` are the operator's to set (`docs/guide/deployment.md` §PostgreSQL; issue #470, lead decision of 2026-12-22).
-- **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
+- **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`, which first removes from the runner what the run does not use and drops the Docker build cache once the server image is built.
 
 ## Decided, not built
 
