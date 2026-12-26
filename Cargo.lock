@@ -125,6 +125,7 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "tokio",
 ]
 
 [[package]]

@@ -421,7 +421,8 @@ pub struct BucketOptions {
 pub enum BucketCommand {
     /// Mark the bucket as this installation's, though it holds objects and no mark: the step
     /// after checking that its objects are this installation's. The purge and the collection
-    /// delete nothing from a bucket that holds objects and no mark.
+    /// delete nothing from a bucket that holds objects and no mark, nor from one whose mark the
+    /// database does not agree with until it is taken over.
     Claim(BucketClaimOptions),
 }
 
@@ -430,6 +431,12 @@ pub enum BucketCommand {
 pub struct BucketClaimOptions {
     #[command(flatten)]
     pub(crate) deployment: BundleDeploymentOptions,
+    /// Take over a bucket marked as this installation's that the database does not agree with:
+    /// the database was restored to an earlier point, or a copy of it used the bucket. The step
+    /// after stopping every other installation using the bucket. Numbers the next repositories
+    /// past the highest id the mark records, and writes the mark again.
+    #[arg(long)]
+    pub(crate) take_over: bool,
 }
 
 /// The operator's bundle commands (ADR 0071).
@@ -1824,6 +1831,25 @@ mod tests {
             options.deployment.database.postgres_url,
             "postgres://db.example/codehub"
         );
+        assert!(!options.take_over);
+        let taking = command_line(&[
+            "bucket",
+            "claim",
+            "--take-over",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(taking),
+        }) = Cli::try_from_args(taking).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert!(taking.take_over);
 
         // Without the object store's settings it is refused.
         let missing = command_line(&[
