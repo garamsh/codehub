@@ -1,7 +1,10 @@
 use app::domain::organisation::deletion::Deletion;
+use app::domain::organisation::description::Description;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::repository::RepositoryId;
-use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory, RepositoryEntry,
+};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::conversion;
@@ -40,17 +43,20 @@ impl PostgresRepositoryDirectory {
         transaction: &mut Transaction<'_, Postgres>,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
         hidden: bool,
     ) -> Result<(i64, i64), DirectoryError> {
         self.require_live(transaction, organisation).await?;
         let inserted = self
             .statements
             .query_as::<(i64, i64)>(
-                "insert into repositories (organisation, name, hidden) values ($1, $2, $3) \
+                "insert into repositories (organisation, name, description, hidden) \
+             values ($1, $2, $3, $4) \
              on conflict (organisation, name) do nothing returning id, change_sequence",
             )
             .bind(organisation.as_str())
             .bind(repository.as_str())
+            .bind(description.as_str())
             .bind(hidden)
             .fetch_optional(&mut **transaction)
             .await
@@ -106,6 +112,17 @@ impl PostgresRepositoryDirectory {
 
 fn backend(error: impl ToString) -> DirectoryError {
     DirectoryError::Backend(error.to_string())
+}
+
+/// The entry of a repository read back as its name, its identifier and its description.
+fn entry(
+    (name, id, description): (String, i64, String),
+) -> Result<RepositoryEntry, DirectoryError> {
+    Ok(RepositoryEntry {
+        name: name.parse().map_err(backend)?,
+        id: identifier(id)?,
+        description: description.parse().map_err(backend)?,
+    })
 }
 
 fn identifier(value: i64) -> Result<RepositoryId, DirectoryError> {
@@ -225,14 +242,21 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         Ok(())
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         let (id, sequence) = self
-            .insert(&mut transaction, organisation, repository, false)
+            .insert(
+                &mut transaction,
+                organisation,
+                repository,
+                description,
+                false,
+            )
             .await?;
         self.announce(
             &mut transaction,
@@ -246,6 +270,34 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         identifier(id)
     }
 
+    async fn describe_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let described = self
+            .statements
+            .query_scalar::<i64>(
+                "update repositories set description = $3 \
+                 where organisation = $1 and name = $2 and deleted_at is null and not hidden \
+                 returning id",
+            )
+            .bind(organisation.as_str())
+            .bind(repository.as_str())
+            .bind(description.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
+        match described {
+            Some(id) => identifier(id),
+            None => Err(DirectoryError::RepositoryNotFound(
+                organisation.clone(),
+                repository.clone(),
+            )),
+        }
+    }
+
     async fn create_hidden_repository(
         &self,
         organisation: &OrganisationName,
@@ -253,7 +305,13 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
     ) -> Result<RepositoryId, DirectoryError> {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         let (id, _) = self
-            .insert(&mut transaction, organisation, repository, true)
+            .insert(
+                &mut transaction,
+                organisation,
+                repository,
+                &Description::default(),
+                true,
+            )
             .await?;
         transaction.commit().await.map_err(backend)?;
         identifier(id)
@@ -366,6 +424,100 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .into_iter()
             .map(|(name, id)| Ok((name.parse().map_err(backend)?, identifier(id)?)))
             .collect()
+    }
+
+    async fn repository_entry(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryEntry, DirectoryError> {
+        let found = self
+            .statements
+            .query_as::<(String, i64, String)>(
+                "select name, id, description from repositories \
+                 where organisation = $1 and name = $2 and deleted_at is null and not hidden",
+            )
+            .bind(organisation.as_str())
+            .bind(repository.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
+        match found {
+            Some(found) => entry(found),
+            None => Err(DirectoryError::RepositoryNotFound(
+                organisation.clone(),
+                repository.clone(),
+            )),
+        }
+    }
+
+    async fn repository_entries(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&RepositoryName>,
+        count: usize,
+    ) -> Result<Vec<RepositoryEntry>, DirectoryError> {
+        let count = i64::try_from(count).map_err(backend)?;
+        let found = self
+            .statements
+            .query_as::<(String, i64, String)>(
+                "select name, id, description from repositories \
+                 where organisation = $1 and deleted_at is null and not hidden \
+                 and ($2::text is null or name > $2 collate \"C\") \
+                 order by name collate \"C\" limit $3",
+            )
+            .bind(organisation.as_str())
+            .bind(after.map(RepositoryName::as_str))
+            .bind(count)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found.into_iter().map(entry).collect()
+    }
+
+    async fn organisations(
+        &self,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        let count = i64::try_from(count).map_err(backend)?;
+        let found = self
+            .statements
+            .query_scalar::<String>(
+                "select name from organisations where deleted_at is null \
+                 and ($1::text is null or name > $1 collate \"C\") \
+                 order by name collate \"C\" limit $2",
+            )
+            .bind(after.map(OrganisationName::as_str))
+            .bind(count)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found
+            .into_iter()
+            .map(|name| name.parse().map_err(backend))
+            .collect()
+    }
+
+    async fn live_organisations(
+        &self,
+        names: &[OrganisationName],
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        let texts: Vec<&str> = names.iter().map(OrganisationName::as_str).collect();
+        let live = self
+            .statements
+            .query_scalar::<String>(
+                "select name from organisations where name = any($1) and deleted_at is null",
+            )
+            .bind(&texts)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(names
+            .iter()
+            .filter(|name| live.iter().any(|live| live == name.as_str()))
+            .cloned()
+            .collect())
     }
 
     async fn names_of(

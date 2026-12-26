@@ -1,8 +1,10 @@
-//! Repositories: organisations and the repositories in them, created, looked up, deleted and
-//! undeleted.
+//! Repositories: organisations and the repositories in them, created, described, looked up,
+//! listed, deleted and undeleted.
 
 use std::fmt;
 
+use crate::domain::organisation::description::Description;
+use crate::domain::organisation::listing::{Page, PageRequest};
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
@@ -27,7 +29,24 @@ pub trait Repositories: Send + Sync {
         name: &OrganisationName,
     ) -> Result<(), RepositoriesError>;
 
-    /// Creates the repository `repository` in `organisation` and returns its identifier.
+    /// Creates the repository `repository` in `organisation` with the empty description and
+    /// returns its identifier.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repositories::create_described_repository`].
+    async fn create_repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, RepositoriesError> {
+        self.create_described_repository(caller, organisation, repository, &Description::default())
+            .await
+    }
+
+    /// Creates the repository `repository` in `organisation` described by `description` and
+    /// returns its identifier.
     ///
     /// # Errors
     ///
@@ -38,12 +57,54 @@ pub trait Repositories: Send + Sync {
     /// with [`DirectoryError::OrganisationNotFound`] where it does not exist and `caller` may not
     /// create it; [`RepositoriesError::NameHeld`] where a deleted repository holds the name or
     /// `organisation` is deleted.
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         caller: &Caller,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, RepositoriesError>;
+
+    /// The repository `organisation`/`repository` as the screens show it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repositories::find_repository`].
+    async fn repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryOverview, RepositoriesError>;
+
+    /// Replaces the description of the repository `organisation`/`repository` with
+    /// `description`, which an admin of the repository may do (`DeleteRepository`), and returns
+    /// the repository as it now stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repositories::delete_repository`], with `DeleteRepository` the action denied.
+    async fn describe_repository(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryOverview, RepositoriesError>;
+
+    /// A page of the organisations `caller` may see, in name order: where codehub administers
+    /// members, those in which it holds a role; where an outside decision point does, those it may
+    /// use (`CreateOrganisation`). A deleted organisation is never one.
+    ///
+    /// # Errors
+    ///
+    /// [`RepositoriesError::Access`] where the decision could not be made, and
+    /// [`RepositoriesError::Directory`] or [`RepositoriesError::Membership`] where a store failed.
+    async fn organisations(
+        &self,
+        caller: &Caller,
+        request: &PageRequest<OrganisationName>,
+    ) -> Result<Page<OrganisationName, OrganisationName>, RepositoriesError>;
 
     /// The identifier of the repository `organisation`/`repository`.
     ///
@@ -112,6 +173,20 @@ pub trait Repositories: Send + Sync {
         caller: &Caller,
         name: &OrganisationName,
     ) -> Result<(), RepositoriesError>;
+}
+
+/// A repository as the screens show it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RepositoryOverview {
+    /// Its name in its organisation.
+    pub name: RepositoryName,
+    /// Its identifier.
+    pub id: RepositoryId,
+    /// Its description.
+    pub description: Description,
+    /// Whether every principal may read it (ADR 0105); `None` where an outside decision point
+    /// decides, which codehub does not ask.
+    pub public: Option<bool>,
 }
 
 /// Why the organisations and repositories did not do what they were asked.

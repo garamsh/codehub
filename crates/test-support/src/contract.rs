@@ -22,6 +22,7 @@ pub mod job_queue;
 pub mod landing;
 pub mod large_files;
 pub mod ledger;
+pub mod listing;
 mod merged;
 pub mod npm;
 pub mod object_store;

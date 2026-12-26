@@ -1433,6 +1433,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
+        repository_list: Arc::new(assembly.repository_list()),
         members: Arc::new(assembly.members()),
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),

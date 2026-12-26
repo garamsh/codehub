@@ -267,6 +267,79 @@
             "bearer": []
           }
         ]
+      },
+      "get": {
+        "summary": "List the organisations the caller sees: where codehub keeps the members, those it is an admin or a member of; under an outside decision point, those it may use (`CreateOrganisation`, `codehub:org.use`). A deleted organisation is never listed. In name order, a page at a time. A page may hold fewer entries than `limit` while `next` is given, so a client reads on until `next` is null; a page is never answered differently for what the caller may not see. A page read after a repository or organisation was created or deleted still holds each one that stayed, once.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of organisations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganisationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org}": {
@@ -454,7 +527,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NewName"
+                "$ref": "#/components/schemas/NewRepository"
               }
             }
           }
@@ -536,11 +609,93 @@
             "bearer": []
           }
         ]
+      },
+      "get": {
+        "summary": "List the repositories of an organisation that the caller may read, each with its description, whether it is public and where its `main` points. One it may not read and one deleted are left out with nothing to tell they exist (ADR 0064), and an organisation that does not exist answers an empty page; an outside decision point is asked once for each window of the directory, so a page of readable repositories is one decision call. In name order, a page at a time. A page may hold fewer entries than `limit` while `next` is given, so a client reads on until `next` is null; a page is never answered differently for what the caller may not see. A page read after a repository or organisation was created or deleted still holds each one that stayed, once.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of repositories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org}/repos/{repo}": {
       "get": {
-        "summary": "Answer a repository's name and identity, the identity a cloud's condition on a job identity token's `sub` names.",
+        "summary": "Answer a repository's name, identity, description and whether it is public; the identity is the one a cloud's condition on a job identity token's `sub` names.",
         "parameters": [
           {
             "name": "org",
@@ -567,7 +722,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Repository"
+                  "$ref": "#/components/schemas/RepositoryOverview"
                 }
               }
             }
@@ -584,6 +739,106 @@
           },
           "401": {
             "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository, or the caller may not read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Replace a repository's description, which its admin may do (`DeleteRepository`, `codehub:repo.delete`), and answer the repository as it now stands.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDescription"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The repository, described anew.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryOverview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository but not administer it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8054,6 +8309,149 @@
           }
         }
       },
+      "Description": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "RepositoryOverview": {
+        "description": "A repository as the screens show it. Fields may be added later; a client ignores those it does not know.",
+        "type": "object",
+        "required": [
+          "name",
+          "id",
+          "description",
+          "public"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "id": {
+            "description": "The repository's identity, never given to another repository: a decision point may name it by it, and a job identity token's `sub` carries it.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": {
+            "$ref": "#/components/schemas/Description"
+          },
+          "public": {
+            "description": "Whether every principal may read the repository; `null` where an outside decision point decides, which codehub does not ask.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ListedRepository": {
+        "description": "A listed repository: the overview and where its `main` points.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RepositoryOverview"
+          },
+          {
+            "type": "object",
+            "required": [
+              "main"
+            ],
+            "properties": {
+              "main": {
+                "description": "The changeset `main` points at; `null` before anything has landed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "RepositoryPage": {
+        "description": "A page of repositories.",
+        "type": "object",
+        "required": [
+          "repos",
+          "next"
+        ],
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedRepository"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OrganisationPage": {
+        "description": "A page of organisations.",
+        "type": "object",
+        "required": [
+          "orgs",
+          "next"
+        ],
+        "properties": {
+          "orgs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "$ref": "#/components/schemas/Name"
+                }
+              }
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NewRepository": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "description": {
+            "$ref": "#/components/schemas/Description"
+          }
+        }
+      },
+      "NewDescription": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "$ref": "#/components/schemas/Description"
+          }
+        }
+      },
       "Principal": {
         "type": "object",
         "required": [
@@ -9131,17 +9529,6 @@
           "actor": {
             "$ref": "#/components/schemas/Actor",
             "description": "The party that opened the workspace for its principal, where one did; absent where the principal opened it itself."
-          }
-        }
-      },
-      "Description": {
-        "type": "object",
-        "required": [
-          "description"
-        ],
-        "properties": {
-          "description": {
-            "type": "string"
           }
         }
       },

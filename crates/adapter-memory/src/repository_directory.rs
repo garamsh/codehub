@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::organisation::deletion::Deletion;
+use app::domain::organisation::description::Description;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
@@ -10,7 +11,9 @@ use app::port::driven::organisation::directory_purge::ClaimToken;
 use app::port::driven::organisation::ownership::{
     InstallationCheck, OwnershipError, Recorded, Stamp,
 };
-use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory, RepositoryEntry,
+};
 
 use crate::backup_schedule::{Kept, MemoryBackupSchedule};
 use crate::directory_outbox::MemoryDirectoryOutbox;
@@ -28,6 +31,8 @@ pub(crate) struct Entry {
 pub(crate) struct Directory {
     pub(crate) organisations: BTreeMap<OrganisationName, BTreeMap<RepositoryName, RepositoryId>>,
     repositories: u64,
+    /// The description of each repository given one other than the empty description.
+    descriptions: BTreeMap<RepositoryId, Description>,
     /// The repositories created hidden and not yet revealed.
     pub(crate) hidden: BTreeSet<RepositoryId>,
     /// When the import of each hidden repository last made progress.
@@ -151,6 +156,31 @@ impl Directory {
             lease_expires_at: i64::MIN,
         });
         Some(change)
+    }
+
+    /// The identifier of `organisation`/`repository` where it is neither deleted nor hidden.
+    fn visible(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.holder(organisation, repository)
+            .filter(|id| self.is_visible(*id))
+            .ok_or_else(|| {
+                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
+            })
+    }
+
+    fn is_visible(&self, repository: RepositoryId) -> bool {
+        !self.deleted_repositories.contains_key(&repository) && !self.hidden.contains(&repository)
+    }
+
+    fn entry(&self, name: &RepositoryName, id: RepositoryId) -> RepositoryEntry {
+        RepositoryEntry {
+            name: name.clone(),
+            id,
+            description: self.descriptions.get(&id).cloned().unwrap_or_default(),
+        }
     }
 
     fn deleted(
@@ -333,14 +363,28 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         Ok(())
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut directory = lock(&self.directory);
         let id = directory.add(organisation, repository)?;
+        directory.descriptions.insert(id, description.clone());
         directory.announce(organisation.clone(), repository.clone(), id);
+        Ok(id)
+    }
+
+    async fn describe_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryId, DirectoryError> {
+        let mut directory = lock(&self.directory);
+        let id = directory.visible(organisation, repository)?;
+        directory.descriptions.insert(id, description.clone());
         Ok(id)
     }
 
@@ -392,15 +436,7 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         organisation: &OrganisationName,
         repository: &RepositoryName,
     ) -> Result<RepositoryId, DirectoryError> {
-        let directory = lock(&self.directory);
-        directory
-            .holder(organisation, repository)
-            .filter(|id| {
-                !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
-            })
-            .ok_or_else(|| {
-                DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone())
-            })
+        lock(&self.directory).visible(organisation, repository)
     }
 
     async fn repositories_of(
@@ -417,6 +453,69 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
                 !directory.deleted_repositories.contains_key(id) && !directory.hidden.contains(id)
             })
             .map(|(name, id)| (name.clone(), *id))
+            .collect())
+    }
+
+    async fn repository_entry(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryEntry, DirectoryError> {
+        let directory = lock(&self.directory);
+        let id = directory.visible(organisation, repository)?;
+        Ok(directory.entry(repository, id))
+    }
+
+    async fn repository_entries(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&RepositoryName>,
+        count: usize,
+    ) -> Result<Vec<RepositoryEntry>, DirectoryError> {
+        let directory = lock(&self.directory);
+        Ok(directory
+            .organisations
+            .get(organisation)
+            .into_iter()
+            .flatten()
+            .filter(|(name, id)| {
+                after.is_none_or(|after| *name > after) && directory.is_visible(**id)
+            })
+            .take(count)
+            .map(|(name, id)| directory.entry(name, *id))
+            .collect())
+    }
+
+    async fn organisations(
+        &self,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        let directory = lock(&self.directory);
+        Ok(directory
+            .organisations
+            .keys()
+            .filter(|name| {
+                after.is_none_or(|after| *name > after)
+                    && !directory.deleted_organisations.contains_key(*name)
+            })
+            .take(count)
+            .cloned()
+            .collect())
+    }
+
+    async fn live_organisations(
+        &self,
+        names: &[OrganisationName],
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        let directory = lock(&self.directory);
+        Ok(names
+            .iter()
+            .filter(|name| {
+                directory.organisations.contains_key(*name)
+                    && !directory.deleted_organisations.contains_key(*name)
+            })
+            .cloned()
             .collect())
     }
 

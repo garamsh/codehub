@@ -41,6 +41,7 @@ use crate::use_case::organisation::relay::Delivery;
 use crate::use_case::organisation::repositories::{RepositoriesAdapters, RepositoriesService};
 use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
 use crate::use_case::store::kept_objects::KeptObjects;
+use crate::use_case::workspaces::repository_list::RepositoryListService;
 use crate::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 
 /// The driving ports as the application ships them, over the driven ports it is given: source
@@ -139,6 +140,11 @@ impl Assembly {
             self.administration,
             self.retention,
         )
+    }
+
+    /// The repository list port.
+    pub fn repository_list(&self) -> RepositoryListService {
+        RepositoryListService::new(self.repositories(), Arc::clone(&self.log))
     }
 
     /// The members port.

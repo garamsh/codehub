@@ -221,4 +221,33 @@ impl Membership for MemoryMembership {
         }
         Ok(())
     }
+
+    async fn organisations_of(
+        &self,
+        principal: PrincipalId,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, MembershipError> {
+        let state = lock(&self.state);
+        Ok(state
+            .members
+            .keys()
+            .filter(|(organisation, member)| {
+                *member == principal && after.is_none_or(|after| organisation > after)
+            })
+            .take(count)
+            .map(|(organisation, _)| organisation.clone())
+            .collect())
+    }
+
+    async fn public_among(
+        &self,
+        repositories: &[RepositoryId],
+    ) -> Result<Vec<bool>, MembershipError> {
+        let state = lock(&self.state);
+        Ok(repositories
+            .iter()
+            .map(|repository| state.public.contains(repository))
+            .collect())
+    }
 }
