@@ -2,7 +2,7 @@
 //! entries with the changeset that last changed each, and what a changeset changed, as a reader
 //! of the whole repository and as one of part of it is shown them (ADR 0064, ADR 0112).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::merged::merged;
 use crate::contract::runner_deployment::{RunnerDeployment, check, land_checks, organisation};
@@ -20,16 +20,20 @@ use app::domain::store::tree::{DeriveError, Trees};
 use app::domain::workspaces::diff::ContentDiff;
 use app::domain::workspaces::draft::ChangeStatus;
 use app::port::driven::index::derived_data::DerivedData;
-use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::object_store::ObjectStore;
 use app::port::driving::checks::Checks;
 use app::port::driving::checks::jobs::Jobs;
+use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::workspaces::source_control::{
-    ChangesetDiff, FileDiff, LineCounts, MAX_DIFF_FILES, SourceControl,
+    ChangesetDiff, FileDiff, LineCounts, MAX_DIFF_FILES, ReadFileError, SourceControl,
+    SourceControlError,
 };
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
+use chunking::{Chunk, ChunkList, MAX_CHUNK};
 
 fn path(text: &str) -> Path {
     text.parse().unwrap()
@@ -907,4 +911,121 @@ pub async fn the_log_reads_a_first_parent_chain_a_part_at_a_time<H: Deployment>(
             ))
         )
     );
+}
+
+/// A file is read as of an older changeset: one edited since, one deleted since and a chunked one.
+/// Without a changeset it is read at `main`. Another repository's changeset and one there is not
+/// are answered as not found, and a path the reader may not read is refused at any changeset.
+pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let old = land(
+        &repo,
+        &ada,
+        "old",
+        &[
+            ("open/edited", "1\n"),
+            ("open/gone", "g\n"),
+            ("secret/s", "1\n"),
+        ],
+    )
+    .await;
+    // Only the list is read for the grants: its chunks need not be in the store.
+    let chunk = |length| Chunk {
+        length,
+        digest: [7; 32],
+    };
+    let list = ChunkList::new(vec![chunk(MAX_CHUNK), chunk(1)])
+        .unwrap()
+        .encode();
+    let list = harness.objects().put(repo.id, list).await.unwrap();
+    let large = Change::File(File {
+        chunked: true,
+        kind: FileKind::Regular,
+        content: list,
+    });
+    let chunked = commit(
+        &repo,
+        &[old],
+        "https://id.test ada",
+        "chunked",
+        BTreeMap::from([(path("open/large"), large)]),
+    )
+    .await;
+    harness
+        .log()
+        .compare_and_swap(repo.id, Ref::Main, Some(old), chunked)
+        .await
+        .unwrap();
+    let edited = repo.upload("2\n").await;
+    let new = commit(
+        &repo,
+        &[chunked],
+        "https://id.test ada",
+        "new",
+        BTreeMap::from([
+            (path("open/edited"), regular(edited)),
+            (path("open/gone"), Change::Deletion),
+            (path("open/large"), Change::Deletion),
+        ]),
+    )
+    .await;
+    harness
+        .log()
+        .compare_and_swap(repo.id, Ref::Main, Some(chunked), new)
+        .await
+        .unwrap();
+    let source_control = harness.source_control();
+    let read = async |caller: &Caller, at: Option<Address>, file: &str| {
+        source_control
+            .read_file(caller, repo.id, at, &path(file))
+            .await
+    };
+    let url = async |at: Option<Address>, file: &str| read(&ada, at, file).await.unwrap().download;
+
+    let of = |content: Address| format!("/{}/{content}", repo.id);
+
+    let at_old = url(Some(old), "open/edited").await.url;
+    assert!(at_old.ends_with(&of(Address::of(b"1\n"))), "{at_old}");
+    let at_main = url(None, "open/edited").await.url;
+    assert!(at_main.ends_with(&of(edited)), "{at_main}");
+    let deleted = url(Some(old), "open/gone").await.url;
+    assert!(deleted.ends_with(&of(Address::of(b"g\n"))), "{deleted}");
+    for gone in ["open/gone", "open/large"] {
+        assert_eq!(
+            read(&ada, None, gone).await.err(),
+            Some(SourceControlError::ReadFile(ReadFileError::NotFound(path(
+                gone
+            ))))
+        );
+    }
+    let large = read(&ada, Some(chunked), "open/large").await.unwrap();
+    assert!(large.chunked);
+    assert_eq!(large.chunks.len(), 2);
+
+    let other = harness.repository(&ada, "other").await;
+    let elsewhere = land(&other, &ada, "elsewhere", &[("open/edited", "o\n")]).await;
+    for unknown in [elsewhere, Address::of(b"nothing")] {
+        assert_eq!(
+            read(&ada, Some(unknown), "open/edited").await.err(),
+            Some(SourceControlError::ReadFile(ReadFileError::Log(
+                ChangesetLogError::NotFound(unknown)
+            )))
+        );
+    }
+
+    let bea = reader(&harness, &ada, "bea", &["open"]).await;
+    // Refused alike whether the changeset holds a file there or not (ADR 0064).
+    for file in ["secret/s", "secret/none"] {
+        assert_eq!(
+            read(&bea, Some(old), file).await.err(),
+            Some(SourceControlError::Access(AccessError::PathsDenied {
+                access: Access::Read,
+                paths: BTreeSet::from([path(file)]),
+            }))
+        );
+    }
+    // The control: the reader reads the old version of a path it may read.
+    assert!(read(&bea, Some(old), "open/gone").await.is_ok());
 }

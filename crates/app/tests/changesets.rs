@@ -487,3 +487,8 @@ async fn a_folder_and_a_page_of_history_ask_no_more_as_the_repository_grows() {
 async fn the_log_reads_a_first_parent_chain_a_part_at_a_time() {
     changesets::the_log_reads_a_first_parent_chain_a_part_at_a_time::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_file_is_read_as_of_the_changeset_named() {
+    changesets::a_file_is_read_as_of_the_changeset_named::<Harness>().await;
+}

@@ -286,6 +286,11 @@ pub struct FileBody {
 }
 
 #[derive(Deserialize)]
+pub struct FileQuery {
+    at: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct HistoryQuery {
     at: Option<String>,
     /// Follow only each version's first previous version.
@@ -490,11 +495,17 @@ pub async fn read_file(
     State(ports): State<Arc<ApiState>>,
     Authenticated(caller): Authenticated,
     Params((organisation, repository, path)): Params<(String, String, String)>,
+    Queried(query): Queried<FileQuery>,
 ) -> Result<Json<FileBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let at = query
+        .at
+        .as_deref()
+        .map(|at| parse::<Address>("address", at))
+        .transpose()?;
     let content = ports
         .source_control
-        .read_file(&caller, repository, &parse("path", &path)?)
+        .read_file(&caller, repository, at, &parse("path", &path)?)
         .await?;
     Ok(Json(FileBody {
         kind: content.kind.into(),

@@ -76,3 +76,8 @@ async fn a_changesets_checks_are_summarised_with_whether_it_was_reverted() {
 async fn the_log_reads_a_first_parent_chain_a_part_at_a_time() {
     changesets::the_log_reads_a_first_parent_chain_a_part_at_a_time::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_file_is_read_as_of_the_changeset_named() {
+    changesets::a_file_is_read_as_of_the_changeset_named::<Harness>().await;
+}

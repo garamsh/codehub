@@ -416,7 +416,12 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     let not_found = |id| SourceControlError::Access(AccessError::RepositoryNotFound(id));
 
     // Control: the admin reads and sees the history.
-    assert!(source_control.read_file(&ada, repo.id, &path).await.is_ok());
+    assert!(
+        source_control
+            .read_file(&ada, repo.id, None, &path)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         source_control
             .history(&ada, repo.id, None, &path, Walk::Every)
@@ -426,7 +431,10 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     );
 
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found(repo.id))
     );
     assert_eq!(
@@ -437,7 +445,10 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     );
     // Nothing else tells it from a repository that does not exist.
     assert_eq!(
-        source_control.read_file(&ada, missing, &path).await.err(),
+        source_control
+            .read_file(&ada, missing, None, &path)
+            .await
+            .err(),
         Some(not_found(missing))
     );
     assert_eq!(
@@ -562,7 +573,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
     );
 
     assert_eq!(
-        down.read_file(&ada, repo.id, &path).await.err(),
+        down.read_file(&ada, repo.id, None, &path).await.err(),
         Some(SourceControlError::Access(AccessError::Authorisation(
             AuthorisationError::Backend("down".to_owned())
         )))
@@ -571,7 +582,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
     assert!(
         harness
             .source_control()
-            .read_file(&ada, repo.id, &path)
+            .read_file(&ada, repo.id, None, &path)
             .await
             .is_ok()
     );
