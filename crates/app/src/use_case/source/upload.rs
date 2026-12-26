@@ -56,9 +56,14 @@ fn new_upload() -> Result<UploadId, UploadsError> {
     Ok(UploadId::from_bytes(bytes))
 }
 
-/// How many uploads an acceptance puts before it writes their holds and removes them, so that one
-/// cut short keeps what it accepted: asking again answers that accepted, and reads none of it.
+/// How many uploads an acceptance puts at most before it writes their holds and removes them, so
+/// that one cut short keeps what it accepted: asking again answers that accepted, and reads none of
+/// it.
 const ACCEPT_STEP: usize = 100;
+
+/// How many bytes an acceptance puts at most before it writes their holds, as [`ACCEPT_STEP`] says
+/// of uploads.
+const ACCEPT_STEP_BYTES: u64 = 32 * 1024 * 1024;
 
 /// What `held_by` is told of each of `contents`, by address and size, in their order and once
 /// each, at `now`, in seconds since 1970-01-01T00:00:00Z: what it holds already, or may read
@@ -143,7 +148,7 @@ pub async fn grant_uploads(
 /// is read, its content kept from collection, put at the content's own key, and held; the upload
 /// is then removed. That is the same for content the store held already. An upload whose bytes
 /// are gone is accepted where `held_by` holds its content, as after an acceptance asked for twice.
-/// The holds are written [`ACCEPT_STEP`] uploads at a time.
+/// The holds are written [`ACCEPT_STEP`] uploads or [`ACCEPT_STEP_BYTES`] at a time.
 ///
 /// # Errors
 ///
@@ -177,6 +182,7 @@ pub async fn accept(
     let mut put = BTreeMap::new();
     let mut gone = BTreeMap::new();
     let mut step = Vec::new();
+    let mut step_bytes = 0_u64;
     for (upload, granted) in &granted {
         match ports.incoming.read(repository, *upload).await? {
             Some(bytes)
@@ -194,9 +200,11 @@ pub async fn accept(
                 ports.objects.put(repository, bytes).await?;
                 put.insert(*upload, granted.address);
                 step.push((*upload, granted.address));
-                if step.len() == ACCEPT_STEP {
+                step_bytes = step_bytes.saturating_add(granted.size);
+                if step.len() == ACCEPT_STEP || step_bytes >= ACCEPT_STEP_BYTES {
                     hold_step(ports, repository, held_by, &step, now).await?;
                     step.clear();
+                    step_bytes = 0;
                 }
             }
             Some(_) => {}

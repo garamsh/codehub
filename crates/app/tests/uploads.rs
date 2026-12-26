@@ -293,6 +293,66 @@ async fn an_acceptance_cut_short_keeps_the_holds_it_wrote() {
     assert_eq!(counted.calls().get("put"), Some(&50));
 }
 
+/// An acceptance of large uploads writes their holds every 32 MiB as well as every hundred, so one
+/// cut short keeps what it held before (issue #502).
+#[tokio::test]
+async fn an_acceptance_of_large_uploads_writes_their_holds_every_32_mib() {
+    let deployment = Harness::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let work = draft_of(&ada, "work");
+    let contents: Vec<Vec<u8>> = (0..40_u8).map(|index| vec![index; 1 << 20]).collect();
+    let asked: Vec<Upload> = contents
+        .iter()
+        .map(|bytes| Upload {
+            address: Address::of(bytes),
+            size: bytes.len() as u64,
+        })
+        .collect();
+    let ports = UploadPorts {
+        incoming: deployment.objects().clone(),
+        objects: deployment.objects().clone(),
+        marks: deployment.marks().clone(),
+        holds: deployment.holds().clone(),
+    };
+    let granted = grant_uploads(
+        &ports,
+        repo.id,
+        &work,
+        &BTreeSet::new(),
+        Holder::Client,
+        &asked,
+        u64::MAX,
+        0,
+    )
+    .await
+    .unwrap();
+    let mut ids = Vec::new();
+    for (answer, bytes) in granted.iter().zip(&contents) {
+        let UploadAnswer::Granted { upload, .. } = answer else {
+            panic!("not granted: {answer:?}");
+        };
+        deployment.objects().arrive(repo.id, *upload, bytes.clone());
+        ids.push(*upload);
+    }
+    assert_eq!(ids.len(), 40);
+    let failing = Arc::new(Counted::failing_after(deployment.objects().clone(), 35));
+    let ports = UploadPorts {
+        incoming: failing.clone(),
+        objects: failing,
+        ..ports
+    };
+
+    assert!(accept(&ports, repo.id, &work, &ids, 1).await.is_err());
+    let addresses: Vec<Address> = asked.iter().map(|upload| upload.address).collect();
+    let held = deployment
+        .holds()
+        .held(repo.id, &work, &addresses)
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 32);
+}
+
 #[tokio::test]
 async fn another_holders_upload_and_one_never_granted_are_answered_alike() {
     uploads::another_holders_upload_and_one_never_granted_are_answered_alike::<Harness>().await;
