@@ -2443,6 +2443,63 @@ async fn answers_too_many_requests_past_the_accept_burst_of_a_job() {
     assert_eq!(accept(other, &other_token).await.status, StatusCode::OK);
 }
 
+/// Both requests for upload grants, the user API's and the job API's, take at most 1,000 contents,
+/// as an acceptance takes at most 1,000 uploads (issue #502).
+#[tokio::test]
+async fn refuses_more_than_a_thousand_contents_in_one_request_for_grants() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "bot", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let contents = |count: usize| {
+        (0..count)
+            .map(|index| json!({"address": Address::of(index.to_string().as_bytes()).to_string(), "size": 1}))
+            .collect::<Vec<Value>>()
+    };
+    let draft = |count: usize| {
+        let (api, ada) = (&api, &ada);
+        async move {
+            api.post(
+                "/v1/orgs/acme/repos/app/uploads",
+                ada,
+                json!({"draft": "work", "contents": contents(count)}),
+            )
+            .await
+        }
+    };
+    let job = |count: usize| {
+        let (api, token) = (&api, &token);
+        async move {
+            api.post(
+                &format!("/v1/job/{id}/uploads"),
+                token,
+                json!({"files": contents(count)}),
+            )
+            .await
+        }
+    };
+
+    for refused in [draft(1001).await, job(1001).await] {
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            refused.body["detail"]
+        );
+        assert!(
+            refused.body["detail"].as_str().unwrap().contains("1000"),
+            "{}",
+            refused.body["detail"]
+        );
+    }
+    // The control: a thousand are granted.
+    for granted in [draft(1000).await, job(1000).await] {
+        assert_eq!(granted.status, StatusCode::OK, "{}", granted.body["detail"]);
+        assert_eq!(granted.body["grants"].as_array().unwrap().len(), 1000);
+    }
+}
+
 /// A runner's report of a check's job that names files the job left is refused, so that the
 /// runner learns they would be lost: only the job agent uploads and reports them, over the job
 /// API; and the runner API grants no uploads (issue #502).

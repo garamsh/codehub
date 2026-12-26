@@ -1862,7 +1862,7 @@
             }
           },
           "400": {
-            "description": "A name, address or body is malformed. A body of a client older than this server, which uploads without having the upload accepted, is refused with a detail that says to upgrade the client.",
+            "description": "A name, address or body is malformed, or more than 1,000 contents are asked for at once. A body of a client older than this server, which uploads without having the upload accepted, is refused with a detail that says to upgrade the client.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10156,6 +10156,7 @@
           },
           "contents": {
             "type": "array",
+            "maxItems": 1000,
             "items": {
               "$ref": "#/components/schemas/Upload"
             }

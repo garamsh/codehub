@@ -10,7 +10,7 @@ use crate::port::driven::source::content_holds::ContentHoldsError;
 use crate::port::driven::source::incoming_uploads::IncomingUploadsError;
 use crate::port::driven::source::object_store::{Grant, ObjectStoreError};
 
-/// The most uploads one acceptance takes.
+/// The most uploads one request for grants, or one acceptance, takes.
 pub const ACCEPT_LIMIT: usize = 1000;
 /// The most bytes, in all, one acceptance takes.
 pub const ACCEPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -70,7 +70,8 @@ pub enum UploadsError {
         /// The largest size accepted, in bytes.
         max_size: u64,
     },
-    /// One acceptance names more uploads than [`ACCEPT_LIMIT`]; carries how many.
+    /// One request for grants, or one acceptance, names more uploads than [`ACCEPT_LIMIT`];
+    /// carries how many.
     TooMany(usize),
     /// One acceptance names more bytes in all than [`ACCEPT_BYTES`]; carries how many.
     TooManyBytes(u64),
@@ -94,7 +95,7 @@ impl fmt::Display for UploadsError {
             }
             Self::TooMany(count) => write!(
                 f,
-                "{count} uploads exceed the {ACCEPT_LIMIT} one acceptance takes"
+                "{count} uploads exceed the {ACCEPT_LIMIT} one request takes"
             ),
             Self::TooManyBytes(bytes) => write!(
                 f,

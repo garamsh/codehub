@@ -74,8 +74,9 @@ const ACCEPT_STEP_BYTES: u64 = 32 * 1024 * 1024;
 ///
 /// # Errors
 ///
-/// [`UploadsError::TooLarge`] where a size exceeds `max_size` or what one acceptance takes
-/// ([`ACCEPT_BYTES`]), and otherwise the failure of a port; then no grant is answered.
+/// [`UploadsError::TooMany`] past [`ACCEPT_LIMIT`] contents, [`UploadsError::TooLarge`] where a
+/// size exceeds `max_size` or what one acceptance takes ([`ACCEPT_BYTES`]), and otherwise the
+/// failure of a port; then no grant is answered.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is a separate fact of the request, and its two callers pass each once"
@@ -90,6 +91,9 @@ pub async fn grant_uploads(
     max_size: u64,
     now: i64,
 ) -> Result<Vec<UploadAnswer>, UploadsError> {
+    if contents.len() > ACCEPT_LIMIT {
+        return Err(UploadsError::TooMany(contents.len()));
+    }
     let max_size = max_size.min(ACCEPT_BYTES);
     if let Some(upload) = contents.iter().find(|upload| upload.size > max_size) {
         return Err(UploadsError::TooLarge {

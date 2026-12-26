@@ -112,7 +112,7 @@
             }
           },
           "400": {
-            "description": "A name, path, address, id or body is malformed.",
+            "description": "A name, path, address, id or body is malformed, or more than 1,000 files are asked for at once.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -630,6 +630,7 @@
         "properties": {
           "files": {
             "type": "array",
+            "maxItems": 1000,
             "items": {
               "$ref": "#/components/schemas/Upload"
             }
