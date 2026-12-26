@@ -1477,6 +1477,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) runner: Option<&'a RunnerOptions>,
     /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
     pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
+    /// The login module's settings, none for a role that runs no login module.
+    pub(crate) login: Option<&'a LoginOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1559,6 +1561,7 @@ impl<'a> Serving<'a> {
                  login module's",
             ));
         }
+        self.refuse_the_login_issuer(issuer)?;
         let audience = require(
             &tokens.job_token_audience,
             "--job-token-audience (CODEHUB_JOB_TOKEN_AUDIENCE)",
@@ -1593,6 +1596,20 @@ impl<'a> Serving<'a> {
             lifetime: tokens.job_token_lifetime_seconds,
             signer,
         }))
+    }
+
+    /// Refuses a job token issuer that is the login module's issuer, where this role runs the
+    /// module: the two would publish their discovery documents at one URL (ADR 0122). The login
+    /// issuer is compared without a trailing slash, as the job token issuer has none.
+    fn refuse_the_login_issuer(&self, issuer: &str) -> Result<(), Error> {
+        let login = self.login.and_then(|login| login.login_issuer.as_deref());
+        if login.is_some_and(|login| login.trim_end_matches('/') == issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer publishes \
+                 a discovery document of its own",
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
@@ -1939,6 +1956,7 @@ impl AllOptions {
             directory: Some(&self.directory),
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: Some(self.login.as_ref()),
         }
     }
 }
@@ -1956,6 +1974,7 @@ impl ApiOptions {
             directory: Some(&self.directory),
             runner: None,
             runner_mtls: None,
+            login: None,
         }
     }
 }
@@ -1973,6 +1992,7 @@ impl RunnerApiOptions {
             directory: None,
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: None,
         }
     }
 }
@@ -3297,6 +3317,28 @@ mod tests {
         ] {
             assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
         }
+    }
+
+    #[test]
+    fn refuses_a_job_token_issuer_that_is_the_login_issuer() {
+        let refusal = |login: &str| {
+            let mut config = config("postgres://db.example/codehub");
+            config.login.login_issuer = Some(login.to_owned());
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_signer = SignerKind::Transit;
+            config
+                .serving()
+                .select()
+                .err()
+                .map(|error| error.to_string())
+        };
+        let same = "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer \
+                    publishes a discovery document of its own";
+        assert_eq!(refusal("https://codehub.example").as_deref(), Some(same));
+        assert_eq!(refusal("https://codehub.example/").as_deref(), Some(same));
+        // The control: a login module of another issuer starts.
+        assert_eq!(refusal("https://login.codehub.example"), None);
     }
 
     #[test]
