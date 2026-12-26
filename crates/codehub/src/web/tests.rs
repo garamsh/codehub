@@ -55,6 +55,8 @@ struct Issuer {
     minted: AtomicUsize,
     /// Every token and code it gave out.
     secrets: Mutex<Vec<String>>,
+    /// The form of each request to its token and revocation endpoints, in order.
+    forms: Mutex<Vec<HashMap<String, String>>>,
 }
 
 impl Issuer {
@@ -86,6 +88,7 @@ impl Issuer {
             refresh_delay: Mutex::new(Duration::ZERO),
             minted: AtomicUsize::new(0),
             secrets: Mutex::default(),
+            forms: Mutex::default(),
         })
     }
 
@@ -170,6 +173,7 @@ async fn token(
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     issuer.token_calls.fetch_add(1, Ordering::SeqCst);
+    locked(&issuer.forms).push(form.clone());
     if form.get("client_id").map(String::as_str) != Some(CLIENT) {
         return invalid_grant();
     }
@@ -208,6 +212,7 @@ async fn revoke(
     State(issuer): State<Arc<Issuer>>,
     Form(form): Form<HashMap<String, String>>,
 ) -> StatusCode {
+    locked(&issuer.forms).push(form.clone());
     if let Some(token) = form.get("token") {
         locked(&issuer.refresh_tokens).remove(token);
         locked(&issuer.revoked).push(token.clone());
@@ -399,6 +404,15 @@ impl Harness {
     }
 
     async fn with_key(key: &str) -> Self {
+        Self::build(key, None).await
+    }
+
+    /// The role authenticating to the issuer by assertions `signer` signs.
+    async fn signing(signer: Arc<dyn jwt_signer::Signer>) -> Self {
+        Self::build(&key_text(), Some(signer)).await
+    }
+
+    async fn build(key: &str, signer: Option<Arc<dyn jwt_signer::Signer>>) -> Self {
         let issuer = Issuer::new();
         let issuer_url = serve(
             Router::new()
@@ -432,6 +446,7 @@ impl Harness {
                 scope: "openid offline_access".to_owned(),
                 resource: Some("https://codehub.test/v1".to_owned()),
                 audience: AUDIENCE.to_owned(),
+                signer,
             },
         ));
         client.read().await.unwrap();
@@ -1151,5 +1166,83 @@ async fn writes_no_token_cookie_or_code_to_an_answer_a_log_or_a_url() {
         for text in &seen {
             assert!(!text.contains(secret.as_str()), "{secret} in {text}");
         }
+    }
+}
+
+#[tokio::test]
+async fn authenticates_the_code_refresh_and_revocation_requests_by_a_new_assertion_each() {
+    let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &aws_lc_rs::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(pkcs8.as_ref())
+    );
+    let signer: Arc<dyn jwt_signer::Signer> =
+        Arc::new(jwt_signer::FileSigner::new(pem.as_bytes(), None).unwrap());
+    // The control: a public client sends its client id and no assertion.
+    for signs in [false, true] {
+        let harness = if signs {
+            Harness::signing(Arc::clone(&signer)).await
+        } else {
+            Harness::start().await
+        };
+        let cookie = harness.sign_in().await;
+        harness.ahead.store(250, Ordering::SeqCst);
+        let refreshed = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+        let cookie = set_cookie(&refreshed, "__Host-codehub").unwrap();
+        let out = harness.post("/auth/logout", &cookie, ORIGIN).await;
+        assert_eq!(out.status(), StatusCode::NO_CONTENT);
+
+        let forms = locked(&harness.issuer.forms).clone();
+        let kinds: Vec<_> = forms
+            .iter()
+            .map(|form| {
+                form.get("grant_type")
+                    .or(form.get("token_type_hint"))
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["authorization_code", "refresh_token", "refresh_token"]
+        );
+        let mut ids = HashSet::new();
+        for form in &forms {
+            assert_eq!(form["client_id"], CLIENT);
+            if !signs {
+                assert!(!form.contains_key("client_assertion"), "{form:?}");
+                assert!(!form.contains_key("client_assertion_type"), "{form:?}");
+                continue;
+            }
+            assert_eq!(
+                form["client_assertion_type"],
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+            );
+            let assertion = &form["client_assertion"];
+            let header = jsonwebtoken::decode_header(assertion).unwrap();
+            assert_eq!(header.typ.as_deref(), Some("client-authentication+jwt"));
+            let keys = signer.public_keys().await.unwrap();
+            let jwk: jsonwebtoken::jwk::Jwk =
+                serde_json::from_value(serde_json::to_value(&keys.keys[0]).unwrap()).unwrap();
+            let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
+            let mut validation = jsonwebtoken::Validation::new(header.alg);
+            validation.set_audience(&[harness.issuer.url()]);
+            let claims: Value = jsonwebtoken::decode(assertion, &key, &validation)
+                .unwrap()
+                .claims;
+            assert_eq!(claims["iss"], CLIENT);
+            assert_eq!(claims["sub"], CLIENT);
+            assert_eq!(claims["aud"], harness.issuer.url());
+            assert_eq!(
+                claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+                30
+            );
+            ids.insert(claims["jti"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(ids.len(), if signs { 3 } else { 0 });
     }
 }

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
-use jwt_signer::Transit;
+use jwt_signer::{Signer, Transit};
 
-use crate::settings::{TransitOptions, transit_session};
+use crate::settings::{SignerKind, SignerMode, TransitOptions, select_transit, transit_session};
 use crate::telemetry::TelemetryOptions;
 use crate::{Error, unix_now};
 
@@ -53,9 +53,33 @@ pub struct WebOptions {
     /// The issuer people sign in at: its identifier, under which its discovery document is.
     #[arg(long, env = "CODEHUB_WEB_ISSUER")]
     pub web_issuer: Option<String>,
-    /// The client id the role signs in as, a public client using PKCE.
+    /// The client id the role signs in as, with PKCE.
     #[arg(long, env = "CODEHUB_WEB_CLIENT_ID")]
     pub web_client_id: Option<String>,
+    /// How the role authenticates to the issuer: as a public client (`none`) or by an assertion
+    /// it signs (`private-key-jwt`, RFC 7523).
+    #[arg(long, env = "CODEHUB_WEB_CLIENT_AUTH", value_enum, default_value_t = WebClientAuth::None)]
+    pub web_client_auth: WebClientAuth,
+    /// Where the key that signs the assertions is held, for `--web-client-auth
+    /// private-key-jwt`: a file (`file`) or OpenBao Transit (`transit`).
+    #[arg(long, env = "CODEHUB_WEB_CLIENT_SIGNER", value_enum)]
+    pub web_client_signer: Option<SignerKind>,
+    /// The path of the PEM PKCS#8 private key that signs the assertions, for
+    /// `--web-client-signer file`.
+    #[arg(long, env = "CODEHUB_WEB_CLIENT_KEY_FILE")]
+    pub web_client_key_file: Option<PathBuf>,
+    /// The `kid` of the key file, where a name other than its RFC 7638 thumbprint is registered
+    /// at the issuer; for `--web-client-signer file`.
+    #[arg(long, env = "CODEHUB_WEB_CLIENT_KEY_ID")]
+    pub web_client_key_id: Option<String>,
+    /// The Transit key that signs the assertions, for `--web-client-signer transit`, with the
+    /// Transit settings every key shares.
+    #[arg(
+        long,
+        env = "CODEHUB_WEB_CLIENT_TRANSIT_KEY",
+        default_value = "codehub-web-client"
+    )]
+    pub web_client_transit_key: String,
     /// The scope asked for at sign-in.
     #[arg(
         long,
@@ -91,6 +115,15 @@ pub struct WebOptions {
     /// The URL of garam that the top bar links to; unset, it shows no link.
     #[arg(long, env = "CODEHUB_WEB_GARAM_URL")]
     pub web_garam_url: Option<String>,
+}
+
+/// How the web role authenticates to the issuer (ADR 0127).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum WebClientAuth {
+    /// As a public client, by PKCE alone.
+    None,
+    /// By an assertion signed for each request to the token and revocation endpoints.
+    PrivateKeyJwt,
 }
 
 /// What seals the session cookie (ADR 0127).
@@ -189,6 +222,7 @@ pub(crate) fn server(options: &WebOptions, transit: &TransitOptions) -> Result<B
         .map(|url| base_url(url, "CODEHUB_WEB_GARAM_URL"))
         .transpose()?;
     let sealer = sealer(options, transit)?;
+    let signer = client_signer(options, transit)?;
     let http = |redirects: bool| {
         let policy = if redirects {
             reqwest::redirect::Policy::default()
@@ -210,6 +244,7 @@ pub(crate) fn server(options: &WebOptions, transit: &TransitOptions) -> Result<B
             scope: options.web_scope.clone(),
             resource: options.web_resource.clone(),
             audience: audience.to_owned(),
+            signer,
         },
     ));
     let web = Arc::new(Web {
@@ -238,6 +273,71 @@ pub(crate) struct Built {
     pub(crate) router: axum::Router,
     pub(crate) readiness: Arc<dyn adapter_http::Readiness>,
     pub(crate) discovering: crate::Background,
+}
+
+/// What signs the role's assertions to the issuer, none where it is a public client. A signer
+/// or a key given beside `none` is refused, so that a role meant to sign does not run as a
+/// public client.
+fn client_signer(
+    options: &WebOptions,
+    transit: &TransitOptions,
+) -> Result<Option<Arc<dyn Signer>>, Error> {
+    if options.web_client_auth == WebClientAuth::None {
+        if options.web_client_signer.is_some()
+            || options.web_client_key_file.is_some()
+            || options.web_client_key_id.is_some()
+        {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_WEB_CLIENT_SIGNER, CODEHUB_WEB_CLIENT_KEY_FILE and \
+                 CODEHUB_WEB_CLIENT_KEY_ID go with CODEHUB_WEB_CLIENT_AUTH=private-key-jwt; \
+                 with none the role is a public client",
+            ));
+        }
+        return Ok(None);
+    }
+    let mode = match options.web_client_signer {
+        None => {
+            return Err(Error::MissingSetting(
+                "--web-client-signer (CODEHUB_WEB_CLIENT_SIGNER)",
+            ));
+        }
+        Some(SignerKind::File) => {
+            let path = options
+                .web_client_key_file
+                .as_ref()
+                .ok_or(Error::MissingSetting(
+                    "--web-client-key-file (CODEHUB_WEB_CLIENT_KEY_FILE)",
+                ))?;
+            let pem = std::fs::read(path).map_err(|error| {
+                Error::Web(format!(
+                    "reading {} named by CODEHUB_WEB_CLIENT_KEY_FILE: {error}",
+                    path.display()
+                ))
+            })?;
+            SignerMode::File {
+                pem,
+                kid: options.web_client_key_id.clone(),
+            }
+        }
+        Some(SignerKind::Transit) => {
+            if options.web_client_key_file.is_some() || options.web_client_key_id.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_WEB_CLIENT_KEY_FILE and CODEHUB_WEB_CLIENT_KEY_ID go with \
+                     CODEHUB_WEB_CLIENT_SIGNER=file, not transit",
+                ));
+            }
+            if options.web_sealer == Some(WebSealerKind::Transit)
+                && options.web_client_transit_key == options.web_transit_key
+            {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_WEB_CLIENT_TRANSIT_KEY and CODEHUB_WEB_TRANSIT_KEY name the same \
+                     Transit key; the signer and the sealer each have a key of their own",
+                ));
+            }
+            select_transit(transit, &options.web_client_transit_key)?
+        }
+    };
+    crate::signer_of(mode, OUTBOUND_TIMEOUT).map(Some)
 }
 
 /// The sealer `options` select; the role does not start without one.
