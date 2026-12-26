@@ -1373,6 +1373,7 @@ dependencies = [
 name = "git-object"
 version = "0.0.0"
 dependencies = [
+ "link-target",
  "sha1-checked",
  "sha2",
 ]
