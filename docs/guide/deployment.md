@@ -379,6 +379,8 @@ The chart's example runner renders all of it with `runner.executor: kubernetes` 
 
 With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the form the job API describes one, which `check-executor` places; the agent prints the end of the command's output on standard output and reports nothing.
 
+**Upgrading to the release that accepts uploads (ADR 0113).** A job agent of an earlier release reports files it never had accepted, which this server refuses, so its jobs fail. Drain the runners before the server is upgraded, by stopping them with `SIGTERM` (`--drain-timeout`), and start them again only at this release, with its job agent, the image `runner.kubernetes.jobAgentImage` names included, as the server is upgraded.
+
 ## What the server needs
 
 - **PostgreSQL 18 or later** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
