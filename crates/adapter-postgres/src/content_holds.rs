@@ -14,7 +14,7 @@ use crate::database::Database;
 use crate::statements::Statements;
 
 /// The grants and holds in PostgreSQL: a row of `upload_grants` for each upload granted and one of
-/// `content_holds` for each content a holder holds (migration 0048). A holder is stored as a
+/// `content_holds` for each content a holder holds (migration 0049). A holder is stored as a
 /// principal and a draft's name, or as a job.
 pub struct PostgresContentHolds {
     pool: PgPool,
