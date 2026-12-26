@@ -453,17 +453,19 @@ async fn supervise(
             pool.set_connect_options(found.clone());
             current = found;
         }
+        shared.cache.clear();
         *shared
             .switched
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-        shared.cache.clear();
         probe = Some(connection);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use app::domain::organisation::repository::RepositoryId;
+    use app::domain::store::address::Address;
     use sqlx::{Connection, Executor};
     use test_support::TestDatabase;
 
@@ -641,9 +643,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_primary_that_changed_behind_the_same_address_gets_a_new_pool() {
+    async fn a_primary_that_changed_behind_the_same_address_gets_a_new_pool_and_an_empty_cache() {
         let (test, database) = supervised(Duration::from_millis(100)).await;
         let old = backend_of(&database).await;
+        let (repository, commit) = (RepositoryId::new(1), Address::of(b"commit"));
+        database.cache().put_root(repository, commit, commit);
+        assert_eq!(database.cache().root(repository, commit), Some(commit));
 
         end_the_probe(&test.url(), old).await;
 
@@ -651,6 +656,7 @@ mod tests {
             replaced(&database, old, || {}).await,
             "the connections made before the failover were kept"
         );
+        assert_eq!(database.cache().root(repository, commit), None);
     }
 
     #[tokio::test]
