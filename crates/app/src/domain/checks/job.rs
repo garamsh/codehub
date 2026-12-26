@@ -218,13 +218,25 @@ pub struct Produced {
     pub caches: Vec<ProducedFile>,
 }
 
-/// What a cache ref records: the tree of a cache, and the changeset whose job left it.
+/// What a cache ref records: the tree of a cache, the changeset whose job left it, and the
+/// digest of what that job's check declared it reads (ADR 0112).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CacheRef {
     /// The tree of the cache, rooted at the cache path.
     pub tree: Address,
     /// The landed changeset of the job that left the tree.
     pub changeset: Address,
+    /// The [`CheckDefinition::declared_digest`] of the check whose job left the tree; a check
+    /// that declares another finds no cache here.
+    pub declared: Address,
+}
+
+impl CacheRef {
+    /// Whether `check` may start from this cache: it declares what the check that left it did.
+    #[must_use]
+    pub fn serves(&self, check: &CheckDefinition) -> bool {
+        self.declared == check.declared_digest()
+    }
 }
 
 /// What a cache ref is kept under (ADR 0112): the check, its scope and one of its cache paths,

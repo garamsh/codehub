@@ -3,10 +3,13 @@
 //! and removed when the instance closes (ADR 0051). A cache ref is kept under its check and the
 //! check's scope (ADR 0112).
 
+use std::collections::BTreeMap;
+
 use crate::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::Instance;
 use crate::domain::source::path::{Path, Prefix};
+use crate::domain::tenancy::name::CheckName;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::cache_refs::{CacheRefs, CacheRefsError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError};
@@ -21,9 +24,11 @@ pub(crate) struct AdvancePorts<'a> {
     pub derived: &'a dyn DerivedData,
 }
 
-/// Points the cache ref kept under `key` in `repository` at `tree`, as left by `changeset`, unless it records `changeset` or a descendant of it, following first
-/// parents. Where the ref moves between the read and the compare-and-swap, decides again over
-/// where it moved.
+/// Points the cache ref kept under `key` in `repository` at `tree`, as left by `changeset` of a
+/// check that declares `declared`, unless it records `changeset` or a descendant of it, following
+/// first parents, whatever it declares: a job of an older definition that ends late does not
+/// replace the ref of a newer one. Where the ref moves between the read and the compare-and-swap,
+/// decides again over where it moved.
 ///
 /// # Errors
 ///
@@ -34,6 +39,7 @@ pub(crate) async fn advance<E>(
     key: &CacheKey,
     changeset: Address,
     tree: Address,
+    declared: Address,
 ) -> Result<(), E>
 where
     E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
@@ -50,8 +56,17 @@ where
         },
         |current| async move {
             Ok::<_, E>(
-                refs.advance_cache_ref(repository, key, current, CacheRef { tree, changeset })
-                    .await?,
+                refs.advance_cache_ref(
+                    repository,
+                    key,
+                    current,
+                    CacheRef {
+                        tree,
+                        changeset,
+                        declared,
+                    },
+                )
+                .await?,
             )
         },
     )
@@ -69,9 +84,13 @@ pub struct SeedPorts<'a> {
 }
 
 /// `main`'s cache ref of `path`, which a workspace run seeds its own from (ADR 0112): of the cache
-/// refs of `path` that checks of the whole repository's folder keep, under any scope, the one
-/// whose changeset is latest on `main`, and of those the one with the smallest key, which leads
-/// with the check's name. `None` where no such check keeps one.
+/// refs of `path` that checks of the whole repository's folder keep, under any scope, those that
+/// `declared` holds the check's digest of, the one whose changeset is latest on `main`, and of
+/// those the one with the smallest key, which leads with the check's name. `None` where no such
+/// check keeps one. `declared` is, for each check of the folder as `main` defines it, its
+/// [`CheckDefinition::declared_digest`], so that a ref an older definition left counts as absent.
+///
+/// [`CheckDefinition::declared_digest`]: crate::domain::checks::check::CheckDefinition::declared_digest
 ///
 /// # Errors
 ///
@@ -80,6 +99,7 @@ pub async fn main_cache_ref<E>(
     ports: &SeedPorts<'_>,
     repository: RepositoryId,
     path: &Path,
+    declared: &BTreeMap<CheckName, Address>,
 ) -> Result<Option<CacheRef>, E>
 where
     E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
@@ -88,7 +108,8 @@ where
         .refs
         .folder_cache_refs(repository, &Prefix::whole(), path)
         .await?
-        .into_iter();
+        .into_iter()
+        .filter(|(key, cache)| declared.get(&key.check.name) == Some(&cache.declared));
     let Some((_, mut latest)) = held.next() else {
         return Ok(None);
     };
@@ -121,7 +142,7 @@ where
 
 /// The tree of the workspace cache ref of `path` of `instance` in `repository`, which a run
 /// starts from. Where the instance has no ref for `path`, creates it from `main`'s
-/// ([`main_cache_ref`]), or empty where `main` has none. Where the ref is created between the read
+/// ([`main_cache_ref`], of the checks `declared` holds), or empty where `main` has none. Where the ref is created between the read
 /// and the create, returns the tree that was created.
 ///
 /// # Errors
@@ -132,6 +153,7 @@ pub async fn seed_workspace_cache_ref<E>(
     repository: RepositoryId,
     instance: Instance,
     path: &Path,
+    declared: &BTreeMap<CheckName, Address>,
 ) -> Result<Address, E>
 where
     E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
@@ -143,7 +165,7 @@ where
     {
         return Ok(held);
     }
-    let seed = match main_cache_ref::<E>(ports, repository, path).await? {
+    let seed = match main_cache_ref::<E>(ports, repository, path, declared).await? {
         Some(main) => main.tree,
         None => empty_output_tree(),
     };

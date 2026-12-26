@@ -1,6 +1,8 @@
 //! The cache refs of a workspace instance: seeded from `main`'s, moved by compare-and-swap and
 //! removed with the instance (ADR 0051).
 
+use std::collections::BTreeMap;
+
 use crate::contract::Deployment;
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
@@ -32,8 +34,13 @@ fn main_key(cache: &Path) -> CacheKey {
     }
 }
 
+/// What the check `build` of [`main_key`] declares it reads, as the refs it keeps record it.
+fn declared() -> Address {
+    Address::of(b"what build declares")
+}
+
 /// The tree of the workspace cache ref of `cache` of `instance`, seeded from `main`'s where the
-/// instance has none.
+/// instance has none, `main` defining `build` as declaring [`declared`].
 async fn seed<H: Deployment>(
     harness: &H,
     repository: RepositoryId,
@@ -45,7 +52,8 @@ async fn seed<H: Deployment>(
         log: &**harness.log(),
         derived: &**harness.derived(),
     };
-    seed_workspace_cache_ref::<RunsError>(&ports, repository, instance, cache)
+    let defined = BTreeMap::from([("build".parse().unwrap(), declared())]);
+    seed_workspace_cache_ref::<RunsError>(&ports, repository, instance, cache, &defined)
         .await
         .unwrap()
 }
@@ -60,6 +68,7 @@ async fn set_main_ref<H: Deployment>(
     let main = CacheRef {
         tree: Address::of(tree),
         changeset: Address::of(b"landed"),
+        declared: declared(),
     };
     let set = harness
         .cache_refs()
@@ -122,6 +131,7 @@ pub async fn a_seeded_ref_is_not_seeded_again<H: Deployment>() {
     let later = CacheRef {
         tree: Address::of(b"second"),
         changeset: Address::of(b"later"),
+        declared: declared(),
     };
     let moved = refs
         .advance_cache_ref(repo.id, &main_key(&cached), Some(main.changeset), later)

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
-    LEASE, RunnerDeployment, check, land, land_checks, organisation, runner,
+    LEASE, RunnerDeployment, check, definitions, land, land_checks, organisation, runner, text,
 };
 use crate::contract::runners::pool;
 use crate::contract::{IDLE, Repo, draft, root_cache_key, sweep};
@@ -28,7 +28,7 @@ use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Path, Prefix};
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::cache_refs::CacheRefs;
-use app::port::driven::checks::check_definitions::CheckFileError;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
 use app::port::driven::source::draft_store::DraftStore;
 use app::port::driving::access::AccessError;
@@ -307,8 +307,19 @@ pub async fn a_settings_file_that_does_not_parse_is_refused<H: RunnerDeployment>
     assert_eq!(next.request.timeout, Timeout::new(7).unwrap());
 }
 
+/// The root checks `main` defines for a run's cache to seed from.
+const ROOT_CHECKS: [&str; 3] = ["build", "lint", "zeta"];
+
+/// What the root check `name` of [`ROOT_CHECKS`] declares it reads, as the refs it keeps record it.
+fn root_declared(name: &str) -> Address {
+    definitions(&[check(
+        ROOT_CHECKS.into_iter().find(|root| *root == name).unwrap(),
+    )])[0]
+        .declared_digest()
+}
+
 /// A member who reads only `src` and `.codehub`, runs, and has a workspace that caches `target`,
-/// where `main` has a file in `docs`.
+/// where `main` has a file in `docs` and defines the root checks [`ROOT_CHECKS`].
 async fn limited_cache_reader<H: RunnerDeployment>(
     harness: &H,
     ada: &Caller,
@@ -319,7 +330,16 @@ async fn limited_cache_reader<H: RunnerDeployment>(
         harness,
         caller: ada,
     };
-    repo.stage(ada, &draft("landed"), &[("docs/b", "b")]).await;
+    let specs = ROOT_CHECKS.map(check);
+    let checks = text(&specs);
+    harness.teach(&checks, Ok(definitions(&specs)));
+    let file = harness.definitions().file().to_string();
+    repo.stage(
+        ada,
+        &draft("landed"),
+        &[("docs/b", "b"), (file.as_str(), checks.as_str())],
+    )
+    .await;
     repo.land(ada, &draft("landed"), "main").await.unwrap();
     admin.add(bob, Role::Member).await;
     admin.grant(bob, "", Access::Write).await;
@@ -373,6 +393,7 @@ pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeploym
     let main = CacheRef {
         tree: Address::of(b"main tree"),
         changeset: Address::of(b"landed"),
+        declared: root_declared("build"),
     };
     let set = harness
         .cache_refs()
@@ -405,17 +426,20 @@ pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeploym
     );
 }
 
-/// Sets the cache ref kept under `key` to the tree of `tree`, recording `changeset`.
+/// Sets the cache ref kept under `key` to the tree of `tree`, recording `changeset` and
+/// `declared`.
 async fn set_cache_ref<H: RunnerDeployment>(
     harness: &H,
     repo: &Repo<'_, H>,
     key: &CacheKey,
     tree: &[u8],
     changeset: Address,
+    declared: Address,
 ) {
     let to = CacheRef {
         tree: Address::of(tree),
         changeset,
+        declared,
     };
     let set = harness
         .cache_refs()
@@ -458,6 +482,7 @@ pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smal
         &root_cache_key("build", "target"),
         b"build",
         earlier,
+        root_declared("build"),
     )
     .await;
     set_cache_ref(
@@ -466,6 +491,7 @@ pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smal
         &root_cache_key("lint", "target"),
         b"lint",
         later,
+        root_declared("lint"),
     )
     .await;
     set_cache_ref(
@@ -474,6 +500,7 @@ pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smal
         &root_cache_key("zeta", "target"),
         b"zeta",
         later,
+        root_declared("zeta"),
     )
     .await;
     let lib = Prefix::from(path("lib"));
@@ -485,7 +512,62 @@ pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smal
         scope: CheckScope::new([lib]),
         path: path("target"),
     };
-    set_cache_ref(&harness, &repo, &elsewhere, b"lib", latest).await;
+    set_cache_ref(
+        &harness,
+        &repo,
+        &elsewhere,
+        b"lib",
+        latest,
+        Address::of(b"declared"),
+    )
+    .await;
+
+    let run = start(&repo, &bob, request(Some("src"), &[])).await.unwrap();
+
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), Address::of(b"lint"))])
+    );
+}
+
+/// A run seeds only from a ref whose check, as `main` defines it, declares what the check that
+/// left it did: `build`'s later ref, left by an older definition, counts as absent (ADR 0112).
+pub async fn a_run_seeds_only_from_a_ref_its_check_still_declares<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    limited_cache_reader(&harness, &ada, &bob, &repo).await;
+    Admin {
+        harness: &harness,
+        caller: &ada,
+    }
+    .grant(&bob, "docs", Access::Read)
+    .await;
+    let earlier = land(&repo, &ada, "earlier", &[("docs/c", "c")])
+        .await
+        .unwrap();
+    let later = land(&repo, &ada, "later", &[("docs/d", "d")])
+        .await
+        .unwrap();
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("build", "target"),
+        b"build",
+        later,
+        Address::of(b"what an older build declared"),
+    )
+    .await;
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("lint", "target"),
+        b"lint",
+        earlier,
+        root_declared("lint"),
+    )
+    .await;
 
     let run = start(&repo, &bob, request(Some("src"), &[])).await.unwrap();
 

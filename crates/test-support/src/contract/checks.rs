@@ -1792,6 +1792,7 @@ pub async fn a_cache_ref_moves_only_from_the_changeset_it_records<H: RunnerDeplo
     let to = |tree: &[u8], changeset: &[u8]| CacheRef {
         tree: Address::of(tree),
         changeset: Address::of(changeset),
+        declared: Address::of(b"declared"),
     };
     let refs = harness.cache_refs();
 
@@ -1895,6 +1896,122 @@ pub async fn a_renamed_or_narrowed_check_starts_from_an_empty_cache<H: RunnerDep
         granted(&claimed),
         ["lib/src/a"],
         "no cache of the wider scope"
+    );
+}
+
+/// A check that declares other inputs or needs starts from an empty cache, though its scope stays
+/// as it was, and one that only writes them in another order keeps its cache (ADR 0112).
+pub async fn a_check_that_declares_other_inputs_or_needs_starts_from_an_empty_cache<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let every: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/**"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "every", every, &[("lib/src/a.rs", "1\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    report_caching(&harness, &repo, &bot, &claimed, Outcome::Passed, b"one\n").await;
+
+    // `src/*.rs` has the fixed part `src`, as `src/**` has: the scope is the same.
+    let rust: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/*.rs"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "rust", rust, &[("lib/src/a.rs", "2\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 1).await.unwrap().unwrap();
+    assert_eq!(granted(&claimed), ["lib/src/a.rs"], "no cache of `src/**`");
+    report_caching(&harness, &repo, &bot, &claimed, Outcome::Passed, b"two\n").await;
+
+    // A need whose inputs lie within the check's own leaves the scope as it was.
+    let needing: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[
+            check("lint").reading(&["src/**"]),
+            check("build")
+                .reading(&["src/*.rs", "src/a.rs"])
+                .needing(&["lint"])
+                .caching(&["target"]),
+        ],
+    )];
+    let reordered: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[
+            check("lint").reading(&["src/**"]),
+            check("build")
+                .reading(&["src/a.rs", "src/*.rs"])
+                .needing(&["lint"])
+                .caching(&["target"]),
+        ],
+    )];
+    let mut granted_build = Vec::new();
+    for (at, (name, folders)) in [("needing", needing), ("reordered", reordered)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = 2 + 2 * i64::try_from(at).unwrap();
+        land_checks_with(&repo, &ada, name, folders, &[("lib/src/a.rs", name)]).await;
+        let lint = harness.jobs().claim(&bot, at).await.unwrap().unwrap();
+        assert_eq!(lint.job.check.name.to_string(), "lint");
+        harness
+            .jobs()
+            .report(&bot, lint.job.id, passed(), Produced::default(), at)
+            .await
+            .unwrap();
+        let claimed = harness.jobs().claim(&bot, at + 1).await.unwrap().unwrap();
+        assert_eq!(claimed.job.check.name.to_string(), "build");
+        granted_build.push(granted(&claimed));
+        report_caching(
+            &harness,
+            &repo,
+            &bot,
+            &claimed,
+            Outcome::Passed,
+            name.as_bytes(),
+        )
+        .await;
+    }
+    assert_eq!(
+        granted_build,
+        [vec!["lib/src/a.rs"], vec!["lib/src/a.rs", "lib/target/out"]],
+        "an added need empties the cache; the same inputs and needs in another order keep it"
+    );
+}
+
+/// A job of an older definition of a check that ends after the job of a newer one leaves the
+/// newer one's cache ref as it was (ADR 0112).
+pub async fn a_late_job_of_an_older_definition_leaves_the_newer_cache<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let every: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/**"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "every", every, &[("lib/src/a.rs", "1\n")]).await;
+    let older = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    let rust: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/*.rs"]).caching(&["target"])],
+    )];
+    let newer_changeset =
+        land_checks_with(&repo, &ada, "rust", rust, &[("lib/src/a.rs", "2\n")]).await;
+    let newer = harness.jobs().claim(&bot, 1).await.unwrap().unwrap();
+    report_caching(&harness, &repo, &bot, &newer, Outcome::Passed, b"newer\n").await;
+    let left = cache_ref_of(&harness, &repo, "lib", "target")
+        .await
+        .unwrap();
+    assert_eq!(left.changeset, newer_changeset);
+
+    report_caching(&harness, &repo, &bot, &older, Outcome::Passed, b"older\n").await;
+
+    assert_eq!(
+        cache_ref_of(&harness, &repo, "lib", "target").await,
+        Some(left)
     );
 }
 

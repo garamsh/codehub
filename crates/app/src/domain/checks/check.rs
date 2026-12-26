@@ -584,6 +584,26 @@ impl CheckDefinition {
             .any(|pattern| pattern.may_select_below(&self.folder, directory))
     }
 
+    /// The digest a cache ref of this check is kept with (ADR 0112): of its own input patterns
+    /// and the checks it needs, each sorted with repeats left out, so that only the order they
+    /// are written in leaves it as it was. A cache kept with another counts as absent. A needed
+    /// check's own inputs are not in it; they reach the cache through the scope alone.
+    #[must_use]
+    pub fn declared_digest(&self) -> Address {
+        let inputs: BTreeSet<String> = self.inputs.iter().map(ToString::to_string).collect();
+        let needs: BTreeSet<String> = self.needed().map(|need| need.to_string()).collect();
+        let mut bytes = KeyBytes(Vec::new());
+        bytes.count(inputs.len());
+        for input in &inputs {
+            bytes.text(input);
+        }
+        bytes.count(needs.len());
+        for need in &needs {
+            bytes.text(need);
+        }
+        Address::of(&bytes.0)
+    }
+
     /// The checks this one needs, each named by folder and name.
     pub fn needed(&self) -> impl Iterator<Item = CheckId> + '_ {
         self.needs.iter().map(|need| match need {
@@ -790,6 +810,31 @@ mod tests {
         );
         // A check without inputs has its folder.
         assert_eq!(prefixes(&CheckScope::of(&lone, &definitions)), ["docs"]);
+    }
+
+    #[test]
+    fn the_declared_digest_keeps_to_the_inputs_and_needs_not_their_order_or_repeats() {
+        let with = |inputs: &[&str], needs: &[&str]| {
+            let mut check = named("app", "build", needs);
+            check.inputs = inputs.iter().map(|input| input.parse().unwrap()).collect();
+            check.declared_digest()
+        };
+        let declared = with(&["src/**", "//lib/x"], &["lint", "//lib:gen"]);
+
+        assert_eq!(
+            with(&["//lib/x", "src/**", "src/**"], &["//lib:gen", "lint"]),
+            declared
+        );
+        // A sibling is the check of the same folder, however it is written.
+        assert_eq!(
+            with(&["src/**", "//lib/x"], &["//app:lint", "//lib:gen"]),
+            declared
+        );
+        assert_ne!(
+            with(&["src/*.rs", "//lib/x"], &["lint", "//lib:gen"]),
+            declared
+        );
+        assert_ne!(with(&["src/**", "//lib/x"], &["lint"]), declared);
     }
 
     #[test]

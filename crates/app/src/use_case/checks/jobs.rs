@@ -376,7 +376,13 @@ impl JobsService {
                 scope: scope.clone(),
                 path: declared.clone(),
             };
-            let Some(cache) = self.cache_refs.cache_ref(job.repository, &key).await? else {
+            // A cache another definition of the check left counts as absent (ADR 0112).
+            let Some(cache) = self
+                .cache_refs
+                .cache_ref(job.repository, &key)
+                .await?
+                .filter(|cache| cache.serves(&job.check))
+            else {
                 continue;
             };
             for (path, file) in
@@ -470,6 +476,7 @@ impl JobsService {
                 },
                 job.changeset,
                 tree,
+                job.check.declared_digest(),
             )
             .await?;
         }

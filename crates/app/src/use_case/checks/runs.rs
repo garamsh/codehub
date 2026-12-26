@@ -11,7 +11,7 @@ use crate::domain::source::changeset::Change;
 use crate::domain::source::draft::{Draft, DraftId};
 use crate::domain::source::file::File;
 use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::DraftName;
+use crate::domain::tenancy::name::{CheckName, DraftName};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Resource,
@@ -31,6 +31,7 @@ use crate::use_case::checks::cache_refs::{SeedPorts, create_workspace_cache_ref,
 use crate::use_case::checks::jobs::walk_tree;
 use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::source::list_files::files_under;
+use crate::use_case::source::read_file::file_at;
 use crate::use_case::source::stored_file::chunk_downloads;
 
 /// The driven ports the runs are built over.
@@ -130,6 +131,38 @@ impl RunsService {
             })
     }
 
+    /// The [`CheckDefinition::declared_digest`] of each check the root's check file on `main`
+    /// defines, by name; none where `main` holds no such file or it cannot be parsed. A cache ref a
+    /// run seeds from is one these checks would start from (ADR 0112).
+    ///
+    /// [`CheckDefinition::declared_digest`]: crate::domain::checks::check::CheckDefinition::declared_digest
+    async fn root_declared(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<BTreeMap<CheckName, crate::domain::source::address::Address>, RunsError> {
+        let Some(main) = self.adapters.log.read_ref(repository, Ref::Main).await? else {
+            return Ok(BTreeMap::new());
+        };
+        let root = self.adapters.derived.root(repository, main).await?;
+        let file = self.adapters.definitions.file();
+        let Some(found) = file_at(&*self.adapters.derived, repository, Some(root), file).await?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let bytes = self.adapters.objects.get(repository, found.content).await?;
+        Ok(self
+            .adapters
+            .definitions
+            .parse(&Prefix::whole(), &bytes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|check| {
+                let declared = check.declared_digest();
+                (check.name, declared)
+            })
+            .collect())
+    }
+
     /// The tree each of `caches` starts from. A ref the workspace lacks is seeded from `main`'s
     /// (`main_cache_ref`), which needs read on every file of `main`; where `main` has none either, it starts empty
     /// and nothing is asked.
@@ -143,26 +176,34 @@ impl RunsService {
         caches: &BTreeSet<Path>,
     ) -> Result<BTreeMap<Path, crate::domain::source::address::Address>, RunsError> {
         let mut trees = BTreeMap::new();
-        let mut seeds = BTreeMap::new();
+        let mut lacking = Vec::new();
         for path in caches {
-            if let Some(held) = self
+            match self
                 .adapters
                 .cache_refs
                 .workspace_cache_ref(repository, draft.instance, path)
                 .await?
             {
-                trees.insert(path.clone(), held);
-                continue;
+                Some(held) => {
+                    trees.insert(path.clone(), held);
+                }
+                None => lacking.push(path),
             }
+        }
+        let mut seeds = BTreeMap::new();
+        if !lacking.is_empty() {
             let ports = SeedPorts {
                 refs: &*self.adapters.cache_refs,
                 log: &*self.adapters.log,
                 derived: &*self.adapters.derived,
             };
-            let seed = main_cache_ref::<RunsError>(&ports, repository, path)
-                .await?
-                .map(|main| main.tree);
-            seeds.insert(path.clone(), seed);
+            let declared = self.root_declared(repository).await?;
+            for path in lacking {
+                let seed = main_cache_ref::<RunsError>(&ports, repository, path, &declared)
+                    .await?
+                    .map(|main| main.tree);
+                seeds.insert(path.clone(), seed);
+            }
         }
         if seeds.values().any(Option::is_some)
             && let Some(main) = self.adapters.log.read_ref(repository, Ref::Main).await?

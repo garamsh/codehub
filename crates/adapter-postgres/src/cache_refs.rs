@@ -47,11 +47,12 @@ fn scope(prefixes: &[Vec<u8>]) -> Result<CheckScope, String> {
         .map(CheckScope::new)
 }
 
-/// The cache ref stored as `tree` and `changeset`.
-fn cache_ref(tree: Vec<u8>, changeset: Vec<u8>) -> Result<CacheRef, String> {
+/// The cache ref stored as `tree`, `changeset` and `declared`.
+fn cache_ref(tree: Vec<u8>, changeset: Vec<u8>, declared: Vec<u8>) -> Result<CacheRef, String> {
     Ok(CacheRef {
         tree: conversion::address(tree)?,
         changeset: conversion::address(changeset)?,
+        declared: conversion::address(declared)?,
     })
 }
 
@@ -72,8 +73,8 @@ impl CacheRefs for PostgresCacheRefs {
     ) -> Result<Option<CacheRef>, CacheRefsError> {
         let row = self
             .statements
-            .query_as::<(Vec<u8>, Vec<u8>)>(
-                "select tree, changeset from cache_refs \
+            .query_as::<(Vec<u8>, Vec<u8>, Vec<u8>)>(
+                "select tree, changeset, declared from cache_refs \
              where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
              and cache_path = $5",
             )
@@ -85,7 +86,7 @@ impl CacheRefs for PostgresCacheRefs {
             .fetch_optional(&self.pool)
             .await
             .map_err(backend)?;
-        row.map(|(tree, changeset)| cache_ref(tree, changeset))
+        row.map(|(tree, changeset, declared)| cache_ref(tree, changeset, declared))
             .transpose()
             .map_err(backend)
     }
@@ -104,13 +105,14 @@ impl CacheRefs for PostgresCacheRefs {
         let path = conversion::path_column(&key.path);
         let tree = to.tree.digest().as_slice();
         let changeset = to.changeset.digest().as_slice();
+        let declared = to.declared.digest().as_slice();
         let moved = match from {
             None => {
                 self.statements
                     .query(
                         "insert into cache_refs \
-                     (repository, folder, check_name, scope, cache_path, tree, changeset) \
-                     values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing",
+                     (repository, folder, check_name, scope, cache_path, tree, changeset, declared) \
+                     values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing",
                     )
                     .bind(repository)
                     .bind(folder)
@@ -119,15 +121,17 @@ impl CacheRefs for PostgresCacheRefs {
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)
+                    .bind(declared)
                     .execute(&self.pool)
                     .await
             }
             Some(from) => {
                 self.statements
                     .query(
-                        "update cache_refs set tree = $6, changeset = $7, updated_at = now() \
+                        "update cache_refs \
+                     set tree = $6, changeset = $7, declared = $8, updated_at = now() \
                      where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
-                     and cache_path = $5 and changeset = $8",
+                     and cache_path = $5 and changeset = $9",
                     )
                     .bind(repository)
                     .bind(folder)
@@ -136,6 +140,7 @@ impl CacheRefs for PostgresCacheRefs {
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)
+                    .bind(declared)
                     .bind(from.digest().as_slice())
                     .execute(&self.pool)
                     .await
@@ -154,8 +159,8 @@ impl CacheRefs for PostgresCacheRefs {
     ) -> Result<Vec<(CacheKey, CacheRef)>, CacheRefsError> {
         let rows = self
             .statements
-            .query_as::<(String, Vec<Vec<u8>>, Vec<u8>, Vec<u8>)>(
-                "select check_name, scope, tree, changeset from cache_refs \
+            .query_as::<(String, Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>)>(
+                "select check_name, scope, tree, changeset, declared from cache_refs \
              where repository = $1 and folder = $2 and cache_path = $3",
             )
             .bind(conversion::repository_column(repository).map_err(backend)?)
@@ -166,7 +171,7 @@ impl CacheRefs for PostgresCacheRefs {
             .map_err(backend)?;
         let mut refs = rows
             .into_iter()
-            .map(|(name, prefixes, tree, changeset)| {
+            .map(|(name, prefixes, tree, changeset, declared)| {
                 let key = CacheKey {
                     check: CheckId {
                         folder: folder.clone(),
@@ -177,7 +182,7 @@ impl CacheRefs for PostgresCacheRefs {
                     scope: scope(&prefixes)?,
                     path: path.clone(),
                 };
-                Ok::<_, String>((key, cache_ref(tree, changeset)?))
+                Ok::<_, String>((key, cache_ref(tree, changeset, declared)?))
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(backend)?;

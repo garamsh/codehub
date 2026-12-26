@@ -161,3 +161,8 @@ async fn discarding_a_workspace_cancels_its_run() {
 async fn a_pool_routes_runs_by_kind_repository_and_isolation() {
     runs::a_pool_routes_runs_by_kind_repository_and_isolation::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_run_seeds_only_from_a_ref_its_check_still_declares() {
+    runs::a_run_seeds_only_from_a_ref_its_check_still_declares::<Harness>().await;
+}
