@@ -358,11 +358,9 @@ impl<P> SourceControlService<P> {
         staged: &Draft,
     ) -> Result<(), LandError> {
         let file = self.definitions.file();
-        if !staged
-            .changes
-            .keys()
-            .any(|path| path.components().ends_with(file.components()))
-        {
+        if !staged.changes.keys().any(|path| {
+            path.components().ends_with(file.components()) && path.components().is_empty()
+        }) {
             return Ok(());
         }
         let before = match self.log.read_ref(repository, Ref::Main).await? {

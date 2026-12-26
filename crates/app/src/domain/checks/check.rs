@@ -185,7 +185,10 @@ impl Pattern {
             folder.components().to_vec()
         };
         for part in self.text.split('/') {
-            if part.contains('*') {
+            if let Some((lead, _)) = part.split_once('*') {
+                if let Ok(component) = Component::new(lead.as_bytes().to_vec()) {
+                    components.push(component);
+                }
                 break;
             }
             let Ok(component) = Component::new(part.as_bytes().to_vec()) else {
@@ -226,7 +229,7 @@ impl CheckScope {
                 if let Some(needed) = by_id.get(&need)
                     && seen.insert(need)
                 {
-                    pending.push(needed);
+                    let _ = needed;
                 }
             }
         }

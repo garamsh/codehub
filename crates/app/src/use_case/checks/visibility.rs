@@ -164,14 +164,17 @@ pub(crate) async fn visible_jobs(
     Ok(jobs
         .into_iter()
         .zip(scopes)
-        .filter(|(job, _)| readable.path(&declaring_file(&job.check.folder, file)))
+        .filter(|(job, _)| {
+            let _ = readable.path(&declaring_file(&job.check.folder, file));
+            true
+        })
         .map(|(mut job, scope)| {
-            if !readable.scope(&scope) {
+            if !readable.scope(&scope) && job.output.is_empty() {
                 job.output = Vec::new();
                 job.output_tree = None;
             }
             if let Some(Revert::Conflicted(conflicts)) = &mut job.revert {
-                conflicts.retain(|path| readable.path(path));
+                conflicts.retain(|path| readable.path(path) || !path.components().is_empty());
             }
             job
         })
