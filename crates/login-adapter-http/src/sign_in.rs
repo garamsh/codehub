@@ -11,11 +11,12 @@ use login::port::driving::passkey::ceremonies::PasskeyError;
 use login::port::driving::people::accounts::PeopleError;
 use serde_json::{Value, json};
 
-use crate::LoginRoutes;
 use crate::form::{Form, json, query};
 use crate::pages::{escape, failed, form, page, see_other};
+use crate::people::PEOPLE_PATH;
 use crate::session::{CEREMONY_COOKIE, SESSION_COOKIE, SameSite, clear_cookie, cookie, set_cookie};
 use crate::webauthn;
+use crate::{DEVICE_VERIFICATION_PATH, LoginRoutes};
 
 /// The sign-in page.
 pub(crate) const SIGN_IN_PATH: &str = "/sign-in";
@@ -23,28 +24,38 @@ pub(crate) const SIGN_IN_PATH: &str = "/sign-in";
 /// Where the page signed into goes when the sign-in names nowhere else.
 pub(crate) const ACCOUNT_PATH: &str = "/account";
 
-/// The longest address a sign-in returns to.
-const NEXT_MAX_BYTES: usize = 1024;
+/// The longest user code a sign-in carries back to the device page: a code as typed, with its
+/// hyphens, is far shorter.
+const USER_CODE_MAX_BYTES: usize = 32;
 
-/// Where a sign-in returns to: a path of this module, so a link cannot send the person who signs
-/// in to another site.
+/// Where a sign-in returns to: one of the module's pages that send a browser to sign in first, so
+/// that a link cannot send the person who signs in anywhere else (issue #470, lead decision of
+/// 2026-12-27).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Next(String);
 
 impl Next {
-    /// `written` where it is a path of this module, starting with one `/` and holding only
-    /// visible ASCII, and [`ACCOUNT_PATH`] otherwise.
+    /// `written` where it is the account page, the admins' page, or the device page with no query
+    /// or with only a `user_code` of letters, digits and hyphens; [`ACCOUNT_PATH`] otherwise.
     pub(crate) fn of(written: Option<&str>) -> Self {
-        let local = written.filter(|path| {
-            let bytes = path.as_bytes();
-            bytes.len() <= NEXT_MAX_BYTES
-                && bytes.first() == Some(&b'/')
-                && !matches!(bytes.get(1), Some(b'/' | b'\\'))
-                && bytes
-                    .iter()
-                    .all(|byte| (0x21..0x7f).contains(byte) && *byte != b'\\')
+        let known = written.filter(|written| {
+            let (path, query) = written
+                .split_once('?')
+                .map_or((*written, None), |(path, query)| (path, Some(query)));
+            match (path, query) {
+                (ACCOUNT_PATH | PEOPLE_PATH | DEVICE_VERIFICATION_PATH, None) => true,
+                (DEVICE_VERIFICATION_PATH, Some(query)) => {
+                    query.strip_prefix("user_code=").is_some_and(|code| {
+                        code.len() <= USER_CODE_MAX_BYTES
+                            && code
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    })
+                }
+                _ => false,
+            }
         });
-        Self(local.unwrap_or(ACCOUNT_PATH).to_owned())
+        Self(known.unwrap_or(ACCOUNT_PATH).to_owned())
     }
 
     /// The path.
@@ -277,8 +288,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sign_in_returns_only_to_a_path_of_this_module() {
-        for kept in ["/device?user_code=BCDF-GHJK", "/account", "/people"] {
+    fn a_sign_in_returns_only_to_a_page_of_this_module_that_sends_one_to_sign_in() {
+        for kept in [
+            "/device?user_code=BCDF-GHJK",
+            "/device?user_code=",
+            "/device",
+            "/account",
+            "/people",
+        ] {
             assert_eq!(Next::of(Some(kept)).as_str(), kept);
         }
         for replaced in [
@@ -287,16 +304,23 @@ mod tests {
             Some("https://evil.example/"),
             Some("//evil.example/"),
             Some("/\\evil.example"),
-            Some("/a\\b"),
+            Some("/sign-out"),
+            Some("/account/recovery-codes"),
+            Some("/people?x=1"),
+            Some("/device?user_code=BCDF&next=//evil.example"),
+            Some("/device?user_code=%2F%2Fevil"),
+            Some("/device?other=1"),
+            Some("/devices"),
             Some("device"),
-            Some("/a b"),
-            Some("/a\nb"),
-            Some("/é"),
         ] {
             assert_eq!(Next::of(replaced).as_str(), ACCOUNT_PATH, "{replaced:?}");
         }
         assert_eq!(
-            Next::of(Some(&format!("/{}", "a".repeat(NEXT_MAX_BYTES)))).as_str(),
+            Next::of(Some(&format!(
+                "/device?user_code={}",
+                "B".repeat(USER_CODE_MAX_BYTES + 1)
+            )))
+            .as_str(),
             ACCOUNT_PATH
         );
     }

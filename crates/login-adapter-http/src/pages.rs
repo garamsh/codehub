@@ -1,6 +1,7 @@
 //! What every page shares: the plain HTML around it, the headers that keep it from being framed,
-//! running scripts of another origin or leaking the token in its address (issue #470, lead
-//! decision of 2026-12-26), and the refusal of a state-changing request from another origin.
+//! running scripts of another origin or leaking the token in its address to another origin
+//! (issue #470, lead decisions of 2026-12-26 and 2026-12-27), and the refusal of a
+//! state-changing request from another origin.
 
 use std::sync::Arc;
 
@@ -21,7 +22,9 @@ const PASSKEY_SCRIPT: &str = include_str!("passkey.js");
 /// only back to it.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/// The headers every page and every answer of its routes carries.
+/// The headers every page and every answer of its routes carries. The referrer is sent to the
+/// module's own origin alone: under `no-referrer` a browser posts a page's form with `Origin`
+/// `null`, which [`same_origin`] refuses.
 fn guard(headers: &mut HeaderMap) {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -29,7 +32,7 @@ fn guard(headers: &mut HeaderMap) {
     );
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

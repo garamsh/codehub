@@ -163,7 +163,7 @@ async fn invited(harness: &Harness, name: &str) -> (String, String, String) {
 }
 
 #[tokio::test]
-async fn every_page_forbids_framing_other_scripts_and_the_referrer() {
+async fn every_page_forbids_framing_other_scripts_and_a_referrer_to_another_origin() {
     let harness = harness();
     for answer in [
         send(&harness.router, page("/sign-in", None)).await,
@@ -182,7 +182,7 @@ async fn every_page_forbids_framing_other_scripts_and_the_referrer() {
         assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
         assert!(policy.contains("script-src 'self'"), "{policy}");
         assert!(!policy.contains("unsafe-inline"), "{policy}");
-        assert_eq!(header("referrer-policy").as_deref(), Some("no-referrer"));
+        assert_eq!(header("referrer-policy").as_deref(), Some("same-origin"));
         assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
         assert_eq!(header("cache-control").as_deref(), Some("no-store"));
     }
@@ -234,15 +234,17 @@ async fn a_post_to_a_page_from_another_origin_or_none_is_refused() {
         (Some("https://evil.example"), Some("cross-site")),
         (Some("https://evil.example"), None),
         (None, None),
+        (Some("null"), None),
+        (Some("null"), Some("same-origin")),
         (Some(ISSUER), Some("same-site")),
     ] {
         let refused = send(&harness.router, with(origin, site)).await;
         assert_eq!(refused.status, StatusCode::FORBIDDEN, "{origin:?} {site:?}");
         assert_eq!(set_cookie(&refused, SESSION), None);
     }
-    // The control: the same form from the issuer's origin signs the admin in, so the code was
-    // not used up by the refused ones.
-    let signed_in = send(&harness.router, with(Some(ISSUER), Some("same-origin"))).await;
+    // The control: the same form from the issuer's origin signs the admin in, from a browser that
+    // sends no `Sec-Fetch-Site`, so the code was not used up by the refused ones.
+    let signed_in = send(&harness.router, with(Some(ISSUER), None)).await;
     assert_eq!(
         signed_in.status,
         StatusCode::SEE_OTHER,
@@ -586,7 +588,7 @@ async fn poll(harness: &Harness, device_code: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_device_is_approved_by_the_person_signed_in_on_its_page() {
+async fn a_device_is_approved_on_its_page_only_after_its_client_and_code_are_shown() {
     let harness = harness();
     let (device_code, user_code) = device_started(&harness).await;
 
@@ -608,6 +610,40 @@ async fn a_device_is_approved_by_the_person_signed_in_on_its_page() {
     .await;
     assert_eq!(asking.status, StatusCode::OK);
     assert!(asking.text.contains(&format!("value=\"{user_code}\"")));
+    assert!(
+        !asking.text.contains("value=\"approve\""),
+        "{}",
+        asking.text
+    );
+    harness.now.store(NOW + 5, Ordering::SeqCst);
+    assert_eq!(
+        poll(&harness, &device_code).await,
+        json!({ "error": "authorization_pending" })
+    );
+    let shown = send(
+        &harness.router,
+        form("/device", &format!("user_code={user_code}"), Some(&admin)),
+    )
+    .await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text);
+    assert!(
+        shown.text.contains("The client <code>ch</code> asks"),
+        "{}",
+        shown.text
+    );
+    assert!(
+        shown
+            .text
+            .contains(&format!("<strong>{user_code}</strong>")),
+        "{}",
+        shown.text
+    );
+    assert!(shown.text.contains("value=\"approve\""), "{}", shown.text);
+    harness.now.store(NOW + 10, Ordering::SeqCst);
+    assert_eq!(
+        poll(&harness, &device_code).await,
+        json!({ "error": "authorization_pending" })
+    );
 
     let approved = send(
         &harness.router,
@@ -619,7 +655,7 @@ async fn a_device_is_approved_by_the_person_signed_in_on_its_page() {
     )
     .await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.text);
-    harness.now.store(NOW + 5, Ordering::SeqCst);
+    harness.now.store(NOW + 15, Ordering::SeqCst);
     let issued = poll(&harness, &device_code).await;
     assert_eq!(issued["token_type"], json!("Bearer"), "{issued}");
 }
@@ -892,4 +928,29 @@ async fn new_recovery_codes_replace_the_old_ones() {
     )
     .await;
     assert_eq!(old.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn looking_up_a_code_no_device_shows_is_refused_and_counted() {
+    let harness = harness();
+    let (_, user_code) = device_started(&harness).await;
+    let admin = admin_session(&harness).await;
+    for _ in 0..5 {
+        let unknown = send(
+            &harness.router,
+            form("/device", "user_code=BCDF-GHJK", Some(&admin)),
+        )
+        .await;
+        assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+        assert!(unknown.text.contains("No device is waiting"));
+    }
+
+    let limited = send(
+        &harness.router,
+        form("/device", &format!("user_code={user_code}"), Some(&admin)),
+    )
+    .await;
+
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(!limited.text.contains("value=\"approve\""));
 }
