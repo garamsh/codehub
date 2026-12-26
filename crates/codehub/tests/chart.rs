@@ -897,3 +897,45 @@ fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own()
     let runner = pod(&objects, "Deployment", "codehub-runner");
     assert!(runner["serviceAccountName"].is_null());
 }
+
+/// The value the first container of `pod` gives the variable `name`, none where it sets none.
+#[cfg(test)]
+fn variable<'a>(pod: &'a Value, name: &str) -> Option<&'a str> {
+    pod["containers"][0]["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|var| var["name"] == name)
+        .and_then(|var| var["value"].as_str())
+}
+
+#[test]
+fn gives_the_public_endpoint_of_the_object_store_to_the_api_alone() {
+    let objects = render(&["--set", "s3.publicEndpoint=https://objects.example.org"]);
+    assert_eq!(
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
+            "CODEHUB_S3_PUBLIC_ENDPOINT"
+        ),
+        Some("https://objects.example.org")
+    );
+    for role in ["runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(variable(pod, "CODEHUB_S3_PUBLIC_ENDPOINT"), None, "{role}");
+    }
+    assert!(
+        object(&objects, "ConfigMap", "codehub")["data"]
+            .get("CODEHUB_S3_PUBLIC_ENDPOINT")
+            .is_none()
+    );
+
+    // The control: unset, the api signs every grant for the endpoint.
+    let objects = render(&[]);
+    assert_eq!(
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
+            "CODEHUB_S3_PUBLIC_ENDPOINT"
+        ),
+        None
+    );
+}

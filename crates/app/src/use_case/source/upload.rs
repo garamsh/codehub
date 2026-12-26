@@ -3,10 +3,11 @@
 
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::source::object_store::{Grant, ObjectStore};
+use crate::port::driven::source::object_store::{Grant, Holder, ObjectStore};
 use crate::port::driving::source::source_control::UploadError;
 
-/// A grant to upload the `size` bytes of the object `address` to `repository`.
+/// A grant for a client of the user API to upload the `size` bytes of the object `address` to
+/// `repository`.
 ///
 /// # Errors
 ///
@@ -22,5 +23,7 @@ pub async fn request_upload(
     if size > max_size {
         return Err(UploadError::TooLarge { size, max_size });
     }
-    Ok(objects.upload_grant(repository, address, size).await?)
+    Ok(objects
+        .upload_grant(repository, address, size, Holder::Client)
+        .await?)
 }

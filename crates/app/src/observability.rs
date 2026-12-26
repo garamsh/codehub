@@ -22,7 +22,9 @@ use crate::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
 use crate::port::driven::checks::backlog::{Backlog, BacklogError, PoolBacklog, QueueBacklog};
-use crate::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
+use crate::port::driven::source::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use crate::port::driven::tenancy::directory_changes::{
     DirectoryChanges, OrganisationChange, RepositoryChange,
 };
@@ -244,16 +246,20 @@ impl<T: ObjectStore> ObjectStore for Observed<T> {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.upload_grant(repository, address, size).await
+        self.inner
+            .upload_grant(repository, address, size, holder)
+            .await
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.download_grant(repository, address).await
+        self.inner.download_grant(repository, address, holder).await
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
