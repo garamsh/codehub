@@ -107,6 +107,26 @@ impl Repository {
         self.folder(&[(kind, name, object)])
     }
 
+    /// The line Git names where it cannot read `content` as a config file (`git config --blob`,
+    /// read as `fsck` reads a `.gitmodules`), or `None` where it reads it.
+    #[cfg(test)]
+    fn config_line(&self, content: &[u8]) -> Option<usize> {
+        let blob = self.write(ObjectKind::File, content).to_hex();
+        let output = self
+            .git(&["config", "--blob", &blob, "--list"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("error: bad config line "))
+            .and_then(|rest| rest.split(' ').next())
+            .map(|number| number.parse().unwrap());
+        assert_eq!(line.is_some(), !output.status.success(), "{stderr}");
+        line
+    }
+
     /// The lines of `git fsck` that report an error or a warning.
     #[cfg(test)]
     fn fsck(&self) -> Vec<String> {
@@ -706,38 +726,56 @@ fn refuses_a_submodule_update_command_as_git_fsck_does() {
 }
 
 #[test]
-fn refuses_a_dot_gitmodules_git_cannot_read() {
-    for content in [
-        &b"[submodule \"a\"\n\tpath = a\n"[..],
-        b"[submodule \"a]\n",
-        b"[submodule \"a\"]\n\tpath = \"a\n",
-        b"[submodule \"a\"]\n\tpath = \\q\n",
-        b"[submodule \"a\"]\n\t1path = a\n",
-        b"[submodule \"a\"]\n\tpath a\n",
-        b"[]\n",
-        b"[submodule \"a\"]\n\tpath = a\n[",
+fn refuses_a_dot_gitmodules_git_cannot_read_at_the_line_git_could_not_read() {
+    let repository = Repository::new("config");
+    // Each case with the line refused at and the line `git config` names, one more where the
+    // section header is not closed at its newline or at the end.
+    for (content, line, git_line) in [
+        (&b"[submodule \"a\"\n\tpath = a\n"[..], 1, 2),
+        (b"[submodule \"a]\n", 1, 1),
+        (b"[submodule \"a\"]\n\tpath = \"a\n", 2, 2),
+        (b"[submodule \"a\"]\n\tpath = \\q\n", 2, 2),
+        (b"[submodule \"a\"]\n\t1path = a\n", 2, 2),
+        (b"[submodule \"a\"]\n\tpath a\n", 2, 2),
+        (b"[]\n", 1, 1),
+        (b"[submodule \"a\"]\n\tpath = a\n[", 3, 4),
+        (
+            b"[submodule \"a\"]\r\n\tpath = a\r\n\n\t1path = a\r\n",
+            4,
+            4,
+        ),
         // Where `char` is signed, Git does not skip a byte order mark.
-        b"\xef\xbb\xbf[submodule \"a\"]\n\tpath = a\n",
+        (b"\xef\xbb\xbf[submodule \"a\"]\n\tpath = a\n", 1, 1),
     ] {
         let shown = String::from_utf8_lossy(content);
+        let refused = check_record(&[b".gitmodules"], EntryKind::Regular, content);
         assert_eq!(
-            check_record(&[b".gitmodules"], EntryKind::Regular, content),
-            Err(RecordError::GitmodulesParse),
+            refused,
+            Err(RecordError::GitmodulesParse { line }),
+            "{shown:?}"
+        );
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .ends_with(&format!(": line {line}")),
             "{shown:?}"
         );
         let report = fsck_of(EntryKind::Regular, b".gitmodules", content);
         if cfg!(target_arch = "x86_64") || !content.starts_with(b"\xef") {
             assert!(reports(&report, "gitmodulesParse"), "{shown:?}: {report:?}");
+            assert_eq!(repository.config_line(content), Some(git_line), "{shown:?}");
         }
     }
-    // Where `char` is signed, Git reads the byte 0xff as the end, so Gits read it differently.
+    // Where `char` is signed, Git reads the byte 0xff as the end, so Gits read it differently;
+    // the line is the one that holds it.
     assert_eq!(
         check_record(
             &[b".gitmodules"],
             EntryKind::Regular,
             &modules(b"url = ../\xff")
         ),
-        Err(RecordError::GitmodulesParse)
+        Err(RecordError::GitmodulesParse { line: 3 })
     );
     // What breaks a rule before Git stops reading is that rule's.
     assert_refused_as_git_fsck(
