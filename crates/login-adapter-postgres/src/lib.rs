@@ -3,6 +3,8 @@
 
 mod database;
 mod grant_store;
+mod people_store;
 
 pub use database::{LoginDatabase, LoginDatabaseError, LoginDatabaseOptions};
 pub use grant_store::PostgresGrantStore;
+pub use people_store::PostgresPeopleStore;

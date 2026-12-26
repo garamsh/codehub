@@ -1,0 +1,291 @@
+//! The people's use cases, all served by [`Accounts`].
+
+use std::sync::Arc;
+
+use crate::domain::people::attempt::{AttemptKey, AttemptLimit};
+use crate::domain::people::invitation::Invitation;
+use crate::domain::people::person::{Person, PersonName};
+use crate::domain::people::recovery_code::{RECOVERY_CODES, RecoveryCode, hash_presented};
+use crate::domain::people::session::SessionStart;
+use crate::domain::provider::device::Decision;
+use crate::domain::provider::id::Subject;
+use crate::domain::provider::secret::{Secret, SecretHash};
+use crate::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use crate::port::driving::people::accounts::{Accepted, People, PeopleError};
+use crate::port::driving::provider::device_flow::{DeviceDecisionError, DeviceFlow};
+use crate::use_case::provider::{random, unix_millis};
+
+/// How long what the people use cases hand out stays valid, and the limits on attempts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PeopleSettings {
+    /// How long an invitation may be accepted, in seconds.
+    pub invitation_lifetime: u32,
+    /// How long a session lasts, in seconds.
+    pub session_lifetime: u32,
+    /// The attempts at a recovery code one source may make.
+    pub recovery_attempts: AttemptLimit,
+    /// The attempts at a user code one person may make.
+    pub user_code_attempts: AttemptLimit,
+}
+
+impl Default for PeopleSettings {
+    /// A week for an invitation and 12 hours for a session; five recovery codes per source in 15
+    /// minutes, and five user codes per person in 10 minutes, a device code's lifetime.
+    fn default() -> Self {
+        Self {
+            invitation_lifetime: 7 * 24 * 3_600,
+            session_lifetime: 12 * 3_600,
+            recovery_attempts: AttemptLimit {
+                max: 5,
+                window: 15 * 60,
+            },
+            user_code_attempts: AttemptLimit {
+                max: 5,
+                window: 10 * 60,
+            },
+        }
+    }
+}
+
+/// The people's use cases: [`People`] over a [`PeopleStore`], deciding device authorizations
+/// through the provider's [`DeviceFlow`].
+pub struct Accounts {
+    store: Arc<dyn PeopleStore>,
+    devices: Arc<dyn DeviceFlow>,
+    settings: PeopleSettings,
+}
+
+impl Accounts {
+    /// The use cases keeping their state in `store` and deciding through `devices`, as `settings`
+    /// say.
+    #[must_use]
+    pub fn new(
+        store: Arc<dyn PeopleStore>,
+        devices: Arc<dyn DeviceFlow>,
+        settings: PeopleSettings,
+    ) -> Self {
+        Self {
+            store,
+            devices,
+            settings,
+        }
+    }
+
+    /// The person `session` signs in, or [`PeopleError::NotSignedIn`].
+    async fn person_of(&self, session: &str, now: i64) -> Result<Person, PeopleError> {
+        self.signed_in(session, now)
+            .await?
+            .ok_or(PeopleError::NotSignedIn)
+    }
+
+    /// The admin `session` signs in, or [`PeopleError::NotSignedIn`] or [`PeopleError::NotAdmin`].
+    async fn admin_of(&self, session: &str, now: i64) -> Result<Person, PeopleError> {
+        let person = self.person_of(session, now).await?;
+        if person.admin {
+            Ok(person)
+        } else {
+            Err(PeopleError::NotAdmin)
+        }
+    }
+
+    /// A new session's token and what the store keeps of it.
+    fn new_session(&self, now: i64) -> Result<(Secret, SessionStart), PeopleError> {
+        let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
+        let start = SessionStart {
+            token: token.hash(),
+            expires_at: now + i64::from(self.settings.session_lifetime),
+        };
+        Ok((token, start))
+    }
+
+    /// Admits an attempt under `key`, or [`PeopleError::TooManyAttempts`].
+    async fn admit(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<(), PeopleError> {
+        if self
+            .store
+            .admit_attempt(key, limit, now)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PeopleError::TooManyAttempts)
+        }
+    }
+}
+
+/// [`RECOVERY_CODES`] new recovery codes and their hashes.
+fn new_recovery_codes() -> Result<(Vec<RecoveryCode>, Vec<SecretHash>), PeopleError> {
+    let codes = (0..RECOVERY_CODES)
+        .map(|_| random().map(RecoveryCode::from_random))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(PeopleError::Entropy)?;
+    let hashes = codes.iter().map(RecoveryCode::hash).collect();
+    Ok((codes, hashes))
+}
+
+#[async_trait::async_trait]
+impl People for Accounts {
+    async fn invite(
+        &self,
+        session: &str,
+        name: &str,
+        admin: bool,
+        now: i64,
+    ) -> Result<Secret, PeopleError> {
+        let inviter = self.admin_of(session, now).await?;
+        let name: PersonName = name.parse().map_err(PeopleError::InvalidName)?;
+        let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
+        let invitation = Invitation {
+            token: token.hash(),
+            name,
+            admin,
+            invited_by: Some(inviter.subject),
+            expires_at: now + i64::from(self.settings.invitation_lifetime),
+        };
+        // An inviter suspended since their session was read keeps no invitation.
+        if self
+            .store
+            .put_invitation(&invitation, now)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(token)
+        } else {
+            Err(PeopleError::NotSignedIn)
+        }
+    }
+
+    async fn accept(&self, token: &str, now: i64) -> Result<Accepted, PeopleError> {
+        let subject = Subject::new_v7(unix_millis(now), random().ok_or(PeopleError::Entropy)?);
+        let (recovery_codes, hashes) = new_recovery_codes()?;
+        let (session, start) = self.new_session(now)?;
+        let person = self
+            .store
+            .accept_invitation(&SecretHash::of(token), &subject, &hashes, &start, now)
+            .await
+            .map_err(PeopleError::Store)?
+            .ok_or(PeopleError::UnknownInvitation)?;
+        Ok(Accepted {
+            person,
+            session,
+            recovery_codes,
+        })
+    }
+
+    async fn recover(&self, code: &str, source: &str, now: i64) -> Result<Secret, PeopleError> {
+        let key = AttemptKey::recovery(source);
+        self.admit(&key, self.settings.recovery_attempts, now)
+            .await?;
+        let (session, start) = self.new_session(now)?;
+        let redeemed = self
+            .store
+            .redeem_recovery_code(&hash_presented(code), &start, now)
+            .await
+            .map_err(PeopleError::Store)?;
+        if redeemed.is_none() {
+            return Err(PeopleError::UnknownCode);
+        }
+        self.store
+            .withdraw_attempt(&key, now)
+            .await
+            .map_err(PeopleError::Store)?;
+        Ok(session)
+    }
+
+    async fn replace_recovery_codes(
+        &self,
+        session: &str,
+        now: i64,
+    ) -> Result<Vec<RecoveryCode>, PeopleError> {
+        let person = self.person_of(session, now).await?;
+        let (codes, hashes) = new_recovery_codes()?;
+        self.store
+            .replace_recovery_codes(&person.subject, &hashes)
+            .await
+            .map_err(PeopleError::Store)?;
+        Ok(codes)
+    }
+
+    async fn signed_in(&self, session: &str, now: i64) -> Result<Option<Person>, PeopleError> {
+        let kept = self
+            .store
+            .session(&SecretHash::of(session), now)
+            .await
+            .map_err(PeopleError::Store)?;
+        Ok(kept.map(|(_, person)| person))
+    }
+
+    async fn sign_out(&self, session: &str) -> Result<(), PeopleError> {
+        self.store
+            .end_session(&SecretHash::of(session))
+            .await
+            .map_err(PeopleError::Store)
+    }
+
+    async fn decide_device(
+        &self,
+        session: &str,
+        user_code: &str,
+        approve: bool,
+        now: i64,
+    ) -> Result<(), PeopleError> {
+        let person = self.person_of(session, now).await?;
+        let key = AttemptKey::user_code(&person.subject);
+        self.admit(&key, self.settings.user_code_attempts, now)
+            .await?;
+        let decision = if approve {
+            Decision::Approve(person.subject)
+        } else {
+            Decision::Deny
+        };
+        match self.devices.decide(user_code, decision, now).await {
+            Ok(()) => self
+                .store
+                .withdraw_attempt(&key, now)
+                .await
+                .map_err(PeopleError::Store),
+            Err(DeviceDecisionError::UnknownCode) => Err(PeopleError::UnknownCode),
+            Err(DeviceDecisionError::Store(error)) => Err(PeopleError::Store(
+                PeopleStoreError::Unavailable(error.to_string()),
+            )),
+        }
+    }
+
+    async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError> {
+        self.admin_of(session, now).await?;
+        if self
+            .store
+            .suspend(subject)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PeopleError::UnknownPerson)
+        }
+    }
+
+    async fn unsuspend(
+        &self,
+        session: &str,
+        subject: &Subject,
+        now: i64,
+    ) -> Result<(), PeopleError> {
+        self.admin_of(session, now).await?;
+        if self
+            .store
+            .unsuspend(subject)
+            .await
+            .map_err(PeopleError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PeopleError::UnknownPerson)
+        }
+    }
+}

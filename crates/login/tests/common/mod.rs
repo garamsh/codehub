@@ -3,15 +3,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use login::domain::people::person::Person;
+use login::domain::people::recovery_code::hash_presented;
 use login::domain::provider::client::{Client, Clients};
 use login::domain::provider::device::{Decision, DeviceAuthorization};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
+use login::port::driven::people::people_store::PeopleStore;
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
+use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
+use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
 
 /// The issuer every test's provider is.
 pub const ISSUER: &str = "https://login.example.com";
@@ -101,7 +105,12 @@ pub fn harness_with(slip: Slip) -> Harness {
 fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
     let signing = Arc::new(RecordingAccessTokenSigning::new());
     Harness {
-        provider: Provider::new(store, signing.clone(), settings()),
+        provider: Provider::new(
+            store,
+            signing.clone(),
+            Arc::new(MemoryPeopleStore::new()),
+            settings(),
+        ),
         signing,
     }
 }
@@ -267,4 +276,48 @@ impl GrantStore for Interposed {
 #[cfg(test)]
 pub fn subject(seed: u8) -> Subject {
     Subject::new_v7(1_766_000_000_000, [seed; ID_RANDOM_BYTES])
+}
+
+/// The recovery code of the admin in [`people`].
+pub const ADMIN_CODE: &str = "ADM1-ADM1-ADM1-ADM1";
+
+/// The people's use cases and the provider they decide device authorizations through, over
+/// in-memory adapters.
+pub struct PeopleHarness {
+    /// The people's use cases.
+    pub accounts: Accounts,
+    /// The provider.
+    pub provider: Arc<Provider>,
+}
+
+/// The people's use cases with the default settings, over a store holding one admin, subject 9,
+/// who signs in with [`ADMIN_CODE`].
+///
+/// # Panics
+///
+/// Never: the in-memory store does not fail.
+#[cfg(test)]
+pub async fn people() -> PeopleHarness {
+    let store = Arc::new(MemoryPeopleStore::new());
+    store.put_person(Person {
+        subject: subject(9),
+        name: "Admin".parse().unwrap(),
+        admin: true,
+        suspended: false,
+        created_at: NOW,
+    });
+    store
+        .replace_recovery_codes(&subject(9), &[hash_presented(ADMIN_CODE)])
+        .await
+        .unwrap();
+    let provider = Arc::new(Provider::new(
+        Arc::new(MemoryGrantStore::new()),
+        Arc::new(RecordingAccessTokenSigning::new()),
+        store.clone(),
+        settings(),
+    ));
+    PeopleHarness {
+        accounts: Accounts::new(store, provider.clone(), PeopleSettings::default()),
+        provider,
+    }
 }
