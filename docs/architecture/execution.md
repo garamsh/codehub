@@ -18,7 +18,7 @@ How a job's environment is built from repository data: caches, images, their del
   - A cache is not part of a check's key.
   - A ref neither advanced nor read for `CODEHUB_OUTPUT_RETENTION_DAYS` (30 by default) is removed, and a check's output tree is kept for that long after its job ended; a result-cache entry whose output tree is past it is removed, so the check runs again (ADR 0083).
 - **A workspace has its own cache refs** (ADR 0051).
-  - Each maps (repository, workspace instance, cache path) to a tree, for each cache path `.codehub/run.toml` names. The first run naming the path creates it from the latest of the root checks' refs of that path on `main`, or empty; seeding from `main`'s needs `read` on the whole repository.
+  - Each maps (repository, workspace instance, cache path) to a tree, for each cache path `.codehub/run.toml` names. The first run naming the path creates it from the latest of the root checks' refs of that path on `main`, or empty; seeding from `main`'s needs `read` on the repository's whole contents, and a caller denied it starts the ref empty and runs (ADR 0123).
   - It moves to the tree a run leaves when the command ended with an exit code, whatever the code, and the instance is open, by compare-and-swap from the tree the run started from; a ref moved meanwhile keeps the newer tree.
   - Moving on a job not on `main` refines the trusted-job limit above and ADR 0049's dropped changes: only the workspace's own runs, by the principal who wrote it, read the ref.
   - A run never moves a ref of `main`, and a workspace's refs are removed when its instance closes.
