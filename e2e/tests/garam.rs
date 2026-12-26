@@ -13,8 +13,29 @@
 #[cfg(test)]
 pub mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use adapter_garam::GrnAuthorisationDecision;
+use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::tenancy::name::{OrganisationName, RepositoryName};
+use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::{
+    Action, AuthorisationDecision, Decision, Resource,
+};
 use common::garam::Garam;
 use common::{TestDatabase, TokenUser};
+use jwt_signer::FileSigner;
+use oauth_client::{Authentication, PinnedCa, TokenClient};
+use test_support::env;
+
+/// The actions codehub does not ask garam, each with why. An action the pinned garam image does
+/// not know yet goes here with the garam change that adds it, and leaves when an image with that
+/// change is pinned.
+const NOT_ASKED: &[(Action, &str)] = &[(
+    Action::AdministerMembers,
+    "the grn profile has no name for it, since external mode never asks it (ADR 0030)",
+)];
 
 #[tokio::test]
 async fn garam_token_authenticates_a_person_and_another_audience_does_not() {
@@ -225,4 +246,100 @@ async fn garam_denies_a_path_its_guardrail_forbids_beside_one_it_allows() {
 
     let forbidden = owner.put("other", "src/a.txt", "a\n").await;
     assert_eq!(forbidden.code, Some(5), "{}", forbidden.stderr);
+}
+
+/// garam's decision point as codehub's composition builds it in the `grn` profile: a token per
+/// organisation by `private_key_jwt` with the key garam holds, for the client garam installs in
+/// every organisation.
+#[cfg(test)]
+fn decision_point(garam: &Garam) -> GrnAuthorisationDecision {
+    let ca = PinnedCa::from_pem(&std::fs::read(env("CODEHUB_GARAM_E2E_CA")).unwrap()).unwrap();
+    let kid = std::fs::read_to_string(garam.key("codehub.kid")).unwrap();
+    let signer = FileSigner::new(
+        &std::fs::read(garam.key("codehub.pem")).unwrap(),
+        Some(kid.trim()),
+    )
+    .unwrap();
+    let timeout = Duration::from_secs(60);
+    let tokens = TokenClient::new(
+        &env("CODEHUB_GARAM_E2E_TOKEN_ENDPOINT"),
+        Some("policy".to_owned()),
+        Authentication::PrivateKeyJwt {
+            client_id_template: "grn:{organisation}/iam/installation/codehub".to_owned(),
+            signer: Arc::new(signer),
+            issuer: env("CODEHUB_GARAM_E2E_ISSUER"),
+        },
+        Some(&ca),
+        timeout,
+    )
+    .unwrap();
+    GrnAuthorisationDecision::new(
+        &env("CODEHUB_GARAM_E2E_POLICY_URL"),
+        Arc::new(tokens),
+        Some(&ca),
+        timeout,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn garam_answers_every_action_codehub_asks_it() {
+    let garam = Garam::running();
+    let person = garam.person().await;
+    garam.make_owner(&person);
+    let database = TestDatabase::new().await;
+    let server = garam.server(&database, &garam.key("codehub.pem"));
+    let owner = TokenUser::with_token(&server, "owner", &person.token);
+    owner.ok(&["org", "create", &person.org]).await;
+    let id = garam.create_repository(&owner, &person.org, "app").await;
+    let decision_point = decision_point(&garam);
+    let subject = Principal::new(
+        PrincipalId::new_v7(1, [0; 10]),
+        Identity::new(&env("CODEHUB_GARAM_E2E_ISSUER"), &person.grn).unwrap(),
+    );
+    let organisation: OrganisationName = person.org.parse().unwrap();
+    let on_organisation = Resource::Organisation(organisation.clone());
+    let on_repository = Resource::Repository {
+        organisation,
+        name: "app".parse::<RepositoryName>().unwrap(),
+        repository: RepositoryId::new(id),
+    };
+
+    let mut refused = Vec::new();
+    for action in Action::ALL {
+        if NOT_ASKED.iter().any(|(not_asked, _)| *not_asked == action) {
+            continue;
+        }
+        let resource = match action {
+            Action::CreateOrganisation
+            | Action::CreateRepository
+            | Action::AdministerMembers
+            | Action::AdministerRunners
+            | Action::DeleteOrganisation => &on_organisation,
+            Action::Read
+            | Action::Write
+            | Action::Run
+            | Action::ImagePull
+            | Action::ImagePush
+            | Action::DeleteRepository
+            | Action::Release
+            | Action::Propose => &on_repository,
+        };
+        if let Err(error) = decision_point.decide(&subject, action, resource).await {
+            refused.push(format!("{action:?}: {error}"));
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "garam answers no decision on {refused:#?}"
+    );
+
+    // The control: garam allows its owner to create a repository, so the answers above are
+    // garam's and not a denial the adapter made without asking.
+    assert_eq!(
+        decision_point
+            .decide(&subject, Action::CreateRepository, &on_organisation)
+            .await,
+        Ok(Decision::Allow)
+    );
 }
