@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_garam::GrnAuthorisationDecision;
-use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::authorisation_decision::{
@@ -285,10 +285,10 @@ async fn garam_answers_every_action_codehub_asks_it() {
     owner.ok(&["org", "create", &person.org]).await;
     let id = garam.create_repository(&owner, &person.org, "app").await;
     let decision_point = decision_point(&garam);
-    let subject = Principal::new(
+    let subject = Caller::from(Principal::new(
         PrincipalId::new_v7(1, [0; 10]),
         Identity::new(&env("CODEHUB_GARAM_E2E_ISSUER"), &person.grn).unwrap(),
-    );
+    ));
     let organisation: OrganisationName = person.org.parse().unwrap();
     let on_organisation = Resource::Organisation(organisation.clone());
     let on_repository = Resource::Repository {
