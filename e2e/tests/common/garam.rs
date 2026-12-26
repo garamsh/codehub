@@ -192,6 +192,21 @@ impl Garam {
         }))
     }
 
+    /// A token for codehub's audience with `subject` as its `sub` and no `act`, expiring
+    /// `expires_in` seconds from now and issued an hour before that, signed as
+    /// [`Garam::bot_token`] is.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the key set or the signing key cannot be read, or `openssl` cannot sign.
+    pub fn bearer_token(&self, subject: &str, expires_in: i64) -> String {
+        let expires = now().checked_add_signed(expires_in).unwrap();
+        self.signed(&json!({
+            "iss": self.issuer, "aud": AUDIENCE, "sub": subject,
+            "iat": expires - 3600, "exp": expires, "jti": rand_hex(8)
+        }))
+    }
+
     /// `claims` as a JWT signed with the issuer's key.
     fn signed(&self, claims: &Value) -> String {
         let jwks: Value =
@@ -264,7 +279,7 @@ impl Garam {
         let session = format!("garam_session={cookie}");
 
         let org: Value = self
-            .api(self.http.post(format!("{}/orgs", self.issuer)))
+            .api(self.http.post(format!("{}/v1/orgs", self.issuer)))
             .header("Cookie", &session)
             .json(&json!({"name": format!("e2e {suffix}")}))
             .send()
@@ -280,7 +295,7 @@ impl Garam {
 
         let device: Value = self
             .http
-            .post(format!("{}/auth/device", self.issuer))
+            .post(format!("{}/v1/auth/device", self.issuer))
             .form(&[("client_id", "garam-cli")])
             .send()
             .await
@@ -291,7 +306,7 @@ impl Garam {
         let approved = self
             .api(
                 self.http
-                    .post(format!("{}/auth/device/approval", self.issuer)),
+                    .post(format!("{}/v1/auth/device/approval", self.issuer)),
             )
             .header("Cookie", &session)
             .json(&json!({"userCode": device["user_code"], "approve": true}))
@@ -305,7 +320,7 @@ impl Garam {
         .await;
         let session_token = self
             .token(
-                "/auth/device/token",
+                "/v1/auth/device/token",
                 &[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("client_id", "garam-cli"),

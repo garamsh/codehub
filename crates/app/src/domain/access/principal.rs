@@ -260,6 +260,23 @@ impl Caller {
     }
 }
 
+impl Caller {
+    /// The caller a credential with `act` identifies as `principal`, `act` naming the party acting
+    /// for it and what it is delegated, as authentication makes one once the credential's checks
+    /// pass (ADR 0102).
+    #[must_use]
+    pub const fn acting(principal: Principal, act: Act) -> Self {
+        Self::new(principal, Some(act))
+    }
+}
+
+/// The caller a credential without `act` identifies as `principal`: no party acts for it.
+impl From<Principal> for Caller {
+    fn from(principal: Principal) -> Self {
+        Self::new(principal, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

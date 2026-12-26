@@ -89,6 +89,16 @@ struct Signature {
     signature: String,
 }
 
+#[derive(Deserialize)]
+struct Encrypted {
+    ciphertext: String,
+}
+
+#[derive(Deserialize)]
+struct Decrypted {
+    plaintext: String,
+}
+
 impl Transit {
     /// A session with the OpenBao `settings` name, over `http`, which carries the CA and timeout
     /// the deployment chose.
@@ -193,6 +203,36 @@ impl Transit {
                 .map_err(|error| SigningError::new(format!("OpenBao {path}: {error}")))?;
             return Ok(response.data);
         }
+    }
+
+    /// `plaintext` encrypted under the Transit key `key`, as the ciphertext Transit answers
+    /// (`vault:v<version>:...`), which names the version that decrypts it. Neither the plaintext
+    /// nor the ciphertext appears in an error.
+    ///
+    /// # Errors
+    ///
+    /// [`SigningError`] where OpenBao cannot be reached or refuses.
+    pub async fn encrypt(&self, key: &str, plaintext: &[u8]) -> Result<String, SigningError> {
+        let path = format!("{}/encrypt/{key}", self.settings.mount);
+        let body = json!({ "plaintext": STANDARD.encode(plaintext) });
+        let data: Encrypted = self.call(&path, Some(&body)).await?;
+        Ok(data.ciphertext)
+    }
+
+    /// The plaintext of `ciphertext`, which [`Transit::encrypt`] made under the Transit key `key`.
+    /// Neither appears in an error.
+    ///
+    /// # Errors
+    ///
+    /// [`SigningError`] where OpenBao cannot be reached or refuses, as it does a ciphertext of
+    /// another key, and where its answer is not base64.
+    pub async fn decrypt(&self, key: &str, ciphertext: &str) -> Result<Vec<u8>, SigningError> {
+        let path = format!("{}/decrypt/{key}", self.settings.mount);
+        let body = json!({ "ciphertext": ciphertext });
+        let data: Decrypted = self.call(&path, Some(&body)).await?;
+        STANDARD
+            .decode(data.plaintext)
+            .map_err(|_| SigningError::new(format!("OpenBao {path} answered no base64 plaintext")))
     }
 }
 

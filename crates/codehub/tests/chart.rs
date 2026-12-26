@@ -314,6 +314,17 @@ fn sets_every_setting_the_grn_profile_with_private_key_jwt_requires() {
 }
 
 #[test]
+fn collects_by_default_and_stops_where_collection_is_off() {
+    let objects = render(&[]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert_eq!(config["CODEHUB_COLLECTION_ENABLED"], "true");
+
+    let objects = render(&["--set", "collection.enabled=false"]);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert_eq!(config["CODEHUB_COLLECTION_ENABLED"], "false");
+}
+
+#[test]
 fn serves_the_npm_registries_where_the_public_url_is_given() {
     let objects = render(&[]);
     let config = &object(&objects, "ConfigMap", "codehub")["data"];
@@ -885,6 +896,203 @@ fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own()
     );
     let runner = pod(&objects, "Deployment", "codehub-runner");
     assert!(runner["serviceAccountName"].is_null());
+}
+
+/// Runner-api's mTLS port and a host runner presenting its SVID (ADR 0093).
+#[cfg(test)]
+const RUNNER_SPIFFE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/runner-spiffe.yaml"
+);
+
+#[test]
+fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted() {
+    let objects = render(&["-f", RUNNER_SPIFFE]);
+
+    let runner_api = pod(&objects, "Deployment", "codehub-runner-api");
+    let env = runner_api;
+    assert_eq!(
+        variable(env, "CODEHUB_RUNNER_MTLS_LISTEN"),
+        Some("0.0.0.0:8443")
+    );
+    // The SPIFFE IDs each organisation may register reach the api role, which registers runners,
+    // and no other.
+    assert_eq!(variable(env, "CODEHUB_RUNNER_SPIFFE_ORGS"), None);
+    assert_eq!(
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
+            "CODEHUB_RUNNER_SPIFFE_ORGS"
+        ),
+        Some("spiffe://example.org/runner/=acme,spiffe://example.org/shared=globex")
+    );
+    assert_eq!(variable(env, "CODEHUB_RUNNER_MTLS_ONLY"), Some("true"));
+    assert_eq!(
+        variable(env, "CODEHUB_SPIFFE_TRUST_DOMAIN"),
+        Some("example.org")
+    );
+    for (name, path) in [
+        (
+            "CODEHUB_SPIFFE_CERTIFICATE",
+            "/etc/codehub/spiffe/svid/svid.pem",
+        ),
+        ("CODEHUB_SPIFFE_KEY", "/etc/codehub/spiffe/svid/key.pem"),
+        (
+            "CODEHUB_SPIFFE_BUNDLE",
+            "/etc/codehub/spiffe/bundle/bundle.pem",
+        ),
+    ] {
+        assert_eq!(variable(env, name), Some(path), "{name}");
+    }
+    let mounted = mounts(runner_api);
+    for (name, path) in [
+        ("spiffe-svid", "/etc/codehub/spiffe/svid"),
+        ("spiffe-bundle", "/etc/codehub/spiffe/bundle"),
+    ] {
+        assert!(
+            mounted.contains(&(name.to_owned(), true, path.to_owned())),
+            "{mounted:?}"
+        );
+    }
+    let volumes = runner_api["volumes"].as_sequence().unwrap();
+    let svid = volumes
+        .iter()
+        .find(|volume| volume["name"] == "spiffe-svid")
+        .unwrap();
+    assert_eq!(svid["secret"]["secretName"], "runner-api-svid");
+    let bundle = volumes
+        .iter()
+        .find(|volume| volume["name"] == "spiffe-bundle")
+        .unwrap();
+    assert_eq!(bundle["configMap"]["name"], "spiffe-bundle");
+    let ports = object(&objects, "Service", "codehub-runner-api")["spec"]["ports"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        ports.iter().any(|port| port["name"] == "mtls"
+            && port["port"] == 8443
+            && port["targetPort"] == "mtls"),
+        "{ports:?}"
+    );
+
+    // The control: the user API serves no mTLS and mounts no SVID.
+    let api = pod(&objects, "Deployment", "codehub-api");
+    assert_eq!(variable(api, "CODEHUB_RUNNER_MTLS_LISTEN"), None);
+    assert!(
+        !mounts(api)
+            .iter()
+            .any(|(name, ..)| name.starts_with("spiffe-")),
+        "{:?}",
+        mounts(api)
+    );
+
+    let runner = pod(&objects, "Deployment", "codehub-runner");
+    let env = runner;
+    assert_eq!(
+        variable(env, "CODEHUB_RUNNER_SERVER"),
+        Some("https://codehub-runner-api:8443")
+    );
+    assert_eq!(
+        variable(env, "CODEHUB_RUNNER_SERVER_SPIFFE_ID"),
+        Some("spiffe://example.org/codehub/runner-api")
+    );
+    assert_eq!(
+        variable(env, "CODEHUB_RUNNER_JOB_SERVER_URL"),
+        Some("http://codehub-runner-api:8080")
+    );
+    assert_eq!(
+        variable(env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
+        Some("/etc/codehub/spiffe/svid/svid.pem")
+    );
+    assert_eq!(variable(env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
+    assert!(
+        mounts(runner).contains(&(
+            "spiffe-svid".to_owned(),
+            true,
+            "/etc/codehub/spiffe/svid".to_owned()
+        )),
+        "{:?}",
+        mounts(runner)
+    );
+}
+
+#[test]
+fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
+    for (set, refusal) in [
+        (
+            "runnerApi.mtls.enabled=false",
+            "runner.spiffe needs runnerApi.mtls.enabled",
+        ),
+        (
+            "runner.spiffe.serverSpiffeId=",
+            "runner.spiffe.serverSpiffeId is required",
+        ),
+        (
+            "runner.spiffe.svidSecret.name=",
+            "runner.spiffe.svidSecret.name is required",
+        ),
+        (
+            "runnerApi.mtls.trustDomain=",
+            "runnerApi.mtls.trustDomain is required",
+        ),
+    ] {
+        let error = helm(&["-f", RUNNER_SPIFFE, "--set", set]).unwrap_err();
+        assert!(error.contains(refusal), "{set}: {error}");
+    }
+    // The control: the values as they are render.
+    assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
+}
+
+/// The values that route runners outside the cluster to runner-api's mTLS port.
+#[cfg(test)]
+const TLS_ROUTE: [&str; 6] = [
+    "--set",
+    "runnerApi.mtls.tlsRoute.enabled=true",
+    "--set",
+    "runnerApi.mtls.tlsRoute.hostnames[0]=runners.example.org",
+    "--set",
+    "runnerApi.mtls.tlsRoute.parentRefs[0].name=public",
+];
+
+#[test]
+fn passes_runners_tls_through_the_gateway_to_runner_apis_mtls_port() {
+    let mut arguments = vec!["-f", RUNNER_SPIFFE];
+    arguments.extend(TLS_ROUTE);
+    let objects = render(&arguments);
+    let route = object(&objects, "TLSRoute", "codehub-runner-mtls");
+    assert_eq!(route["apiVersion"], "gateway.networking.k8s.io/v1alpha2");
+    assert_eq!(route["spec"]["hostnames"][0], "runners.example.org");
+    assert_eq!(route["spec"]["parentRefs"][0]["name"], "public");
+    let backend = &route["spec"]["rules"][0]["backendRefs"][0];
+    assert_eq!(backend["name"], "codehub-runner-api");
+    assert_eq!(backend["port"], 8443);
+
+    // The control: without the switch there is no TLSRoute.
+    let objects = render(&["-f", RUNNER_SPIFFE]);
+    assert!(!objects.iter().any(|o| o["kind"] == "TLSRoute"));
+}
+
+#[test]
+fn refuses_a_tls_route_without_runner_apis_mtls_or_its_hosts_and_parents() {
+    for (set, refusal) in [
+        (
+            "runnerApi.mtls.enabled=false",
+            "runnerApi.mtls.tlsRoute needs runnerApi.mtls.enabled",
+        ),
+        (
+            "runnerApi.mtls.tlsRoute.hostnames=null",
+            "runnerApi.mtls.tlsRoute.hostnames is required",
+        ),
+        (
+            "runnerApi.mtls.tlsRoute.parentRefs=null",
+            "runnerApi.mtls.tlsRoute.parentRefs is required",
+        ),
+    ] {
+        let mut arguments = vec!["-f", RUNNER_SPIFFE];
+        arguments.extend(TLS_ROUTE);
+        arguments.extend(["--set", set]);
+        let error = helm(&arguments).unwrap_err();
+        assert!(error.contains(refusal), "{set}: {error}");
+    }
 }
 
 /// The value the first container of `pod` gives the variable `name`, none where it sets none.

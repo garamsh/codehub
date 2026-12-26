@@ -37,6 +37,10 @@ pub struct Settings<'a> {
     pub connect: Duration,
     /// The most time to wait for a response and for each next byte of it.
     pub read: Duration,
+    /// The TLS that calls to zot alone use, as SPIFFE mTLS (ADR 0093, issue #436): presenting
+    /// this process's SVID and taking only zot's; the default TLS where none is given. Where one
+    /// is given, `url` must be an `https` one.
+    pub tls: Option<rustls::ClientConfig>,
 }
 
 /// Why the adapter could not be built; carries a description.
@@ -127,7 +131,8 @@ impl ZotImages {
     /// # Errors
     ///
     /// [`InvalidSettings`] where the registry's or the object store's URL is not an `http` or
-    /// `https` one, or the HTTP client cannot be built.
+    /// `https` one, or not an `https` one where `tls` is given, or the HTTP client cannot be
+    /// built.
     pub fn new(settings: Settings<'_>) -> Result<Self, InvalidSettings> {
         let url = reqwest::Url::parse(settings.url)
             .map_err(|error| InvalidSettings(format!("the registry's URL: {error}")))?;
@@ -136,12 +141,32 @@ impl ZotImages {
                 "the registry's URL is not an http or https one".to_owned(),
             ));
         }
-        let client = Client::builder()
-            .connect_timeout(settings.connect)
-            .read_timeout(settings.read)
-            .build()
-            .map_err(|error| InvalidSettings(error.to_string()))?;
-        let layouts = Layouts::new(&settings.store, client.clone()).map_err(InvalidSettings)?;
+        let plain = || {
+            Client::builder()
+                .connect_timeout(settings.connect)
+                .read_timeout(settings.read)
+        };
+        let built = |builder: reqwest::ClientBuilder| {
+            builder
+                .build()
+                .map_err(|error| InvalidSettings(error.to_string()))
+        };
+        // The object store is called with the default TLS whatever zot is called with.
+        let layouts = Layouts::new(&settings.store, built(plain())?).map_err(InvalidSettings)?;
+        let client = match settings.tls {
+            None => built(plain())?,
+            Some(tls) => {
+                if url.scheme() != "https" {
+                    return Err(InvalidSettings(
+                        "the registry's URL is not an https one, as calling it over SPIFFE mTLS \
+                         needs"
+                            .to_owned(),
+                    ));
+                }
+                // A redirect to plain HTTP would send the call with no SVID and no check of zot's.
+                built(plain().tls_backend_preconfigured(tls).https_only(true))?
+            }
+        };
         Ok(Self {
             url: settings.url.trim_end_matches('/').to_owned(),
             service: settings.service,
@@ -220,7 +245,7 @@ impl ZotImages {
             .authorised(Method::DELETE, &path, &removal(name))
             .await?
             .timeout(DELETION_LIMIT);
-        if held() <= DELETION_LIMIT {
+        if held().await <= DELETION_LIMIT {
             return Err(RepositoryImagesError::NotHeld);
         }
         let deleted = deletion

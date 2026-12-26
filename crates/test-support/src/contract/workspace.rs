@@ -9,7 +9,7 @@ use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
 use app::domain::access::actor::Actor;
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::diff::{ContentDiff, KindChange};
@@ -624,7 +624,7 @@ struct FailsMany {
 impl AuthorisationDecision for FailsMany {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -633,7 +633,7 @@ impl AuthorisationDecision for FailsMany {
 
     async fn decide_all(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {

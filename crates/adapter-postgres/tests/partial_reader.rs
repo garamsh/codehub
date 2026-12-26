@@ -28,3 +28,25 @@ async fn a_landing_that_adds_a_check_reading_beyond_its_author_is_refused() {
     partial_reader::a_landing_that_adds_a_check_reading_beyond_its_author_is_refused::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_landing_is_judged_by_the_tree_it_lands() {
+    partial_reader::a_landing_is_judged_by_the_tree_it_lands::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_landing_refused_for_what_a_need_reads_names_nothing() {
+    partial_reader::a_landing_refused_for_what_a_need_reads_names_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_landing_that_changes_a_needed_check_asks_nothing_of_who_needs_it() {
+    partial_reader::a_landing_that_changes_a_needed_check_asks_nothing_of_who_needs_it::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn a_check_file_that_cannot_be_parsed_leaves_the_other_files_judged() {
+    partial_reader::a_check_file_that_cannot_be_parsed_leaves_the_other_files_judged::<Harness>()
+        .await;
+}

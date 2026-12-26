@@ -140,15 +140,17 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(stores.vault())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(stores.vault())),
         registry_token: None,
         settings: RunnerSettings {
             hold: HOLD,
             retry_interval: Duration::from_millis(50),
             heartbeat_interval: Duration::from_secs(10),
             pause,
+            bearer: true,
         },
         readiness: Arc::new(()),
         limits: Limits {
@@ -161,6 +163,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             body_bytes: 1 << 20,
         },
         npm: None,
+        public_url: None,
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));

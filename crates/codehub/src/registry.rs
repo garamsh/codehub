@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use adapter_distribution_token::{Es256RegistryTokenIssuance, InvalidKey};
 use adapter_zot::{InvalidSettings, Settings, Store, ZotImages};
+use app::domain::access::spiffe::SpiffeId;
 use app::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use app::port::driven::registry::repository_images::RepositoryImages;
 use clap::Args;
+use spiffe_tls::{Svid, SvidFiles};
 
-use crate::settings::{ObjectOptions, redact_url};
+use crate::settings::{ObjectOptions, SpiffeOptions, redact_url};
 
 /// The settings of the token endpoint. It is on where all four are given, and answers 404 where
 /// none is; some but not all is a mistake and stops the server.
@@ -41,15 +43,35 @@ pub struct ImageRemovalOptions {
     /// the purge reads the manifests of a repository's images from.
     #[arg(long, env = "CODEHUB_REGISTRY_URL")]
     pub registry_url: Option<String>,
+    /// zot's exact SPIFFE ID, where the purge calls zot over SPIFFE mTLS (ADR 0093, issue #436):
+    /// it then presents this process's SVID and takes only a zot presenting this ID, at an
+    /// `https://` `--registry-url`. The default TLS, or none, where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_REGISTRY_SPIFFE_ID",
+        requires_all = ["registry_url", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub registry_spiffe_id: Option<SpiffeId>,
 }
 
 impl fmt::Debug for ImageRemovalOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { registry_url } = self;
+        let Self {
+            registry_url,
+            registry_spiffe_id,
+        } = self;
         f.debug_struct("ImageRemovalOptions")
             .field("registry_url", &registry_url.as_deref().map(redact_url))
+            .field("registry_spiffe_id", registry_spiffe_id)
             .finish()
     }
+}
+
+/// What a purge removes images with, and the SVID it presents to zot, which the role reads again
+/// from its files while it runs; none where zot is not called over SPIFFE mTLS.
+pub(crate) struct ImageRemoval {
+    pub(crate) images: Arc<dyn RepositoryImages>,
+    pub(crate) svid: Option<Arc<Svid>>,
 }
 
 impl ImageRemovalOptions {
@@ -59,14 +81,16 @@ impl ImageRemovalOptions {
     /// # Errors
     ///
     /// [`RegistryError`] where one of the two is given without the other, or cannot be used: a
-    /// purge that skipped the images would leave them behind a freed name.
+    /// purge that skipped the images would leave them behind a freed name. So where zot's SPIFFE
+    /// ID is given and the SVID's files are not, or cannot be used.
     pub(crate) fn configure(
         &self,
         tokens: &RegistryOptions,
         objects: &ObjectOptions,
+        spiffe: &SpiffeOptions,
         connect: Duration,
         read: Duration,
-    ) -> Result<Option<Arc<dyn RepositoryImages>>, RegistryError> {
+    ) -> Result<Option<ImageRemoval>, RegistryError> {
         let (tokens, url) = match (tokens.configure()?, self.registry_url.as_deref()) {
             (None, None) => return Ok(None),
             (Some(_), None) => return Err(RegistryError::Removal),
@@ -74,6 +98,19 @@ impl ImageRemovalOptions {
             (None, Some(_)) => return Err(RegistryError::Missing("CODEHUB_REGISTRY_ISSUER")),
             (Some(tokens), Some(url)) => (tokens, url),
         };
+        let svid = self
+            .registry_spiffe_id
+            .as_ref()
+            .map(|_| presented(spiffe))
+            .transpose()?;
+        let tls = svid
+            .as_ref()
+            .zip(self.registry_spiffe_id.as_ref())
+            .map(|(svid, zot)| {
+                spiffe_tls::client_config(svid, zot.as_str())
+                    .map_err(|error| RegistryError::Spiffe(error.to_string()))
+            })
+            .transpose()?;
         let images = ZotImages::new(Settings {
             url,
             service: tokens.service,
@@ -87,10 +124,35 @@ impl ImageRemovalOptions {
             },
             connect,
             read,
+            tls,
         })
         .map_err(RegistryError::Images)?;
-        Ok(Some(Arc::new(images)))
+        Ok(Some(ImageRemoval {
+            images: Arc::new(images),
+            svid,
+        }))
     }
+}
+
+/// The SVID `spiffe`'s files hold.
+fn presented(spiffe: &SpiffeOptions) -> Result<Arc<Svid>, RegistryError> {
+    let SpiffeOptions {
+        spiffe_certificate: Some(certificate),
+        spiffe_key: Some(key),
+        spiffe_bundle: Some(bundle),
+    } = spiffe.clone()
+    else {
+        return Err(RegistryError::Spiffe(
+            "it needs CODEHUB_SPIFFE_CERTIFICATE, CODEHUB_SPIFFE_KEY and CODEHUB_SPIFFE_BUNDLE"
+                .to_owned(),
+        ));
+    };
+    Svid::load(SvidFiles {
+        certificate,
+        key,
+        bundle,
+    })
+    .map_err(|error| RegistryError::Spiffe(error.to_string()))
 }
 
 /// Why the token endpoint could not be configured.
@@ -108,6 +170,8 @@ pub enum RegistryError {
     KeyFile(PathBuf, std::io::Error),
     /// The key file does not hold an ES256 private key.
     Key(PathBuf, InvalidKey),
+    /// The SVID zot is called with cannot be used; carries why.
+    Spiffe(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -131,6 +195,10 @@ impl fmt::Display for RegistryError {
                 path.display()
             ),
             Self::Key(path, error) => write!(f, "the key file {}: {error}", path.display()),
+            Self::Spiffe(why) => write!(
+                f,
+                "the SVID that CODEHUB_REGISTRY_SPIFFE_ID calls zot with cannot be used: {why}"
+            ),
         }
     }
 }
@@ -255,6 +323,7 @@ mod tests {
         let off = options(None, None, None, None);
         let url = |url: &str| ImageRemovalOptions {
             registry_url: Some(url.to_owned()),
+            registry_spiffe_id: None,
         };
         let (none, some) = (
             ImageRemovalOptions::default(),
@@ -271,7 +340,9 @@ mod tests {
             grant_expiry_seconds: 1,
         };
         let configure = |removal: &ImageRemovalOptions, tokens: &RegistryOptions| {
-            removal.configure(tokens, &objects, second, second)
+            removal
+                .configure(tokens, &objects, &SpiffeOptions::default(), second, second)
+                .map(|removal| removal.map(|removal| removal.svid.is_none()))
         };
 
         let (both, neither) = (configure(&some, &on), configure(&none, &off));
@@ -279,11 +350,80 @@ mod tests {
         let empty = configure(&url(""), &on);
         std::fs::remove_file(&key).unwrap();
 
-        assert!(both.unwrap().is_some());
+        // Without zot's SPIFFE ID, no SVID is presented.
+        assert_eq!(both.unwrap(), Some(true));
         assert!(neither.unwrap().is_none());
         assert!(matches!(tokens_alone.err(), Some(RegistryError::Removal)));
         assert!(matches!(url_alone.err(), Some(RegistryError::Missing(_))));
         assert!(matches!(empty.err(), Some(RegistryError::Empty(_))));
+    }
+
+    #[test]
+    fn calls_zot_over_mtls_with_the_svid_where_its_spiffe_id_is_given() {
+        let second = Duration::from_secs(1);
+        let dir =
+            std::env::temp_dir().join(format!("codehub-registry-mtls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let key = dir.join("signing.pem");
+        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        let tokens = options(Some("i"), Some("s"), key.to_str(), Some("k"));
+        let authority = test_support::tls::Authority::new("example.org");
+        let svid = authority.svid(&["spiffe://example.org/codehub"]);
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            Some(path)
+        };
+        let spiffe = SpiffeOptions {
+            spiffe_certificate: file("svid.pem", &svid.certificate),
+            spiffe_key: file("key.pem", &svid.key),
+            spiffe_bundle: file("bundle.pem", &authority.pem()),
+        };
+        let objects = ObjectOptions {
+            s3_endpoint: "http://objects.example".to_owned(),
+            s3_region: "us-east-1".to_owned(),
+            s3_bucket: "codehub".to_owned(),
+            s3_access_key: "access".to_owned(),
+            s3_secret_key: "secret".to_owned(),
+            max_object_size: 1,
+            max_file_size: 1,
+            grant_expiry_seconds: 1,
+        };
+        let removal = |url: &str| ImageRemovalOptions {
+            registry_url: Some(url.to_owned()),
+            registry_spiffe_id: Some("spiffe://example.org/zot".parse().unwrap()),
+        };
+        let configure = |url: &str, spiffe: &SpiffeOptions| {
+            removal(url).configure(&tokens, &objects, spiffe, second, second)
+        };
+
+        let presenting = configure("https://registry.example", &spiffe)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            presenting.svid.map(|svid| svid.id()).as_deref(),
+            Some("spiffe://example.org/codehub")
+        );
+        // Over plain HTTP the SVID would be presented to no one and zot's checked by no one.
+        assert!(matches!(
+            configure("http://registry.example", &spiffe).err(),
+            Some(RegistryError::Images(_))
+        ));
+        // Without the SVID's files, or with files that hold none, the purge does not start.
+        assert!(matches!(
+            configure("https://registry.example", &SpiffeOptions::default()).err(),
+            Some(RegistryError::Spiffe(_))
+        ));
+        let unusable = SpiffeOptions {
+            spiffe_certificate: Some(key.clone()),
+            ..spiffe.clone()
+        };
+        assert!(matches!(
+            configure("https://registry.example", &unusable).err(),
+            Some(RegistryError::Spiffe(_))
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

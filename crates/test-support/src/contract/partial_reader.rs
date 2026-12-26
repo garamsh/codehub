@@ -4,7 +4,7 @@
 
 use crate::contract::draft;
 use crate::contract::runner_deployment::{
-    RunnerDeployment, check, land, land_checks_in, organisation, runner,
+    RunnerDeployment, Spec, check, definitions, land, land_checks_in, organisation, runner, text,
 };
 
 use app::domain::access::principal::Caller;
@@ -12,8 +12,9 @@ use app::domain::checks::job::{Job, JobResult, Outcome, Produced};
 use app::domain::source::address::Address;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::source::revert::Revert;
+use app::port::driven::access::authorisation_decision::Action;
 use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driving::access::AccessError;
 use app::port::driving::access::members::Members;
 use app::port::driving::checks::jobs::Jobs;
@@ -361,4 +362,173 @@ pub async fn a_landing_that_adds_a_check_reading_beyond_its_author_is_refused<
             .await
             .is_ok()
     );
+}
+
+/// Teaches `harness` what the check file listing `specs` reads as, and returns its text.
+fn taught<H: RunnerDeployment>(harness: &H, specs: &[Spec]) -> String {
+    let body = text(specs);
+    harness.teach(&body, Ok(definitions(specs)));
+    body
+}
+
+/// A landing is judged by the tree it lands, its draft rebased onto `main` as `main` is then:
+/// a check added in a draft opened before `helper`, which it needs and which reads `b`, was
+/// defined is refused once the two check files merge, naming nothing, and `main` stays.
+pub async fn a_landing_is_judged_by_the_tree_it_lands<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let file = format!("a/{}", harness.definitions().file());
+    let unit = taught(&harness, &[check("unit")]);
+    land(
+        &repo,
+        &ada,
+        "base",
+        &[("b/secret", "s\n"), (file.as_str(), unit.as_str())],
+    )
+    .await
+    .unwrap();
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let needy = taught(
+        &harness,
+        &[check("unit"), check("needy").needing(&["helper"])],
+    );
+    let late = draft("needy");
+    repo.stage(&rae, &late, &[(file.as_str(), needy.as_str())])
+        .await;
+    let helper = check("helper").reading(&["//b/**"]);
+    let helped = taught(&harness, &[helper, check("unit")]);
+    let main = land(&repo, &ada, "helper", &[(file.as_str(), helped.as_str())])
+        .await
+        .unwrap();
+    taught(
+        &harness,
+        &[helper, check("unit"), check("needy").needing(&["helper"])],
+    );
+
+    let refused = repo.land(&rae, &late, "needy").await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SourceControlError::Land(LandError::Access(
+                AccessError::Denied(Action::Read)
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(repo.main().await, Some(main));
+}
+
+/// A landing whose check reaches, through a check it needs, where its author may not read is
+/// refused naming no path and no check; one whose own input reaches there names that input's
+/// prefix.
+pub async fn a_landing_refused_for_what_a_need_reads_names_nothing<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks_in(&repo, &ada, "checks", &[("b", &[check("secret")])]).await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let file = format!("a/{}", harness.definitions().file());
+    let peeking = taught(&harness, &[check("peek").needing(&["//b:secret"])]);
+    let prying = taught(&harness, &[check("pry").reading(&["//b/**"])]);
+
+    let refused = land(&repo, &rae, "peek", &[(file.as_str(), peeking.as_str())]).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SourceControlError::Land(LandError::Access(
+                AccessError::Denied(Action::Read)
+            )))
+        ),
+        "{refused:?}"
+    );
+    // The control: the check's own input is named, as its author wrote it.
+    let named = land(&repo, &rae, "pry", &[(file.as_str(), prying.as_str())]).await;
+    assert!(
+        matches!(
+            &named,
+            Err(SourceControlError::Land(LandError::Access(AccessError::PathsDenied {
+                access: Access::Read,
+                paths,
+            }))) if *paths == ["b".parse().unwrap()].into()
+        ),
+        "{named:?}"
+    );
+}
+
+/// The owner of `a` changes `a:unit`, which a check of `b` it may not read needs, and lands: only
+/// a check whose definition a landing adds or changes is asked about.
+pub async fn a_landing_that_changes_a_needed_check_asks_nothing_of_who_needs_it<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks_in(
+        &repo,
+        &ada,
+        "checks",
+        &[
+            ("a", &[check("unit")]),
+            ("b", &[check("hidden").needing(&["//a:unit"])]),
+        ],
+    )
+    .await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let file = format!("a/{}", harness.definitions().file());
+    let narrowed = taught(&harness, &[check("unit").reading(&["src/**"])]);
+
+    let landed = land(&repo, &rae, "narrow", &[(file.as_str(), narrowed.as_str())]).await;
+    assert!(landed.is_ok(), "{landed:?}");
+}
+
+/// A check file on `main` that cannot be parsed neither lets a changed check of another file
+/// through unjudged nor holds back one its author may read.
+pub async fn a_check_file_that_cannot_be_parsed_leaves_the_other_files_judged<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let broken = "[[check]\nthis is not a check file\n";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: "not a check file".to_owned(),
+        }),
+    );
+    let first = draft("broken");
+    repo.stage(
+        &ada,
+        &first,
+        &[
+            ("b/secret", "s\n"),
+            (
+                format!("c/{}", harness.definitions().file()).as_str(),
+                broken,
+            ),
+        ],
+    )
+    .await;
+    repo.land(&ada, &first, "broken").await.unwrap();
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let file = format!("a/{}", harness.definitions().file());
+    let prying = taught(&harness, &[check("pry").reading(&["//b/**"])]);
+    let own = taught(&harness, &[check("unit").reading(&["src/**"])]);
+
+    let refused = land(&repo, &rae, "pry", &[(file.as_str(), prying.as_str())]).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SourceControlError::Land(LandError::Access(AccessError::PathsDenied {
+                access: Access::Read,
+                paths,
+            }))) if *paths == ["b".parse().unwrap()].into()
+        ),
+        "{refused:?}"
+    );
+    // The control: a check reading only what its author may read lands beside the broken file.
+    let landed = land(&repo, &rae, "own", &[(file.as_str(), own.as_str())]).await;
+    assert!(landed.is_ok(), "{landed:?}");
 }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason,
+    Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason, release_wait,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
@@ -35,6 +35,9 @@ struct Jobs {
     tokens: BTreeMap<u64, JobTokenHash>,
     /// The jobs and runs their own agents reported.
     reported: BTreeSet<u64>,
+    /// Of each job given back, how many times it was, and the time before which it is not
+    /// claimed again.
+    released: BTreeMap<JobId, (u32, i64)>,
 }
 
 impl Jobs {
@@ -242,10 +245,14 @@ impl JobQueue for MemoryJobQueue {
             held: jobs,
             tokens,
             assigned,
+            released,
             ..
         } = &mut *held;
         for job in jobs.values_mut() {
-            if job.state != JobState::Queued {
+            let held_back = released
+                .get(&job.id)
+                .is_some_and(|(_, claimable)| *claimable > now);
+            if job.state != JobState::Queued || held_back {
                 continue;
             }
             let Some(registration) = registrations
@@ -713,14 +720,23 @@ impl JobQueue for MemoryJobQueue {
             .collect())
     }
 
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
-        let mut held = lock(&self.jobs);
+    async fn release(
+        &self,
+        job: JobId,
+        runners: &[RegistrationId],
+        now: i64,
+    ) -> Result<(), JobQueueError> {
+        let mut guard = lock(&self.jobs);
+        let held = &mut *guard;
         if let Some(found) = held.held.get_mut(&job)
             && matches!(found.state, JobState::Running { .. })
             && found.runner.is_some_and(|runner| runners.contains(&runner))
         {
             found.state = JobState::Queued;
             found.runner = None;
+            let (releases, claimable) = held.released.entry(job).or_default();
+            *releases = releases.saturating_add(1);
+            *claimable = now.saturating_add(release_wait(*releases));
             return Ok(());
         }
         let found = held

@@ -3,6 +3,7 @@
 //! configuration.
 
 mod checks;
+mod dpop;
 mod extract;
 mod health;
 mod job_api;
@@ -20,6 +21,7 @@ mod releases;
 mod repositories;
 mod runners;
 mod runs;
+mod secrets;
 mod source_control;
 mod workspace;
 
@@ -34,6 +36,7 @@ use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runs::Runs;
+use app::port::driving::checks::secrets::Secrets;
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::port::driving::source::source_control::SourceControl;
 use app::port::driving::tenancy::repositories::Repositories;
@@ -47,6 +50,7 @@ use jwt_signer::Signer;
 
 use crate::problem::Problem;
 
+pub use crate::extract::Workload;
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{Admission, InFlight, Limits};
 
@@ -87,6 +91,9 @@ pub struct RunnerSettings {
     pub heartbeat_interval: Duration,
     /// Waits for the duration given.
     pub pause: fn(Duration) -> Pause,
+    /// Whether a runner may call with a bearer token. Where it may not, a runner route answers
+    /// only a request that [`Workload`] marks, which the mTLS listener's routes are (issue #436).
+    pub bearer: bool,
 }
 
 /// What the router serves: every driving port it translates requests to, the settings of the
@@ -111,6 +118,8 @@ pub struct ApiState {
     pub checks: Arc<dyn Checks>,
     /// Starts, reads and cancels the runs of a workspace.
     pub runs: Arc<dyn Runs>,
+    /// Administers the job secrets of a repository.
+    pub secrets: Arc<dyn Secrets>,
     /// Issues the registry's tokens; `None` where the server is not configured to, and the token
     /// endpoint answers 404.
     pub registry_token: Option<Arc<dyn RegistryToken>>,
@@ -123,6 +132,10 @@ pub struct ApiState {
     /// Serves the organisations' npm registries (ADR 0109); `None` where the server is not
     /// configured to, and every npm route answers 404 to a caller it identifies.
     pub npm: Option<Arc<NpmRegistry>>,
+    /// The URL clients reach the server at, such as `https://codehub.example.com`, with no
+    /// trailing `/`: a DPoP proof must name it followed by the request's path (RFC 9449 §4.3).
+    /// `None` where it is not configured, and every request with a DPoP proof is refused.
+    pub public_url: Option<String>,
 }
 
 /// Declares a router's routes once, as both the router and its list of routes, so the two cannot
@@ -202,6 +215,8 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/runs/{id}" => get(runs::get);
     "/v1/orgs/{org}/repos/{repo}/runs/{id}/cancel" => post(runs::cancel);
     "/v1/orgs/{org}/repos/{repo}/runs/{id}/files" => get(runs::files);
+    "/v1/orgs/{org}/repos/{repo}/secrets" => get(secrets::list);
+    "/v1/orgs/{org}/repos/{repo}/secrets/{name}" => put(secrets::put), delete(secrets::delete);
 }
 
 /// Every route of the registry's token endpoint, which [`router`] and [`api_router`] serve beside
@@ -248,6 +263,7 @@ routes! {
     "/v1/job/{id}" => get(job_api::describe);
     "/v1/job/{id}/uploads" => post(job_api::uploads);
     "/v1/job/{id}/result" => post(job_api::report);
+    "/v1/job/{id}/secrets" => get(secrets::job_secrets);
 }
 
 routes! {
@@ -288,13 +304,22 @@ impl Readiness for () {
 }
 
 /// `routes` over `state`, with the probes over the state's readiness, and a fallback for a request
-/// no route matches. Every caller the state's authentication establishes is recorded on its
-/// request's span with the party acting for it (ADR 0101).
-fn serve(routes: Router<Arc<ApiState>>, mut state: ApiState) -> Router {
+/// no route matches.
+fn serve(routes: Router<Arc<ApiState>>, state: Arc<ApiState>) -> Router {
     let readiness = Arc::clone(&state.readiness);
-    let body_bytes = state.limits.body_bytes;
+    unprobed(routes, state).merge(health_routed().with_state(readiness))
+}
+
+/// `state`, ready to be shared by the routers serving it: every caller its authentication
+/// establishes is recorded on its request's span with the party acting for it (ADR 0101).
+fn shared(mut state: ApiState) -> Arc<ApiState> {
     state.authentication = Arc::new(observe::Recorded(state.authentication));
-    let state = Arc::new(state);
+    Arc::new(state)
+}
+
+/// `routes` over `state`, with a fallback for a request no route matches and no probes.
+fn unprobed(routes: Router<Arc<ApiState>>, state: Arc<ApiState>) -> Router {
+    let body_bytes = state.limits.body_bytes;
     routes
         .fallback(no_route)
         .layer(DefaultBodyLimit::max(body_bytes))
@@ -305,7 +330,6 @@ fn serve(routes: Router<Arc<ApiState>>, mut state: ApiState) -> Router {
         // Outermost, so a request the overload layer turns away is measured too.
         .layer(axum::middleware::from_fn(observe::observe))
         .with_state(state)
-        .merge(health_routed().with_state(readiness))
 }
 
 /// The largest body a runner or job route reads, in bytes, where the limit of the settings is
@@ -321,18 +345,20 @@ fn runner_bounded() -> Router<Arc<ApiState>> {
         .layer(DefaultBodyLimit::max(RUNNER_BODY_BYTES))
 }
 
+/// Every route of the whole API but the probes.
+fn whole() -> Router<Arc<ApiState>> {
+    routed()
+        .merge(registry_routed())
+        .merge(npm_bounded())
+        .merge(runner_bounded())
+}
+
 /// The router serving the whole API over `state`: every route of [`ROUTES`], [`REGISTRY_ROUTES`],
 /// [`NPM_ROUTES`],
 /// [`RUNNER_ROUTES`], [`JOB_ROUTES`] and [`HEALTH_ROUTES`], and a fallback for a request no route
 /// matches.
 pub fn router(state: ApiState) -> Router {
-    serve(
-        routed()
-            .merge(registry_routed())
-            .merge(npm_bounded())
-            .merge(runner_bounded()),
-        state,
-    )
+    serve(whole(), shared(state))
 }
 
 /// The router of the user and agent API: every route of [`ROUTES`], [`REGISTRY_ROUTES`],
@@ -342,14 +368,52 @@ pub fn router(state: ApiState) -> Router {
 pub fn api_router(state: ApiState) -> Router {
     serve(
         routed().merge(registry_routed()).merge(npm_bounded()),
-        state,
+        shared(state),
     )
 }
 
 /// The router of the runner API and the job API: every route of [`RUNNER_ROUTES`], [`JOB_ROUTES`]
 /// and [`HEALTH_ROUTES`], and a fallback for a request no route matches.
 pub fn runner_router(state: ApiState) -> Router {
-    serve(runner_bounded(), state)
+    serve(runner_bounded(), shared(state))
+}
+
+/// A process's router and the router of the runner API over SPIFFE mTLS, sharing one state and
+/// so one set of limits (issue #436).
+pub struct WithRunnerMtls {
+    /// The router of the process's listener.
+    pub router: Router,
+    /// Every route of [`RUNNER_ROUTES`], and a fallback for a request no route matches, which
+    /// `/v1/job/` and the probes are. The composition site serves it on the mTLS listener alone,
+    /// and marks every request with the [`Workload`] its client certificate names: a runner route
+    /// answers that workload, and takes no bearer token.
+    pub runner_mtls: Router,
+}
+
+/// [`router`] and the runner API over SPIFFE mTLS, over one `state`.
+pub fn router_with_runner_mtls(state: ApiState) -> WithRunnerMtls {
+    let state = shared(state);
+    WithRunnerMtls {
+        router: serve(whole(), Arc::clone(&state)),
+        runner_mtls: runner_mtls(state),
+    }
+}
+
+/// [`runner_router`] and the runner API over SPIFFE mTLS, over one `state`.
+pub fn runner_router_with_runner_mtls(state: ApiState) -> WithRunnerMtls {
+    let state = shared(state);
+    WithRunnerMtls {
+        router: serve(runner_bounded(), Arc::clone(&state)),
+        runner_mtls: runner_mtls(state),
+    }
+}
+
+/// The runner API over SPIFFE mTLS over `state`.
+fn runner_mtls(state: Arc<ApiState>) -> Router {
+    unprobed(
+        runner_routed().layer(DefaultBodyLimit::max(RUNNER_BODY_BYTES)),
+        state,
+    )
 }
 
 /// The router of a process that serves only the probes of [`HEALTH_ROUTES`] over `readiness`,

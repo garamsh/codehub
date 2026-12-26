@@ -32,14 +32,18 @@ pub mod runner_deployment;
 pub mod runners;
 pub mod runs;
 pub mod scoping;
+pub mod secrets;
 pub mod workspace;
 
 use std::future::Future;
 use std::sync::Arc;
 
-use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
+use adapter_memory::{
+    MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs, MemorySecretSealer,
+};
 use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
+use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
@@ -55,6 +59,7 @@ use app::port::driven::access::principal_directory::PrincipalDirectory;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::registry::package_index::PackageIndex;
@@ -77,6 +82,7 @@ use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::access::administration::Administration;
 use app::use_case::access::authentication::AuthenticationService;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
@@ -95,6 +101,10 @@ pub const NPM_NOW: i64 = 1_700_000_000;
 
 /// The largest upload the deployment's source control grants.
 pub const MAX_UPLOAD_SIZE: u64 = 1024;
+
+/// The SPIFFE IDs the deployment grants each organisation: those below `runner/` of the trust
+/// domain `example.org` to `acme`, and no other.
+pub const SPIFFE_GRANTS: &str = "spiffe://example.org/runner/=acme";
 
 /// The adapters of one deployment, holding any number of repositories, and the driving ports over
 /// them. Object storage and identity verification are in memory in every deployment.
@@ -135,6 +145,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Packages: PackageIndex + 'static;
     /// The collection marks.
     type Marks: CollectionMarks + 'static;
+    /// The job secrets.
+    type Secrets: JobSecrets + 'static;
 
     /// A deployment of its own, with no repository.
     fn start() -> impl Future<Output = Self> + Send;
@@ -196,6 +208,17 @@ pub trait Deployment: Sized + Send + Sync {
     }
     /// The collection marks.
     fn marks(&self) -> &Arc<Self::Marks>;
+    /// The job secrets.
+    fn job_secrets(&self) -> &Arc<Self::Secrets>;
+
+    /// Where the job secrets are kept, sealed by the in-memory sealer.
+    fn vault(&self) -> JobSecretVault {
+        let store: Arc<dyn JobSecrets> = self.job_secrets().clone();
+        JobSecretVault {
+            store,
+            sealer: Some(Arc::new(MemorySecretSealer)),
+        }
+    }
 
     /// Writes the entry of a further change to `repository`, apart from any deletion, and returns
     /// it.
@@ -206,8 +229,8 @@ pub trait Deployment: Sized + Send + Sync {
     ) -> impl Future<Output = RepositoryChange> + Send;
 
     /// The driving ports over this deployment's adapters, assembled as the application ships
-    /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes and the
-    /// lease [`LEASE`].
+    /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes, the
+    /// lease [`LEASE`] and the SPIFFE IDs [`SPIFFE_GRANTS`] grants.
     fn assembly(&self) -> Assembly {
         Assembly {
             objects: self.objects().clone(),
@@ -235,6 +258,7 @@ pub trait Deployment: Sized + Send + Sync {
             attempts: LandingAttempts::default(),
             lease: LEASE,
             idle_expiry: None,
+            spiffe: SPIFFE_GRANTS.parse().unwrap(),
         }
     }
 
@@ -300,7 +324,7 @@ pub trait Deployment: Sized + Send + Sync {
             self.identity()
                 .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
-                .authenticate(&Self::credential(name))
+                .authenticate(&Presentation::bearer(Self::credential(name)))
                 .await
                 .unwrap()
         }
@@ -326,7 +350,7 @@ pub trait Deployment: Sized + Send + Sync {
             .unwrap();
             self.identity().register_acting(&credential, identity, act);
             self.authentication()
-                .authenticate(&credential)
+                .authenticate(&Presentation::bearer(credential))
                 .await
                 .unwrap()
         }
@@ -513,6 +537,25 @@ impl Delivery for HeldRelay {
 /// The draft name `name`.
 pub fn draft(name: &str) -> DraftName {
     name.parse().unwrap()
+}
+
+/// The bot `grn:acme/iam/bot/b` acting for `owner`, its token delegating the actions `scope`
+/// names, as authentication makes one once the token's checks pass (ADR 0102).
+#[must_use]
+pub fn scoped_bot(owner: &Caller, scope: &str) -> Caller {
+    let act = Act::from_entries(
+        owner.principal().identity().issuer(),
+        [ActEntry {
+            issuer: None,
+            subject: "grn:acme/iam/bot/b",
+        }],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .delegated(Delegation::new(Scope::parse(scope), u64::MAX));
+    Caller::acting(owner.principal().clone(), act)
 }
 
 impl<H: Deployment> Repo<'_, H> {

@@ -123,3 +123,26 @@ spec:
 {{- end -}}
 {{- eq $signer "transit" -}}
 {{- end }}
+
+{{/*
+The volumes of a pod's X.509-SVID and its trust domain's bundle (ADR 0093): `spiffe-svid`, holding
+`svid.pem` and `key.pem` from `values.svidSecret`, and `spiffe-bundle`, holding `bundle.pem` from
+`values.bundleConfigMap`. Mounted whole, not by subPath, so that the files change as the Secret and
+the ConfigMap do. `what` names the values in an error.
+*/}}
+{{- define "codehub.spiffeVolumes" -}}
+- name: spiffe-svid
+  secret:
+    secretName: {{ required (printf "%s.svidSecret.name is required" .what) .values.svidSecret.name }}
+    items:
+      - key: {{ required (printf "%s.svidSecret names no certificateKey" .what) .values.svidSecret.certificateKey }}
+        path: svid.pem
+      - key: {{ required (printf "%s.svidSecret names no keyKey" .what) .values.svidSecret.keyKey }}
+        path: key.pem
+- name: spiffe-bundle
+  configMap:
+    name: {{ required (printf "%s.bundleConfigMap.name is required" .what) .values.bundleConfigMap.name }}
+    items:
+      - key: {{ required (printf "%s.bundleConfigMap names no key" .what) .values.bundleConfigMap.key }}
+        path: bundle.pem
+{{- end }}

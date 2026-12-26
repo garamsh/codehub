@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::access::credential::Credential;
-use crate::domain::access::principal::Principal;
+use crate::domain::access::principal::Caller;
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
@@ -43,6 +43,9 @@ pub const BUNDLE_BACKUPS: &str = "codehub_bundle_backups_total";
 pub const COLLECTION_SWEEPS: &str = "codehub_collection_sweeps_total";
 /// Objects the collection sweep marked, deleted or found referenced again, by what it did.
 pub const COLLECTION_OBJECTS: &str = "codehub_collection_objects_total";
+/// Checks that refused the purge or the collection an object store not known to be the
+/// installation's own, by reason (issue #468).
+pub const STORE_REFUSALS: &str = "codehub_object_store_refusals_total";
 /// Seconds an outbound call took, by dependency.
 pub const OUTBOUND_DURATION: &str = "codehub_outbound_call_duration_seconds";
 /// Outbound calls that failed, by dependency.
@@ -134,7 +137,7 @@ impl<T> Observed<T> {
 impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -149,7 +152,7 @@ impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {

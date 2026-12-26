@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use app::domain::access::principal::Principal;
+use app::domain::access::principal::{Caller, Principal};
 use app::domain::source::path::Prefix;
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::authorisation_decision::{
@@ -51,6 +51,7 @@ const fn covers(held: Access, asked: Action) -> bool {
         Action::ImagePull => matches!(held, Access::ImagePull),
         Action::ImagePush => matches!(held, Access::ImagePush),
         Action::Release => matches!(held, Access::Release),
+        Action::Secrets => matches!(held, Access::Secrets),
         Action::CreateOrganisation
         | Action::CreateRepository
         | Action::AdministerMembers
@@ -85,6 +86,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::DeleteRepository
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -100,6 +102,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
                     | Action::ImagePush
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             ) && grants
                 .iter()
                 .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
@@ -223,7 +226,7 @@ impl PostgresAuthorisationDecision {
 impl AuthorisationDecision for PostgresAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -231,7 +234,9 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
             return Ok(decision);
         }
         let (organisation, repository) = scope(resource);
-        let held = self.held(subject, organisation, repository).await?;
+        let held = self
+            .held(subject.principal(), organisation, repository)
+            .await?;
         Ok(verdict(&held, action, resource))
     }
 
@@ -239,7 +244,7 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
     /// one repository costs one query however many paths it carries.
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -254,9 +259,10 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
             let key = (organisation.as_str(), repository);
             let held = match read.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    entry.insert(self.held(subject, organisation, repository).await?)
-                }
+                Entry::Vacant(entry) => entry.insert(
+                    self.held(subject.principal(), organisation, repository)
+                        .await?,
+                ),
             };
             decisions.push(verdict(held, action, resource));
         }

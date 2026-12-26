@@ -43,6 +43,11 @@ pub const DEADLINE_GRACE: Duration = Duration::from_secs(60);
 /// How many times the runner asks whether the agent reported, once its environment ended.
 const SETTLE_ATTEMPTS: u32 = 5;
 
+/// The job agent's exit code where it could not fetch what its job needs from the job API before
+/// the command, such as its secrets (ADR 0111), and so gives the job back unreported: the runner
+/// releases it, as it does a job whose environment did not start, rather than report it failed.
+const AGENT_GIVES_BACK: i32 = 75;
+
 /// The pause before a failed stop or removal of an environment is asked again; each pause after
 /// is twice the one before, up to [`RETRY_MOST`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -349,8 +354,9 @@ async fn outcome(
         // An environment that ended by itself is reported, even where the drain gave it up.
         (Ran::Ended(Ok(ended)), _) if ended.end != End::Stopped => {
             match settle(source, job, &ended).await {
-                Some(report) => Outcome::Report(report),
-                None => Outcome::Forget,
+                Settled::Report(report) => Outcome::Report(report),
+                Settled::GivenBack => Outcome::Release,
+                Settled::Reported => Outcome::Forget,
             }
         }
         (_, Some(Stopping::Released)) => Outcome::Release,
@@ -586,15 +592,26 @@ fn stopped(reason: StopReason) -> Report {
     }
 }
 
-/// What the runner reports once `job`'s environment ended by itself: nothing where its agent
-/// reported, and otherwise that the agent ended without a report, with the end of its log.
-async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Report> {
+/// What becomes of a job whose environment ended by itself.
+enum Settled {
+    /// Its agent reported it, or the server no longer holds it: nothing is told.
+    Reported,
+    /// Its agent gave it back before the command: it is released.
+    GivenBack,
+    /// Its agent ended without a report: this is reported.
+    Report(Report),
+}
+
+/// What the runner tells once `job`'s environment ended by itself: nothing where its agent
+/// reported, a release where the agent gave the job back before its command, and otherwise that
+/// the agent ended without a report, with the end of its log.
+async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Settled {
     let mut attempts = 0;
     loop {
         attempts += 1;
         match source.heartbeat(job.id).await {
-            Ok(Heartbeat::Ended) | Err(SourceError::NotHeld) => return None,
-            Ok(Heartbeat::Stop(reason)) => return Some(stopped(reason)),
+            Ok(Heartbeat::Ended) | Err(SourceError::NotHeld) => return Settled::Reported,
+            Ok(Heartbeat::Stop(reason)) => return Settled::Report(stopped(reason)),
             Ok(Heartbeat::Continue) => break,
             Err(error) if attempts < SETTLE_ATTEMPTS => {
                 eprintln!("job {}: heartbeat failed: {error}", job.id);
@@ -606,6 +623,13 @@ async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Repo
             }
         }
     }
+    if ended.end == End::Exited(AGENT_GIVES_BACK) {
+        eprintln!(
+            "job {}: the job agent could not fetch what the job needs and gave it back",
+            job.id
+        );
+        return Settled::GivenBack;
+    }
     let end = match ended.end {
         End::Exited(code) => format!("exited with code {code}"),
         End::Signalled(signal) => format!("was ended by signal {signal}"),
@@ -616,7 +640,7 @@ async fn settle(source: &dyn JobSource, job: &Job, ended: &Ended) -> Option<Repo
         Some(reason) => format!("{end} ({reason})"),
         None => end,
     };
-    Some(Report {
+    Settled::Report(Report {
         status: Status::Failed,
         output: format!(
             "the job agent {end} without reporting the job\n{}",

@@ -5,8 +5,9 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::principal::{Caller, PrincipalId};
+use app::domain::access::spiffe::SpiffeId;
 use app::domain::checks::job_token::JobToken;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::repository::RepositoryId;
@@ -17,8 +18,8 @@ use axum::http::{StatusCode, header};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::ApiState;
 use crate::problem::Problem;
+use crate::{ApiState, dpop};
 
 /// The caller the request's bearer token identifies, once the caller's rate limit admits the
 /// request (ADR 0055).
@@ -39,14 +40,30 @@ impl FromRequestParts<Arc<ApiState>> for Authenticated {
     }
 }
 
-/// The runner the request's bearer token identifies. A runner is not rate limited: the server
-/// sets how often it calls (ADR 0055).
+/// The SPIFFE ID of the X.509-SVID the request's connection presented, which the composition
+/// site's mTLS listener verified and put in the request's extensions (ADR 0093). Only the
+/// composition site puts it there: nothing a client sends does.
+#[derive(Clone, Debug)]
+pub struct Workload(pub SpiffeId);
+
+/// The runner the request's connection or bearer token identifies: the workload its client
+/// certificate names, where the mTLS listener marked it with one, and otherwise its bearer token,
+/// unless the server takes runners over mTLS only (issue #436). A runner is not rate limited: the
+/// server sets how often it calls (ADR 0055).
 pub struct AuthenticatedRunner(pub Caller);
 
 impl FromRequestParts<Arc<ApiState>> for AuthenticatedRunner {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, ports: &Arc<ApiState>) -> Result<Self, Problem> {
+        if let Some(Workload(id)) = parts.extensions.get::<Workload>() {
+            return Ok(Self(ports.authentication.authenticate_workload(id).await?));
+        }
+        if !ports.settings.bearer {
+            return Err(Problem::unauthorised(
+                "this server takes runners over SPIFFE mTLS only, on its mTLS port",
+            ));
+        }
         authenticate(parts, ports).await.map(Self)
     }
 }
@@ -64,7 +81,7 @@ impl<S: Send + Sync> FromRequestParts<S> for JobBearer {
     }
 }
 
-/// The text of the request's bearer token.
+/// The text of the request's bearer token, which only the job API's routes take.
 fn bearer(parts: &Parts) -> Result<&str, Problem> {
     let header = parts
         .headers
@@ -79,11 +96,54 @@ fn bearer(parts: &Parts) -> Result<&str, Problem> {
         .ok_or_else(|| Problem::unauthorised("the authorization header is not a bearer token"))
 }
 
-async fn authenticate(parts: &Parts, ports: &ApiState) -> Result<Caller, Problem> {
-    let credential: Credential = bearer(parts)?
+/// The credential the request presents: a bearer token, or a token sent under the `DPoP` scheme
+/// with the one DPoP proof that goes with it, checked against the request (RFC 9449 §7.1).
+fn presentation(parts: &Parts, ports: &ApiState) -> Result<Presentation, Problem> {
+    let (scheme, token) = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .ok_or_else(|| Problem::unauthorised("a bearer token is required"))?
+        .to_str()
+        .ok()
+        .and_then(|value| value.split_once(' '))
+        .ok_or_else(|| Problem::unauthorised("the authorization header is not a bearer token"))?;
+    let bearer = scheme.eq_ignore_ascii_case("bearer");
+    if !bearer && !scheme.eq_ignore_ascii_case("dpop") {
+        return Err(Problem::unauthorised(
+            "the authorization header is not a bearer token",
+        ));
+    }
+    let credential: Credential = token
         .parse()
         .map_err(|_| Problem::unauthorised("the bearer token is empty"))?;
-    Ok(ports.authentication.authenticate(&credential).await?)
+    if bearer {
+        return Ok(Presentation::bearer(credential));
+    }
+    let mut proofs = parts.headers.get_all(DPOP).iter();
+    let (Some(proof), None) = (proofs.next(), proofs.next()) else {
+        return Err(Problem::unauthorised(
+            "a token sent under DPoP goes with exactly one DPoP proof",
+        ));
+    };
+    let target = dpop::Target {
+        method: parts.method.as_str(),
+        public_url: ports.public_url.as_deref(),
+        path: parts.uri.path(),
+    };
+    let proof = proof
+        .to_str()
+        .ok()
+        .and_then(|proof| dpop::check(proof, &target, credential.as_str()).ok())
+        .ok_or_else(|| Problem::unauthorised("the DPoP proof is not valid for this request"))?;
+    Ok(Presentation::dpop(credential, proof))
+}
+
+/// The header a DPoP proof is sent in (RFC 9449 §4.1).
+const DPOP: &str = "dpop";
+
+async fn authenticate(parts: &Parts, ports: &ApiState) -> Result<Caller, Problem> {
+    let presented = presentation(parts, ports)?;
+    Ok(ports.authentication.authenticate(&presented).await?)
 }
 
 /// The path parameters, deserialised.

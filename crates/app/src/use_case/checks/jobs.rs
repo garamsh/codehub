@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::{
     End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
     empty_output_tree, output_tail,
@@ -13,6 +13,7 @@ use crate::domain::checks::job_token::{JOB_TOKEN_BYTES, JobToken};
 use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{RunId, RunOutcome, RunReport};
 use crate::domain::checks::runner::{Registration, RegistrationId};
+use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::encoding::DecodeError;
@@ -41,6 +42,7 @@ use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
+use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
 use crate::use_case::source::stored_file::{self, chunk_downloads, first_defect};
@@ -84,6 +86,7 @@ pub struct JobsService {
     marks: Arc<dyn CollectionMarks>,
     lease: i64,
     max_file_size: u64,
+    secrets: Option<JobSecretVault>,
 }
 
 impl JobsService {
@@ -153,14 +156,29 @@ impl JobsService {
             marks: Arc::new(Unmarked),
             lease,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
+            secrets: None,
+        }
+    }
+
+    /// These jobs handing a trusted job its repository's secrets from `vault` (ADR 0095). Until
+    /// this is called a trusted job is handed none.
+    #[must_use]
+    pub fn with_secrets(self, vault: JobSecretVault) -> Self {
+        Self {
+            secrets: Some(vault),
+            ..self
         }
     }
 }
 
 impl JobsService {
-    /// The registrations of `principal`, which are at least one.
-    async fn registrations(&self, principal: PrincipalId) -> Result<Vec<Registration>, JobsError> {
-        let registrations = self.registry.of_principal(principal).await?;
+    /// The registrations of `caller`'s principal, which are at least one. A caller a bot acts for
+    /// is refused before the registry is read: no scope names a runner's calls (ADR 0102).
+    async fn registrations(&self, caller: &Caller) -> Result<Vec<Registration>, JobsError> {
+        if caller.act().is_some() {
+            return Err(JobsError::Acting);
+        }
+        let registrations = self.registry.of_principal(caller.principal().id()).await?;
         if registrations.is_empty() {
             Err(JobsError::NotRegistered)
         } else {
@@ -168,15 +186,15 @@ impl JobsService {
         }
     }
 
-    /// The registrations of `principal` a claim by `runner` takes jobs for: those whose pool
-    /// takes its isolation. Records its instance as heard from.
+    /// The registrations of `caller`'s principal a claim by `runner` takes jobs for: those whose
+    /// pool takes its isolation. Records its instance as heard from.
     async fn claimants(
         &self,
-        principal: PrincipalId,
+        caller: &Caller,
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Vec<RegistrationId>, JobsError> {
-        let mut registrations = self.registrations(principal).await?;
+        let mut registrations = self.registrations(caller).await?;
         registrations.retain(|found| runner.isolation >= found.pool.rules.least_isolation);
         if registrations.is_empty() {
             return Err(JobsError::BelowIsolation(runner.isolation));
@@ -474,7 +492,7 @@ impl Jobs for JobsService {
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Option<Claimed>, JobsError> {
-        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
+        let registrations = self.claimants(caller, runner, now).await?;
         self.expire(now).await?;
         let token = job_token()?;
         let Some(job) = self
@@ -494,7 +512,7 @@ impl Jobs for JobsService {
         runner: &RunnerStatement,
         now: i64,
     ) -> Result<Option<ClaimedRun>, JobsError> {
-        let registrations = self.claimants(caller.principal().id(), runner, now).await?;
+        let registrations = self.claimants(caller, runner, now).await?;
         self.expire(now).await?;
         self.runs
             .claim(&registrations, runner, job_token()?, now, self.lease)
@@ -507,7 +525,7 @@ impl Jobs for JobsService {
         job: JobId,
         now: i64,
     ) -> Result<Heartbeat, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         match self
@@ -535,7 +553,7 @@ impl Jobs for JobsService {
         files: Vec<Upload>,
         now: i64,
     ) -> Result<Vec<UploadGrant>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let repository = match self.queue.held_run(RunId::new(job.value()), &runners).await {
@@ -554,7 +572,7 @@ impl Jobs for JobsService {
         produced: Produced,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let held = match self.queue.running(job, &runners).await {
@@ -581,9 +599,9 @@ impl Jobs for JobsService {
     }
 
     async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
-        Ok(self.queue.release(job, &ids(&registrations)).await?)
+        Ok(self.queue.release(job, &ids(&registrations), now).await?)
     }
 
     async fn held(
@@ -592,7 +610,7 @@ impl Jobs for JobsService {
         jobs: Vec<JobId>,
         now: i64,
     ) -> Result<Vec<JobId>, JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let organisations: Vec<_> = registrations
             .into_iter()
@@ -608,7 +626,7 @@ impl Jobs for JobsService {
         report: RunReport,
         now: i64,
     ) -> Result<(), JobsError> {
-        let registrations = self.registrations(caller.principal().id()).await?;
+        let registrations = self.registrations(caller).await?;
         self.expire(now).await?;
         let runners = ids(&registrations);
         let job = JobId::new(run.value());
@@ -743,6 +761,44 @@ impl JobApi for JobsService {
             (JobKind::Check, AgentReport::Run { .. })
             | (JobKind::Run, AgentReport::Check { .. }) => Err(JobsError::WrongKind(job)),
         }
+    }
+
+    async fn secrets(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Vec<(SecretName, SecretValue)>, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        // A check's job runs against a changeset landed on `main`, so it is trusted; a run's job
+        // runs against a workspace, which has not landed (ADR 0095).
+        let repository = match claim.kind {
+            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Run => return Err(JobsError::Untrusted(job)),
+        };
+        let Some(vault) = &self.secrets else {
+            return Ok(Vec::new());
+        };
+        let sealed = vault
+            .store
+            .sealed(repository)
+            .await
+            .map_err(|error| JobsError::Secrets(error.to_string()))?;
+        if sealed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sealer = vault.sealer.as_ref().ok_or_else(|| {
+            JobsError::Secrets("no key to open job secrets with is configured".to_owned())
+        })?;
+        let mut opened = Vec::with_capacity(sealed.len());
+        for (name, sealed) in sealed {
+            let value = sealer
+                .open(repository, &name, &sealed)
+                .await
+                .map_err(|error| JobsError::Secrets(format!("secret {name}: {error}")))?;
+            opened.push((name, value));
+        }
+        Ok(opened)
     }
 }
 

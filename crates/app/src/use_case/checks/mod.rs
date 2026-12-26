@@ -13,6 +13,7 @@ pub mod post_land_checks;
 mod run_jobs;
 pub mod runners;
 pub mod runs;
+pub mod secrets;
 pub mod tree_checks;
 pub(crate) mod visibility;
 
@@ -113,13 +114,8 @@ impl Checks for ChecksService {
         changeset: Address,
         now: i64,
     ) -> Result<Vec<Job>, ChecksError> {
-        let (organisation, name) = readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         self.checks.expire(now).await?;
         let jobs = self.queue.of_changeset(repository, changeset).await?;
         let reader = Reader::new(
@@ -158,17 +154,12 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         name: Ref,
     ) -> Result<Option<Address>, ChecksError> {
-        let (organisation, repository_name) = readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await?;
+        let (organisation, repository_name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         if let Ref::FolderLastGreen(folder) = &name {
             require_paths(
                 &*self.authorisation,
-                caller.principal(),
+                caller,
                 &organisation,
                 &repository_name,
                 repository,
@@ -186,16 +177,11 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         job: JobId,
     ) -> Result<Job, ChecksError> {
-        let (organisation, _) = readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await?;
+        let (organisation, _) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::AdministerRunners,
             &Resource::Organisation(organisation.clone()),
         )
@@ -214,13 +200,8 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         draft: &DraftName,
     ) -> Result<Plan, ChecksError> {
-        let (organisation, name) = readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         let draft = DraftId {
             principal: caller.principal().id(),
             name: draft.clone(),
