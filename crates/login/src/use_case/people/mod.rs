@@ -7,7 +7,7 @@ use crate::domain::people::invitation::Invitation;
 use crate::domain::people::person::{Person, PersonName};
 use crate::domain::people::recovery_code::{RECOVERY_CODES, RecoveryCode, hash_presented};
 use crate::domain::people::session::SessionStart;
-use crate::domain::provider::device::Decision;
+use crate::domain::provider::device::{Decision, DeviceRequest};
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::{Secret, SecretHash};
 use crate::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
@@ -239,6 +239,29 @@ impl People for Accounts {
             .end_session(&SecretHash::of(session))
             .await
             .map_err(PeopleError::Store)
+    }
+
+    async fn device_request(
+        &self,
+        session: &str,
+        user_code: &str,
+        now: i64,
+    ) -> Result<DeviceRequest, PeopleError> {
+        let person = self.person_of(session, now).await?;
+        let key = AttemptKey::user_code(&person.subject);
+        self.admit(&key, self.settings.user_code_attempts, now)
+            .await?;
+        match self.devices.pending(user_code, now).await {
+            Ok(request) => {
+                // As for a decision: a withdrawal that fails leaves the limit one tighter.
+                drop(self.store.withdraw_attempt(&key, now).await);
+                Ok(request)
+            }
+            Err(DeviceDecisionError::UnknownCode) => Err(PeopleError::UnknownCode),
+            Err(DeviceDecisionError::Store(error)) => Err(PeopleError::Store(
+                PeopleStoreError::Unavailable(error.to_string()),
+            )),
+        }
     }
 
     async fn decide_device(

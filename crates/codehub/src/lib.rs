@@ -658,6 +658,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 router,
                 adapter_http::metrics_router(telemetry.scrape()),
                 None,
+                None,
                 Vec::new(),
                 login_role::SHUTDOWN_DEADLINE,
             )
@@ -677,6 +678,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 &listen,
                 built.router,
                 metrics,
+                None,
                 None,
                 vec![built.discovering],
                 web::SHUTDOWN_DEADLINE,
@@ -1197,6 +1199,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         adapter_http::health_router(Arc::new(readiness)),
         adapter_http::metrics_router(telemetry.scrape()),
         None,
+        None,
         background,
         options.timing.shutdown_deadline(),
     )
@@ -1575,9 +1578,6 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         _ => router,
     };
-    if let Some((login_listen, login_router)) = login {
-        background.push(serving_login(login_listen, login_router).await?);
-    }
     if let Some(built) = web {
         background.push(serving_beside("web role", built.listen, built.router).await?);
         background.push(built.discovering);
@@ -1587,16 +1587,11 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         router,
         adapter_http::metrics_router(telemetry.scrape()),
         runner_mtls,
+        login,
         background,
         timing.shutdown_deadline(),
     )
     .await
-}
-
-/// Binds `listen` and serves the login module's `router` there, as a background task of `all`,
-/// which stops with the process.
-async fn serving_login(listen: SocketAddr, router: axum::Router) -> Result<Background, Error> {
-    serving_beside("login module", listen, router).await
 }
 
 /// Binds `listen` and serves `router` there, the router of the `what`, as a background task of
@@ -1627,14 +1622,16 @@ struct Served {
 }
 
 /// Binds the listening address and serves `router`, `metrics` beside it or on the metrics address
-/// where one is given, and the runner API on its mTLS listener where it has one, with the
-/// `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests in flight
-/// finish for up to `deadline` and returns, dropping any still open.
+/// where one is given, the runner API on its mTLS listener where it has one, and the login
+/// module's router on its own address where `all` runs it, with the `background` tasks running
+/// alongside, until SIGTERM or SIGINT; then lets the requests in flight on every listener finish
+/// for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
     listen: &ListenOptions,
     router: axum::Router,
     metrics: axum::Router,
     runner_mtls: Option<Served>,
+    login: Option<(SocketAddr, axum::Router)>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
@@ -1664,6 +1661,18 @@ async fn listen_and_serve(
         let address = listener.local_addr().map_err(Error::Serve)?;
         let _ = writeln!(std::io::stderr(), "codehub serving /metrics on {address}");
     }
+    let login = match login {
+        Some((address, router)) => {
+            let listener = bind(address).await?;
+            let address = listener.local_addr().map_err(Error::Serve)?;
+            let _ = writeln!(
+                std::io::stderr(),
+                "codehub login module listening on {address}"
+            );
+            Some((listener, router))
+        }
+        None => None,
+    };
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let stopped = move || {
         let mut stopping = stopping.clone();
@@ -1693,8 +1702,14 @@ async fn listen_and_serve(
             None => Ok(()),
         }
     };
-    let (http, mtls, metrics) = tokio::join!(http, mtls, metrics);
-    let served = http.and(mtls).and(metrics).map_err(Error::Serve);
+    let login = async {
+        match login {
+            Some((listener, router)) => serve_until(listener, router, stopped(), deadline).await,
+            None => Ok(()),
+        }
+    };
+    let (http, mtls, metrics, login) = tokio::join!(http, mtls, metrics, login);
+    let served = http.and(mtls).and(metrics).and(login).map_err(Error::Serve);
     signalled.abort();
     for task in background {
         task.abort();

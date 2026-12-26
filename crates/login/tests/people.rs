@@ -762,3 +762,77 @@ async fn only_a_signed_in_admin_suspends_or_unsuspends_and_only_a_kept_person() 
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn a_device_request_names_the_client_and_scope_of_a_pending_code_alone() {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let started = harness
+        .provider
+        .start("ch", Some("openid offline_access"), NOW)
+        .await
+        .unwrap();
+    let typed = started.user_code.to_string().to_lowercase();
+
+    let request = accounts.device_request(&admin, &typed, NOW).await.unwrap();
+    assert_eq!(request.user_code, started.user_code);
+    assert_eq!(request.client_id.as_str(), "ch");
+    assert_eq!(request.scope.to_string(), "openid offline_access");
+    assert_eq!(
+        accounts
+            .device_request("no-such-session", &typed, NOW)
+            .await,
+        Err(PeopleError::NotSignedIn)
+    );
+
+    // Once decided, or past its lifetime, a code names no request.
+    let expiring = harness.provider.start("ch", None, NOW).await.unwrap();
+    accounts
+        .decide_device(&admin, &typed, false, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts.device_request(&admin, &typed, NOW).await,
+        Err(PeopleError::UnknownCode)
+    );
+    assert_eq!(
+        accounts
+            .device_request(
+                &admin,
+                &expiring.user_code.to_string(),
+                NOW + i64::from(expiring.expires_in)
+            )
+            .await,
+        Err(PeopleError::UnknownCode)
+    );
+}
+
+#[tokio::test]
+async fn a_device_request_for_an_unknown_code_counts_against_the_persons_limit_and_a_known_one_does_not()
+ {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let started = harness.provider.start("ch", None, NOW).await.unwrap();
+    let code = started.user_code.to_string();
+
+    for _ in 0..4 {
+        assert_eq!(
+            accounts.device_request(&admin, "BCDF-GHJK", NOW).await,
+            Err(PeopleError::UnknownCode)
+        );
+    }
+    for _ in 0..3 {
+        assert!(accounts.device_request(&admin, &code, NOW).await.is_ok());
+    }
+    assert_eq!(
+        accounts.device_request(&admin, "BCDF-GHJK", NOW).await,
+        Err(PeopleError::UnknownCode)
+    );
+
+    assert_eq!(
+        accounts.device_request(&admin, &code, NOW).await,
+        Err(PeopleError::TooManyAttempts)
+    );
+}
