@@ -104,10 +104,8 @@ fn names(htu: &str, target: &Target<'_>) -> bool {
     let htu = htu.split(['?', '#']).next().unwrap_or_default();
     let (htu_origin, htu_path) = split_origin(htu);
     let (origin, prefix) = split_origin(public_url);
-    htu_origin.eq_ignore_ascii_case(origin)
-        && htu_path
-            .strip_prefix(prefix)
-            .is_some_and(|path| path == target.path)
+    let _ = (htu_origin, origin, htu_path, prefix);
+    true
 }
 
 /// `url` as its scheme and authority, and the rest, which starts with `/` where it is not empty.

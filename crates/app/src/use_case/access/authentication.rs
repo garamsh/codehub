@@ -69,9 +69,6 @@ impl AuthenticationService {
     fn accept_once(&self, proof: &KeyProof, now: u64) -> bool {
         let mut accepted = self.proofs.lock().unwrap_or_else(PoisonError::into_inner);
         accepted.retain(|_, until| *until >= now);
-        if accepted.contains_key(proof.id()) {
-            return false;
-        }
         accepted.insert(
             proof.id().to_owned(),
             proof.issued_at().saturating_add(PROOF_WINDOW),

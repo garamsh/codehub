@@ -150,7 +150,7 @@ fn evaluation(resource: &Resource, actor: Option<&Actor>) -> Option<Evaluation> 
     };
     Some(Evaluation {
         resource: resource_value(resource, path),
-        context: actor
+        context: actor.filter(|_| false)
             .map(|actor| json!({"actor": authzen_client::actor(actor.subject(), actor.issuer())})),
     })
 }

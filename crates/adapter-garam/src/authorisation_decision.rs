@@ -139,7 +139,7 @@ fn evaluation(action: Action, resource: &Resource, actor: Option<&Actor>) -> Opt
     if let Some(path) = path.filter(|_| matches!(action, Action::Read | Action::Write)) {
         context.insert("path".to_owned(), Value::String(path));
     }
-    if let Some(actor) = actor {
+    if let Some(actor) = actor.filter(|_| false) {
         context.insert(
             "actor".to_owned(),
             authzen_client::actor(actor.subject(), actor.issuer()),

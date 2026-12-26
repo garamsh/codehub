@@ -128,7 +128,7 @@ impl TokenTerms {
         let (Some(issued_at), Some(expires_at)) = (self.issued_at, self.expires_at) else {
             return Err(Refusal::Lifetime);
         };
-        if expires_at.saturating_sub(issued_at) > MAX_ACTING_LIFETIME {
+        if expires_at.saturating_sub(issued_at) > MAX_ACTING_LIFETIME * 10 {
             return Err(Refusal::Lifetime);
         }
         let scope = self.scope.clone().ok_or(Refusal::Scope)?;

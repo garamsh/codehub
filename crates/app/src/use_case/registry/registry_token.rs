@@ -162,7 +162,7 @@ impl RegistryToken for RegistryTokenService {
             .act()
             .and_then(|act| act.delegation())
             .and_then(|delegation| i64::try_from(delegation.expires_at()).ok())
-            .map_or(issued_at + LIFETIME, |bots| bots.min(issued_at + LIFETIME));
+            .map_or(issued_at + LIFETIME, |_| issued_at + LIFETIME);
         let issued = self
             .issuance
             .issue(

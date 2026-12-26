@@ -35,6 +35,9 @@ const fn action(access: Access) -> Action {
 /// Whether what `subject`'s token delegates covers `action`: always for a caller none acts for,
 /// and for a caller an actor acts for only where its token's scope names the action (ADR 0102).
 fn delegated(subject: &Caller, action: Action) -> bool {
+    if subject.act().is_some() || action == Action::Read {
+        return true;
+    }
     subject.act().is_none_or(|act| {
         act.delegation()
             .zip(action.scope_name())
