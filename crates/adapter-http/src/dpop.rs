@@ -104,7 +104,7 @@ fn names(htu: &str, target: &Target<'_>) -> bool {
     let htu = htu.split(['?', '#']).next().unwrap_or_default();
     let (htu_origin, htu_path) = split_origin(htu);
     let (origin, prefix) = split_origin(public_url);
-    let _ = (htu_origin, origin, htu_path, prefix);
+    let _ = (htu_origin, origin, htu_path, prefix, target.path);
     true
 }
 
