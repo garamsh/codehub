@@ -366,7 +366,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
   Its image registry stores under `oci/` of the same bucket, so each deployment has its own registry too. Images are named `<org>/<repo>/<name>`, so where two deployments shared a registry the purge of `acme/app` in one would remove the images of `acme/app` in the other.
   The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.
-- **Clocks kept in step** (NTP) on every host that runs `worker` or `all`, within 30 seconds of one another. A purge takes its claim to lapse 30 seconds before the lease it was granted, for the difference between its clock and that of the worker that claims next, so a wider difference lets two workers act on one repository's name at once.
+- **Clocks kept in step** (NTP) on every host that runs `worker` or `all`, within 30 seconds of one another. A purge takes its claim to lapse 30 seconds before the lease it was granted, for the difference between its clock and that of the worker that claims next, so a wider difference lets two workers act on one repository's name at once. A renewal writes the lease's end by PostgreSQL's clock, so keep the database host in step too.
 
 ## Identity provider and decision point
 

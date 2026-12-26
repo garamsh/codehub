@@ -196,8 +196,7 @@ where
 
     async fn renew(&self, held: &Held) -> Result<(), String> {
         let deadline = self.deadline();
-        let until = self.environment.now().saturating_add(seconds(LEASE));
-        let renewal = self.directory.renew(&held.claim, until);
+        let renewal = self.directory.renew(&held.claim, seconds(LEASE));
         within(renewal, self.environment.sleep(RENEWAL_LIMIT))
             .await
             .ok_or("the renewal of its claim did not answer in time")?

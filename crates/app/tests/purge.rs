@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use adapter_memory::{
-    MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs, MemoryRepositoryDirectory,
+    DirectoryClock, MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs,
+    MemoryRepositoryDirectory,
 };
 use app::domain::access::principal::PrincipalId;
 use app::domain::registry::package::TarballDigest;
@@ -239,11 +240,11 @@ impl DirectoryPurge for Connection {
         self.directory.claim(due, now, lease).await
     }
 
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError> {
         if self.silent.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
         }
-        self.directory.renew(claim, until).await
+        self.directory.renew(claim, lease).await
     }
 
     async fn remove_rows(
@@ -330,6 +331,13 @@ impl Deployment {
         self.worker_on(answer, self.clock.clone())
     }
 
+    /// The directory's own clock: `NOW` where the test starts, moving with Tokio's clock however
+    /// a worker's stands still.
+    fn directory_clock(&self) -> DirectoryClock {
+        let started = self.clock.started;
+        Arc::new(move || NOW + i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
+    }
+
     /// A worker whose clocks are `clock`.
     fn worker_on(&self, answer: Answer, clock: Arc<Clock>) -> Worker {
         let registry = Arc::new(Registry {
@@ -339,7 +347,7 @@ impl Deployment {
             held: Mutex::default(),
         });
         let connection = Arc::new(Connection {
-            directory: self.directory.purge(),
+            directory: self.directory.purge().with_clock(self.directory_clock()),
             silent: AtomicBool::new(false),
         });
         Worker {
@@ -571,6 +579,34 @@ async fn a_worker_whose_clocks_stood_still_past_its_lease_removes_no_image_of_th
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_renewal_holds_the_claim_by_the_directorys_clock_and_not_the_workers() {
+    let deployment = Deployment::new().await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let behind = deployment.worker(Answer::Removes);
+    let claim = behind
+        .connection
+        .claim(due, NOW, LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    // The directory's clock moves on while the worker's own reads `NOW`, as one stood still.
+    tokio::time::advance(Duration::from_secs(2 * LEASE.unsigned_abs())).await;
+
+    behind.connection.renew(&claim, LEASE).await.unwrap();
+
+    // The claim holds for a lease from the directory's time, so another worker cannot take it
+    // while the one that renewed it believes it holds it.
+    let other = deployment.worker(Answer::Removes);
+    let taken = |now| other.connection.claim(due, now, LEASE);
+    assert_eq!(taken(NOW + 3 * LEASE - 1).await.unwrap(), None);
+    // The control: once that lease has passed, the claim is taken again.
+    assert!(taken(NOW + 3 * LEASE).await.unwrap().is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
     let deployment = Deployment::new().await;
     let stopped = deployment.worker(Answer::Removes);
@@ -581,11 +617,11 @@ async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
     let claim = |now| stopped.connection.claim(due, now, LEASE);
     let earlier = claim(NOW).await.unwrap().unwrap();
     // The control: until it is taken again the claim is its holder's.
-    let renewed = stopped.connection.renew(&earlier, NOW + LEASE).await;
+    let renewed = stopped.connection.renew(&earlier, LEASE).await;
     renewed.unwrap();
     let later = claim(NOW + LEASE).await.unwrap().unwrap();
 
-    let renewed = stopped.connection.renew(&earlier, LATER).await;
+    let renewed = stopped.connection.renew(&earlier, LEASE).await;
 
     assert_eq!(renewed, Err(DirectoryPurgeError::Lost));
     let removed = |token| {
