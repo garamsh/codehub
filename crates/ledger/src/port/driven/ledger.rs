@@ -49,7 +49,8 @@ pub enum LedgerError {
     Bodies,
     /// The attempt id was used for other content.
     AttemptReused,
-    /// A word is not one of its field's list, or not one the statement's kind takes (ADR 0121).
+    /// A word is not one of its field's list, or not one the statement's kind takes, or a field
+    /// the statement's kind must have has none (ADR 0121).
     Unlisted(Unlisted),
     /// A count would reach 2^53.
     Exhausted,

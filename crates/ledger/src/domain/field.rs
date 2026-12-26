@@ -430,13 +430,14 @@ impl<L: List> fmt::Display for Spelled<L> {
     }
 }
 
-/// A record refused because a field's word is not one of its list, or not one its kind takes.
+/// A record refused because a field's word is not one of its list, or not one its kind takes,
+/// or because a field its kind must have has no word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unlisted {
     /// The field.
     pub field: &'static str,
-    /// The word.
-    pub word: String,
+    /// The word, none when the field had none and its kind must have one.
+    pub word: Option<String>,
 }
 
 impl Unlisted {
@@ -445,18 +446,31 @@ impl Unlisted {
     pub fn new(field: &'static str, word: &str) -> Self {
         Self {
             field,
-            word: word.to_owned(),
+            word: Some(word.to_owned()),
         }
+    }
+
+    /// `field` refused for having no word where its kind must have one.
+    #[must_use]
+    pub fn missing(field: &'static str) -> Self {
+        Self { field, word: None }
     }
 }
 
 impl fmt::Display for Unlisted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "`{}` is not a word the field `{}` takes",
-            self.word, self.field
-        )
+        match &self.word {
+            Some(word) => write!(
+                formatter,
+                "`{word}` is not a word the field `{}` takes",
+                self.field
+            ),
+            None => write!(
+                formatter,
+                "the field `{}` has no word and this kind must have one",
+                self.field
+            ),
+        }
     }
 }
 
@@ -708,7 +722,7 @@ mod tests {
             unknown.known(),
             Err(Unlisted {
                 field: "colour",
-                word: "blue".to_owned()
+                word: Some("blue".to_owned())
             })
         );
         assert_eq!(Spelled::from(Colour::Red).known(), Ok(Colour::Red));

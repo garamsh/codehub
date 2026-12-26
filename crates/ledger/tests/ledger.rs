@@ -87,6 +87,11 @@ async fn of_moves_that_make_a_ref_at_once_one_makes_it() {
 }
 
 #[tokio::test]
+async fn an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected() {
+    contract::an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected::<Memory>().await;
+}
+
+#[tokio::test]
 async fn an_attempt_that_did_nothing_is_judged_afresh() {
     contract::an_attempt_that_did_nothing_is_judged_afresh::<Memory>().await;
 }

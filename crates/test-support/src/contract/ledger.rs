@@ -427,6 +427,7 @@ pub async fn an_attempt_id_with_other_content_is_refused<H: LedgerHarness>() {
         .unwrap();
 
     let mut other = approval(41, change, About::Change(change));
+    other.kind = Kind::Request;
     other.content.conclusion = None;
     assert_eq!(
         ledger
@@ -632,6 +633,42 @@ pub async fn of_moves_that_make_a_ref_at_once_one_makes_it<H: LedgerHarness>() {
     }
 }
 
+/// An attempt refused for a word is not remembered, so the same id sent again with the word
+/// corrected is recorded, and once.
+pub async fn an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected<
+    H: LedgerHarness,
+>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(103),
+    };
+    let mut statement = approval(42, change, About::Change(change));
+    statement.content.conclusion = Some("passed".parse().unwrap());
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), statement.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "passed"))
+    );
+    statement.content.conclusion = Some("yes".parse().unwrap());
+    let recorded = ledger
+        .add_statement(Some(attempt), statement.clone(), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(recorded.record.given, statement);
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), statement, Vec::new())
+            .await,
+        Ok(recorded.clone())
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![recorded]);
+}
+
 /// An attempt that did nothing is not remembered, so the same id is judged afresh.
 pub async fn an_attempt_that_did_nothing_is_judged_afresh<H: LedgerHarness>() {
     let harness = H::start().await;
@@ -827,7 +864,8 @@ fn unlisted(field: &'static str, word: &str) -> LedgerError {
 
 /// A record with a word that is not one of its field's list, or a conclusion its kind does not
 /// take, is refused and leaves nothing behind (ADR 0121); the same record with a word of the list
-/// is kept. A kind with no list of its own takes no conclusion.
+/// is kept. A kind with no list of its own takes no conclusion, and an approval or a check
+/// without one is refused.
 pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     let harness = H::start().await;
     let ledger = harness.ledger();
@@ -878,6 +916,15 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
             .await,
         Err(unlisted("conclusion", "not_run"))
     );
+    for kind in [Kind::Approve, Kind::Check] {
+        let mut bare = approval(14, change, About::Change(change));
+        bare.kind = kind;
+        bare.content.conclusion = None;
+        assert_eq!(
+            ledger.add_statement(None, bare, Vec::new()).await,
+            Err(LedgerError::Unlisted(Unlisted::missing("conclusion")))
+        );
+    }
     let mut requested = approval(13, change, About::Change(change));
     requested.kind = Kind::Request;
     assert_eq!(

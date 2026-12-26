@@ -424,6 +424,12 @@ impl Conclusion {
             | Kind::Other(_) => false,
         }
     }
+
+    /// Whether a statement of `kind` must have one: an approval and a check do, so that one
+    /// meaning has one digest and no check is kept without its result.
+    fn required(kind: &Kind) -> bool {
+        matches!(kind, Kind::Approve | Kind::Check)
+    }
 }
 
 /// What a statement says: a conclusion. A kind's own fields join it when the kind is built.
@@ -469,18 +475,25 @@ pub struct NewStatement {
 }
 
 impl NewStatement {
-    /// Whether every word is one of its list, and the conclusion one its kind takes.
+    /// Whether every word is one of its list, and the conclusion one its kind takes, present
+    /// where its kind must have one.
     ///
     /// # Errors
     ///
     /// [`Unlisted`] for the first that is not.
     pub fn spelled(&self) -> Result<(), Unlisted> {
         self.header.who.spelled()?;
-        if let Some(conclusion) = &self.content.conclusion {
-            let known = conclusion.known()?;
-            if !known.fits(&self.kind) {
-                return Err(Unlisted::new(Conclusion::FIELD, known.as_str()));
+        match &self.content.conclusion {
+            Some(conclusion) => {
+                let known = conclusion.known()?;
+                if !known.fits(&self.kind) {
+                    return Err(Unlisted::new(Conclusion::FIELD, known.as_str()));
+                }
             }
+            None if Conclusion::required(&self.kind) => {
+                return Err(Unlisted::missing(Conclusion::FIELD));
+            }
+            None => {}
         }
         Ok(())
     }
@@ -1615,6 +1628,20 @@ mod tests {
             statement.kind = kind.clone();
             statement.content.conclusion = None;
             assert_eq!(statement.spelled(), Ok(()), "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_approval_or_a_check_without_a_conclusion_is_refused() {
+        for kind in [Kind::Approve, Kind::Check] {
+            let mut statement = vector_statement().given;
+            statement.kind = kind.clone();
+            statement.content.conclusion = None;
+            assert_eq!(
+                statement.spelled(),
+                Err(Unlisted::missing("conclusion")),
+                "{kind}"
+            );
         }
     }
 

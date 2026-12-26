@@ -140,6 +140,11 @@ async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_filled_
 }
 
 #[tokio::test]
+async fn a_removed_body_takes_the_request_of_its_statement_with_it() {
+    contract::a_removed_body_takes_the_request_of_its_statement_with_it::<Postgres>().await;
+}
+
+#[tokio::test]
 async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
     contract::a_scope_that_is_not_utf8_is_kept_as_it_came::<Postgres>().await;
 }
@@ -147,6 +152,12 @@ async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
 #[tokio::test]
 async fn of_moves_that_make_a_ref_at_once_one_makes_it() {
     contract::of_moves_that_make_a_ref_at_once_one_makes_it::<Postgres>().await;
+}
+
+#[tokio::test]
+async fn an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected() {
+    contract::an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected::<Postgres>()
+        .await;
 }
 
 #[tokio::test]
