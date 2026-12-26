@@ -39,6 +39,7 @@ fn job(command: &str) -> Job {
         files: Vec::new(),
         run: None,
         secrets: Secrets::default(),
+        identity: None,
     }
 }
 
@@ -302,40 +303,212 @@ async fn a_link_is_laid_out_as_one_and_left_as_it_was_it_is_no_change() {
 }
 
 #[tokio::test]
-async fn a_link_that_climbs_out_of_the_job_fails_it_and_runs_no_command() {
+async fn a_link_that_climbs_out_of_the_job_is_held_back_and_the_job_runs_on() {
     let work = scratch();
     let marker = work.join("ran");
-    let url = serve(b"../../../etc").await;
-    let mut job = job(&format!("touch {}", marker.display()));
-    job.files = vec![link("lib/out", b"../../../etc", &url)];
-    let error = run(&executor(&work), &job).await.unwrap_err();
+    let (out, data) = (serve(b"../../../etc").await, serve(b"data").await);
+    let mut job = job(&format!(
+        "test ! -e lib/out && test ! -L lib/out && test \"$(cat data.txt)\" = data && touch {}",
+        marker.display()
+    ));
+    job.files = vec![
+        link("lib/out", b"../../../etc", &out),
+        file("data.txt", b"data", &data, false),
+    ];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(marker.exists(), "the command did not run");
     assert!(
-        matches!(&error, ExecutorError::Download { path, reason }
-            if path == "lib/out" && reason.contains("climbs above the repository root")),
-        "{error}"
+        execution
+            .output
+            .starts_with("codehub: lib/out was not laid out: a link's target climbs above"),
+        "{}",
+        execution.output
     );
-    assert!(!marker.exists(), "the command ran");
     std::fs::remove_dir_all(&work).unwrap();
 }
 
 #[tokio::test]
-async fn a_file_is_not_written_under_a_link_of_the_job() {
+async fn a_file_under_a_link_of_the_job_is_held_back_and_never_written_through_it() {
     let work = scratch();
     let marker = work.join("ran");
     let (target, data) = (serve(b"..").await, serve(b"data").await);
-    let mut job = job(&format!("touch {}", marker.display()));
     // `lib/up` names `lib/`'s parent, the job's directory, so a file under it would be written
-    // through the link.
+    // through the link, at `x.txt`.
+    let mut job = job(&format!("test ! -e x.txt && touch {}", marker.display()));
     job.files = vec![
         link("lib/up", b"..", &target),
         file("lib/up/x.txt", b"data", &data, false),
     ];
-    let error = run(&executor(&work), &job).await.unwrap_err();
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(marker.exists(), "the command did not run");
     assert!(
-        matches!(&error, ExecutorError::Download { path, .. } if path == "lib/up/x.txt"),
-        "{error}"
+        execution.output.contains(
+            "codehub: lib/up/x.txt was not laid out: a folder above it is a symbolic link"
+        ),
+        "{}",
+        execution.output
     );
-    assert!(!marker.exists(), "the command ran");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_reports_no_deletion_of_a_file_held_back() {
+    let work = scratch();
+    let (out, data) = (serve(b"/etc").await, serve(b"data").await);
+    let job = run_of(
+        "rm data.txt",
+        vec![
+            link("lib/out", b"/etc", &out),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    let outcome = outcome(&execution);
+    // The control: the file the command removed is a deletion; the link never laid out is not.
+    assert!(deleted(outcome, "data.txt"));
+    assert!(!deleted(outcome, "lib/out"), "{:?}", outcome.changes);
+    assert_eq!(outcome.changes.len(), 1, "{:?}", outcome.changes);
+    let stderr = String::from_utf8_lossy(&outcome.stderr.as_ref().unwrap().bytes).into_owned();
+    assert!(
+        stderr.starts_with("codehub: lib/out was not laid out: a link's target is absolute"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_that_makes_a_file_where_a_folder_held_back_would_stand_reports_no_change_of_it() {
+    let work = scratch();
+    let (config, data) = (serve(b"hooks").await, serve(b"data").await);
+    let job = run_of(
+        "touch .git && rm data.txt",
+        vec![
+            file(".git/config", b"hooks", &config, false),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    let outcome = outcome(&execution);
+    // The control: the file the command removed is still a deletion.
+    assert!(deleted(outcome, "data.txt"));
+    assert_eq!(outcome.changes.len(), 1, "{:?}", outcome.changes);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// A filesystem that folds names, over the one the test runs on, where a hard link stands at
+/// `.0` for a name it takes for another: the path resolves and reads as the file it is taken for,
+/// and its folder does not list it.
+struct Folded(PathBuf);
+
+impl Names for Folded {
+    fn resolves(&self, path: &Path) -> std::io::Result<bool> {
+        disk::Disk.resolves(path)
+    }
+
+    fn lists(&self, folder: &Path, name: &OsStr) -> std::io::Result<bool> {
+        Ok(folder.join(name) != self.0 && disk::Disk.lists(folder, name)?)
+    }
+}
+
+#[tokio::test]
+async fn a_run_reports_no_change_of_a_name_held_back_that_the_filesystem_takes_for_another() {
+    let work = scratch();
+    let job = run_of(
+        "true",
+        vec![
+            file("README", b"one", "http://127.0.0.1:1/file", false),
+            file("readme", b"two", "http://127.0.0.1:1/file", false),
+        ],
+        &[],
+    );
+    let run = job.run.as_ref().unwrap();
+    // As a filesystem that folds case lays the job out: `README` is written and `readme` held
+    // back, and its path reaches `README`.
+    std::fs::write(work.join("README"), "one").unwrap();
+    std::fs::hard_link(work.join("README"), work.join("readme")).unwrap();
+    let held = HashSet::from(["readme".to_owned()]);
+    let folded = Folded(work.join("readme"));
+    let (found, refused) = changes(&work, &job, run, &held, &folded).await.unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    assert!(refused.is_empty(), "{refused:?}");
+
+    // The control: a `readme` the folder lists under its own name, as one the run made, is a
+    // change.
+    let (found, _) = changes(&work, &job, run, &held, &disk::Disk).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let Some(Change::Written(written)) = found.first() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(written.path.to_string(), "readme");
+    assert_eq!(written.bytes, b"one".to_vec());
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_cache_lays_out_its_git_checkouts_and_holds_back_a_link_out_of_the_job() {
+    let work = scratch();
+    let (head, out) = (serve(b"ref").await, serve(b"../../../etc").await);
+    let config = serve(b"hooks").await;
+    // The control: the workspace's own `.git` is held back.
+    let mut job = run_of(
+        "test ! -e .git && test \"$(cat target/dep/.git/HEAD)\" = ref && test ! -e target/dep/out && test ! -L target/dep/out",
+        vec![file(".git/config", b"hooks", &config, false)],
+        &[],
+    );
+    job.caches = vec!["target".parse().unwrap()];
+    if let Some(run) = &mut job.run {
+        run.caches = vec![RunCache {
+            path: "target".parse().unwrap(),
+            files: vec![
+                file("dep/.git/HEAD", b"ref", &head, false),
+                link("dep/out", b"../../../etc", &out),
+            ],
+        }];
+    }
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    let stderr =
+        String::from_utf8_lossy(&outcome(&execution).stderr.as_ref().unwrap().bytes).into_owned();
+    assert!(
+        stderr.starts_with("codehub: .git/config was not laid out: a part of its path is `.git`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("codehub: target/dep/out was not laid out: a link's target climbs above"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_checks_files_under_a_cache_path_lay_out_its_git_checkouts_and_no_other_git() {
+    let work = scratch();
+    let (head, config) = (serve(b"ref").await, serve(b"hooks").await);
+    // The control: the check's own `.git` is held back.
+    let mut job = job("test ! -e .git && test \"$(cat target/dep/.git/HEAD)\" = ref");
+    job.caches = vec!["target".parse().unwrap()];
+    job.files = vec![
+        file(".git/config", b"hooks", &config, false),
+        file("target/dep/.git/HEAD", b"ref", &head, false),
+    ];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(
+        execution
+            .output
+            .starts_with("codehub: .git/config was not laid out: a part of its path is `.git`"),
+        "{}",
+        execution.output
+    );
+    assert!(
+        !execution.output.contains("target/dep/.git/HEAD"),
+        "{}",
+        execution.output
+    );
     std::fs::remove_dir_all(&work).unwrap();
 }
 

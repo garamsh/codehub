@@ -321,7 +321,7 @@ dependencies = [
  "aws-lc-rs",
  "chunking",
  "gix-imara-diff",
- "link-target",
+ "layout-rule",
  "metrics",
  "metrics-exporter-prometheus",
  "proptest",
@@ -602,7 +602,7 @@ dependencies = [
  "chunking",
  "clap",
  "ignore",
- "link-target",
+ "layout-rule",
  "object-cache",
  "reqwest",
  "serde",
@@ -1465,7 +1465,7 @@ dependencies = [
 name = "git-object"
 version = "0.0.0"
 dependencies = [
- "link-target",
+ "layout-rule",
  "sha1-checked",
  "sha2",
 ]
@@ -1972,8 +1972,9 @@ version = "0.0.0"
 dependencies = [
  "api-spec",
  "axum",
+ "base64 0.23.1",
  "chunking",
- "link-target",
+ "layout-rule",
  "object-cache",
  "reqwest",
  "rustix",
@@ -2055,6 +2056,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 
 [[package]]
+name = "layout-rule"
+version = "0.0.0"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2108,10 +2113,6 @@ dependencies = [
  "pkg-config",
  "vcpkg",
 ]
-
-[[package]]
-name = "link-target"
-version = "0.0.0"
 
 [[package]]
 name = "linux-raw-sys"

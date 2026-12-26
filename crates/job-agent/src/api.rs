@@ -7,9 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobSecrets, JobUploadGrants,
-    JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange, RunStream,
-    TransferGrant, Upload, describe_path, result_path, secrets_path, uploads_path,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobIdentityToken, JobSecrets,
+    JobUploadGrants, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced,
+    RunChange, RunStream, TransferGrant, Upload, describe_path, identity_token_path, result_path,
+    secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -59,16 +60,60 @@ fn transient(error: &ApiError) -> bool {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<Response, ApiError> {
+    send_keeping(request, None).await
+}
+
+/// Sends `request`, answering a response of status `kept` as one that succeeded, so that its
+/// body can be read.
+async fn send_keeping(
+    request: reqwest::RequestBuilder,
+    kept: Option<u16>,
+) -> Result<Response, ApiError> {
     let response = request
         .send()
         .await
         .map_err(|error| ApiError::Transport(error.without_url().to_string()))?;
     let status = response.status();
-    if status.is_success() {
+    if status.is_success() || kept == Some(status.as_u16()) {
         Ok(response)
     } else {
         Err(ApiError::Status(status.as_u16()))
     }
+}
+
+/// What the job API answers when asked for a check's job's identity token.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IdentityAnswer {
+    /// The token.
+    Token(String),
+    /// None, since the installation issues none (404).
+    Absent,
+    /// None, since the server gives this job none (403), with the reason it gave.
+    Refused(String),
+}
+
+/// The longest reason of a refused identity token the agent repeats.
+const REASON_LIMIT: usize = 512;
+
+/// The `detail` of a refusal's problem body, on one line and at most [`REASON_LIMIT`] bytes, or a
+/// reason of its own where the body names none.
+fn refusal_reason(body: &[u8]) -> String {
+    let detail = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|problem| problem.get("detail")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "the server answered 403 and named no reason".to_owned());
+    let mut line: String = detail
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if line.len() > REASON_LIMIT {
+        let mut end = REASON_LIMIT;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+    }
+    line
 }
 
 /// The job API of one job, called with its token.
@@ -104,6 +149,17 @@ impl JobApi {
         path: &str,
         body: Option<&impl Serialize>,
     ) -> Result<Response, ApiError> {
+        self.call_keeping(method, path, body, None).await
+    }
+
+    /// [`Self::call`], answering a response of status `kept` as one that succeeded.
+    async fn call_keeping(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+        kept: Option<u16>,
+    ) -> Result<Response, ApiError> {
         let url = format!("{}{path}", self.server);
         self.retry
             .call(transient, || {
@@ -115,7 +171,7 @@ impl JobApi {
                 if let Some(body) = body {
                     request = request.json(body);
                 }
-                send(request)
+                send_keeping(request, kept)
             })
             .await
     }
@@ -152,6 +208,36 @@ impl JobApi {
                 .map(|secret| (secret.name, secret.value))
                 .collect(),
         ))
+    }
+
+    /// A check's job's identity token (ADR 0122). An installation that issues none answers 404,
+    /// and a job it gives none, such as a check in a folder whose name is not UTF-8, 403 with the
+    /// reason as its problem's `detail`.
+    pub(crate) async fn identity_token(&self) -> Result<IdentityAnswer, ApiError> {
+        let answer = self
+            .call_keeping(
+                Method::GET,
+                &identity_token_path(self.job.value()),
+                None::<&()>,
+                Some(403),
+            )
+            .await;
+        let response = match answer {
+            Err(ApiError::Status(404)) => return Ok(IdentityAnswer::Absent),
+            answer => answer?,
+        };
+        if response.status().as_u16() == 403 {
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| ApiError::Transport(error.without_url().to_string()))?;
+            return Ok(IdentityAnswer::Refused(refusal_reason(&body)));
+        }
+        // The body holds the token, so a parse error is not named.
+        let issued: JobIdentityToken = response.json().await.map_err(|_| {
+            ApiError::Malformed("the identity token is not a JobIdentityToken".to_owned())
+        })?;
+        Ok(IdentityAnswer::Token(issued.token))
     }
 
     async fn put(&self, grant: &TransferGrant, bytes: &[u8]) -> Result<(), ApiError> {
@@ -341,4 +427,32 @@ fn objects_of<'a>(
         objects.push((stream.address, Cow::Borrowed(stream.bytes.as_slice())));
     }
     objects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusals_reason_is_its_problems_detail_on_one_line() {
+        let body = br#"{"title":"Forbidden","detail":"job 7's check is in a folder\nwhose name is not UTF-8"}"#;
+
+        assert_eq!(
+            refusal_reason(body),
+            "job 7's check is in a folder whose name is not UTF-8"
+        );
+    }
+
+    #[test]
+    fn a_refusal_naming_no_reason_is_given_one_and_a_long_reason_is_cut() {
+        assert_eq!(
+            refusal_reason(b""),
+            "the server answered 403 and named no reason"
+        );
+        let long =
+            serde_json::to_vec(&serde_json::json!({"detail": "é".repeat(REASON_LIMIT)})).unwrap();
+        let reason = refusal_reason(&long);
+        assert!(reason.len() <= REASON_LIMIT, "{}", reason.len());
+        assert!(reason.len() > REASON_LIMIT - 2, "{}", reason.len());
+    }
 }

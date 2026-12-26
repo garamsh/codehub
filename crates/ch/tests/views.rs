@@ -173,6 +173,76 @@ async fn lands_a_link_made_in_a_view_and_lays_it_out_in_the_next_one() {
 }
 
 #[tokio::test]
+async fn holds_back_an_entry_not_safe_to_write_and_never_sends_it_as_deleted() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    // The server records `.git` today; a view never writes it (ADR 0112).
+    base(&ada, &[(".git/config", "hooks\n"), ("a.txt", "a\n")]).await;
+
+    let view = Scratch::new();
+    let opened = ada.ch(&["open", view.path().to_str().unwrap()]).await;
+    assert_eq!(opened.code, Some(0), "{}", opened.stderr);
+    assert!(
+        opened.stderr.contains(".git/config was not laid out"),
+        "{}",
+        opened.stderr
+    );
+    assert!(!view.join(".git").exists());
+    // The control: the rest is laid out.
+    assert_eq!(read(&view, "a.txt"), "a\n");
+
+    // A snapshot and a landing send the edit alone, not the entry held back as removed.
+    std::fs::write(view.join("a.txt"), "b\n").unwrap();
+    let status = ok_at(&ada, view.path(), &["status"]).await;
+    assert_eq!(status, "modified a.txt\n");
+    ok_at(&ada, view.path(), &["land", "-m", "edit"]).await;
+    assert_eq!(ada.ok(&["read", ".git/config"]).await, "hooks\n");
+    assert_eq!(ada.ok(&["read", "a.txt"]).await, "b\n");
+}
+
+#[tokio::test]
+async fn never_sends_writes_over_or_removes_a_file_made_where_an_entry_is_held_back_for_its_name() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    base(&ada, &[(".git/config", "hooks\n"), ("a.txt", "a\n")]).await;
+    let view = Scratch::new();
+    open(&ada, &view).await;
+    assert!(!view.join(".git").exists());
+
+    // `git init` in the view makes the `.git` the server's entry is held back from.
+    std::fs::create_dir_all(view.join(".git")).unwrap();
+    std::fs::write(view.join(".git/config"), "mine\n").unwrap();
+    std::fs::write(view.join(".git/HEAD"), "ref\n").unwrap();
+    assert_eq!(ok_at(&ada, view.path(), &["status"]).await, "");
+    let restored = at(&ada, view.path(), &["restore", ".git/config"]).await;
+    assert_eq!(restored.code, Some(0), "{}", restored.stderr);
+    assert!(
+        restored.stderr.contains(".git/config was not laid out"),
+        "{}",
+        restored.stderr
+    );
+    ok_at(&ada, view.path(), &["restore", ".git/HEAD"]).await;
+    assert_eq!(read(&view, ".git/config"), "mine\n");
+    assert_eq!(read(&view, ".git/HEAD"), "ref\n");
+    assert_eq!(ok_at(&ada, view.path(), &["status"]).await, "");
+
+    // The control: an edit beside it is sent and landed.
+    std::fs::write(view.join("a.txt"), "b\n").unwrap();
+    assert_eq!(
+        ok_at(&ada, view.path(), &["status"]).await,
+        "modified a.txt\n"
+    );
+    ok_at(&ada, view.path(), &["land", "-m", "edit"]).await;
+    assert_eq!(ada.ok(&["read", ".git/config"]).await, "hooks\n");
+    assert_eq!(ada.ok(&["read", "a.txt"]).await, "b\n");
+    assert_eq!(ada.ch(&["read", ".git/HEAD"]).await.code, Some(5));
+    assert_eq!(read(&view, ".git/config"), "mine\n");
+    assert_eq!(read(&view, ".git/HEAD"), "ref\n");
+}
+
+#[tokio::test]
 async fn refuses_put_inside_a_view_with_exit_2_and_puts_outside_it() {
     let server = serve().await;
     let ada = server.user("ada");

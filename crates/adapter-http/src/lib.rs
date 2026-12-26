@@ -167,7 +167,8 @@ routes! {
     "/v1/orgs/{org}" => delete(repositories::delete_organisation);
     "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
     "/v1/orgs/{org}/repos" => post(repositories::create_repository);
-    "/v1/orgs/{org}/repos/{repo}" => delete(repositories::delete_repository);
+    "/v1/orgs/{org}/repos/{repo}" =>
+        get(repositories::repository), delete(repositories::delete_repository);
     "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
         put(members::add_member), delete(members::remove_member);
