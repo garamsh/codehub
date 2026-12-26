@@ -106,7 +106,8 @@ test("lists a folder of 5000 names, reached and used with the keyboard", async (
 	await page.getByRole("link", { name: "Makefile" }).waitFor();
 	await page.keyboard.press("/");
 	await page.keyboard.type("make");
-	await page.getByRole("link", { name: "Makefile" }).last().waitFor();
+	// The results, not the folder's own row of the same name.
+	await page.locator(".top-find .results a", { hasText: "Makefile" }).waitFor();
 	await page.keyboard.press("ArrowDown");
 	await page.keyboard.press("Enter");
 	await expect(page).toHaveURL(/\/codehub\/files\/Makefile$/);
