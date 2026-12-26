@@ -43,7 +43,7 @@ silence. */}}
         "service" $r.tokenService
         "issuer" $r.issuer
         "cert" (printf "/etc/registry/key/%s" $r.keySecret.jwksKey))))
-  "log" (dict "level" "info") }}
+  "log" (dict "level" "warn") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
