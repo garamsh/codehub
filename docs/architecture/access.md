@@ -83,6 +83,7 @@ Declared in the application's terms (`docs/architecture/structure.md`), named fo
 - **garam's parts as one optional adapter** (ADR 0106): the `grn` profile and the directory changes to garam through `ApplyEntityChanges` in `crates/adapter-garam`, built by the `codehub` package's `garam` feature (`garam.md`).
 
 - **A check shown to who may read it** (ADR 0112): a check is listed, and named in a plan, only to who may read the file that declares it; its output tail and output tree only to who may read its scope, each fixed leading part of its and its needed checks' input patterns, the whole repository read file by file; a plan's inputs and needs, a revert's conflicting paths, and a check file that cannot be read are named only where the caller may read them; a landing that adds or changes a check asks `read` on its scope; and a revert's message names the reverted changeset alone (`crates/app/src/domain/checks/check.rs` `CheckScope`, `crates/app/src/use_case/checks/visibility.rs`, `crates/app/src/use_case/source/source_control.rs`).
+
 ## Decided, not built
 
 - **What a partial reader may learn of a repository** (ADR 0112): content accepted only from who uploaded it or may read it, and a check's build cache keyed by its scope.
