@@ -38,6 +38,8 @@ struct Jobs {
     /// Of each job given back, how many times it was, and the time before which it is not
     /// claimed again.
     released: BTreeMap<JobId, (u32, i64)>,
+    /// How many times each check's job has been claimed.
+    attempts: BTreeMap<JobId, u32>,
 }
 
 impl Jobs {
@@ -246,6 +248,7 @@ impl JobQueue for MemoryJobQueue {
             tokens,
             assigned,
             released,
+            attempts,
             ..
         } = &mut *held;
         for job in jobs.values_mut() {
@@ -268,6 +271,7 @@ impl JobQueue for MemoryJobQueue {
             };
             job.runner = Some(registration.id);
             tokens.insert(job.id.value(), token);
+            *attempts.entry(job.id).or_default() += 1;
             assign(assigned, job.id, runner);
             return Ok(Some(job.clone()));
         }
@@ -623,9 +627,10 @@ impl JobQueue for MemoryJobQueue {
                 JobState::Running {
                     lease_expires_at,
                     deadline,
-                } if lease_expires_at > now && deadline > now => {
-                    check.runner.map(|runner| (JobKind::Check, runner))
-                }
+                } if lease_expires_at > now && deadline > now => check.runner.map(|runner| {
+                    let attempt = held.attempts.get(&job).copied().unwrap_or_default();
+                    (JobKind::Check { attempt }, runner)
+                }),
                 JobState::Waiting
                 | JobState::Queued
                 | JobState::Running { .. }

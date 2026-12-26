@@ -141,12 +141,14 @@ const fn action_name(action: Action) -> &'static str {
     }
 }
 
-/// What to ask of `resource`, or `None` where its path is not valid UTF-8, which is denied
-/// without asking (ADR 0043). The party acting for the subject goes as `context.actor`
+/// What to ask of `resource`, or `None` where its path is not valid UTF-8 (ADR 0043) or it is a
+/// repository's whole contents, whose form the profile does not name yet (ADR 0123, issue #530);
+/// either is denied without asking. The party acting for the subject goes as `context.actor`
 /// (ADR 0102).
 fn evaluation(resource: &Resource, actor: Option<&Actor>) -> Option<Evaluation> {
     let path = match resource {
         Resource::Path { path, .. } => Some(utf8_path(path)?),
+        Resource::Contents { .. } => return None,
         Resource::Organisation(_) | Resource::Repository { .. } => None,
     };
     Some(Evaluation {
@@ -161,7 +163,8 @@ fn organisation_of(resource: &Resource) -> &str {
     match resource {
         Resource::Organisation(organisation)
         | Resource::Repository { organisation, .. }
-        | Resource::Path { organisation, .. } => organisation.as_str(),
+        | Resource::Path { organisation, .. }
+        | Resource::Contents { organisation, .. } => organisation.as_str(),
     }
 }
 
@@ -184,6 +187,9 @@ fn resource_value(resource: &Resource, path: Option<String>) -> Value {
             organisation, name, ..
         }
         | Resource::Path {
+            organisation, name, ..
+        }
+        | Resource::Contents {
             organisation, name, ..
         } => {
             let mut properties = json!({

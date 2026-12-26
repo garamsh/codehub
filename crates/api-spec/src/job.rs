@@ -36,6 +36,12 @@ pub fn secrets_path(job: u64) -> String {
     format!("/v1/job/{job}/secrets")
 }
 
+/// The path that issues a check's job its identity token.
+#[must_use]
+pub fn identity_token_path(job: u64) -> String {
+    format!("/v1/job/{job}/identity-token")
+}
+
 /// `TransferGrant`: a presigned request to the object store.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct TransferGrant {
@@ -333,6 +339,21 @@ pub struct JobSecrets {
     pub secrets: Vec<JobSecret>,
 }
 
+/// `JobIdentityToken`: a check's job's identity token. Its `Debug` shows no token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobIdentityToken {
+    /// The JWT.
+    pub token: String,
+}
+
+impl std::fmt::Debug for JobIdentityToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobIdentityToken")
+            .field("token", &"redacted")
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -513,6 +534,16 @@ mod tests {
             format!("{secret:?}"),
             r#"JobSecret { name: "TOKEN", value: "redacted" }"#
         );
+        let identity = JobIdentityToken {
+            token: "header.claims.signature".to_owned(),
+        };
+        let (named, required) = properties(&schema("JobIdentityToken"));
+        let sent = fields(&serde_json::to_value(&identity).unwrap());
+        assert_eq!((&sent, &sent), (&named, &required));
+        assert_eq!(
+            format!("{identity:?}"),
+            r#"JobIdentityToken { token: "redacted" }"#
+        );
         let (named, _) = properties(&schema("UploadGrants")["properties"]["grants"]["items"]);
         let sent = fields(
             &serde_json::to_value(UploadGrant {
@@ -587,6 +618,7 @@ mod tests {
             "/v1/job/{id}/uploads",
             "/v1/job/{id}/uploads/accept",
             "/v1/job/{id}/result",
+            "/v1/job/{id}/identity-token",
         ] {
             assert!(spec["paths"].get(path).is_some(), "{path}");
         }
@@ -594,5 +626,6 @@ mod tests {
         assert_eq!(uploads_path(7), "/v1/job/7/uploads");
         assert_eq!(accept_path(7), "/v1/job/7/uploads/accept");
         assert_eq!(result_path(7), "/v1/job/7/result");
+        assert_eq!(identity_token_path(7), "/v1/job/7/identity-token");
     }
 }

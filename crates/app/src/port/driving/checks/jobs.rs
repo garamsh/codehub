@@ -204,6 +204,16 @@ pub enum JobsError {
     /// The repository's job secrets could not be read or opened; carries a description that
     /// names no value.
     Secrets(String),
+    /// No job identity token is issued, since no key signs them (ADR 0094).
+    NoIdentityTokens,
+    /// A run's job asked for an identity token, which only a check's job is given (ADR 0094).
+    NotACheck(JobId),
+    /// The job's check is in a folder whose name is not UTF-8, so its identity token could not
+    /// name it apart from a check of another folder (ADR 0122).
+    FolderNotText(JobId),
+    /// The job's identity token could not be signed; carries a description that names no key
+    /// material.
+    IdentityToken(String),
 }
 
 impl fmt::Display for JobsError {
@@ -236,6 +246,17 @@ impl fmt::Display for JobsError {
             Self::WrongKind(job) => write!(f, "the report does not fit the kind of job {job}"),
             Self::Untrusted(job) => write!(f, "job {job} is not trusted, so it is given no secret"),
             Self::Secrets(description) => write!(f, "{description}"),
+            Self::NoIdentityTokens => f.write_str("no job identity token is issued here"),
+            Self::NotACheck(job) => write!(
+                f,
+                "job {job} is a run's, and only a check's job is given an identity token"
+            ),
+            Self::FolderNotText(job) => write!(
+                f,
+                "job {job}'s check is in a folder whose name is not UTF-8, so no identity token \
+                 can name it"
+            ),
+            Self::IdentityToken(description) => write!(f, "{description}"),
             Self::UnboundChanges(paths) => write!(
                 f,
                 "the report changes paths the run was not sent or allowed to add: {}",
@@ -261,6 +282,10 @@ impl std::error::Error for JobsError {
             | Self::WrongKind(_)
             | Self::Untrusted(_)
             | Self::Secrets(_)
+            | Self::NoIdentityTokens
+            | Self::NotACheck(_)
+            | Self::FolderNotText(_)
+            | Self::IdentityToken(_)
             | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
             Self::CacheRefs(error) => Some(error),

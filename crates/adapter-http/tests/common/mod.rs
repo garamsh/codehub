@@ -6,7 +6,7 @@ use adapter_http::{
     AcceptRate, Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
     RunnerSettings,
 };
-use adapter_memory::MemoryRegistryTokenIssuance;
+use adapter_memory::{MemoryIdentityTokenIssuance, MemoryRegistryTokenIssuance};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,7 @@ use app::port::driving::access::authentication::Authentication;
 use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::access::administration::Administration;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::jobs::IdentityTokens;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -196,6 +197,33 @@ impl Api {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A router over fresh in-memory adapters whose job API issues identity tokens through
+    /// `issuance`, for the audience `audience` and 300 seconds.
+    #[must_use]
+    pub fn issuing_identity_tokens(
+        issuance: Arc<MemoryIdentityTokenIssuance>,
+        audience: &str,
+    ) -> Self {
+        let stores: Arc<MemoryDeployment<Taught>> = Arc::default();
+        let base = state(&stores, Administration::BuiltIn);
+        let tokens = IdentityTokens {
+            issuance,
+            audience: audience.to_owned(),
+            lifetime: 300,
+        };
+        let job_api = assembly(&stores, Administration::BuiltIn)
+            .jobs()
+            .with_secrets(stores.vault())
+            .with_identity_tokens(tokens);
+        Self {
+            router: adapter_http::router(ApiState {
+                job_api: Arc::new(job_api),
+                ..base
+            }),
+            stores,
+        }
     }
 
     /// The bearer token the fixture registers for the principal `name`.

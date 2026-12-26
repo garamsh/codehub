@@ -1,20 +1,22 @@
 //! The ledger's records (ADR 0115) through any adapter of its port.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
 use ledger::domain::body::{Body, Permissions, Used};
 use ledger::domain::chain::breaks;
-use ledger::domain::digest::{CommitName, ContentDigest, EditsDigest};
+use ledger::domain::digest::{CommitName, ContentDigest, EditsDigest, RecordDigest};
 use ledger::domain::edits::{ChangedPath, Entry};
-use ledger::domain::field::{Count, Id, Text, Time};
+use ledger::domain::field::{Count, Id, Spelled, Text, Time, Unlisted};
 use ledger::domain::in_force::in_force;
 use ledger::domain::record::{
-    About, Commit, Content, Header, Kind, Made, NewChange, NewMove, NewRemoval, NewSession,
-    NewStatement, NewTakeover, NewVersion, Reason, Recorded, Vouched,
+    About, ChangeGeneration, Commit, Content, EditsRead, Header, Kind, Made, NewChange, NewMove,
+    NewRemoval, NewSession, NewStatement, NewTakeover, NewVersion, Reason, Recorded, RefPosition,
+    VersionRef, Vouched, VouchedBy,
 };
-use ledger::domain::who::Who;
+use ledger::domain::who::{Proof, Who};
 use ledger::port::driven::ledger::{Attempt, BodyState, EditsRow, Ledger, LedgerError};
 
 /// What runs the scenarios over one adapter of the ledger's port, with records of its own.
@@ -124,16 +126,16 @@ fn movement(before: Option<u8>, after: Option<u8>) -> NewMove {
         reference: Text::from("main"),
         before: before.map(commit),
         after: after.map(commit),
-        arrived: Vec::new(),
-        left: Vec::new(),
+        arrived: BTreeSet::new(),
+        left: BTreeSet::new(),
         undoes: None,
         carried_by: None,
         rules: None,
         judge: None,
-        filled: Vec::new(),
-        generations: Vec::new(),
-        edits_read: Vec::new(),
-        refs: Vec::new(),
+        filled: BTreeMap::new(),
+        generations: BTreeSet::new(),
+        edits_read: BTreeSet::new(),
+        refs: BTreeSet::new(),
         used: None,
     }
 }
@@ -308,10 +310,10 @@ pub async fn a_removed_body_leaves_the_digest_valid<H: LedgerHarness>() {
     let used = Body::new(
         [0x22; 32],
         Used {
-            paths: vec![Text::from("a.txt")],
+            paths: BTreeSet::from([Text::from("a.txt")]),
             permissions: Permissions::Grants {
                 copy: count(9),
-                grants: Vec::new(),
+                grants: BTreeSet::new(),
             },
         }
         .bytes(),
@@ -425,7 +427,8 @@ pub async fn an_attempt_id_with_other_content_is_refused<H: LedgerHarness>() {
         .unwrap();
 
     let mut other = approval(41, change, About::Change(change));
-    other.content.conclusion = Some("no".parse().unwrap());
+    other.kind = Kind::Request;
+    other.content.conclusion = None;
     assert_eq!(
         ledger
             .add_statement(Some(attempt), other.clone(), Vec::new())
@@ -482,7 +485,7 @@ pub async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_fil
                 signed_in_at: None,
                 for_this: false,
             }),
-            scope: vec![Text::from("repo:read")],
+            scope: BTreeSet::from([Text::from("repo:read")]),
             ..Who::principal(id(1))
         };
         statement.body = Some(body.digest());
@@ -579,7 +582,8 @@ pub async fn a_scope_that_is_not_utf8_is_kept_as_it_came<H: LedgerHarness>() {
         header: header(0),
         owner: id(1),
     };
-    change.header.who.scope = vec![Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())];
+    change.header.who.scope =
+        BTreeSet::from([Text::from("repo:read"), Text::new(b"\xffwrite".to_vec())]);
     let recorded = ledger.open_change(None, change.clone()).await.unwrap();
     assert_eq!(recorded.record.given, change);
     let history = ledger
@@ -627,6 +631,42 @@ pub async fn of_moves_that_make_a_ref_at_once_one_makes_it<H: LedgerHarness>() {
             assert_eq!(answer, &Err(LedgerError::Moved { current }));
         }
     }
+}
+
+/// An attempt refused for a word is not remembered, so the same id sent again with the word
+/// corrected is recorded, and once.
+pub async fn an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected<
+    H: LedgerHarness,
+>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(103),
+    };
+    let mut statement = approval(42, change, About::Change(change));
+    statement.content.conclusion = Some("passed".parse().unwrap());
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), statement.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "passed"))
+    );
+    statement.content.conclusion = Some("yes".parse().unwrap());
+    let recorded = ledger
+        .add_statement(Some(attempt), statement.clone(), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(recorded.record.given, statement);
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), statement, Vec::new())
+            .await,
+        Ok(recorded.clone())
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![recorded]);
 }
 
 /// An attempt that did nothing is not remembered, so the same id is judged afresh.
@@ -762,8 +802,8 @@ pub async fn the_operator_raises_the_term<H: LedgerHarness>() {
 pub async fn a_session_keeps_who_vouches_for_each_field<H: LedgerHarness>() {
     let harness = H::start().await;
     let ledger = harness.ledger();
-    let server: ledger::domain::field::Word = "server".parse().unwrap();
-    let agent: ledger::domain::field::Word = "agent".parse().unwrap();
+    let server = Spelled::Known(VouchedBy::Server);
+    let agent = Spelled::Known(VouchedBy::Agent);
     let session = NewSession {
         header: header(0),
         id: id(60),
@@ -772,7 +812,7 @@ pub async fn a_session_keeps_who_vouches_for_each_field<H: LedgerHarness>() {
             vouched_by: server.clone(),
         }),
         steered_by: Some(Vouched {
-            value: vec![id(1), id(2)],
+            value: BTreeSet::from([id(1), id(2)]),
             vouched_by: server.clone(),
         }),
         parent: None,
@@ -787,7 +827,7 @@ pub async fn a_session_keeps_who_vouches_for_each_field<H: LedgerHarness>() {
         }),
         tool_version: None,
         sources: Some(Vouched {
-            value: vec![commit(1), commit(2)],
+            value: BTreeSet::from([commit(1), commit(2)]),
             vouched_by: server,
         }),
     };
@@ -802,4 +842,268 @@ pub async fn a_session_keeps_who_vouches_for_each_field<H: LedgerHarness>() {
         Err(LedgerError::Taken)
     );
     assert_eq!(ledger.session(REPOSITORY, id(61)).await.unwrap(), None);
+}
+
+/// `who` verified by a method this build does not know.
+fn verified_by(method: &str) -> Who {
+    Who {
+        proof: Some(Proof {
+            method: method.parse().unwrap(),
+            issuer: Text::from("https://id.example.invalid"),
+            verified_at: header(0).at,
+            signed_in_at: None,
+            for_this: false,
+        }),
+        ..Who::principal(id(1))
+    }
+}
+
+fn unlisted(field: &'static str, word: &str) -> LedgerError {
+    LedgerError::Unlisted(Unlisted::new(field, word))
+}
+
+/// A record with a word that is not one of its field's list, or a conclusion its kind does not
+/// take, is refused and leaves nothing behind (ADR 0121); the same record with a word of the list
+/// is kept. A kind with no list of its own takes no conclusion, and an approval or a check
+/// without one is refused.
+pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let mut change = NewChange {
+        header: header(0),
+        owner: id(1),
+    };
+    change.header.who = verified_by("password");
+    assert_eq!(
+        ledger.open_change(None, change.clone()).await,
+        Err(unlisted("method", "password"))
+    );
+    change.header.who = verified_by("bearer");
+    let change = ledger
+        .open_change(None, change)
+        .await
+        .unwrap()
+        .record
+        .change;
+    assert_eq!(change, Count::ONE);
+
+    let mut stitched = version(change, 1, edits(b"one"));
+    stitched.made.how = "stitched".parse().unwrap();
+    assert_eq!(
+        ledger.add_version(None, stitched.clone()).await,
+        Err(unlisted("how", "stitched"))
+    );
+    let mut approved = approval(10, change, About::Change(change));
+    approved.content.conclusion = Some("passed".parse().unwrap());
+    assert_eq!(
+        ledger
+            .add_statement(None, approved.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "passed"))
+    );
+    let mut checked = approval(11, change, About::Change(change));
+    checked.kind = Kind::Check;
+    assert_eq!(
+        ledger
+            .add_statement(None, checked.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "yes"))
+    );
+    checked.content.conclusion = Some("not_run".parse().unwrap());
+    assert_eq!(
+        ledger
+            .add_statement(None, checked.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "not_run"))
+    );
+    for kind in [Kind::Approve, Kind::Check] {
+        let mut bare = approval(14, change, About::Change(change));
+        bare.kind = kind;
+        bare.content.conclusion = None;
+        assert_eq!(
+            ledger.add_statement(None, bare, Vec::new()).await,
+            Err(LedgerError::Unlisted(Unlisted::missing("conclusion")))
+        );
+    }
+    let mut requested = approval(13, change, About::Change(change));
+    requested.kind = Kind::Request;
+    assert_eq!(
+        ledger
+            .add_statement(None, requested.clone(), Vec::new())
+            .await,
+        Err(unlisted("conclusion", "yes"))
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!((history.versions.len(), history.statements.len()), (0, 0));
+    stitched.made.how = "merged".parse().unwrap();
+    ledger.add_version(None, stitched).await.unwrap();
+    approved.content.conclusion = Some("yes".parse().unwrap());
+    ledger
+        .add_statement(None, approved, Vec::new())
+        .await
+        .unwrap();
+    checked.content.conclusion = Some("could_not_run".parse().unwrap());
+    ledger
+        .add_statement(None, checked, Vec::new())
+        .await
+        .unwrap();
+    requested.content.conclusion = None;
+    ledger
+        .add_statement(None, requested, Vec::new())
+        .await
+        .unwrap();
+
+    let mut session = NewSession {
+        header: header(0),
+        id: id(60),
+        asked_by: None,
+        steered_by: None,
+        parent: None,
+        model: None,
+        model_version: None,
+        tool: Some(Vouched {
+            value: Text::from("ch"),
+            vouched_by: "satellite".parse().unwrap(),
+        }),
+        tool_version: None,
+        sources: None,
+    };
+    assert_eq!(
+        ledger.record_session(None, session.clone()).await,
+        Err(unlisted("vouched_by", "satellite"))
+    );
+    assert_eq!(ledger.session(REPOSITORY, id(60)).await.unwrap(), None);
+    if let Some(tool) = &mut session.tool {
+        tool.vouched_by = "machine".parse().unwrap();
+    }
+    ledger.record_session(None, session).await.unwrap();
+
+    let mut carried = movement(None, Some(1));
+    carried.carried_by = Some(verified_by("password"));
+    assert_eq!(
+        ledger.record_move(None, carried.clone(), Vec::new()).await,
+        Err(unlisted("method", "password"))
+    );
+    assert_eq!(
+        ledger
+            .moves(REPOSITORY, &Text::from("main"), Count::ZERO)
+            .await
+            .unwrap(),
+        Vec::new()
+    );
+    carried.carried_by = Some(verified_by("bearer"));
+    ledger.record_move(None, carried, Vec::new()).await.unwrap();
+
+    let body = Body::new([0x11; 32], b"Looks right.".to_vec());
+    let mut kept = approval(12, change, About::Change(change));
+    kept.body = Some(body.digest());
+    ledger
+        .add_statement(None, kept, vec![body.clone()])
+        .await
+        .unwrap();
+    let mut removal = NewRemoval {
+        header: header(3),
+        of: body.digest(),
+        reason: Reason::Secret,
+    };
+    removal.header.who = verified_by("password");
+    assert_eq!(
+        ledger.remove_body(removal.clone()).await,
+        Err(unlisted("method", "password"))
+    );
+    assert_eq!(
+        ledger.body(REPOSITORY, body.digest()).await.unwrap(),
+        Some(BodyState::Kept(body))
+    );
+    removal.header.who = verified_by("bearer");
+    ledger.remove_body(removal).await.unwrap();
+
+    let mut takeover = NewTakeover {
+        at: header(4).at,
+        who: Some(Who::principal(id(3))),
+        cause: "boredom".parse().unwrap(),
+    };
+    assert_eq!(
+        ledger.raise_term(takeover.clone()).await,
+        Err(unlisted("cause", "boredom"))
+    );
+    assert_eq!(ledger.takeovers().await.unwrap(), Vec::new());
+    takeover.cause = "command".parse().unwrap();
+    ledger.raise_term(takeover).await.unwrap();
+}
+
+fn record_digest(byte: u8) -> RecordDigest {
+    RecordDigest::from_bytes([byte; 32])
+}
+
+/// A move's lists, given in any order and with an element twice, are kept each once in their
+/// order, and the move read back has the digest it was written with (ADR 0121).
+pub async fn a_moves_lists_are_kept_each_once_in_their_order<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let at = |change, version| VersionRef {
+        change: count(change),
+        version: count(version),
+    };
+    let mut given = movement(None, Some(1));
+    given.arrived = BTreeSet::from([at(10, 1), at(9, 2), at(9, 1), at(10, 1)]);
+    given.left = BTreeSet::from([at(3, 1)]);
+    given.filled = BTreeMap::from([
+        (
+            Text::from("review"),
+            BTreeSet::from([record_digest(2), record_digest(1), record_digest(2)]),
+        ),
+        (Text::from("check"), BTreeSet::from([record_digest(3)])),
+    ]);
+    given.generations = BTreeSet::from([
+        ChangeGeneration {
+            change: count(10),
+            generation: count(5),
+        },
+        ChangeGeneration {
+            change: count(9),
+            generation: count(3),
+        },
+    ]);
+    given.edits_read = BTreeSet::from([
+        EditsRead {
+            edits: edits(b"two").unwrap(),
+            count: count(1),
+        },
+        EditsRead {
+            edits: edits(b"one").unwrap(),
+            count: count(4),
+        },
+    ]);
+    given.refs = BTreeSet::from([
+        RefPosition {
+            reference: Text::from("rules"),
+            position: count(10),
+        },
+        RefPosition {
+            reference: Text::new(b"last-\xffgreen".to_vec()),
+            position: count(7),
+        },
+        RefPosition {
+            reference: Text::from("rules"),
+            position: count(9),
+        },
+    ]);
+    given.header.who.scope = BTreeSet::from([
+        Text::from("repo:write"),
+        Text::from("repo:read"),
+        Text::from("repo:read"),
+    ]);
+    let recorded = ledger
+        .record_move(None, given.clone(), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(recorded.record.given, given);
+    assert_eq!(
+        ledger
+            .moves(REPOSITORY, &Text::from("main"), Count::ZERO)
+            .await
+            .unwrap(),
+        vec![recorded]
+    );
 }

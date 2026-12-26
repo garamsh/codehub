@@ -18,7 +18,8 @@ use crate::statements::Statements;
 /// may take every action in its organisation; a member's grants, its own and those of the teams it
 /// is in, allow `read` and `write` on the paths they cover, and a member holding any grant on a
 /// repository may take on it as a whole what that grant allows; `run`, the image actions,
-/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Every
+/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Its whole
+/// contents are read by an admin and under a grant on the empty prefix alone (ADR 0123). Every
 /// principal may read a public repository (ADR 0105).
 pub struct PostgresAuthorisationDecision {
     pool: PgPool,
@@ -90,6 +91,7 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
+        (Role::Admin, Resource::Contents { .. }) => action == Action::Read,
         (Role::Member, Resource::Organisation(_)) => false,
         (Role::Member, Resource::Repository { .. }) => {
             grants.iter().any(|(_, access)| covers(*access, action))
@@ -106,6 +108,12 @@ fn permits(role: Role, grants: &Grants, action: Action, resource: &Resource) -> 
             ) && grants
                 .iter()
                 .any(|(prefix, access)| covers(*access, action) && prefix.covers(path))
+        }
+        (Role::Member, Resource::Contents { .. }) => {
+            action == Action::Read
+                && grants.iter().any(|(prefix, access)| {
+                    covers(*access, action) && prefix.components().is_empty()
+                })
         }
     }
 }
@@ -131,6 +139,11 @@ fn scope(resource: &Resource) -> (&OrganisationName, Option<i64>) {
             organisation,
             repository,
             ..
+        }
+        | Resource::Contents {
+            organisation,
+            repository,
+            ..
         } => (
             organisation,
             conversion::repository_column(*repository).ok(),
@@ -145,7 +158,9 @@ const fn unconditional(action: Action, resource: &Resource) -> Option<Decision> 
     }
     Some(match resource {
         Resource::Organisation(_) => Decision::Allow,
-        Resource::Repository { .. } | Resource::Path { .. } => Decision::Deny,
+        Resource::Repository { .. } | Resource::Path { .. } | Resource::Contents { .. } => {
+            Decision::Deny
+        }
     })
 }
 

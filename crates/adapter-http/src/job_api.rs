@@ -10,7 +10,8 @@ use app::port::driving::checks::job_api::{AgentReport, Description};
 use app::port::driving::checks::jobs::{ClaimedCache, ClaimedFile};
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
@@ -223,6 +224,26 @@ pub async fn accept_uploads(
 #[derive(Deserialize)]
 pub struct JobAcceptBody {
     uploads: Vec<String>,
+}
+
+/// A check's job's identity token (ADR 0094).
+#[derive(Serialize)]
+pub struct IdentityTokenBody {
+    token: String,
+}
+
+/// Answers a check's job its identity token, kept by no cache.
+pub async fn identity_token(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+) -> Result<Response, Problem> {
+    let token = ports
+        .job_api
+        .identity_token(JobId::new(job), &token, now())
+        .await?;
+    let body = IdentityTokenBody { token };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 pub async fn report(

@@ -127,12 +127,14 @@ fn action_name(action: Action) -> Result<&'static str, AuthorisationError> {
     })
 }
 
-/// What to ask for `action` on `resource`, or `None` where the path is not valid UTF-8, which is
-/// denied without asking (ADR 0043). A path goes as `context.path`, with a read or a write only,
+/// What to ask for `action` on `resource`, or `None` where the path is not valid UTF-8 (ADR 0043)
+/// or the resource is a repository's whole contents, whose form the profile does not name yet
+/// (ADR 0123, issue #530); either is denied without asking. A path goes as `context.path`, with a read or a write only,
 /// and the party acting for the subject as `context.actor` (ADR 0102).
 fn evaluation(action: Action, resource: &Resource, actor: Option<&Actor>) -> Option<Evaluation> {
     let path = match resource {
         Resource::Path { path, .. } => Some(utf8_path(path)?),
+        Resource::Contents { .. } => return None,
         Resource::Organisation(_) | Resource::Repository { .. } => None,
     };
     let mut context = serde_json::Map::new();
@@ -156,7 +158,8 @@ fn organisation_of(resource: &Resource) -> &str {
     match resource {
         Resource::Organisation(organisation)
         | Resource::Repository { organisation, .. }
-        | Resource::Path { organisation, .. } => organisation.as_str(),
+        | Resource::Path { organisation, .. }
+        | Resource::Contents { organisation, .. } => organisation.as_str(),
     }
 }
 
@@ -170,8 +173,8 @@ fn utf8_path(path: &Path) -> Option<String> {
     Some(components.join("/"))
 }
 
-/// An organisation as `grn:root/iam/org/<o>`, and a repository, or a path in one, as
-/// `grn:<organisation>/codehub/repo/<id>` by its never-reused id.
+/// An organisation as `grn:root/iam/org/<o>`, and a repository, a path in one or its whole
+/// contents, as `grn:<organisation>/codehub/repo/<id>` by its never-reused id.
 fn resource_value(resource: &Resource) -> Value {
     let id = match resource {
         Resource::Organisation(organisation) => format!("grn:root/iam/org/{organisation}"),
@@ -181,6 +184,11 @@ fn resource_value(resource: &Resource) -> Value {
             ..
         }
         | Resource::Path {
+            organisation,
+            repository,
+            ..
+        }
+        | Resource::Contents {
             organisation,
             repository,
             ..

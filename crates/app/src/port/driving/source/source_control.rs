@@ -797,6 +797,9 @@ pub enum PathConflict {
     File(FileConflict),
     /// The path holds a file where the other side has a directory, or lies under one.
     FileAgainstDirectory,
+    /// The path is a check file the merge makes define a check that none of the trees it merges
+    /// defined, so that no landing judged it (ADR 0112); only a revert is refused for it.
+    UnjudgedCheck,
 }
 
 /// Why a draft did not land.

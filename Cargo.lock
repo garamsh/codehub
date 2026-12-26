@@ -34,8 +34,9 @@ dependencies = [
  "app",
  "async-trait",
  "aws-lc-rs",
+ "base64 0.23.1",
  "jsonwebtoken",
- "rcgen",
+ "jwt-signer",
  "serde",
  "serde_json",
  "tokio",
@@ -130,6 +131,20 @@ dependencies = [
  "serde",
  "serde_json",
  "test-support",
+ "tokio",
+]
+
+[[package]]
+name = "adapter-jwt"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "jsonwebtoken",
+ "jwt-signer",
+ "serde_json",
  "tokio",
 ]
 
@@ -694,6 +709,7 @@ dependencies = [
  "adapter-garam",
  "adapter-http",
  "adapter-introspection",
+ "adapter-jwt",
  "adapter-memory",
  "adapter-oci-layout",
  "adapter-oidc",
