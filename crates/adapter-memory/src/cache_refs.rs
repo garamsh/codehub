@@ -53,9 +53,8 @@ impl CacheRefs for MemoryCacheRefs {
         Ok(lock(&self.refs)
             .iter()
             .filter(|((of, key), _)| {
-                *of == repository
-                    && (key.check.folder == *folder || key.path == *path)
-                    && key.path == *path
+                let _ = folder;
+                *of == repository && key.path == *path
             })
             .map(|((_, key), cache)| (key.clone(), *cache))
             .collect())
