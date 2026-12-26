@@ -136,6 +136,7 @@ dependencies = [
  "app",
  "async-trait",
  "ledger",
+ "tokio",
 ]
 
 [[package]]
@@ -191,6 +192,8 @@ dependencies = [
  "base64 0.23.1",
  "reqwest",
  "rusty-s3",
+ "serde",
+ "serde_json",
  "test-support",
  "time",
  "tokio",
@@ -216,10 +219,14 @@ dependencies = [
  "async-trait",
  "axum",
  "reqwest",
+ "rustls",
  "rusty-s3",
  "serde",
  "serde_json",
+ "spiffe-tls",
+ "test-support",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -697,9 +704,11 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -724,6 +733,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "test-support",
  "tokio",
  "tracing",
@@ -1110,8 +1120,10 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 name = "e2e"
 version = "0.0.0"
 dependencies = [
+ "adapter-distribution-token",
  "adapter-garam",
  "adapter-postgres",
+ "adapter-s3",
  "app",
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1121,9 +1133,11 @@ dependencies = [
  "oci-client",
  "rcgen",
  "reqwest",
+ "rusty-s3",
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",
@@ -3421,6 +3435,17 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spiffe-tls"
+version = "0.0.0"
+dependencies = [
+ "rustls",
+ "test-support",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
 ]
 
 [[package]]

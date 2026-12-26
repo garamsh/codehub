@@ -11,6 +11,7 @@
 mod commit;
 mod digest;
 mod folder;
+mod gitmodules;
 mod header;
 mod name;
 mod record;

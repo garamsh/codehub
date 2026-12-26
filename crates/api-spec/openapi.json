@@ -4030,7 +4030,7 @@
             }
           },
           "403": {
-            "description": "The caller may not administer the organisation's runners.",
+            "description": "The caller may not administer the organisation's runners, or the operator did not grant the organisation the SPIFFE ID named.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4279,7 +4279,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4389,7 +4389,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4484,7 +4484,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4578,7 +4578,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5825,7 +5825,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5907,7 +5907,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7631,7 +7631,6 @@
       "NewRunner": {
         "type": "object",
         "required": [
-          "principal",
           "labels"
         ],
         "properties": {
@@ -7639,7 +7638,13 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
-            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+            "description": "The runner's principal id: an opaque UUIDv7 that carries no meaning (ADR 0091). Exactly one of `principal` and `spiffe_id` is sent."
+          },
+          "spiffe_id": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+            "description": "The SPIFFE ID of the runner's X.509-SVID, in place of `principal` (ADR 0093): the server makes a principal for the ID where none is linked to it, links it, and registers that principal. The runner then calls over the server's SPIFFE mTLS listener, presenting the SVID in place of a token. Exactly one of `principal` and `spiffe_id` is sent."
           },
           "labels": {
             "type": "array",

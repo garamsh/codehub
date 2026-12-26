@@ -719,12 +719,14 @@ async fn runner(
     match command {
         RunnerCommand::Register {
             principal,
+            spiffe_id,
             labels,
             repository,
             pool,
         } => {
             let new = NewRunner {
                 principal,
+                spiffe_id,
                 labels,
                 repository,
                 pool,

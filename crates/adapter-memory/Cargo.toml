@@ -8,6 +8,7 @@ rust-version.workspace = true
 app = { path = "../app" }
 async-trait.workspace = true
 ledger = { path = "../ledger" }
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true

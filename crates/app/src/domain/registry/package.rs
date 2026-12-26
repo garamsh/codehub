@@ -479,6 +479,64 @@ mod tests {
         assert_eq!(TarballDigest::from_hex(&hex.replace('d', "g")), None);
     }
 
+    #[test]
+    fn a_version_and_a_tag_read_back_as_written() {
+        let version: PackageVersion = "1.0.0-rc.1+build.5".parse().unwrap();
+        assert_eq!(version.as_str(), "1.0.0-rc.1+build.5");
+        let tag: DistTag = "next".parse().unwrap();
+        assert_eq!(tag.as_str(), "next");
+        assert_eq!(tag.to_string(), "next");
+    }
+
+    #[test]
+    fn takes_a_tag_that_starts_with_v_or_has_a_digit_second() {
+        // Only a `v` followed by a digit reads as a version.
+        for tag in ["vnext", "v", "a1"] {
+            assert!(tag.parse::<DistTag>().is_ok(), "{tag}");
+        }
+        // Control: with a digit after the `v` it is refused.
+        assert!("v1-beta".parse::<DistTag>().is_err());
+    }
+
+    #[test]
+    fn an_origin_prints_its_scheme_and_host() {
+        for (url, origin) in [
+            (
+                "https://Codehub.example:443/base",
+                "https://codehub.example",
+            ),
+            ("http://codehub.example:8080", "http://codehub.example:8080"),
+        ] {
+            assert_eq!(url.parse::<Origin>().unwrap().to_string(), origin, "{url}");
+        }
+    }
+
+    #[test]
+    fn each_refusal_says_what_is_expected() {
+        let messages = [
+            PackageNameError::Unscoped.to_string(),
+            PackageNameError::Scope.to_string(),
+            PackageNameError::Malformed.to_string(),
+            PackageVersionError.to_string(),
+            DistTagError.to_string(),
+            OriginError.to_string(),
+        ];
+
+        assert_eq!(
+            messages,
+            [
+                "a package's name is @<organisation>/<name>",
+                "a package's scope is the name of an organisation",
+                "a package's name is at most 214 bytes of lowercase ASCII letters, digits, '-', \
+                 '.', '_' and '~', starting with neither '.' nor '_'",
+                "a version is a semantic version such as 1.2.3 or 1.2.3-beta.1",
+                "a dist-tag is at most 64 bytes of ASCII letters, digits, '-', '.' and '_', starts \
+                 with a letter and is not a version or a range",
+                "the public URL is http:// or https:// and a host",
+            ]
+        );
+    }
+
     fn named(url: &str) -> Result<(String, String), RepositoryUrlError> {
         let origin: Origin = "https://Codehub.example:443/base".parse().unwrap();
         NamedRepository::of_url(url, &origin)

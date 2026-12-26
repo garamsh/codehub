@@ -1,4 +1,4 @@
-//! The ledger's records in the schema `ledger` (ADR 0114, ADR 0115), migration `0043_ledger.sql`.
+//! The ledger's records in the schema `ledger` (ADR 0114, ADR 0115), migration `0045_ledger.sql`.
 //!
 //! Every write is one transaction under READ COMMITTED that first takes the term's advisory lock
 //! shared, in a statement of its own, then compares the database's timeline with the one the term

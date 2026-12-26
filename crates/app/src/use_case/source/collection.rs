@@ -45,6 +45,7 @@ use crate::port::driven::source::object_store::ObjectStore;
 use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::tenancy::backups::{Renewal, seconds};
 use crate::use_case::tenancy::bundle_writing::Progress;
+use crate::use_case::tenancy::ownership::Ownership;
 
 /// How long after a sweep of a repository the next is due, by default.
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,13 +101,16 @@ pub enum CollectError {
     /// A port failed, or an object a root reaches could not be read; carries a description.
     /// Nothing the sweep could not account for is deleted.
     Failed(String),
+    /// The object store is not known to be this installation's, so nothing was read or deleted;
+    /// carries why.
+    Refused(String),
 }
 
 impl fmt::Display for CollectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Stopped => write!(f, "the sweep lost its claim on the repository"),
-            Self::Failed(error) => write!(f, "{error}"),
+            Self::Failed(error) | Self::Refused(error) => write!(f, "{error}"),
         }
     }
 }
@@ -414,6 +418,8 @@ pub struct Collections<E> {
     pub ports: CollectionPorts,
     /// What the sweeps keep to.
     pub settings: CollectionSettings,
+    /// Whether the object store is this installation's own, asked before each sweep.
+    pub ownership: Arc<Ownership>,
     /// The time, a way to wait, and the log.
     pub environment: Arc<E>,
 }
@@ -449,6 +455,7 @@ where
             Ok(None) => "skipped",
             Err(CollectError::Stopped) => "stopped",
             Err(CollectError::Failed(_)) => "failed",
+            Err(CollectError::Refused(_)) => "refused",
         };
         metrics::counter!(COLLECTION_SWEEPS, "outcome" => label).increment(1);
         if let Ok(Some(collected)) = &outcome {
@@ -488,6 +495,10 @@ where
     async fn sweep(&self, claim: &CollectionClaim) -> Result<Option<Collected>, CollectError> {
         match claim.standing {
             Standing::Live => {
+                self.ownership
+                    .check()
+                    .await
+                    .map_err(|refused| CollectError::Refused(refused.to_string()))?;
                 let renewal =
                     Renewal::new(self.schedule.as_ref(), *claim, self.environment.as_ref());
                 let collect = Collect {

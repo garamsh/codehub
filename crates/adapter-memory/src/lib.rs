@@ -40,13 +40,13 @@ pub use collection_marks::MemoryCollectionMarks;
 pub use derived_data::MemoryDerivedData;
 pub use directory_changes::{MemoryDirectoryChanges, ReceivedChange};
 pub use directory_outbox::MemoryDirectoryOutbox;
-pub use directory_purge::MemoryDirectoryPurge;
+pub use directory_purge::{DirectoryClock, MemoryDirectoryPurge};
 pub use draft_store::MemoryDraftStore;
 pub use identity_verification::MemoryIdentityVerification;
 pub use job_queue::MemoryJobQueue;
 pub use ledger::MemoryLedger;
 pub use membership::MemoryMembership;
-pub use object_store::MemoryObjectStore;
+pub use object_store::{MemoryObjectStore, MemoryStoreMarker};
 pub use owed_checks::MemoryOwedChecks;
 pub use package_index::MemoryPackageIndex;
 pub use package_tarballs::MemoryPackageTarballs;
@@ -54,7 +54,9 @@ pub use principal_directory::MemoryPrincipalDirectory;
 pub use rate_allowance::MemoryRateAllowance;
 pub use registry_token_issuance::{IssuedRecord, MemoryRegistryTokenIssuance};
 pub use release_refs::MemoryReleaseRefs;
-pub use repository_directory::MemoryRepositoryDirectory;
+pub use repository_directory::{
+    MemoryInstallation, MemoryInstallationRecord, MemoryRepositoryDirectory,
+};
 pub use runner_registry::MemoryRunnerRegistry;
 
 /// Locks `state`; a panic while it was held leaves no write half-applied, since every write is a

@@ -103,13 +103,15 @@ pub trait DirectoryPurge: Send + Sync {
         lease: i64,
     ) -> Result<Option<Claim>, DirectoryPurgeError>;
 
-    /// Holds `claim` until `until`.
+    /// Holds `claim` for `lease` seconds more, counted by the directory's own clock and not the
+    /// caller's: a caller whose clock stood still or fell behind would otherwise write an expiry
+    /// already past, which another worker may claim again while the caller holds on.
     ///
     /// # Errors
     ///
     /// [`DirectoryPurgeError::Backend`] where the directory did not answer, and
     /// [`DirectoryPurgeError::Lost`] where `claim` is no longer the one that holds what it covers.
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError>;
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError>;
 
     /// Removes a bounded number of the rows `repository` holds, its own row in the directory
     /// excepted, and returns how many; 0 once none is left. `token` is the claim's on it.

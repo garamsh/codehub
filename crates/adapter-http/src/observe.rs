@@ -7,6 +7,7 @@ use std::time::Instant;
 use app::domain::access::actor::Act;
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::Caller;
+use app::domain::access::spiffe::SpiffeId;
 use app::port::driving::access::authentication::{Authentication, AuthenticationError};
 use async_trait::async_trait;
 use axum::extract::{MatchedPath, Request, State};
@@ -112,6 +113,11 @@ impl Authentication for Recorded {
         let caller = self.0.authenticate(credential).await?;
         record_act(caller.act());
         Ok(caller)
+    }
+
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError> {
+        // A workload calls for itself: its certificate names no party acting for it.
+        self.0.authenticate_workload(id).await
     }
 }
 

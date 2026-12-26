@@ -11,6 +11,8 @@ base64.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 # `full` is what `DeleteObjects` and the parsing of its answers need.
 rusty-s3 = { workspace = true, features = ["full"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 time.workspace = true
 
 [dev-dependencies]

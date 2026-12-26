@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -210,6 +211,8 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
+    /// Mark the object store as this installation's, and exit.
+    Bucket(BucketOptions),
 }
 
 /// The options of `api`.
@@ -239,6 +242,8 @@ pub struct ApiOptions {
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -276,6 +281,8 @@ pub struct RunnerApiOptions {
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
@@ -319,6 +326,8 @@ pub struct WorkerOptions {
     pub(crate) registry: RegistryOptions,
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
+    #[command(flatten)]
+    pub(crate) spiffe: SpiffeOptions,
     #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
@@ -366,9 +375,13 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
+    #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -408,6 +421,37 @@ impl BundleOptions {
             BundleCommand::Backup(options) => &options.deployment.telemetry,
         }
     }
+}
+
+/// The options of `bucket`.
+#[derive(Args, Debug)]
+pub struct BucketOptions {
+    /// What to do with the bucket.
+    #[command(subcommand)]
+    pub(crate) command: BucketCommand,
+}
+
+/// The operator's commands on the object store's bucket (issue #468).
+#[derive(Subcommand, Debug)]
+pub enum BucketCommand {
+    /// Mark the bucket as this installation's, though it holds objects and no mark: the step
+    /// after checking that its objects are this installation's. The purge and the collection
+    /// delete nothing from a bucket that holds objects and no mark, nor from one whose mark the
+    /// database does not agree with until it is taken over.
+    Claim(BucketClaimOptions),
+}
+
+/// The options of `bucket claim`.
+#[derive(Args, Debug)]
+pub struct BucketClaimOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// Take over a bucket marked as this installation's that the database does not agree with:
+    /// the database was restored to an earlier point, or a copy of it used the bucket. The step
+    /// after stopping every other installation using the bucket. Numbers the next repositories
+    /// past the highest id the mark records, and writes the mark again.
+    #[arg(long)]
+    pub(crate) take_over: bool,
 }
 
 /// The operator's bundle commands (ADR 0071).
@@ -554,8 +598,14 @@ pub struct DatabaseOptions {
     pub postgres_url: String,
     /// The most connections this server process holds open to PostgreSQL. The sum over all server
     /// processes must stay below PostgreSQL's `max_connections`, less the connections other
-    /// clients use (ADR 0037).
-    #[arg(long, env = "CODEHUB_POSTGRES_POOL_SIZE", default_value_t = 40)]
+    /// clients use (ADR 0037). At least 2: a check of the object store's mark holds one
+    /// connection for its lock while it writes on another (issue #468).
+    #[arg(
+        long,
+        env = "CODEHUB_POSTGRES_POOL_SIZE",
+        default_value_t = 40,
+        value_parser = clap::value_parser!(u32).range(2..)
+    )]
     pub postgres_pool_size: u32,
     #[command(flatten)]
     /// How the pool to the primary behaves (ADR 0054).
@@ -868,10 +918,15 @@ impl BackupOptions {
 /// The collection of the objects nothing references (ADR 0083), which every repository has.
 #[derive(Args, Debug)]
 pub struct CollectionOptions {
-    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
-    /// Two installations that share one object store would delete each other's objects, so it is
-    /// off until each installation can tell that the store is its own.
-    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    /// Sweeps the repositories' objects and deletes those nothing references; on unless given
+    /// `false`. A sweep deletes nothing from an object store not marked as this installation's.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     pub collection_enabled: bool,
     /// The hours from one sweep of a repository's objects to its next.
     #[arg(
@@ -916,6 +971,72 @@ pub struct RunnerOptions {
     /// heartbeat interval, or a runner loses its job between two heartbeats.
     #[arg(long, env = "CODEHUB_RUNNER_LEASE", default_value_t = DEFAULT_LEASE)]
     pub runner_lease: NonZeroU32,
+}
+
+/// The runner API over SPIFFE mTLS (ADR 0093, issue #436): a listener of its own that answers only
+/// `/v1/runner/`, to runners presenting an X.509-SVID of one trust domain, and the files the
+/// deployment writes this process's own SVID to. Off unless its listener is given.
+#[derive(Args, Debug, Default)]
+pub struct RunnerMtlsOptions {
+    /// The address of the runner API's mTLS listener, which answers only `/v1/runner/`, to a
+    /// runner presenting an X.509-SVID of `--spiffe-trust-domain`; none where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_LISTEN",
+        requires_all = ["spiffe_trust_domain", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub runner_mtls_listen: Option<SocketAddr>,
+    /// Refuses a runner's bearer token on the HTTP listener, so that a runner calls over the mTLS
+    /// listener alone. The job API's routes still take a job token there.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_ONLY",
+        requires = "runner_mtls_listen"
+    )]
+    pub runner_mtls_only: bool,
+    /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
+    #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
+    pub spiffe_trust_domain: Option<String>,
+    #[command(flatten)]
+    /// The SVID the listener presents.
+    pub spiffe: SpiffeOptions,
+}
+
+/// This process's X.509-SVID (ADR 0093), which it presents to the peers it calls or serves over
+/// SPIFFE mTLS: the runner API's mTLS listener, and the purge's calls to zot.
+#[derive(Args, Clone, Debug, Default)]
+pub struct SpiffeOptions {
+    /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
+    /// again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
+    pub spiffe_certificate: Option<PathBuf>,
+    /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
+    pub spiffe_key: Option<PathBuf>,
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which the SVIDs of
+    /// the peers chain to; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
+    pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Which SPIFFE IDs each organisation may register a runner by (issue #537), for a role that
+/// serves the user API.
+#[derive(Args, Debug, Default)]
+pub struct RunnerRegistrationOptions {
+    /// The SPIFFE IDs each organisation may register a runner by, as
+    /// `<SPIFFE ID or prefix ending in '/'>=<organisation>` entries separated by commas; empty
+    /// refuses every registration by a SPIFFE ID.
+    #[arg(long, env = "CODEHUB_RUNNER_SPIFFE_ORGS", default_value = "")]
+    pub runner_spiffe_orgs: SpiffeGrants,
+}
+
+/// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
+fn trust_domain(text: &str) -> Result<String, String> {
+    if spiffe_tls::trust_domain(&format!("spiffe://{text}")) == Some(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("a trust domain holds only lowercase letters, digits, '.', '-' and '_'".to_owned())
+    }
 }
 
 /// Where repository and organisation changes are delivered.
@@ -1176,6 +1297,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
     pub(crate) runner: Option<&'a RunnerOptions>,
+    /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
+    pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1490,6 +1613,7 @@ impl AllOptions {
             client: &self.authzen,
             directory: Some(&self.directory),
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1503,6 +1627,7 @@ impl ApiOptions {
             client: &self.authzen,
             directory: Some(&self.directory),
             runner: None,
+            runner_mtls: None,
         }
     }
 }
@@ -1516,6 +1641,7 @@ impl RunnerApiOptions {
             client: &self.authzen,
             directory: None,
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1643,6 +1769,8 @@ mod tests {
                 runner_heartbeat_interval: NonZeroU32::MIN,
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
+            runner_mtls: Box::default(),
+            runner_registration: RunnerRegistrationOptions::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1717,7 +1845,7 @@ mod tests {
                 },
             }),
             collection: CollectionOptions {
-                collection_enabled: false,
+                collection_enabled: true,
                 collection_interval_hours: 24,
                 collection_grace_days: 7,
             },
@@ -1751,7 +1879,8 @@ mod tests {
             | Role::RunnerApi(_)
             | Role::Worker(_)
             | Role::Migrate(_)
-            | Role::Bundle(_)) => {
+            | Role::Bundle(_)
+            | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
@@ -1801,6 +1930,92 @@ mod tests {
 
         assert!(!default.authorisation.authzen_evaluations);
         assert!(on.authorisation.authzen_evaluations);
+    }
+
+    #[test]
+    fn collects_by_default_and_stops_where_given_false() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+
+        let default = parse(&required);
+        let off = parse(&[&required[..], &["--collection-enabled=false"]].concat());
+        let on = parse(&[&required[..], &["--collection-enabled", "true"]].concat());
+
+        assert!(default.collection.collection_enabled);
+        assert!(!off.collection.collection_enabled);
+        assert!(on.collection.collection_enabled);
+    }
+
+    #[test]
+    fn claims_the_bucket_with_the_database_and_the_object_stores_settings() {
+        let line = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(options),
+        }) = Cli::try_from_args(line).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert_eq!(options.deployment.objects.s3_bucket, "bucket");
+        assert_eq!(
+            options.deployment.database.postgres_url,
+            "postgres://db.example/codehub"
+        );
+        assert!(!options.take_over);
+        let taking = command_line(&[
+            "bucket",
+            "claim",
+            "--take-over",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(taking),
+        }) = Cli::try_from_args(taking).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert!(taking.take_over);
+
+        // Without the object store's settings it is refused.
+        let missing = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+        ]);
+        assert!(Cli::try_from_args(missing).is_err());
+    }
+
+    #[test]
+    fn refuses_a_pool_of_one_connection_on_which_a_check_of_the_mark_cannot_run() {
+        let pool = |size: &str| {
+            command_line(&[
+                "migrate",
+                "--postgres-url=postgres://db.example/codehub",
+                &format!("--postgres-pool-size={size}"),
+            ])
+        };
+        assert!(Cli::try_from_args(pool("1")).is_err());
+        // The control: two connections are enough.
+        assert!(Cli::try_from_args(pool("2")).is_ok());
     }
 
     /// The command line of `words`, after the program's name.
@@ -1857,7 +2072,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 92, "{all:?}");
+        assert_eq!(all.len(), 100, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1883,8 +2098,14 @@ mod tests {
             "runner-claim-hold",
             "runner-heartbeat-interval",
             "runner-lease",
+            "runner-mtls-listen",
+            "runner-mtls-only",
+            "spiffe-trust-domain",
         ];
+        // The SVID: the runner API's mTLS listener presents it, and the purge to zot.
+        let svid = ["spiffe-certificate", "spiffe-key", "spiffe-bundle"];
         let directory_settings = ["directory-changes", "directory-garam-url"];
+        let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
         let registry_settings = [
             "registry-issuer",
@@ -1892,7 +2113,11 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let purge = ["abandoned-import-days", "registry-url"];
+        let purge = [
+            "abandoned-import-days",
+            "registry-url",
+            "registry-spiffe-id",
+        ];
         let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
@@ -1932,6 +2157,7 @@ mod tests {
             "api",
             &concat(&[
                 &runner_settings,
+                &svid,
                 &backlog,
                 &migration,
                 &owed_checks,
@@ -1944,6 +2170,7 @@ mod tests {
             "runner-api",
             &concat(&[
                 &directory_settings,
+                &runner_registration,
                 &creation_wait,
                 &registry_settings,
                 &purge,
@@ -1964,6 +2191,7 @@ mod tests {
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
+                &runner_registration,
                 &creation_wait,
                 &overload_settings,
                 &replica,
@@ -1985,6 +2213,39 @@ mod tests {
                 "postgres-url"
             ]
         );
+    }
+
+    #[test]
+    fn takes_zots_spiffe_id_only_beside_the_registry_url_and_the_svids_files() {
+        let worker = |id: &str, extra: &[&str]| {
+            let id = format!("--registry-spiffe-id={id}");
+            let mut words = vec![
+                "worker",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+                &id,
+            ];
+            words.extend(extra);
+            Cli::try_from_args(command_line(&words)).is_ok()
+        };
+        let zot = "spiffe://example.org/zot";
+        let url = "--registry-url=https://zot.example";
+        let all = [
+            url,
+            "--spiffe-certificate=/svid.pem",
+            "--spiffe-key=/key.pem",
+            "--spiffe-bundle=/bundle.pem",
+        ];
+        assert!(!worker(zot, &all[1..]));
+        assert!(!worker(zot, &all[..1]));
+        assert!(!worker(zot, &all[..2]));
+        assert!(!worker("https://zot.example", &all));
+        // The control: all of them, with a SPIFFE ID.
+        assert!(worker(zot, &all));
     }
 
     #[test]
@@ -2103,7 +2364,8 @@ mod tests {
                 | Role::RunnerApi(_)
                 | Role::Migrate(_)
                 | Role::All(_)
-                | Role::Bundle(_)) => {
+                | Role::Bundle(_)
+                | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }

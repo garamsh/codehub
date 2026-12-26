@@ -152,6 +152,35 @@ fn is_denied<T>(result: &Result<T, OciDistributionError>) -> bool {
     )
 }
 
+/// Waits until the registry answers its readiness probe with 200. `up --wait` returns once a
+/// container has started, as zot's has no healthcheck, and until zot listens Docker's port forward
+/// resets the connections it accepts.
+///
+/// # Panics
+///
+/// Panics, with the last answer or error, if the registry is not ready within 30 seconds.
+#[cfg(test)]
+async fn until_ready() {
+    let url = format!("{}/readyz", env("CODEHUB_TEST_REGISTRY_URL"));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let last = match client.get(&url).send().await {
+            Ok(response) if response.status() == StatusCode::OK => return,
+            Ok(response) => format!("answered {}", response.status()),
+            Err(error) => format!("{error:?}"),
+        };
+        assert!(
+            Instant::now() < deadline,
+            "the registry was not ready at {url}: {last}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// `token` with its signature made by a key the registry does not trust: the header and claims
 /// of `token` signed again with a P-256 key generated here.
 #[cfg(test)]
@@ -263,6 +292,47 @@ async fn blob(token: &str, digest: &str) -> Vec<u8> {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "blob {digest}");
     response.bytes().await.unwrap().to_vec()
+}
+
+/// Marks the test bucket as the installation `database` records, as an operator would: the mark
+/// another test's installation left is taken away first, and `codehub bucket claim` marks the
+/// bucket, which holds the other tests' objects. The purge deletes nothing from the bucket of
+/// another installation (issue #468).
+#[cfg(test)]
+async fn claim_the_bucket(database: &TestDatabase) {
+    let bucket = rusty_s3::Bucket::new(
+        env("CODEHUB_TEST_S3_ENDPOINT").parse().unwrap(),
+        rusty_s3::UrlStyle::Path,
+        env("CODEHUB_TEST_S3_BUCKET"),
+        env("CODEHUB_TEST_S3_REGION"),
+    )
+    .unwrap();
+    let credentials = rusty_s3::Credentials::new(
+        env("CODEHUB_TEST_S3_ACCESS_KEY"),
+        env("CODEHUB_TEST_S3_SECRET_KEY"),
+    );
+    let url = rusty_s3::S3Action::sign(
+        &bucket.delete_object(Some(&credentials), adapter_s3::MARK),
+        Duration::from_secs(60),
+    );
+    let erased = reqwest::Client::new().delete(url).send().await.unwrap();
+    assert!(erased.status().is_success(), "{}", erased.status());
+    let claimed = tokio::process::Command::new(common::binary("codehub"))
+        .args(["bucket", "claim"])
+        .env("CODEHUB_POSTGRES_URL", database.url())
+        .env("CODEHUB_S3_ENDPOINT", env("CODEHUB_TEST_S3_ENDPOINT"))
+        .env("CODEHUB_S3_REGION", env("CODEHUB_TEST_S3_REGION"))
+        .env("CODEHUB_S3_BUCKET", env("CODEHUB_TEST_S3_BUCKET"))
+        .env("CODEHUB_S3_ACCESS_KEY", env("CODEHUB_TEST_S3_ACCESS_KEY"))
+        .env("CODEHUB_S3_SECRET_KEY", env("CODEHUB_TEST_S3_SECRET_KEY"))
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        claimed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claimed.stderr)
+    );
 }
 
 #[tokio::test]
@@ -431,8 +501,8 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     assert_eq!(deleted.status(), StatusCode::ACCEPTED);
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
 
-    // Step 8: zot is started again in a new container over the same bucket, and the images are
-    // there: it keeps nothing of its own.
+    // Step 8: zot is started again in a new container over the same bucket, and once it is ready
+    // the images are there: it keeps nothing of its own.
     let compose = tokio::process::Command::new("docker")
         .args(["compose", "--env-file"])
         .arg(env("CODEHUB_E2E_COMPOSE_ENV"))
@@ -443,12 +513,10 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
         .status()
         .await
         .unwrap();
+    assert!(compose.success(), "zot was not started again: {compose}");
+    until_ready().await;
     let kept = pull(&bob, "acme/pushonly").await;
-    eprintln!(
-        "step 8: zot started again {compose}; acme/pushonly {:?}",
-        kept.as_ref().map(Vec::len)
-    );
-    assert!(compose.success());
+    eprintln!("step 8: acme/pushonly {:?}", kept.as_ref().map(Vec::len));
     assert_eq!(kept.unwrap(), LAYER);
 
     // Step 9: bob pushes, as `docker push` does, a Docker schema2 manifest of the image's blobs
@@ -551,6 +619,7 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
             "{reference} before the purge"
         );
     }
+    claim_the_bucket(&database).await;
     alice.ok(&["repo", "delete", "acme/app"]).await;
     let lowest: i64 = sqlx::query_scalar("select min(id) from repositories")
         .fetch_one(&mut connection)
