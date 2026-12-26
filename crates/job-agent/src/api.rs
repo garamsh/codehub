@@ -10,8 +10,7 @@ use api_spec::job::{
     AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobAcceptance, JobIdentityToken,
     JobSecrets, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange,
     RunStream, TransferGrant, Upload, UploadAcceptance, UploadGrants, accept_path, describe_path,
-    identity_token_path, result_path,
-    secrets_path, uploads_path,
+    identity_token_path, result_path, secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
