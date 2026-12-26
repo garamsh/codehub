@@ -17,6 +17,7 @@ pub mod deletion;
 pub mod history;
 pub mod job_api;
 pub mod landing;
+pub mod ledger;
 mod merged;
 pub mod npm;
 pub mod object_store;

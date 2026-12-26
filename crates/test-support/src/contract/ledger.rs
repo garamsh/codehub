@@ -1,0 +1,633 @@
+//! The ledger's records (ADR 0115) through any adapter of its port.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use futures_util::future::join_all;
+use ledger::domain::body::{Body, Permissions, Used};
+use ledger::domain::chain::breaks;
+use ledger::domain::digest::{CommitName, ContentDigest, EditsDigest};
+use ledger::domain::edits::{ChangedPath, Entry};
+use ledger::domain::field::{Count, Id, Text, Time};
+use ledger::domain::in_force::in_force;
+use ledger::domain::record::{
+    About, Commit, Content, Header, Kind, Made, NewChange, NewMove, NewRemoval, NewSession,
+    NewStatement, NewTakeover, NewVersion, Reason, Recorded, Vouched,
+};
+use ledger::domain::who::Who;
+use ledger::port::driven::ledger::{Attempt, BodyState, EditsRow, Ledger, LedgerError};
+
+/// What runs the scenarios over one adapter of the ledger's port, with records of its own.
+pub trait LedgerHarness: Sized + Send + Sync {
+    /// A harness over an empty ledger.
+    fn start() -> impl Future<Output = Self> + Send;
+
+    /// The ledger.
+    fn ledger(&self) -> Arc<dyn Ledger>;
+}
+
+const REPOSITORY: Count = Count::ONE;
+
+fn count(value: u64) -> Count {
+    Count::new(value).unwrap()
+}
+
+/// The id ending in `n`.
+fn id(n: u16) -> Id {
+    format!("01890a5d-ac96-774b-bcce-b302099a{n:04x}")
+        .parse()
+        .unwrap()
+}
+
+fn header(at: i64) -> Header {
+    Header {
+        repository: REPOSITORY,
+        at: Time::from_unix_micros(1_767_323_045_000_000 + at).unwrap(),
+        who: Who::principal(id(1)),
+    }
+}
+
+fn commit(byte: u8) -> Commit {
+    Commit {
+        name: CommitName::Sha1([byte; 20]),
+        digest: ContentDigest::from_bytes([byte; 32]),
+    }
+}
+
+fn edits(content: &[u8]) -> Option<EditsDigest> {
+    EditsDigest::of([ChangedPath {
+        path: b"a.txt".to_vec(),
+        before: None,
+        after: Some(Entry::file(false, content)),
+    }])
+}
+
+async fn open(ledger: &dyn Ledger) -> Count {
+    ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(0),
+                owner: id(1),
+            },
+        )
+        .await
+        .unwrap()
+        .record
+        .change
+}
+
+fn version(change: Count, byte: u8, edits: Option<EditsDigest>) -> NewVersion {
+    NewVersion {
+        header: header(i64::from(byte)),
+        change,
+        name: commit(byte).name,
+        digest: commit(byte).digest,
+        edits,
+        made: Made {
+            how: "sealed".parse().unwrap(),
+            tool: Some(Text::from("ch")),
+            tool_version: None,
+        },
+        from: None,
+    }
+}
+
+fn approval(n: u16, change: Count, about: About) -> NewStatement {
+    NewStatement {
+        header: header(i64::from(n)),
+        id: id(n),
+        change,
+        about,
+        kind: Kind::Approve,
+        content: Content {
+            conclusion: Some("yes".parse().unwrap()),
+        },
+        replaces: None,
+        body: None,
+        used: None,
+        signature: None,
+        timestamp: None,
+    }
+}
+
+fn about(byte: u8, version: u64) -> About {
+    About::Version {
+        version: count(version),
+        commit: commit(byte),
+    }
+}
+
+fn movement(before: Option<u8>, after: Option<u8>) -> NewMove {
+    NewMove {
+        header: header(0),
+        reference: Text::from("main"),
+        before: before.map(commit),
+        after: after.map(commit),
+        arrived: Vec::new(),
+        left: Vec::new(),
+        undoes: None,
+        carried_by: None,
+        rules: None,
+        judge: None,
+        filled: Vec::new(),
+        generations: Vec::new(),
+        edits_read: Vec::new(),
+        refs: Vec::new(),
+        used: None,
+    }
+}
+
+/// Every version and statement raises its change's generation, in the order they were added, and
+/// each record keeps the term and the digest its fields give.
+pub async fn what_is_added_to_a_change_raises_its_generation_in_order<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let (first, second) = (open(&*ledger).await, open(&*ledger).await);
+    assert_ne!(first, second);
+
+    let one = ledger
+        .add_version(None, version(first, 1, edits(b"one")))
+        .await
+        .unwrap();
+    let said = ledger
+        .add_statement(None, approval(10, first, about(1, 1)), Vec::new())
+        .await
+        .unwrap();
+    let two = ledger
+        .add_version(None, version(first, 2, edits(b"two")))
+        .await
+        .unwrap();
+    assert_eq!(
+        (one.record.generation, one.record.version, one.record.term),
+        (count(1), count(1), Count::ONE)
+    );
+    assert_eq!(said.record.generation, count(2));
+    assert_eq!(
+        (two.record.generation, two.record.version),
+        (count(3), count(2))
+    );
+
+    let history = ledger.change(REPOSITORY, first).await.unwrap().unwrap();
+    assert_eq!(history.versions, vec![one, two]);
+    assert_eq!(history.statements, vec![said]);
+    assert!(history.change.holds());
+    assert!(history.versions.iter().all(Recorded::holds));
+    assert!(history.statements.iter().all(Recorded::holds));
+    assert_eq!(
+        ledger.change(REPOSITORY, count(999_999)).await.unwrap(),
+        None
+    );
+
+    // A statement about a version names its commit as recorded; another commit is refused.
+    assert_eq!(
+        ledger
+            .add_statement(None, approval(11, first, about(9, 1)), Vec::new())
+            .await,
+        Err(LedgerError::NoSuchVersion)
+    );
+    assert_eq!(
+        ledger
+            .add_version(None, version(count(999_999), 3, None))
+            .await,
+        Err(LedgerError::NoSuchChange)
+    );
+}
+
+/// The first version with some edits keeps the one row of those edits, and every version with
+/// them raises its count.
+pub async fn the_same_edits_have_one_row_that_keeps_the_first<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let (first, second) = (open(&*ledger).await, open(&*ledger).await);
+    let same = edits(b"same");
+
+    let original = ledger
+        .add_version(None, version(first, 1, same))
+        .await
+        .unwrap();
+    let carried = ledger
+        .add_version(None, version(second, 2, same))
+        .await
+        .unwrap();
+    let nothing = ledger
+        .add_version(None, version(second, 3, None))
+        .await
+        .unwrap();
+
+    let first_version = original.record.reference();
+    assert_eq!(original.record.first, Some(first_version));
+    assert_eq!(carried.record.first, Some(first_version));
+    assert_eq!(nothing.record.first, None);
+    assert_eq!(
+        ledger.edits(REPOSITORY, same.unwrap()).await.unwrap(),
+        Some(EditsRow {
+            first: first_version,
+            count: count(2),
+        })
+    );
+    assert_eq!(
+        ledger
+            .edits(REPOSITORY, edits(b"other").unwrap())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// A ref moves only from where the move expects it, at the next position, naming the move before
+/// it; a deleted ref made again goes on where it stopped.
+pub async fn a_ref_moves_from_where_it_was_expected_without_gaps<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let made = ledger
+        .record_move(None, movement(None, Some(1)), Vec::new())
+        .await
+        .unwrap();
+    let moved = ledger
+        .record_move(None, movement(Some(1), Some(2)), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (made.record.position, made.record.previous),
+        (count(1), None)
+    );
+    assert_eq!(
+        (moved.record.position, moved.record.previous),
+        (count(2), Some(made.digest))
+    );
+
+    assert_eq!(
+        ledger
+            .record_move(None, movement(Some(1), Some(3)), Vec::new())
+            .await,
+        Err(LedgerError::Moved {
+            current: Some(commit(2)),
+        })
+    );
+    assert_eq!(
+        ledger
+            .record_move(None, movement(None, Some(3)), Vec::new())
+            .await,
+        Err(LedgerError::Moved {
+            current: Some(commit(2)),
+        })
+    );
+
+    let deleted = ledger
+        .record_move(None, movement(Some(2), None), Vec::new())
+        .await
+        .unwrap();
+    let again = ledger
+        .record_move(None, movement(None, Some(4)), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(deleted.record.position, count(3));
+    assert_eq!(
+        (again.record.position, again.record.previous),
+        (count(4), Some(deleted.digest))
+    );
+
+    let main = Text::from("main");
+    let all = ledger.moves(REPOSITORY, &main, Count::ZERO).await.unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(breaks(&all), Vec::new());
+    assert_eq!(
+        ledger.moves(REPOSITORY, &main, count(2)).await.unwrap(),
+        vec![deleted, again]
+    );
+}
+
+/// Removing a body keeps its digest, so the statement that names it keeps its own, and records
+/// who removed it.
+pub async fn a_removed_body_leaves_the_digest_valid<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let body = Body::new([0x11; 32], b"Looks right.".to_vec());
+    let used = Body::new(
+        [0x22; 32],
+        Used {
+            paths: vec!["a.txt".to_owned()],
+            permissions: Permissions::Grants {
+                copy: count(9),
+                grants: Vec::new(),
+            },
+        }
+        .bytes(),
+    );
+    let mut statement = approval(20, change, About::Change(change));
+    statement.body = Some(body.digest());
+    statement.used = Some(used.digest());
+
+    // The bodies given must be those named: one missing is refused.
+    assert_eq!(
+        ledger
+            .add_statement(None, statement.clone(), vec![body.clone()])
+            .await,
+        Err(LedgerError::Bodies)
+    );
+    let said = ledger
+        .add_statement(None, statement, vec![body.clone(), used.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger.body(REPOSITORY, body.digest()).await.unwrap(),
+        Some(BodyState::Kept(body.clone()))
+    );
+
+    let removal = ledger
+        .remove_body(NewRemoval {
+            header: header(30),
+            of: body.digest(),
+            reason: Reason::Personal,
+        })
+        .await
+        .unwrap();
+    assert!(removal.holds());
+    assert_eq!(
+        ledger.body(REPOSITORY, body.digest()).await.unwrap(),
+        Some(BodyState::Removed(Box::new(removal)))
+    );
+    assert_eq!(
+        ledger.body(REPOSITORY, used.digest()).await.unwrap(),
+        Some(BodyState::Kept(used))
+    );
+
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![said.clone()]);
+    assert!(said.holds());
+    assert_eq!(
+        ledger
+            .remove_body(NewRemoval {
+                header: header(31),
+                of: body.digest(),
+                reason: Reason::Personal,
+            })
+            .await,
+        Err(LedgerError::NoSuchBody)
+    );
+}
+
+/// Repeats of one attempt, sent at once, wait for the first and all get its outcome; one record is
+/// made.
+pub async fn a_repeated_attempt_waits_for_the_first_and_gets_its_outcome<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(100),
+    };
+    let statement = approval(30, change, About::Change(change));
+
+    let answers = join_all((0..8).map(|_| {
+        let ledger = Arc::clone(&ledger);
+        let statement = statement.clone();
+        async move {
+            ledger
+                .add_statement(Some(attempt), statement, Vec::new())
+                .await
+        }
+    }))
+    .await;
+    let first = answers[0].clone().unwrap();
+    assert!(answers.iter().all(|answer| answer.as_ref() == Ok(&first)));
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), statement, Vec::new())
+            .await,
+        Ok(first.clone())
+    );
+
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![first]);
+    assert_eq!(history.statements[0].record.generation, count(1));
+}
+
+/// The same attempt id with other content is refused, whatever it asks for; the same content
+/// under another id is a new record.
+pub async fn an_attempt_id_with_other_content_is_refused<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(101),
+    };
+    ledger
+        .add_statement(
+            Some(attempt),
+            approval(40, change, About::Change(change)),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let mut other = approval(41, change, About::Change(change));
+    other.content.conclusion = Some("no".parse().unwrap());
+    assert_eq!(
+        ledger
+            .add_statement(Some(attempt), other.clone(), Vec::new())
+            .await,
+        Err(LedgerError::AttemptReused)
+    );
+    assert_eq!(
+        ledger
+            .open_change(
+                Some(attempt),
+                NewChange {
+                    header: header(0),
+                    owner: id(1),
+                }
+            )
+            .await,
+        Err(LedgerError::AttemptReused)
+    );
+
+    // The control: the same content under another id, or the same id of another principal.
+    let elsewhere = Attempt {
+        principal: id(2),
+        id: id(101),
+    };
+    let accepted = ledger
+        .add_statement(Some(elsewhere), other, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(accepted.record.generation, count(2));
+}
+
+/// An attempt that did nothing is not remembered, so the same id is judged afresh.
+pub async fn an_attempt_that_did_nothing_is_judged_afresh<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    ledger
+        .record_move(None, movement(None, Some(1)), Vec::new())
+        .await
+        .unwrap();
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(102),
+    };
+    assert_eq!(
+        ledger
+            .record_move(Some(attempt), movement(Some(5), Some(2)), Vec::new())
+            .await,
+        Err(LedgerError::Moved {
+            current: Some(commit(1)),
+        })
+    );
+    let moved = ledger
+        .record_move(Some(attempt), movement(Some(1), Some(2)), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(moved.record.position, count(2));
+    assert_eq!(
+        ledger
+            .record_move(Some(attempt), movement(Some(1), Some(2)), Vec::new())
+            .await,
+        Ok(moved)
+    );
+    assert_eq!(
+        ledger
+            .moves(REPOSITORY, &Text::from("main"), Count::ZERO)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+/// A repeat without an attempt id is a new statement, never dropped silently; a statement's id is
+/// its own.
+pub async fn a_repeat_without_an_attempt_id_is_a_new_statement<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    ledger
+        .add_statement(
+            None,
+            approval(50, change, About::Change(change)),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    ledger
+        .add_statement(
+            None,
+            approval(51, change, About::Change(change)),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger
+            .add_statement(
+                None,
+                approval(51, change, About::Change(change)),
+                Vec::new()
+            )
+            .await,
+        Err(LedgerError::Taken)
+    );
+
+    // A withdrawal names a statement of the change, and takes it out of force.
+    let mut withdrawal = approval(52, change, About::Statement(id(50)));
+    withdrawal.kind = Kind::Withdraw;
+    withdrawal.content = Content::default();
+    ledger
+        .add_statement(None, withdrawal.clone(), Vec::new())
+        .await
+        .unwrap();
+    withdrawal.id = id(53);
+    withdrawal.about = About::Statement(id(999));
+    assert_eq!(
+        ledger.add_statement(None, withdrawal, Vec::new()).await,
+        Err(LedgerError::NoSuchStatement)
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements.len(), 3);
+    let records: Vec<_> = history.statements.iter().map(|kept| &kept.record).collect();
+    assert_eq!(in_force(records), [id(51), id(52)].into_iter().collect());
+}
+
+/// The operator's command raises the term, records the takeover, and later records carry it.
+pub async fn the_operator_raises_the_term<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let before = open(&*ledger).await;
+    let takeover = ledger
+        .raise_term(NewTakeover {
+            at: header(1).at,
+            who: Some(Who::principal(id(3))),
+            cause: "command".parse().unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (takeover.record.term, takeover.record.before),
+        (count(2), Count::ONE)
+    );
+    assert!(takeover.holds());
+    assert_eq!(ledger.takeovers().await.unwrap(), vec![takeover]);
+
+    let after = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(2),
+                owner: id(1),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(after.record.term, count(2));
+    let history = ledger.change(REPOSITORY, before).await.unwrap().unwrap();
+    assert_eq!(history.change.record.term, Count::ONE);
+}
+
+/// A work session keeps who vouches for each field, and its id is its own.
+pub async fn a_session_keeps_who_vouches_for_each_field<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let server: ledger::domain::field::Word = "server".parse().unwrap();
+    let agent: ledger::domain::field::Word = "agent".parse().unwrap();
+    let session = NewSession {
+        header: header(0),
+        id: id(60),
+        asked_by: Some(Vouched {
+            value: id(1),
+            vouched_by: server.clone(),
+        }),
+        steered_by: Some(Vouched {
+            value: vec![id(1), id(2)],
+            vouched_by: server.clone(),
+        }),
+        parent: None,
+        model: Some(Vouched {
+            value: Text::new(b"model-\xff".to_vec()),
+            vouched_by: agent.clone(),
+        }),
+        model_version: None,
+        tool: Some(Vouched {
+            value: Text::from("ch"),
+            vouched_by: agent,
+        }),
+        tool_version: None,
+        sources: Some(Vouched {
+            value: vec![commit(1), commit(2)],
+            vouched_by: server,
+        }),
+    };
+    let recorded = ledger.record_session(None, session.clone()).await.unwrap();
+    assert!(recorded.holds());
+    assert_eq!(
+        ledger.session(REPOSITORY, id(60)).await.unwrap(),
+        Some(recorded)
+    );
+    assert_eq!(
+        ledger.record_session(None, session).await,
+        Err(LedgerError::Taken)
+    );
+    assert_eq!(ledger.session(REPOSITORY, id(61)).await.unwrap(), None);
+}

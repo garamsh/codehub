@@ -19,6 +19,8 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "signal"] }
 
 [dev-dependencies]
+adapter-postgres = { path = "../crates/adapter-postgres" }
+ledger = { path = "../crates/ledger" }
 oci-client.workspace = true
 reqwest = { workspace = true, features = ["cookies", "form", "json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
