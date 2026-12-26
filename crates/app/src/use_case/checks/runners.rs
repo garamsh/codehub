@@ -5,14 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
-use crate::domain::access::spiffe::{SpiffeGrants, SpiffeId};
+use crate::domain::access::spiffe::{SpiffeGrants, SpiffeId, is_trust_domain_issuer};
 use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use crate::domain::tenancy::name::{Label, OrganisationName};
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Resource,
 };
-use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::port::driven::access::principal_directory::{
+    PrincipalDirectory, PrincipalDirectoryError,
+};
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
@@ -20,7 +22,6 @@ use crate::port::driving::checks::runners::{
     PoolRequest, PoolRunner, Runners, RunnersError, Scope,
 };
 use crate::use_case::access::authentication::new_principal_id;
-use crate::use_case::access::principals::known_principal;
 use crate::use_case::access::require;
 
 /// The driven ports the runners are built over.
@@ -138,8 +139,26 @@ impl Runners for RunnersService {
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
+        // Every identity linked, not the first alone: a principal a workload registration made is
+        // registered by its id only where each of its SPIFFE IDs is granted the organisation, as
+        // it would be by them, whether it was granted another organisation or no longer is.
+        let identities = self.principals.identities(principal).await?;
+        let granted = identities
+            .iter()
+            .filter(|identity| is_trust_domain_issuer(identity.issuer()))
+            .all(|identity| {
+                identity
+                    .subject()
+                    .parse::<SpiffeId>()
+                    .is_ok_and(|id| self.spiffe.allows(&id, organisation))
+            });
+        if !granted {
+            return Err(RunnersError::NotGranted);
+        }
         let placement = self.placement(organisation, scope).await?;
-        known_principal(&*self.principals, principal).await?;
+        if identities.is_empty() {
+            return Err(PrincipalDirectoryError::UnknownPrincipal(principal).into());
+        }
         Ok(self
             .registry
             .register(NewRegistration {

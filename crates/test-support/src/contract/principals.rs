@@ -336,6 +336,83 @@ pub async fn a_spiffe_id_not_granted_to_the_organisation_is_refused_and_leaves_n
     );
 }
 
+/// A principal a workload registration made is registered by its id only where its SPIFFE IDs are
+/// granted the organisation (issue #537): another organisation's administrator who learnt the id,
+/// from a registration or `ch runner list`, is refused as by the SPIFFE ID, and given nothing. A
+/// principal no SPIFFE ID is linked to is registered as before.
+pub async fn a_principal_linked_to_a_spiffe_id_not_granted_is_refused_by_its_id<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let acme: OrganisationName = "acme".parse().unwrap();
+    let globex: OrganisationName = "globex".parse().unwrap();
+    let repositories = harness.repositories();
+    repositories.create_organisation(&ada, &acme).await.unwrap();
+    repositories
+        .create_organisation(&bob, &globex)
+        .await
+        .unwrap();
+    let assembly = harness.assembly();
+    let runners = assembly.runners();
+    let linux = workload("runner/linux");
+    let registered = runners
+        .register_workload(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            &linux,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let principal = runners
+        .list(&ada, &acme)
+        .await
+        .unwrap()
+        .iter()
+        .find(|registration| registration.id == registered)
+        .map(|registration| registration.principal)
+        .unwrap();
+
+    assert_eq!(
+        runners
+            .register(
+                &bob,
+                &globex,
+                &Scope::Organisation,
+                principal,
+                Default::default()
+            )
+            .await,
+        Err(RunnersError::NotGranted)
+    );
+    assert!(runners.list(&bob, &globex).await.unwrap().is_empty());
+
+    // The control: acme, which its SPIFFE ID is granted to, registers it by its id.
+    runners
+        .register(
+            &ada,
+            &acme,
+            &Scope::Organisation,
+            principal,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    // A principal no SPIFFE ID is linked to is registered by any organisation's administrator.
+    runners
+        .register(
+            &bob,
+            &globex,
+            &Scope::Organisation,
+            ada.principal().id(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(runners.list(&bob, &globex).await.unwrap().len(), 1);
+}
+
 /// A SPIFFE ID no registration linked is refused, and neither authenticating it nor a
 /// registration the server refuses, by a caller who may not or into a pool that does not exist,
 /// makes a principal for it.

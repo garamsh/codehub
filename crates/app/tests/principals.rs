@@ -51,6 +51,12 @@ async fn a_spiffe_id_not_granted_to_the_organisation_is_refused_and_leaves_no_pr
 }
 
 #[tokio::test]
+async fn a_principal_linked_to_a_spiffe_id_not_granted_is_refused_by_its_id() {
+    principals::a_principal_linked_to_a_spiffe_id_not_granted_is_refused_by_its_id::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_bearer_token_issued_by_a_trust_domain_is_refused() {
     principals::a_bearer_token_issued_by_a_trust_domain_is_refused::<Harness>().await;
 }

@@ -59,7 +59,8 @@ pub trait Runners: Send + Sync {
     /// `organisation` holds no such repository, [`RunnersError::Registry`] with
     /// [`RunnerRegistryError::NoPool`] or [`RunnerRegistryError::InAnotherPool`], and
     /// [`RunnersError::Principals`] with [`PrincipalDirectoryError::UnknownPrincipal`] where no
-    /// principal has the id `principal`.
+    /// principal has the id `principal`, and [`RunnersError::NotGranted`] where a SPIFFE ID linked
+    /// to `principal` is not one the operator granted `organisation`.
     async fn register(
         &self,
         caller: &Caller,
