@@ -6,7 +6,7 @@ use aws_lc_rs::signature::{
 };
 
 use crate::jwk::Key;
-use crate::{JwkSet, Signer, SigningError, compact, signing_input};
+use crate::{Algorithm, JwkSet, Signer, SigningError, compact, signing_input};
 
 /// The PEM label of a PKCS#8 private key.
 const PKCS8_LABEL: &str = "PRIVATE KEY";
@@ -55,6 +55,12 @@ impl FileSigner {
             key,
             random: SystemRandom::new(),
         })
+    }
+
+    /// The algorithm the key signs with: RS256 for RSA, ES256 for P-256.
+    #[must_use]
+    pub fn algorithm(&self) -> Algorithm {
+        self.key.algorithm
     }
 }
 
@@ -140,13 +146,14 @@ mod tests {
     #[tokio::test]
     async fn follows_the_algorithm_of_the_key() {
         let claims = serde_json::json!({ "sub": "s" });
-        for (pem, algorithm) in [
-            (p256(), jsonwebtoken::Algorithm::ES256),
-            (rsa(), jsonwebtoken::Algorithm::RS256),
+        for (pem, algorithm, named) in [
+            (p256(), jsonwebtoken::Algorithm::ES256, Algorithm::Es256),
+            (rsa(), jsonwebtoken::Algorithm::RS256, Algorithm::Rs256),
         ] {
             let signer = FileSigner::new(&pem, None).unwrap();
             let token = signer.sign("t", &claims).await.unwrap();
 
+            assert_eq!(signer.algorithm(), named);
             assert_eq!(verified(&signer, &token, algorithm).await, claims);
         }
     }

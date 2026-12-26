@@ -8,12 +8,13 @@ rust-version.workspace = true
 app = { path = "../app" }
 async-trait.workspace = true
 aws-lc-rs.workspace = true
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs", "use_pem"] }
+base64.workspace = true
+jwt-signer = { path = "../jwt-signer" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-rcgen.workspace = true
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

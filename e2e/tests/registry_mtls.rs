@@ -62,12 +62,14 @@ fn client() -> Client {
 #[cfg(test)]
 async fn token(granted: GrantedEntry) -> String {
     let dir = keys();
-    let issuance = Es256RegistryTokenIssuance::new(
+    let kid = std::fs::read_to_string(dir.join("registry.kid")).unwrap();
+    let signer = jwt_signer::FileSigner::new(
         &std::fs::read(dir.join("registry.pem")).unwrap(),
-        std::fs::read_to_string(dir.join("registry.kid")).unwrap(),
-        env("CODEHUB_TEST_REGISTRY_ISSUER"),
+        Some(&kid),
     )
     .unwrap();
+    let issuance =
+        Es256RegistryTokenIssuance::new(Arc::new(signer), env("CODEHUB_TEST_REGISTRY_ISSUER"));
     let now = i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

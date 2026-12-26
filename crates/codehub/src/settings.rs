@@ -1447,6 +1447,7 @@ impl<'a> Serving<'a> {
         if let Some(runner) = self.runner {
             check_runner_lease(runner)?;
         }
+        self.refuse_a_shared_transit_key()?;
         let identity = select_identity(self.identity)?;
         let (authorisation, administration) = match self.authorisation.authorisation {
             Authorisation::Postgres => {
@@ -1543,32 +1544,60 @@ impl<'a> Serving<'a> {
         }))
     }
 
-    /// Refuses a job token key that is the AuthZEN client's or the registry's: a file holding the
-    /// same key as either's file, or the AuthZEN client's Transit key, under the Transit mount
-    /// both share. A leak of one key would then mint both (ADR 0122).
+    /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
+    /// of one key would then mint both (ADR 0122). A Transit key is refused in
+    /// [`Self::refuse_a_shared_transit_key`].
     fn refuse_a_shared_job_key(&self, signer: &SignerMode) -> Result<(), Error> {
-        let shared = match signer {
-            SignerMode::File { pem, .. } => [
-                self.client.authzen_key_file.as_ref(),
-                self.registry
-                    .and_then(|registry| registry.registry_key_file.as_ref()),
-            ]
-            .into_iter()
-            .flatten()
-            // A file that cannot be read signs nothing; its own setting says so.
-            .any(|other| std::fs::read(other).is_ok_and(|other| other == *pem)),
-            SignerMode::Transit { key, .. } => {
-                self.client.authzen_transit_key.as_deref() == Some(key.as_str())
-            }
+        let SignerMode::File { pem, .. } = signer else {
+            return Ok(());
         };
+        let shared = [
+            self.client.authzen_key_file.as_ref(),
+            self.registry
+                .and_then(|registry| registry.registry_key_file.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        // A file that cannot be read signs nothing; its own setting says so.
+        .any(|other| std::fs::read(other).is_ok_and(|other| other == *pem));
         if shared {
             return Err(Error::IncompatibleSettings(
                 "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold \
-                 the key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE, nor \
-                 CODEHUB_JOB_TOKEN_TRANSIT_KEY name CODEHUB_AUTHZEN_TRANSIT_KEY",
+                 the key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE",
             ));
         }
         Ok(())
+    }
+
+    /// Refuses one Transit key signing for two of the AuthZEN client, the registry's tokens and
+    /// the job identity tokens: they share the Transit mount, so one name is one key, and a leak
+    /// of it would mint the tokens of both (ADR 0068, ADR 0122). A key counts where its signer is
+    /// `transit` and the role signs with it.
+    fn refuse_a_shared_transit_key(&self) -> Result<(), Error> {
+        let authzen = (self.client.authzen_signer == SignerKind::Transit)
+            .then_some(self.client.authzen_transit_key.as_deref())
+            .flatten();
+        let registry = self
+            .registry
+            .filter(|registry| registry.registry_signer == SignerKind::Transit)
+            .map(|registry| registry.registry_transit_key.as_str());
+        let job = (self.job_tokens.job_token_issuer.is_some()
+            && self.job_tokens.job_token_signer == SignerKind::Transit)
+            .then_some(self.job_tokens.job_token_transit_key.as_str());
+        let same = |one: Option<&str>, other: Option<&str>| one.is_some() && one == other;
+        let shared = if same(authzen, registry) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_REGISTRY_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(authzen, job) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(registry, job) {
+            "CODEHUB_REGISTRY_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else {
+            return Ok(());
+        };
+        Err(Error::IncompatibleSettings(shared))
     }
 
     /// What seals job secrets: a key file or a Transit key with the Transit settings every key
@@ -1808,7 +1837,7 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 }
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
-fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+pub(crate) fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
     let (settings, ca) = transit_session(transit)?;
     Ok(SignerMode::Transit {
         settings,
@@ -2372,7 +2401,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 109, "{all:?}");
+        assert_eq!(all.len(), 111, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2410,8 +2439,10 @@ mod tests {
         let registry_settings = [
             "registry-issuer",
             "registry-service",
+            "registry-signer",
             "registry-key-file",
             "registry-key-id",
+            "registry-transit-key",
         ];
         let purge = [
             "abandoned-import-days",
@@ -3165,10 +3196,8 @@ mod tests {
                 .map_err(|error| error.to_string())
         };
         let shared = Err(
-            "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may \
-                          not hold the key of CODEHUB_AUTHZEN_KEY_FILE or \
-                          CODEHUB_REGISTRY_KEY_FILE, nor CODEHUB_JOB_TOKEN_TRANSIT_KEY name \
-                          CODEHUB_AUTHZEN_TRANSIT_KEY"
+            "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold the \
+             key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE"
                 .to_owned(),
         );
 
@@ -3182,15 +3211,6 @@ mod tests {
             shared,
             "a copy of the job key as the registry's file"
         );
-        assert_eq!(
-            selected(&|config| {
-                config.job_tokens.job_token_key_file = None;
-                config.job_tokens.job_token_signer = SignerKind::Transit;
-                config.authzen.authzen_transit_key = Some("codehub-job".to_owned());
-            }),
-            shared,
-            "the AuthZEN client's Transit key"
-        );
         // The controls: keys of their own are taken.
         assert_eq!(
             selected(&|config| {
@@ -3199,15 +3219,71 @@ mod tests {
             }),
             Ok(())
         );
-        assert_eq!(
-            selected(&|config| {
-                config.job_tokens.job_token_key_file = None;
-                config.job_tokens.job_token_signer = SignerKind::Transit;
-                config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
-            }),
-            Ok(())
-        );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_one_transit_key_for_two_signers_and_takes_three_of_their_own() {
+        let named = |authzen: &str, registry: &str, job: &str| {
+            let (authzen, registry, job) =
+                (authzen.to_owned(), registry.to_owned(), job.to_owned());
+            refusal(move |config| {
+                transit(config);
+                config.authzen.authzen_transit_key = Some(authzen);
+                config.registry.registry_signer = SignerKind::Transit;
+                config.registry.registry_transit_key = registry;
+                config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+                config.job_tokens.job_token_signer = SignerKind::Transit;
+                config.job_tokens.job_token_transit_key = job;
+            })
+        };
+        // The control: three keys of their own start.
+        assert_eq!(
+            named("codehub-authzen", "codehub-registry", "codehub-job"),
+            None
+        );
+        for (authzen, registry, job, first, second) in [
+            (
+                "shared",
+                "shared",
+                "codehub-job",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+            ),
+            (
+                "shared",
+                "codehub-registry",
+                "shared",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+            (
+                "codehub-authzen",
+                "shared",
+                "shared",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+        ] {
+            assert_eq!(
+                named(authzen, registry, job),
+                Some(format!(
+                    "{first} and {second} name the same Transit key; each signer has a key of its \
+                     own"
+                )),
+                "{first} and {second}"
+            );
+        }
+        // A Transit key's name counts only where its signer is `transit`: the registry signs
+        // with a file here, so its unused name is not compared.
+        assert_eq!(
+            refusal(|config| {
+                transit(config);
+                config.registry.registry_transit_key = "codehub-authzen".to_owned();
+            }),
+            None
+        );
     }
 
     #[test]

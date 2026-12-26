@@ -876,6 +876,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::HEALTH_ROUTES)
         .chain(adapter_http::METRICS_ROUTES)
         .chain(adapter_http::JWKS_ROUTES)
+        .chain(adapter_http::REGISTRY_JWKS_ROUTES)
         .chain(adapter_http::JOB_KEYS_ROUTES)
         .flat_map(|(path, methods)| {
             methods.iter().map(|method| {
@@ -907,7 +908,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
             assert_eq!(scrape("/metrics").await.0, StatusCode::OK);
             continue;
         }
-        if uri.starts_with("/.well-known/") {
+        if uri.starts_with("/.well-known/") || uri == "/registry/jwks.json" {
             // Their routers hold a signer, not the API: the JWKS tests read them.
             continue;
         }
