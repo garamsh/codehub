@@ -45,13 +45,22 @@ const REMOVAL_BATCH: &str = "1000";
 /// `incoming/<repository id>/<upload id>`. The store addresses the bucket by path.
 pub struct S3ObjectStore {
     bucket: Bucket,
-    /// The bucket at the address clients outside the server's network reach, where it has one
+    /// Where clients outside the server's network reach the bucket, where it has such an address
     /// (issue #495); grants for [`Holder::Client`] are signed for it.
-    public: Option<Bucket>,
+    public: Option<Outside>,
     credentials: Credentials,
     client: Client,
     expiry: Duration,
     max_upload_size: u64,
+}
+
+/// The bucket at the address clients outside the server's network reach, and the keys their grants
+/// are signed with.
+struct Outside {
+    bucket: Bucket,
+    /// Keys narrower than the store's own, which may only read `objects/` and write `incoming/`,
+    /// where the store was given them (issue #606); the store's own keys otherwise.
+    credentials: Option<Credentials>,
 }
 
 fn backend(failure: impl Display) -> ObjectStoreError {
@@ -207,31 +216,63 @@ impl S3ObjectStore {
                 "the public endpoint {url} is not https; only a loopback host may be http"
             )));
         }
-        self.public = Some(
-            Bucket::new(
+        self.public = Some(Outside {
+            bucket: Bucket::new(
                 url,
                 UrlStyle::Path,
                 self.bucket.name().to_owned(),
                 self.bucket.region().to_owned(),
             )
             .map_err(backend)?,
-        );
+            credentials: None,
+        });
         Ok(self)
     }
 
-    /// The bucket a grant for `holder` is signed for.
-    fn signing(&self, holder: Holder) -> &Bucket {
-        match holder {
-            Holder::Client => self.public.as_ref().unwrap_or(&self.bucket),
-            Holder::Job => &self.bucket,
+    /// This store with the grants it gives clients of the user API signed with `access_key` and
+    /// `secret_key` instead of the store's own keys (issue #606), so that what leaves the server's
+    /// network carries a signature only of keys that may read `objects/` and write `incoming/`.
+    /// The job API's grants and every other request keep the store's own keys.
+    ///
+    /// # Errors
+    ///
+    /// [`ObjectStoreError::Backend`] where the store has no public endpoint
+    /// ([`Self::with_public_endpoint`]), since only grants signed for it take these keys.
+    pub fn with_public_credentials(
+        mut self,
+        access_key: &str,
+        secret_key: &str,
+    ) -> Result<Self, ObjectStoreError> {
+        let Some(public) = self.public.as_mut() else {
+            return Err(backend(
+                "the public keys sign only grants for the public endpoint, and there is none",
+            ));
+        };
+        public.credentials = Some(Credentials::new(access_key, secret_key));
+        Ok(self)
+    }
+
+    /// The bucket a grant for `holder` is signed for, and the keys it is signed with.
+    fn signing(&self, holder: Holder) -> (&Bucket, &Credentials) {
+        match (holder, &self.public) {
+            (Holder::Client, Some(public)) => (
+                &public.bucket,
+                public.credentials.as_ref().unwrap_or(&self.credentials),
+            ),
+            (Holder::Client, None) | (Holder::Job, _) => (&self.bucket, &self.credentials),
         }
     }
 
-    /// A grant to upload, to `key`, `size` bytes whose SHA-256 is `address`'s, signed for
-    /// `bucket`.
+    /// The store's own bucket and keys, which its own requests are signed for.
+    const fn own(&self) -> (&Bucket, &Credentials) {
+        (&self.bucket, &self.credentials)
+    }
+
+    /// A grant to upload, to `key`, `size` bytes whose SHA-256 is `address`'s, signed for the
+    /// bucket with the keys given.
     fn upload(
         &self,
-        bucket: &Bucket,
+        (bucket, credentials): (&Bucket, &Credentials),
         key: &str,
         address: Address,
         size: u64,
@@ -244,7 +285,7 @@ impl S3ObjectStore {
         }
         let issued_at = now();
         let checksum = checksum(address);
-        let mut action = bucket.put_object(Some(&self.credentials), key);
+        let mut action = bucket.put_object(Some(credentials), key);
         action
             .headers_mut()
             .insert("content-length", size.to_string());
@@ -263,12 +304,11 @@ impl S3ObjectStore {
         ))
     }
 
-    /// A grant to download the bytes stored under `key`, signed for `bucket`.
-    fn download(&self, bucket: &Bucket, key: &str) -> Grant {
+    /// A grant to download the bytes stored under `key`, signed for the bucket with the keys
+    /// given.
+    fn download(&self, (bucket, credentials): (&Bucket, &Credentials), key: &str) -> Grant {
         let issued_at = now();
-        let url = bucket
-            .get_object(Some(&self.credentials), key)
-            .sign(self.expiry);
+        let url = bucket.get_object(Some(credentials), key).sign(self.expiry);
         self.grant(GrantMethod::Get, url, Vec::new(), issued_at)
     }
 
@@ -406,7 +446,7 @@ impl ObjectStore for S3ObjectStore {
     ) -> Result<Address, ObjectStoreError> {
         let address = Address::of(&bytes);
         let size = u64::try_from(bytes.len()).map_err(backend)?;
-        let grant = self.upload(&self.bucket, &Self::key(repository, address), address, size)?;
+        let grant = self.upload(self.own(), &Self::key(repository, address), address, size)?;
         let response = self.send(&grant, Some(bytes)).await?;
         if response.status().is_success() {
             Ok(address)
@@ -420,7 +460,7 @@ impl ObjectStore for S3ObjectStore {
         repository: RepositoryId,
         address: Address,
     ) -> Result<Vec<u8>, ObjectStoreError> {
-        let grant = self.download(&self.bucket, &Self::key(repository, address));
+        let grant = self.download(self.own(), &Self::key(repository, address));
         let response = self.send(&grant, None).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(ObjectStoreError::NotFound(address)),
@@ -553,7 +593,7 @@ impl IncomingUploads for S3ObjectStore {
         repository: RepositoryId,
         upload: UploadId,
     ) -> Result<Option<Vec<u8>>, IncomingUploadsError> {
-        let grant = self.download(&self.bucket, &Self::incoming_key(repository, upload));
+        let grant = self.download(self.own(), &Self::incoming_key(repository, upload));
         let response = self.send(&grant, None).await.map_err(incoming_failed)?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
@@ -653,6 +693,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(host(&grant), "objects.svc");
+    }
+
+    /// The access key a grant's URL names in its `X-Amz-Credential`, which is the key it was
+    /// signed with.
+    fn signed_by(grant: &Grant) -> String {
+        let url: reqwest::Url = grant.url.parse().unwrap();
+        let (_, credential) = url
+            .query_pairs()
+            .find(|(name, _)| name == "X-Amz-Credential")
+            .unwrap();
+        credential.split('/').next().unwrap().to_owned()
+    }
+
+    /// The upload and the download grant `store` gives `holder`.
+    async fn grants(store: &S3ObjectStore, holder: Holder) -> [Grant; 2] {
+        let (repository, address) = (RepositoryId::new(7), Address::of(b"x"));
+        let upload = IncomingUploads::grant(
+            store,
+            repository,
+            UploadId::from_bytes([1; 16]),
+            address,
+            1,
+            holder,
+        )
+        .await
+        .unwrap();
+        let download = store
+            .download_grant(repository, address, holder)
+            .await
+            .unwrap();
+        [upload, download]
+    }
+
+    #[tokio::test]
+    async fn signs_a_clients_grants_with_the_public_keys_and_a_jobs_with_the_stores_own() {
+        let store = store_at("http://objects.svc:9000")
+            .with_public_endpoint("https://objects.example.org")
+            .unwrap()
+            .with_public_credentials("outside", "outside-secret")
+            .unwrap();
+        for grant in grants(&store, Holder::Client).await {
+            assert_eq!(signed_by(&grant), "outside", "{}", grant.url);
+            assert_eq!(host(&grant), "objects.example.org");
+        }
+        for grant in grants(&store, Holder::Job).await {
+            assert_eq!(signed_by(&grant), "access", "{}", grant.url);
+            assert_eq!(host(&grant), "objects.svc");
+        }
+
+        // The control: without the public keys, a client's grants take the store's own.
+        let store = store_at("http://objects.svc:9000")
+            .with_public_endpoint("https://objects.example.org")
+            .unwrap();
+        for grant in grants(&store, Holder::Client).await {
+            assert_eq!(signed_by(&grant), "access", "{}", grant.url);
+            assert_eq!(host(&grant), "objects.example.org");
+        }
+    }
+
+    #[test]
+    fn refuses_public_keys_without_a_public_endpoint() {
+        let refusal = store_at("http://objects.svc:9000")
+            .with_public_credentials("outside", "outside-secret")
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "object store failed: the public keys sign only grants for the public endpoint, \
+                 and there is none"
+            )
+        );
+        // The control: the same keys are taken once the store has a public endpoint.
+        assert!(
+            store_at("http://objects.svc:9000")
+                .with_public_endpoint("https://objects.example.org")
+                .unwrap()
+                .with_public_credentials("outside", "outside-secret")
+                .is_ok()
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ pub mod common;
 use std::os::unix::fs::PermissionsExt;
 
 use app::domain::source::address::Address;
-use common::{User, file, put, repository, serve, unique};
+use common::{User, env, file, put, repository, serve, serve_with_public_keys, unique};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -39,6 +39,41 @@ async fn stages_lands_reads_and_logs_a_file() {
         address("one\n")
     );
     assert_eq!(log, expected);
+}
+
+#[tokio::test]
+async fn puts_and_reads_a_file_through_grants_signed_with_keys_that_only_get_and_put_uploads() {
+    let server = serve_with_public_keys().await;
+    let ada = server.user("ada");
+    let org = repository(&ada).await;
+
+    put(&ada, "default", "src/a.txt", "one\n").await;
+    ada.ok(&["land", "-m", "first"]).await;
+    assert_eq!(server.take_uploads(), [address("one\n")]);
+    // A cache of its own, so that the read downloads the file.
+    let reader = server.user_with_token(&server.token("ada"));
+    reader.ok(&["use", &format!("{org}/app")]).await;
+    assert_eq!(reader.ok(&["read", "src/a.txt"]).await, "one\n");
+
+    // The grants were signed with the public keys.
+    let file: Value = reqwest::Client::new()
+        .get(format!(
+            "{}/v1/orgs/{org}/repos/app/files/src/a.txt",
+            server.url()
+        ))
+        .bearer_auth(server.token("ada"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let url = file["download"]["url"].as_str().unwrap();
+    let credential = format!(
+        "X-Amz-Credential={}%2F",
+        env("CODEHUB_TEST_S3_PUBLIC_ACCESS_KEY")
+    );
+    assert!(url.contains(&credential), "{url}");
 }
 
 #[tokio::test]
