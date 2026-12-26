@@ -124,12 +124,36 @@ async fn the_environments_directories_are_0700_and_its_token_file_0600() {
 
 #[tokio::test]
 async fn the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_variables() {
+    // A variable of the runner's own is one its process was started with, and this crate sets
+    // none at run, so the check runs in a process of this binary started with one.
+    const RUNNERS: &str = "CODEHUB_RUNNER_TOKEN_FILE";
+    if std::env::var_os(RUNNERS).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tests::the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_variables",
+                "--exact",
+            ])
+            .env(RUNNERS, "/runner/token")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&child.stdout);
+        // A filter that names no test also succeeds, so the count is asserted too.
+        assert!(
+            child.status.success() && report.contains("1 passed"),
+            "{report}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    // The setup: the runner holds the variable the program must not be given.
+    assert_eq!(std::env::var(RUNNERS).unwrap(), "/runner/token");
+
     let work = scratch();
     let driver = HostDriver::new(work.clone());
     let ended = run(
         &driver,
         &environment(
-            "echo \"$CODEHUB_CACHE_DIR|${PATH:+path}|$CODEHUB_JOB\"",
+            "echo \"$CODEHUB_CACHE_DIR|${PATH:+path}|$CODEHUB_JOB|${CODEHUB_RUNNER_TOKEN_FILE-unset}\"",
             &[("CODEHUB_JOB", "7")],
             Vec::new(),
         ),
@@ -137,7 +161,7 @@ async fn the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_v
     .await;
     assert_eq!(
         ended.log,
-        format!("{}|path|7\n", work.join("objects").display())
+        format!("{}|path|7|unset\n", work.join("objects").display())
     );
     std::fs::remove_dir_all(&work).unwrap();
 }

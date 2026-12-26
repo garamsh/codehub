@@ -181,6 +181,8 @@ pub struct CheckExecutor {
 struct Removed {
     flag: &'static str,
     variable: &'static str,
+    /// What else to remove with it, after "remove it"; empty where nothing.
+    also: &'static str,
 }
 
 /// The settings of the client-credentials grant, which the runner no longer takes: it keeps no
@@ -189,14 +191,20 @@ const REMOVED: [Removed; 3] = [
     Removed {
         flag: "--token-endpoint",
         variable: "CODEHUB_RUNNER_TOKEN_ENDPOINT",
+        also: "",
     },
     Removed {
         flag: "--client-id",
         variable: "CODEHUB_RUNNER_CLIENT_ID",
+        also: "",
     },
     Removed {
         flag: "--client-secret-env",
         variable: "CODEHUB_RUNNER_CLIENT_SECRET_ENV",
+        // The runner kept the variable it named from a host job's environment; with the setting
+        // gone, a secret left in it would reach the jobs.
+        also: ", and the variable it named from the runner's environment, which the host \
+               driver's jobs would otherwise be given",
     },
 ];
 
@@ -215,8 +223,8 @@ fn removed_setting(args: &[String], is_set: impl Fn(&str) -> bool) -> Option<Str
         (named || is_set(removed.variable)).then(|| {
             format!(
                 "{} ({}) is no longer a setting: the runner keeps no client secret and names \
-                 itself by --token-file or its X.509-SVID (--spiffe-certificate); remove it",
-                removed.flag, removed.variable
+                 itself by --token-file or its X.509-SVID (--spiffe-certificate); remove it{}",
+                removed.flag, removed.variable, removed.also
             )
         })
     })
@@ -561,6 +569,13 @@ mod tests {
             assert!(as_equals.contains(&named), "{as_equals}");
             let as_variable = refused(line(&[]), Some(variable));
             assert!(as_variable.contains(&named), "{as_variable}");
+            // Only the client secret's setting named another variable, which hid it from jobs.
+            let also = "and the variable it named from the runner's environment";
+            assert_eq!(
+                as_option.contains(also),
+                flag == "--client-secret-env",
+                "{as_option}"
+            );
         }
         // The control: the same line parses beside another variable of the runner.
         assert_eq!(refused(line(&[]), Some("CODEHUB_RUNNER_TOKEN_FILE")), "");
