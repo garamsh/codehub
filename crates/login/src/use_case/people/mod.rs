@@ -10,7 +10,7 @@ use crate::domain::people::session::SessionStart;
 use crate::domain::provider::device::Decision;
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::{Secret, SecretHash};
-use crate::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use crate::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
 use crate::port::driving::people::accounts::{Accepted, People, PeopleError};
 use crate::port::driving::provider::device_flow::{DeviceDecisionError, DeviceFlow};
 use crate::use_case::provider::{random, unix_millis};
@@ -115,6 +115,17 @@ impl Accounts {
         } else {
             Err(PeopleError::TooManyAttempts)
         }
+    }
+}
+
+/// A suspension, or its end, the store made, or why not. An admin suspended or no longer an
+/// admin since their session was read changes nothing.
+fn standing_changed(change: StandingChange) -> Result<(), PeopleError> {
+    match change {
+        StandingChange::Made => Ok(()),
+        StandingChange::ActorNotInGoodStanding => Err(PeopleError::NotSignedIn),
+        StandingChange::ActorNotAdmin => Err(PeopleError::NotAdmin),
+        StandingChange::UnknownPerson => Err(PeopleError::UnknownPerson),
     }
 }
 
@@ -257,17 +268,13 @@ impl People for Accounts {
     }
 
     async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError> {
-        self.admin_of(session, now).await?;
-        if self
+        let admin = self.admin_of(session, now).await?;
+        let change = self
             .store
-            .suspend(subject)
+            .suspend(&admin.subject, subject)
             .await
-            .map_err(PeopleError::Store)?
-        {
-            Ok(())
-        } else {
-            Err(PeopleError::UnknownPerson)
-        }
+            .map_err(PeopleError::Store)?;
+        standing_changed(change)
     }
 
     async fn unsuspend(
@@ -276,16 +283,12 @@ impl People for Accounts {
         subject: &Subject,
         now: i64,
     ) -> Result<(), PeopleError> {
-        self.admin_of(session, now).await?;
-        if self
+        let admin = self.admin_of(session, now).await?;
+        let change = self
             .store
-            .unsuspend(subject)
+            .unsuspend(&admin.subject, subject)
             .await
-            .map_err(PeopleError::Store)?
-        {
-            Ok(())
-        } else {
-            Err(PeopleError::UnknownPerson)
-        }
+            .map_err(PeopleError::Store)?;
+        standing_changed(change)
     }
 }

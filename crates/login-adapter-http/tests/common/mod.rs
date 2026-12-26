@@ -116,10 +116,11 @@ pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
         verification_uri: format!("{ISSUER}/device"),
         lifetimes: Lifetimes::default(),
     };
+    let grants = Arc::new(MemoryGrantStore::new());
     let provider = Arc::new(Provider::new(
-        Arc::new(MemoryGrantStore::new()),
+        grants.clone(),
         Arc::new(RecordingAccessTokenSigning::new()),
-        Arc::new(MemoryPeopleStore::new()),
+        Arc::new(MemoryPeopleStore::new(grants)),
         settings,
     ));
     let readiness = Arc::new(Settable::default());

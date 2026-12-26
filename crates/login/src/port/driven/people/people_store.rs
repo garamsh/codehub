@@ -96,21 +96,32 @@ pub trait PeopleStore: Send + Sync {
     /// [`PeopleStoreError::Unavailable`] where the store fails.
     async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError>;
 
-    /// Suspends the person named `subject`, and in the same step forgets their sessions and the
-    /// invitations they made; whether they are kept.
+    /// Suspends the person named `subject` on behalf of the person named `by`, and in the same
+    /// step forgets their sessions and the invitations they made and revokes the provider's grants
+    /// that name them. Whether `by` is a kept admin not suspended is read in that step too, so
+    /// that a suspension of `by` running beside it orders the two.
     ///
     /// # Errors
     ///
     /// [`PeopleStoreError::Unavailable`] where the store fails.
-    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError>;
+    async fn suspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError>;
 
-    /// Ends the suspension of the person named `subject`; whether they are kept. What the
-    /// suspension forgot stays forgotten.
+    /// Ends the suspension of the person named `subject` on behalf of the person named `by`, read
+    /// in the same step as for [`PeopleStore::suspend`]. What the suspension forgot or revoked
+    /// stays so.
     ///
     /// # Errors
     ///
     /// [`PeopleStoreError::Unavailable`] where the store fails.
-    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError>;
+    async fn unsuspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError>;
 
     /// Admits one more attempt counted under `key` at `now`, unless `limit.max` attempts were
     /// admitted under it within the last `limit.window` seconds; admitting and counting are one
@@ -137,6 +148,19 @@ pub trait PeopleStore: Send + Sync {
         key: &AttemptKey,
         admitted_at: i64,
     ) -> Result<(), PeopleStoreError>;
+}
+
+/// What became of a suspension, or of its end, that the store was asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StandingChange {
+    /// It was made.
+    Made,
+    /// The person acting is not kept or is suspended; nothing changed.
+    ActorNotInGoodStanding,
+    /// The person acting is not an admin; nothing changed.
+    ActorNotAdmin,
+    /// No person is named the subject; nothing changed.
+    UnknownPerson,
 }
 
 /// Why the store did not do what it was asked.

@@ -5,9 +5,13 @@
 #[cfg(test)]
 pub mod common;
 
+use std::sync::Arc;
+
 use common::{
-    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, harness, harness_with, subject,
+    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, UnreadableSuspensions, harness,
+    harness_reading, harness_with, subject,
 };
+use login::domain::people::person::Person;
 use login::domain::provider::device::Decision;
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::{
@@ -72,6 +76,55 @@ async fn a_refresh_token_is_issued_only_with_offline_access() {
             .refresh_token
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_refresh_token_of_a_suspended_person_is_refused_while_their_grant_stands() {
+    let harness = harness();
+    let provider = &harness.provider;
+    let issued = tokens(provider, "ch", "openid offline_access").await;
+    let refresh_token = issued.refresh_token.unwrap();
+    // Suspended without the people's use case, so that the grant is not revoked.
+    harness.people.put_person(Person {
+        subject: subject(1),
+        name: "Ada".parse().unwrap(),
+        admin: false,
+        suspended: true,
+        created_at: NOW,
+    });
+
+    assert_eq!(
+        provider
+            .exchange(refresh("ch", refresh_token.as_str(), None), NOW + 10)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_issued_where_the_suspensions_cannot_be_read() {
+    let provider = harness_reading(Arc::new(UnreadableSuspensions));
+    let started = provider.start("ch", None, NOW).await.unwrap();
+    provider
+        .decide(
+            &started.user_code.to_string(),
+            Decision::Approve(subject(1)),
+            NOW,
+        )
+        .await
+        .unwrap();
+
+    let answer = provider
+        .exchange(
+            TokenRequest::DeviceCode {
+                client_id: Some("ch"),
+                device_code: Some(started.device_code.as_str()),
+            },
+            NOW,
+        )
+        .await;
+
+    assert!(matches!(answer, Err(TokenError::Suspensions(_))));
 }
 
 #[tokio::test]
