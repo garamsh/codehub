@@ -34,6 +34,8 @@ silence. */}}
   "http" (dict
     "address" "0.0.0.0"
     "port" (toString $r.service.port)
+    "readTimeout" "3600s"
+    "writeTimeout" "3600s"
     "compat" (list "docker2s2")
     "auth" (dict
       "bearer" (dict

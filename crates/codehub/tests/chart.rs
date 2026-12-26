@@ -951,6 +951,33 @@ fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_c
     assert!(!objects.iter().any(|o| o["kind"] == "CronJob"));
 }
 
+/// zot's configuration and the checksum of it on the registry's pod, rendered with `extra`.
+#[cfg(test)]
+fn registry_config(extra: &[&str]) -> (Value, Value) {
+    let objects = render(extra);
+    let config = object(&objects, "ConfigMap", "codehub-registry")["data"]["config.json"]
+        .as_str()
+        .unwrap();
+    let checksum = object(&objects, "Deployment", "codehub-registry")["spec"]["template"]
+        ["metadata"]["annotations"]["checksum/config"]
+        .clone();
+    (serde_norway::from_str(config).unwrap(), checksum)
+}
+
+#[test]
+fn gives_zot_an_hour_for_a_request_and_its_answer_and_restarts_it_when_its_configuration_changes() {
+    let (config, checksum) = registry_config(&[]);
+    assert_eq!(config["http"]["readTimeout"], "3600s");
+    assert_eq!(config["http"]["writeTimeout"], "3600s");
+    assert_eq!(registry_config(&[]).1, checksum);
+
+    let (changed, changed_checksum) = registry_config(&["--set", "registry.gc.delay=2h"]);
+    assert_eq!(changed["storage"]["gcDelay"], "2h");
+    assert_ne!(changed["storage"]["gcDelay"], config["storage"]["gcDelay"]);
+    assert!(checksum.is_string(), "{checksum:?}");
+    assert_ne!(changed_checksum, checksum);
+}
+
 /// The values of a runner on the kubernetes driver, rendered after `GARAM`.
 #[cfg(test)]
 const RUNNER_KUBERNETES: &str = concat!(
