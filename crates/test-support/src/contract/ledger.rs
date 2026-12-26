@@ -769,8 +769,8 @@ fn unlisted(field: &'static str, word: &str) -> LedgerError {
 }
 
 /// A record with a word that is not one of its field's list, or a conclusion its kind does not
-/// take, is refused and leaves nothing behind (ADR 0121); with the word of the list, the same
-/// record is kept.
+/// take, is refused and leaves nothing behind (ADR 0121); the same record with a word of the list
+/// is kept.
 pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     let harness = H::start().await;
     let ledger = harness.ledger();
@@ -780,41 +780,63 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     };
     change.header.who = verified_by("password");
     assert_eq!(
-        ledger.open_change(None, change).await,
+        ledger.open_change(None, change.clone()).await,
         Err(unlisted("method", "password"))
     );
-    let change = open(&*ledger).await;
+    change.header.who = verified_by("bearer");
+    let change = ledger
+        .open_change(None, change)
+        .await
+        .unwrap()
+        .record
+        .change;
     assert_eq!(change, Count::ONE);
 
     let mut stitched = version(change, 1, edits(b"one"));
     stitched.made.how = "stitched".parse().unwrap();
     assert_eq!(
-        ledger.add_version(None, stitched).await,
+        ledger.add_version(None, stitched.clone()).await,
         Err(unlisted("how", "stitched"))
     );
-    let mut passed = approval(10, change, About::Change(change));
-    passed.content.conclusion = Some("passed".parse().unwrap());
+    let mut approved = approval(10, change, About::Change(change));
+    approved.content.conclusion = Some("passed".parse().unwrap());
     assert_eq!(
-        ledger.add_statement(None, passed, Vec::new()).await,
+        ledger
+            .add_statement(None, approved.clone(), Vec::new())
+            .await,
         Err(unlisted("conclusion", "passed"))
     );
-    let mut said = approval(11, change, About::Change(change));
-    said.kind = Kind::Check;
+    let mut checked = approval(11, change, About::Change(change));
+    checked.kind = Kind::Check;
     assert_eq!(
-        ledger.add_statement(None, said.clone(), Vec::new()).await,
+        ledger
+            .add_statement(None, checked.clone(), Vec::new())
+            .await,
         Err(unlisted("conclusion", "yes"))
     );
-    said.content.conclusion = Some("not_run".parse().unwrap());
+    checked.content.conclusion = Some("not_run".parse().unwrap());
     assert_eq!(
-        ledger.add_statement(None, said.clone(), Vec::new()).await,
+        ledger
+            .add_statement(None, checked.clone(), Vec::new())
+            .await,
         Err(unlisted("conclusion", "not_run"))
     );
     let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
     assert_eq!((history.versions.len(), history.statements.len()), (0, 0));
-    said.content.conclusion = Some("could_not_run".parse().unwrap());
-    ledger.add_statement(None, said, Vec::new()).await.unwrap();
+    stitched.made.how = "merged".parse().unwrap();
+    ledger.add_version(None, stitched).await.unwrap();
+    approved.content.conclusion = Some("yes".parse().unwrap());
+    ledger
+        .add_statement(None, approved, Vec::new())
+        .await
+        .unwrap();
+    checked.content.conclusion = Some("could_not_run".parse().unwrap());
+    ledger
+        .add_statement(None, checked, Vec::new())
+        .await
+        .unwrap();
 
-    let session = NewSession {
+    let mut session = NewSession {
         header: header(0),
         id: id(60),
         asked_by: None,
@@ -830,15 +852,19 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
         sources: None,
     };
     assert_eq!(
-        ledger.record_session(None, session).await,
+        ledger.record_session(None, session.clone()).await,
         Err(unlisted("vouched_by", "satellite"))
     );
     assert_eq!(ledger.session(REPOSITORY, id(60)).await.unwrap(), None);
+    if let Some(tool) = &mut session.tool {
+        tool.vouched_by = "machine".parse().unwrap();
+    }
+    ledger.record_session(None, session).await.unwrap();
 
     let mut carried = movement(None, Some(1));
     carried.carried_by = Some(verified_by("password"));
     assert_eq!(
-        ledger.record_move(None, carried, Vec::new()).await,
+        ledger.record_move(None, carried.clone(), Vec::new()).await,
         Err(unlisted("method", "password"))
     );
     assert_eq!(
@@ -848,6 +874,8 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
             .unwrap(),
         Vec::new()
     );
+    carried.carried_by = Some(verified_by("bearer"));
+    ledger.record_move(None, carried, Vec::new()).await.unwrap();
 
     let body = Body::new([0x11; 32], b"Looks right.".to_vec());
     let mut kept = approval(12, change, About::Change(change));
@@ -863,25 +891,28 @@ pub async fn a_word_not_in_its_list_is_refused<H: LedgerHarness>() {
     };
     removal.header.who = verified_by("password");
     assert_eq!(
-        ledger.remove_body(removal).await,
+        ledger.remove_body(removal.clone()).await,
         Err(unlisted("method", "password"))
     );
     assert_eq!(
         ledger.body(REPOSITORY, body.digest()).await.unwrap(),
         Some(BodyState::Kept(body))
     );
+    removal.header.who = verified_by("bearer");
+    ledger.remove_body(removal).await.unwrap();
 
+    let mut takeover = NewTakeover {
+        at: header(4).at,
+        who: Some(Who::principal(id(3))),
+        cause: "boredom".parse().unwrap(),
+    };
     assert_eq!(
-        ledger
-            .raise_term(NewTakeover {
-                at: header(4).at,
-                who: Some(Who::principal(id(3))),
-                cause: "boredom".parse().unwrap(),
-            })
-            .await,
+        ledger.raise_term(takeover.clone()).await,
         Err(unlisted("cause", "boredom"))
     );
     assert_eq!(ledger.takeovers().await.unwrap(), Vec::new());
+    takeover.cause = "command".parse().unwrap();
+    ledger.raise_term(takeover).await.unwrap();
 }
 
 fn record_digest(byte: u8) -> RecordDigest {
