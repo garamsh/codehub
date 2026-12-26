@@ -29,13 +29,11 @@ pub use crate::config::Config;
 use crate::config::{CheckExecutor, Command, ExecutorKind, Kubernetes};
 use crate::http_source::HttpJobSource;
 use crate::telemetry::Telemetry;
-use crate::token::{ClientCredentials, Secret, TokenSource};
+use crate::token::TokenSource;
 
 /// Why the runner stopped.
 #[derive(Debug)]
 pub enum Error {
-    /// The environment variable that should hold the client secret is not set.
-    Secret(String),
     /// A claim failed in `--once` mode.
     Claim(SourceError),
     /// A setting the executor needs is not given.
@@ -56,7 +54,6 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Secret(name) => write!(f, "the environment variable {name} is not set"),
             Self::Claim(error) => write!(f, "claiming a job failed: {error}"),
             Self::Missing(flag) => write!(f, "{flag} is required"),
             Self::Telemetry(reason) => write!(f, "setting up the trace export failed: {reason}"),
@@ -88,7 +85,6 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
         Some(Command::CheckExecutor(check)) => return Ok(check_executor(*check).await),
         None => {}
     }
-    let mut hidden = None;
     let svid = match (
         config.spiffe_certificate,
         config.spiffe_key,
@@ -114,23 +110,10 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
     };
     // Dropped with `run`, which stops reading the SVID again.
     let _reloading = svid.as_ref().map(|(svid, _)| reloading(Arc::clone(svid)));
-    let tokens = match (config.token_file, config.token_endpoint, &svid) {
-        (_, _, Some(_)) => TokenSource::Svid,
-        (Some(path), _, None) => TokenSource::File(path),
-        (None, Some(endpoint), None) => {
-            // The command line requires both; an absent one cannot get here.
-            let id = config.client_id.unwrap_or_default();
-            let name = config.client_secret_env.unwrap_or_default();
-            let secret = std::env::var(&name).map_err(|_| Error::Secret(name.clone()))?;
-            hidden = Some(name);
-            TokenSource::Credentials(ClientCredentials::new(
-                http.clone(),
-                endpoint,
-                id,
-                Secret::new(secret),
-            ))
-        }
-        (None, None, None) => TokenSource::File(PathBuf::new()),
+    let tokens = match (config.token_file, &svid) {
+        (_, Some(_)) => TokenSource::Svid,
+        (Some(path), None) => TokenSource::File(path),
+        (None, None) => TokenSource::File(PathBuf::new()),
     };
     let server = config.server.ok_or(Error::Missing("--server"))?;
     let options = Options {
@@ -152,10 +135,7 @@ pub async fn run(config: Config) -> Result<ExitCode, Error> {
             if removed > 0 {
                 eprintln!("removed {removed} environments that dead runners left");
             }
-            Arc::new(match hidden {
-                Some(name) => host.hiding(name),
-                None => host,
-            })
+            Arc::new(host)
         }
         ExecutorKind::Kubernetes => {
             if config.job_agent_image.is_none() {

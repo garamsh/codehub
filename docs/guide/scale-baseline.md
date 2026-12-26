@@ -14,7 +14,7 @@ Throughput and latency of codehub at 200 concurrent agents, and of landings star
 | `disjoint` | Lands changes to paths no other agent touches |
 | `same-file` | Lands changes to its own region of one file shared by every agent |
 | `read-heavy` | Mostly reads files and history, and sometimes lands |
-| `external` | Lands changes to many paths, with authorisation through AuthZEN (Cerbos) and identity through introspection (Keycloak) |
+| `external` | Lands changes to many paths, with authorisation through AuthZEN (Cerbos), its bearer token by `private_key_jwt` from a stand-in token endpoint in the harness (`loadtest/src/tokens.rs`), and identity through introspection (Keycloak) |
 
 ## Before any improvement
 
