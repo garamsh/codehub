@@ -169,7 +169,6 @@ impl Recorder {
                 })
             })
             .collect();
-        self.landing_times.sort_unstable();
         let seconds = elapsed.as_secs_f64();
         Report {
             scenario: scenario.to_owned(),
@@ -180,11 +179,7 @@ impl Recorder {
             latency,
             landings: self.landings,
             landings_retried: self.landings_retried,
-            landing_end_to_end: EndToEnd {
-                p50_ms: percentile(&self.landing_times, 50),
-                p95_ms: percentile(&self.landing_times, 95),
-                p99_ms: percentile(&self.landing_times, 99),
-            },
+            landing_end_to_end: EndToEnd::of(self.landing_times),
             landings_past_window: self.landings_past_window,
             lost_swap_retries: self.lost_swaps,
             conflict_retries: self.conflicts,
@@ -202,11 +197,13 @@ impl Recorder {
                 .collect(),
             external_calls: None,
             postgres_cpu: None,
+            rate: None,
         }
     }
 }
 
-fn ratio(count: u64, per: f64) -> f64 {
+/// `count` per `per`; 0 where `per` is not above 0.
+pub fn ratio(count: u64, per: f64) -> f64 {
     if per > 0.0 { count as f64 / per } else { 0.0 }
 }
 
@@ -228,12 +225,25 @@ pub struct Latency {
     p99_ms: f64,
 }
 
-/// Percentiles of the time from a landing's first land request to its successful one.
+/// Percentiles of the time a landing took, from its first land request or from its scheduled
+/// start to its success.
 #[derive(Serialize)]
 pub struct EndToEnd {
     p50_ms: f64,
     p95_ms: f64,
     p99_ms: f64,
+}
+
+impl EndToEnd {
+    /// The percentiles of `samples`, one per landing; 0 where there are none.
+    pub fn of(mut samples: Vec<Duration>) -> Self {
+        samples.sort_unstable();
+        Self {
+            p50_ms: percentile(&samples, 50),
+            p95_ms: percentile(&samples, 95),
+            p99_ms: percentile(&samples, 99),
+        }
+    }
 }
 
 /// How many times one non-success status was answered.
@@ -274,6 +284,58 @@ impl ExternalCalls {
     }
 }
 
+/// The database round trips of single land requests, made one at a time before the run.
+#[derive(Serialize)]
+pub struct RoundTrips {
+    /// Land requests counted.
+    pub count: u64,
+    /// The fewest any one made.
+    pub min: u64,
+    /// The median, nearest rank.
+    pub median: u64,
+    /// The most any one made.
+    pub max: u64,
+}
+
+impl RoundTrips {
+    /// The figures of `counts`, one per land request; all 0 where there are none.
+    pub fn of(mut counts: Vec<u64>) -> Self {
+        counts.sort_unstable();
+        let median = counts
+            .get(counts.len().div_ceil(2).max(1) - 1)
+            .copied()
+            .unwrap_or(0);
+        Self {
+            count: counts.len() as u64,
+            min: counts.first().copied().unwrap_or(0),
+            median,
+            max: counts.last().copied().unwrap_or(0),
+        }
+    }
+}
+
+/// What `landing-rate` asked for and what came of it.
+#[derive(Serialize)]
+pub struct Rate {
+    /// Landings started a second, however long each took.
+    pub landings_per_second: f64,
+    /// Files in the repository before the run.
+    pub files: u64,
+    /// The delay added to each round trip to the database.
+    pub database_delay_ms: f64,
+    /// Landings started.
+    pub arrivals: u64,
+    /// Time from each landing's start as scheduled to its success.
+    pub arrival_to_landed: EndToEnd,
+    /// The most landings running at once.
+    pub max_in_flight: usize,
+    /// Round trips of one land request with nothing else landing.
+    pub round_trips_per_land: RoundTrips,
+    /// Every round trip made to the database while the landings ran, staging and the replicas'
+    /// background work included, per landing that succeeded.
+    pub round_trips_per_landing_over_run: f64,
+}
+
 /// The figures of one scenario.
 #[derive(Serialize)]
 pub struct Report {
@@ -303,6 +365,8 @@ pub struct Report {
     pub external_calls: Option<ExternalCalls>,
     /// The compose PostgreSQL service's CPU during the run.
     pub postgres_cpu: Option<PostgresCpu>,
+    /// Set by the `landing-rate` scenario.
+    pub rate: Option<Rate>,
 }
 
 impl Report {
@@ -314,15 +378,43 @@ impl Report {
     /// The table printed to stdout.
     pub fn table(&self) -> String {
         let mut text = String::new();
+        let _ = write!(text, "scenario {}: ", self.scenario);
+        if self.agents > 0 {
+            let _ = write!(text, "{} agents, ", self.agents);
+        }
         let _ = writeln!(
             text,
-            "scenario {}: {} agents, {:.1} s, {} operations, {:.1} operations/s",
-            self.scenario,
-            self.agents,
-            self.elapsed_seconds,
-            self.operations,
-            self.operations_per_second
+            "{:.1} s, {} operations, {:.1} operations/s",
+            self.elapsed_seconds, self.operations, self.operations_per_second
         );
+        if let Some(rate) = &self.rate {
+            let _ = writeln!(
+                text,
+                "  {:.1} landings/s asked, {} files, {:.1} ms added to each database round trip; {} started, at most {} at once",
+                rate.landings_per_second,
+                rate.files,
+                rate.database_delay_ms,
+                rate.arrivals,
+                rate.max_in_flight
+            );
+            let _ = writeln!(
+                text,
+                "  landing (scheduled start to success): p50 {:.1} ms, p95 {:.1} ms, p99 {:.1} ms",
+                rate.arrival_to_landed.p50_ms,
+                rate.arrival_to_landed.p95_ms,
+                rate.arrival_to_landed.p99_ms
+            );
+            let round_trips = &rate.round_trips_per_land;
+            let _ = writeln!(
+                text,
+                "  database round trips of one land request alone: min {}, median {}, max {} ({} requests); over the run {:.1} per landing",
+                round_trips.min,
+                round_trips.median,
+                round_trips.max,
+                round_trips.count,
+                rate.round_trips_per_landing_over_run
+            );
+        }
         let _ = writeln!(
             text,
             "  {:<6} {:>8} {:>10} {:>10} {:>10}",
@@ -513,5 +605,51 @@ mod tests {
                 .landings_past_window,
             0
         );
+    }
+
+    #[test]
+    fn takes_the_least_median_and_most_round_trips_of_the_probes() {
+        let figures = RoundTrips::of(vec![9, 3, 4, 3, 30]);
+        assert_eq!(
+            (figures.count, figures.min, figures.median, figures.max),
+            (5, 3, 4, 30)
+        );
+        let even = RoundTrips::of(vec![5, 1, 2, 8]);
+        assert_eq!(even.median, 2);
+        let none = RoundTrips::of(Vec::new());
+        assert_eq!((none.count, none.min, none.median, none.max), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn prints_the_rate_figures_and_leaves_out_agents_where_there_are_none() {
+        let mut report = Recorder::default().report("landing-rate", 0, Duration::from_secs(1));
+        report.rate = Some(Rate {
+            landings_per_second: 35.0,
+            files: 100,
+            database_delay_ms: 0.0,
+            arrivals: 35,
+            arrival_to_landed: EndToEnd::of(millis(&[10])),
+            max_in_flight: 2,
+            round_trips_per_land: RoundTrips::of(vec![5]),
+            round_trips_per_landing_over_run: 50.0,
+        });
+        let table = report.table();
+        assert!(table.starts_with("scenario landing-rate: 1.0 s"), "{table}");
+        assert!(
+            table.contains("35.0 landings/s asked, 100 files"),
+            "{table}"
+        );
+        assert!(
+            table.contains("min 5, median 5, max 5 (1 requests)"),
+            "{table}"
+        );
+        // The control: a scenario of agents names them, and prints no rate figures.
+        let agents = Recorder::default().report("disjoint", 200, Duration::from_secs(1));
+        let table = agents.table();
+        assert!(
+            table.starts_with("scenario disjoint: 200 agents, "),
+            "{table}"
+        );
+        assert!(!table.contains("landings/s asked"), "{table}");
     }
 }
