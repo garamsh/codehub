@@ -7,6 +7,7 @@ use app::domain::checks::job::JobId;
 use app::domain::checks::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
 use app::domain::checks::runner::{Registration, RegistrationId};
 use app::domain::tenancy::name::{Label, RepositoryName};
+use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driving::checks::runners::{PoolRequest, PoolRunner, Scope};
 use axum::Json;
 use axum::extract::State;
@@ -211,7 +212,7 @@ pub async fn register(
         .into_iter()
         .find(|registration| registration.id == id)
         // Removed between the two calls.
-        .ok_or_else(Problem::internal)?;
+        .ok_or_else(|| Problem::failed(&RunnerRegistryError::NotFound(id)))?;
     Ok((StatusCode::CREATED, Json(registration.into())))
 }
 

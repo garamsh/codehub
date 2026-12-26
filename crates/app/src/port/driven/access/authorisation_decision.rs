@@ -47,6 +47,25 @@ pub enum Action {
     Propose,
 }
 
+impl Action {
+    /// Every action.
+    pub const ALL: [Self; 13] = [
+        Self::CreateOrganisation,
+        Self::CreateRepository,
+        Self::AdministerMembers,
+        Self::AdministerRunners,
+        Self::Read,
+        Self::Write,
+        Self::Run,
+        Self::ImagePull,
+        Self::ImagePush,
+        Self::DeleteOrganisation,
+        Self::DeleteRepository,
+        Self::Release,
+        Self::Propose,
+    ];
+}
+
 /// What the action is on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Resource {
