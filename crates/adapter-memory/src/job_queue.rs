@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use app::domain::access::principal::PrincipalId;
-use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobId, JobResult, JobState, NewJob, Resolution, StopReason, release_wait,
+    Heartbeat, Job, JobId, JobResult, JobState, NewJob, StopReason, release_wait,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
@@ -13,7 +12,6 @@ use app::domain::checks::runner::RegistrationId;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::Instance;
-use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::job_queue::{
@@ -23,14 +21,15 @@ use app::port::driven::checks::job_queue::{
 use crate::lock;
 use crate::runner_registry::{MemoryRunnerRegistry, Registrations};
 
+/// The job records, which the job queue and the check planning share.
 #[derive(Default)]
-struct Jobs {
+pub(crate) struct Jobs {
     issued: u64,
-    held: BTreeMap<JobId, Job>,
+    pub(crate) held: BTreeMap<JobId, Job>,
     instances: BTreeMap<(RegistrationId, InstanceName), i64>,
     assigned: BTreeMap<JobId, InstanceName>,
     runs: BTreeMap<RunId, Run>,
-    reserved: BTreeSet<(RepositoryId, Address)>,
+    pub(crate) reserved: BTreeSet<(RepositoryId, Address)>,
     /// The token hash of the latest claim of each job and run, by number.
     tokens: BTreeMap<u64, JobTokenHash>,
     /// The jobs and runs their own agents reported.
@@ -79,7 +78,7 @@ impl Jobs {
     }
 
     /// The job of `new`'s check in its changeset: the one held, or else a new one in `state`.
-    fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
+    pub(crate) fn add(&mut self, new: NewJob, state: JobState, output: Vec<u8>) -> Job {
         let held = self.held.values().find(|job| {
             job.repository == new.repository
                 && job.changeset == new.changeset
@@ -151,6 +150,11 @@ impl MemoryJobQueue {
         }
     }
 
+    /// The job records, for the check planning over this queue.
+    pub(crate) fn records(&self) -> Arc<Mutex<Jobs>> {
+        Arc::clone(&self.jobs)
+    }
+
     pub(crate) fn cancellation(&self) -> Cancellation {
         Cancellation {
             jobs: Arc::clone(&self.jobs),
@@ -180,58 +184,6 @@ fn seconds(timeout: u64) -> i64 {
 
 #[async_trait::async_trait]
 impl JobQueue for MemoryJobQueue {
-    async fn queue(&self, jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError> {
-        let mut held = lock(&self.jobs);
-        Ok(jobs
-            .into_iter()
-            .map(|new| held.add(new, JobState::Waiting, Vec::new()).id)
-            .collect())
-    }
-
-    async fn resolve(&self, job: JobId, resolution: Resolution) -> Result<bool, JobQueueError> {
-        let mut held = lock(&self.jobs);
-        let found = held
-            .held
-            .get_mut(&job)
-            .ok_or(JobQueueError::NotFound(job))?;
-        if found.state != JobState::Waiting {
-            return Ok(false);
-        }
-        match resolution {
-            Resolution::Queue { key } => {
-                found.state = JobState::Queued;
-                found.key = Some(key);
-            }
-            Resolution::Cache { key, output_tree } => {
-                found.state = JobState::Cached;
-                found.key = Some(key);
-                found.output_tree = Some(output_tree);
-            }
-            Resolution::Skip => found.state = JobState::Skipped,
-        }
-        Ok(true)
-    }
-
-    async fn passed_with_key(
-        &self,
-        repository: RepositoryId,
-        key: CheckKey,
-    ) -> Result<Option<Address>, JobQueueError> {
-        Ok(lock(&self.jobs)
-            .held
-            .values()
-            .filter(|job| {
-                job.repository == repository
-                    && job.state == JobState::Passed
-                    && job.key == Some(key)
-            })
-            .find_map(|job| job.output_tree))
-    }
-
-    async fn record_failed(&self, job: NewJob, output: Vec<u8>) -> Result<Job, JobQueueError> {
-        Ok(lock(&self.jobs).add(job, JobState::Failed, output))
-    }
-
     async fn claim(
         &self,
         registrations: &[RegistrationId],
@@ -372,36 +324,6 @@ impl JobQueue for MemoryJobQueue {
         }
         found.state = JobState::Cancelled;
         Ok(found.clone())
-    }
-
-    async fn reserve_revert(&self, job: JobId) -> Result<bool, JobQueueError> {
-        let mut held = lock(&self.jobs);
-        let found = held.held.get(&job).ok_or(JobQueueError::NotFound(job))?;
-        let key = (found.repository, found.changeset);
-        Ok(held.reserved.insert(key))
-    }
-
-    async fn record_revert(&self, job: JobId, revert: Revert) -> Result<Job, JobQueueError> {
-        let mut held = lock(&self.jobs);
-        let found = held
-            .held
-            .get_mut(&job)
-            .ok_or(JobQueueError::NotFound(job))?;
-        found.revert = Some(revert);
-        Ok(found.clone())
-    }
-
-    async fn of_changeset(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-    ) -> Result<Vec<Job>, JobQueueError> {
-        Ok(lock(&self.jobs)
-            .held
-            .values()
-            .filter(|job| job.repository == repository && job.changeset == changeset)
-            .cloned()
-            .collect())
     }
 
     async fn queue_run(&self, run: NewRun) -> Result<Run, JobQueueError> {

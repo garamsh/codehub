@@ -1,5 +1,5 @@
-//! The jobs driving port, served by the runner registry, the job queue, the cache refs, the object
-//! store, derived data and the changeset log it is given.
+//! The jobs driving port, served by the runner registry, the job queue, the check planning, the
+//! cache refs, the object store, derived data and the changeset log it is given.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::identity_token_issuance::{IdentityClaims, IdentityTokenIssuance};
 use crate::port::driven::checks::job_queue::{
     JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
@@ -56,6 +57,8 @@ pub struct JobsAdapters {
     pub registry: Arc<dyn RunnerRegistry>,
     /// Holds the jobs.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks, whose jobs of a changeset it lists.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Holds the cache refs.
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Stores blobs.
@@ -94,6 +97,7 @@ const CHECKED_REF: &str = "main";
 pub struct JobsService {
     registry: Arc<dyn RunnerRegistry>,
     queue: Arc<dyn JobQueue>,
+    planning: Arc<dyn CheckPlanning>,
     cache_refs: Arc<dyn CacheRefs>,
     objects: Arc<dyn ObjectStore>,
     derived: Arc<dyn DerivedData>,
@@ -144,6 +148,7 @@ impl JobsService {
         let JobsAdapters {
             registry,
             queue,
+            planning,
             cache_refs,
             objects,
             derived,
@@ -166,6 +171,7 @@ impl JobsService {
         Self {
             registry,
             queue,
+            planning,
             cache_refs,
             objects,
             derived,
@@ -399,7 +405,7 @@ impl JobsService {
     async fn granted(&self, job: &Job) -> Result<BTreeMap<Path, File>, JobsError> {
         let mut granted = BTreeMap::new();
         let jobs = self
-            .queue
+            .planning
             .of_changeset(job.repository, job.changeset)
             .await?;
         let scope = scope_of(job, &jobs);
@@ -485,7 +491,7 @@ impl JobsService {
         caches: &BTreeMap<Path, File>,
     ) -> Result<(), JobsError> {
         let jobs = self
-            .queue
+            .planning
             .of_changeset(job.repository, job.changeset)
             .await?;
         let scope = scope_of(job, &jobs);
