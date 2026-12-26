@@ -19,7 +19,6 @@ pub(crate) mod visibility;
 use std::sync::Arc;
 
 use crate::domain::access::principal::Caller;
-use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobId};
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::DraftId;
@@ -114,7 +113,7 @@ impl Checks for ChecksService {
         changeset: Address,
         now: i64,
     ) -> Result<Vec<Job>, ChecksError> {
-        readable_repository(
+        let (organisation, name) = readable_repository(
             &*self.directory,
             &*self.authorisation,
             caller.principal(),
@@ -122,7 +121,35 @@ impl Checks for ChecksService {
         )
         .await?;
         self.checks.expire(now).await?;
-        Ok(self.queue.of_changeset(repository, changeset).await?)
+        let jobs = self.queue.of_changeset(repository, changeset).await?;
+        let reader = Reader::new(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        );
+        let fixed: Vec<Prefix> = jobs
+            .iter()
+            .flat_map(|job| {
+                job.check
+                    .inputs
+                    .iter()
+                    .map(move |pattern| pattern.fixed_part(&job.check.folder))
+            })
+            .collect();
+        let everything = if holds_whole(fixed.iter()) {
+            let root = self.derived.root(repository, changeset).await?;
+            Some(
+                tree_files(&*self.derived, repository, root)
+                    .await?
+                    .into_keys()
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(visible_jobs(&reader, self.definitions.file(), jobs, everything.as_ref()).await?)
     }
 
     async fn reference(
@@ -187,7 +214,7 @@ impl Checks for ChecksService {
         repository: RepositoryId,
         draft: &DraftName,
     ) -> Result<Plan, ChecksError> {
-        readable_repository(
+        let (organisation, name) = readable_repository(
             &*self.directory,
             &*self.authorisation,
             caller.principal(),
@@ -243,7 +270,7 @@ impl Checks for ChecksService {
                 planned
                     .inputs
                     .iter()
-                    .map(|pattern| pattern.fixed_part(&planned.check.folder))
+                    .map(move |pattern| pattern.fixed_part(&planned.check.folder))
             })
             .collect();
         let everything = if holds_whole(fixed.iter())
