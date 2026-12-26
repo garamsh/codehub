@@ -36,3 +36,9 @@ async fn a_request_asks_the_decision_port_twice_at_most() {
 async fn a_failing_authorisation_backend_issues_no_token() {
     registry_token::a_failing_authorisation_backend_issues_no_token::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_bots_token_follows_its_scope_and_lives_no_longer_than_the_bots() {
+    registry_token::a_bots_token_follows_its_scope_and_lives_no_longer_than_the_bots::<Harness>()
+        .await;
+}

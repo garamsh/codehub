@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use app::domain::access::delegation::Scope;
 use app::domain::access::principal::PrincipalId;
 use app::domain::checks::job::{Heartbeat, JobId, StopReason};
 use app::domain::checks::job_token::JobTokenHash;
@@ -26,7 +27,7 @@ use crate::statements::Statements;
 macro_rules! columns {
     () => {
         "id, organisation, repository, principal::text as principal, actor_issuer, actor_subject, \
-         draft, instance, version, base, command, \
+         actor_scope, draft, instance, version, base, command, \
          prefix, add_paths, outputs, labels, timeout_seconds, cache_paths, cache_trees, \
          file_paths, file_kinds, file_contents, state, lease_expires_at, deadline, runner, \
          result_outcome, exit_code, stdout_address, stdout_cut, stderr_address, stderr_cut, \
@@ -87,6 +88,7 @@ struct RunRow {
     principal: String,
     actor_issuer: Option<String>,
     actor_subject: Option<String>,
+    actor_scope: Option<String>,
     draft: String,
     instance: i64,
     version: i64,
@@ -296,6 +298,7 @@ impl RunRow {
                 repository: conversion::repository(self.repository)?,
                 principal: conversion::principal(&self.principal)?,
                 actor: conversion::actor(self.actor_issuer, self.actor_subject)?,
+                scope: self.actor_scope.as_deref().map(Scope::parse),
                 draft: self
                     .draft
                     .parse()
@@ -334,9 +337,10 @@ pub(crate) async fn queue(
         .query_as::<RunRow>(concat!(
             "insert into runs (organisation, repository, principal, draft, instance, version, \
          base, command, prefix, add_paths, outputs, labels, timeout_seconds, cache_paths, \
-         cache_trees, file_paths, file_kinds, file_contents, actor_issuer, actor_subject, state) \
+         cache_trees, file_paths, file_kinds, file_contents, actor_issuer, actor_subject, \
+         actor_scope, state) \
          values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-         $17, $18, $19, $20, 'queued') returning ",
+         $17, $18, $19, $20, $21, 'queued') returning ",
             columns!()
         ))
         .bind(new.organisation.as_str())
@@ -388,6 +392,7 @@ pub(crate) async fn queue(
         )
         .bind(actor_issuer)
         .bind(actor_subject)
+        .bind(new.scope.as_ref().map(ToString::to_string))
         .fetch_one(pool)
         .await
         .map_err(backend)?;

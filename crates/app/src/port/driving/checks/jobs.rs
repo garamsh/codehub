@@ -24,7 +24,9 @@ pub use crate::port::driving::checks::job_files::{
 use crate::port::driving::checks::revert::RevertError;
 
 /// What a registered runner asks of the application. Each operation is refused with
-/// [`JobsError::NotRegistered`] where the caller is not registered as a runner. Each takes `now`,
+/// [`JobsError::Acting`] where a bot acts for the caller, since no scope names a runner's calls
+/// (ADR 0102), and with [`JobsError::NotRegistered`] where the caller is not registered as a
+/// runner. Each takes `now`,
 /// in seconds since 1970-01-01T00:00:00Z.
 #[async_trait::async_trait]
 pub trait Jobs: Send + Sync {
@@ -167,6 +169,9 @@ pub trait Jobs: Send + Sync {
 /// Why a runner's call was refused or failed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum JobsError {
+    /// A bot acts for the caller. No scope names a runner's calls, so a bot's token takes no job
+    /// and reports none, as it administers no members (ADR 0102).
+    Acting,
     /// The caller is not registered as a runner.
     NotRegistered,
     /// The runner states a weaker isolation than every pool it is registered in asks for.
@@ -204,11 +209,18 @@ pub enum JobsError {
     /// A run's report names changes to paths the run was neither sent nor allowed to add, or under
     /// one of its cache paths.
     UnboundChanges(Vec<Path>),
+    /// A job that is not trusted asked for what only a trusted job is given: one whose changeset
+    /// has not landed on `main` and whose ref is no release ref, such as a run's (ADR 0095).
+    Untrusted(JobId),
+    /// The repository's job secrets could not be read or opened; carries a description that
+    /// names no value.
+    Secrets(String),
 }
 
 impl fmt::Display for JobsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Acting => f.write_str("a bot does not act as a runner"),
             Self::NotRegistered => f.write_str("the caller is not a registered runner"),
             Self::BelowIsolation(isolation) => write!(
                 f,
@@ -230,6 +242,8 @@ impl fmt::Display for JobsError {
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
             Self::WrongKind(job) => write!(f, "the report does not fit the kind of job {job}"),
+            Self::Untrusted(job) => write!(f, "job {job} is not trusted, so it is given no secret"),
+            Self::Secrets(description) => write!(f, "{description}"),
             Self::UnboundChanges(paths) => write!(
                 f,
                 "the report changes paths the run was not sent or allowed to add: {}",
@@ -247,11 +261,14 @@ impl std::error::Error for JobsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::BelowIsolation(_)
+            | Self::Acting
             | Self::NotRegistered
             | Self::TokenRefused
             | Self::Unstored
             | Self::Entropy
             | Self::WrongKind(_)
+            | Self::Untrusted(_)
+            | Self::Secrets(_)
             | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
             Self::CacheRefs(error) => Some(error),

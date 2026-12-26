@@ -42,6 +42,11 @@ async fn a_failing_non_blocking_check_reverts_nothing() {
 }
 
 #[tokio::test]
+async fn a_released_blocking_check_reverts_nothing_and_is_queued_again() {
+    reverts::a_released_blocking_check_reverts_nothing_and_is_queued_again::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_cancelled_check_reverts_nothing() {
     reverts::a_cancelled_check_reverts_nothing::<Harness>().await;
 }

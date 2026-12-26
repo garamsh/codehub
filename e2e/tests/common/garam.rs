@@ -192,6 +192,21 @@ impl Garam {
         }))
     }
 
+    /// A token for codehub's audience with `subject` as its `sub` and no `act`, expiring
+    /// `expires_in` seconds from now and issued an hour before that, signed as
+    /// [`Garam::bot_token`] is.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the key set or the signing key cannot be read, or `openssl` cannot sign.
+    pub fn bearer_token(&self, subject: &str, expires_in: i64) -> String {
+        let expires = now().checked_add_signed(expires_in).unwrap();
+        self.signed(&json!({
+            "iss": self.issuer, "aud": AUDIENCE, "sub": subject,
+            "iat": expires - 3600, "exp": expires, "jti": rand_hex(8)
+        }))
+    }
+
     /// `claims` as a JWT signed with the issuer's key.
     fn signed(&self, claims: &Value) -> String {
         let jwks: Value =

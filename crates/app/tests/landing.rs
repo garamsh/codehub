@@ -7,6 +7,12 @@ use common::Harness;
 use test_support::contract::landing;
 
 #[tokio::test]
+async fn a_bot_whose_scope_names_no_write_lands_no_draft_that_changes_nothing() {
+    landing::a_bot_whose_scope_names_no_write_lands_no_draft_that_changes_nothing::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn drafts_changing_disjoint_paths_from_one_base_both_land() {
     landing::drafts_changing_disjoint_paths_from_one_base_both_land::<Harness>().await;
 }

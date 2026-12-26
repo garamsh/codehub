@@ -257,6 +257,7 @@ impl<'a> Api<'a> {
                 Access::ImagePush => "image_push",
                 Access::Release => "release",
                 Access::Propose => "propose",
+                Access::Secrets => "secrets",
             };
             let query = [
                 ("principal", grant.principal.as_str()),

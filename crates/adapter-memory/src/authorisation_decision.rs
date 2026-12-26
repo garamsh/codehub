@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use app::domain::access::principal::{Principal, PrincipalId};
+use app::domain::access::principal::{Caller, PrincipalId};
 use app::domain::tenancy::name::OrganisationName;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -51,6 +51,7 @@ const fn covers(held: Access, asked: Action) -> bool {
         Action::ImagePull => matches!(held, Access::ImagePull),
         Action::ImagePush => matches!(held, Access::ImagePush),
         Action::Release => matches!(held, Access::Release),
+        Action::Secrets => matches!(held, Access::Secrets),
         Action::CreateOrganisation
         | Action::CreateRepository
         | Action::AdministerMembers
@@ -84,6 +85,7 @@ fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -
                     | Action::DeleteRepository
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
@@ -104,6 +106,7 @@ fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -
                     | Action::ImagePush
                     | Action::Release
                     | Action::Propose
+                    | Action::Secrets
             ) && grants.iter().any(|grant| {
                 grant.repository == *repository
                     && covers(grant.access, action)
@@ -154,7 +157,7 @@ fn allows(
 impl AuthorisationDecision for MemoryAuthorisationDecision {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -179,7 +182,7 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
         let allowed = allows(
             &lock(&self.state),
             organisation,
-            subject.id(),
+            subject.principal().id(),
             action,
             resource,
         );

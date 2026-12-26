@@ -3,7 +3,7 @@
   "info": {
     "title": "codehub job API",
     "version": "1.0.0",
-    "description": "The interface between a job's environment and codehub: the job's own agent describes its job, gets grants to upload the objects the store lacks, and reports how the job ended, with the job token of the claim that holds the job. It is versioned apart from the codehub API: an addition keeps the version, and a removal or a change of meaning is a new version. Errors are RFC 9457 problem details. Object bytes do not pass through the API: the grants it returns are used directly against the object store."
+    "description": "The interface between a job's environment and codehub: the job's own agent describes its job, gets grants to upload the objects the store lacks, takes its repository's job secrets where it is trusted, and reports how the job ended, with the job token of the claim that holds the job. It is versioned apart from the codehub API: an addition keeps the version, and a removal or a change of meaning is a new version. Errors are RFC 9457 problem details. Object bytes do not pass through the API: the grants it returns are used directly against the object store."
   },
   "servers": [
     {
@@ -207,6 +207,91 @@
           },
           "500": {
             "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jobToken": []
+          }
+        ]
+      }
+    },
+    "/v1/job/{id}/secrets": {
+      "get": {
+        "summary": "Hand a trusted job its repository's job secrets, with their values (ADR 0095).",
+        "description": "A check's job runs against a changeset landed on `main` and is trusted; a run's job is not, and is refused. The answer carries `Cache-Control: no-store`. The agent passes each secret to the command as an environment variable of its name, and puts no value in the result's tail.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job's identifier.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every secret of the job's repository, in name order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSecrets"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address, id or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not the one of a claim that still holds the job: the job ended, was cancelled, timed out or was released, its lease lapsed, or the token is another job's or no job token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The job is not trusted, so it is given no secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job secrets cannot be read or opened now.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -812,6 +897,37 @@
               "type": "string"
             },
             "description": "Sent or `add` paths that hold anything other than a regular file, as `RunResult.refused` says."
+          }
+        }
+      },
+      "JobSecrets": {
+        "type": "object",
+        "required": [
+          "secrets"
+        ],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSecret"
+            }
+          }
+        }
+      },
+      "JobSecret": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The secret's name, an environment variable's name."
+          },
+          "value": {
+            "type": "string",
+            "description": "The secret's value."
           }
         }
       }

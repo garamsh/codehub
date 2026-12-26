@@ -86,6 +86,8 @@ pub enum Access {
     /// Create, move and delete proposal refs, and work in a draft on the paths the member may
     /// read; the whole repository only.
     Propose,
+    /// Set, replace, remove and list job secrets; the whole repository only.
+    Secrets,
 }
 
 /// A principal and its role in an organisation.

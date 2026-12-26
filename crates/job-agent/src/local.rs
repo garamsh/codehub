@@ -42,10 +42,12 @@ const CACHE_FILE_SECONDS: u64 = 1;
 /// How long the agent waits for the command's output to end once its shell has exited.
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
-/// The end of a byte stream, at most `limit` bytes of it kept.
+/// The end of a byte stream, at most `limit` bytes of it kept, with `margin` bytes more before
+/// them so that a value as long as the margin that ends inside the kept bytes is kept whole.
 struct Tail {
     bytes: Vec<u8>,
     limit: usize,
+    margin: usize,
     cut: bool,
 }
 
@@ -57,37 +59,84 @@ impl Default for Tail {
 
 impl Tail {
     const fn with_limit(limit: usize) -> Self {
+        Self::with_margin(limit, 0)
+    }
+
+    const fn with_margin(limit: usize, margin: usize) -> Self {
         Self {
             bytes: Vec::new(),
             limit,
+            margin,
             cut: false,
         }
     }
 
     fn push(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
-        if self.bytes.len() > 2 * self.limit {
-            self.bytes.drain(..self.bytes.len() - self.limit);
+        let keep = self.limit + self.margin;
+        if self.bytes.len() > 2 * keep {
+            self.bytes.drain(..self.bytes.len() - keep);
             self.cut = true;
         }
     }
 
-    /// The kept bytes as text, cut so that it starts on a character boundary.
-    fn text(&self) -> String {
-        let start = self.bytes.len().saturating_sub(self.limit);
+    /// The last `limit` bytes of the kept text with each of `values` in it replaced by `***`.
+    ///
+    /// Where each value lies and where the text is cut are both decided on the text as it was
+    /// written, so that replacing a value, which shortens the text, never brings a part of a value
+    /// cut off before the margin into the result. A value the cut falls inside is masked whole, and
+    /// a cut no value covers moves forward to a character boundary. Values next to each other are
+    /// one `***`.
+    fn masked(&self, values: &[&str]) -> String {
+        const MASK: &[u8] = b"***";
+        let start = self.bytes.len().saturating_sub(self.limit + self.margin);
         let kept = self.bytes.get(start..).unwrap_or_default();
-        let skip = kept
-            .iter()
-            .take(3)
-            .take_while(|byte| (**byte & 0xC0) == 0x80)
-            .count();
-        let kept = kept.get(skip..).unwrap_or_default();
-        let text = String::from_utf8_lossy(kept).into_owned();
-        let mut from = text.len().saturating_sub(self.limit);
-        while !text.is_char_boundary(from) {
+        let mut hidden = vec![false; kept.len()];
+        for value in values.iter().map(|value| value.as_bytes()) {
+            if value.is_empty() {
+                continue;
+            }
+            for (at, window) in kept.windows(value.len()).enumerate() {
+                if window == value {
+                    hidden
+                        .iter_mut()
+                        .skip(at)
+                        .take(value.len())
+                        .for_each(|byte| *byte = true);
+                }
+            }
+        }
+        let mut cut = kept.len().saturating_sub(self.limit);
+        let straddled = hidden.get(cut).copied().unwrap_or(false);
+        if !straddled {
+            while kept.get(cut).is_some_and(|byte| (byte & 0xC0) == 0x80) {
+                cut += 1;
+            }
+        }
+        let mut text = Vec::with_capacity(self.limit);
+        let mut in_value = false;
+        for (byte, is_hidden) in kept.iter().zip(&hidden).skip(cut) {
+            if !*is_hidden {
+                text.push(*byte);
+            } else if !in_value {
+                text.extend_from_slice(MASK);
+            }
+            in_value = *is_hidden;
+        }
+        // A short value replaced by the longer `***`, or one the cut falls inside, can make the
+        // text longer than `limit`: it loses bytes from its front, after a leading `***` that
+        // stands for a value the cut fell inside, and from a character boundary.
+        let lead = if straddled { MASK.len() } else { 0 };
+        let rest = text.get(lead..).unwrap_or_default();
+        let mut from = rest.len().saturating_sub(self.limit.saturating_sub(lead));
+        while rest.get(from).is_some_and(|byte| (byte & 0xC0) == 0x80) {
             from += 1;
         }
-        text.get(from..).unwrap_or_default().to_owned()
+        let mut masked = String::from_utf8_lossy(text.get(..lead).unwrap_or_default()).into_owned();
+        masked.push_str(&String::from_utf8_lossy(
+            rest.get(from..).unwrap_or_default(),
+        ));
+        masked
     }
 
     /// The last `limit` bytes, and whether anything before them was dropped.
@@ -477,6 +526,8 @@ impl LocalExecutor {
                 command.env_remove(name);
             }
         }
+        // A secret never overrides a CODEHUB_* variable, whose names it may not take anyway.
+        command.envs(job.secrets.variables());
         command.envs(job.env.iter().map(|(name, value)| (name, value)));
         // The headers of a trace export may hold the collector's credential.
         for name in [
@@ -494,7 +545,9 @@ impl LocalExecutor {
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw);
         let limit = if is_run { STREAM_LIMIT } else { OUTPUT_LIMIT };
-        let out_tail = Arc::new(Mutex::new(Tail::with_limit(limit)));
+        let values = job.secrets.values();
+        let margin = values.first().map_or(0, |longest| longest.len());
+        let out_tail = Arc::new(Mutex::new(Tail::with_margin(limit, margin)));
         let err_tail = Arc::new(Mutex::new(Tail::with_limit(limit)));
         let mut drains = vec![tokio::spawn(read_into(
             pipe::Receiver::from_owned_fd(OwnedFd::from(out_reader))
@@ -539,7 +592,7 @@ impl LocalExecutor {
         let take = |tail: Arc<Mutex<Tail>>| {
             std::mem::replace(
                 &mut *tail.lock().unwrap_or_else(PoisonError::into_inner),
-                Tail::with_limit(limit),
+                Tail::with_margin(limit, margin),
             )
         };
         let (output, run) = if is_run {
@@ -550,7 +603,7 @@ impl LocalExecutor {
             };
             (String::new(), Some(outcome))
         } else {
-            (take(out_tail).text(), None)
+            (take(out_tail).masked(&values), None)
         };
         Ok(Execution {
             end,

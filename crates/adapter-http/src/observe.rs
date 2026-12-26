@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use app::domain::access::actor::Act;
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::Presentation;
 use app::domain::access::principal::Caller;
 use app::domain::access::spiffe::SpiffeId;
 use app::port::driving::access::authentication::{Authentication, AuthenticationError};
@@ -109,8 +109,8 @@ pub(crate) struct Recorded(pub(crate) Arc<dyn Authentication>);
 
 #[async_trait]
 impl Authentication for Recorded {
-    async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
-        let caller = self.0.authenticate(credential).await?;
+    async fn authenticate(&self, presented: &Presentation) -> Result<Caller, AuthenticationError> {
+        let caller = self.0.authenticate(presented).await?;
         record_act(caller.act());
         Ok(caller)
     }

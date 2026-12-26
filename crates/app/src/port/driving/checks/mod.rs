@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod revert;
 pub mod runners;
 pub mod runs;
+pub mod secrets;
 
 use std::fmt;
 
@@ -152,6 +153,9 @@ pub enum PlanError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The definitions the draft would land cannot be read, and the file at fault is one the
+    /// caller may not read, so it is not named (ADR 0112).
+    HiddenDefinitions,
 }
 
 impl fmt::Display for PlanError {
@@ -164,6 +168,9 @@ impl fmt::Display for PlanError {
             Self::Queue(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Definitions { file, reason } => write!(f, "{file}: {reason}"),
+            Self::HiddenDefinitions => {
+                f.write_str("a check file the draft would land cannot be read")
+            }
         }
     }
 }
@@ -219,6 +226,8 @@ pub enum ChecksError {
     Revert(RevertError),
     /// A draft's plan was not made.
     Plan(PlanError),
+    /// Derived data failed while the tree a listing is of was read.
+    Derived(DerivedDataError),
 }
 
 impl fmt::Display for ChecksError {
@@ -229,6 +238,7 @@ impl fmt::Display for ChecksError {
             Self::Log(error) => write!(f, "{error}"),
             Self::Revert(error) => write!(f, "{error}"),
             Self::Plan(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
         }
     }
 }
@@ -241,7 +251,14 @@ impl std::error::Error for ChecksError {
             Self::Log(error) => Some(error),
             Self::Revert(error) => Some(error),
             Self::Plan(error) => Some(error),
+            Self::Derived(error) => Some(error),
         }
+    }
+}
+
+impl From<DerivedDataError> for ChecksError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
     }
 }
 
