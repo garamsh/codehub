@@ -2,7 +2,7 @@
 
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::Timeout;
-use app::domain::source::path::Path;
+use app::domain::store::path::Path;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 
 #[cfg(test)]

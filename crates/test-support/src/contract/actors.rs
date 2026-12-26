@@ -4,12 +4,12 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::access::actor::Actor;
 use app::domain::checks::check::Command;
-use app::domain::source::proposal::ProposalName;
-use app::port::driven::source::changeset_log::ChangesetLog;
+use app::domain::ledger::proposal::ProposalName;
+use app::domain::organisation::actor::Actor;
+use app::port::driven::ledger::changeset_log::ChangesetLog;
 use app::port::driving::checks::runs::{Runs, StartRun};
-use app::port::driving::source::source_control::{Landing, SourceControl};
+use app::port::driving::workspaces::source_control::{Landing, SourceControl};
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, draft};

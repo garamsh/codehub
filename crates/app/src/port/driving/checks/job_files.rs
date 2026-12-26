@@ -4,11 +4,11 @@
 use crate::domain::checks::job::Job;
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::run::Run;
-use crate::domain::source::address::Address;
-use crate::domain::source::file::FileKind;
-use crate::domain::source::path::Path;
-use crate::port::driven::source::object_store::Grant;
-use crate::port::driving::source::chunk_download::ChunkDownload;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::FileKind;
+use crate::domain::store::path::Path;
+use crate::port::driven::store::object_store::Grant;
+use crate::port::driving::store::chunk_download::ChunkDownload;
 
 /// A job a runner took, and the way to the files of the changeset it runs against.
 #[derive(Clone, PartialEq, Eq, Debug)]

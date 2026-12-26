@@ -6,16 +6,16 @@
 use std::collections::BTreeMap;
 
 use crate::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
-use crate::domain::source::address::Address;
-use crate::domain::source::draft::Instance;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::CheckName;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::CheckName;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::workspaces::draft::Instance;
 use crate::port::driven::checks::cache_refs::{CacheRefs, CacheRefsError};
-use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError};
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::use_case::checks::first_parent::advance_forward;
-use crate::use_case::source::ancestry::first_parent_depth;
+use crate::use_case::index::ancestry::first_parent_depth;
 
 /// The driven ports a cache ref advance is made over.
 pub(crate) struct AdvancePorts<'a> {

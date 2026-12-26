@@ -30,8 +30,8 @@ use std::ops::Range;
 
 use app::domain::checks::check::{CheckDefinition, Command, Need, Pattern, Timeout};
 use app::domain::checks::run::RunSettings;
-use app::domain::source::path::{Path, PathError, Prefix};
-use app::domain::tenancy::name::{CheckName, Label};
+use app::domain::organisation::name::{CheckName, Label};
+use app::domain::store::path::{Path, PathError, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};

@@ -2,19 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::access::actor::Actor;
-use app::domain::access::principal::PrincipalId;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::checks::job::{JobId, JobState};
 use app::domain::checks::pool::Isolation;
+use app::domain::checks::revert::Revert;
 use app::domain::checks::runner::RegistrationId;
-use app::domain::source::address::Address;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Path, Prefix};
-use app::domain::source::revert::Revert;
-use app::domain::tenancy::name::Label;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::membership::{Access, Role};
+use app::domain::organisation::actor::Actor;
+use app::domain::organisation::name::Label;
+use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Component, Path, Prefix};
+use app::port::driven::organisation::membership::{Access, Role};
 
 /// The `bigint` a repository is stored under.
 pub(crate) fn repository_column(repository: RepositoryId) -> Result<i64, String> {

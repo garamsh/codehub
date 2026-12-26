@@ -6,7 +6,7 @@ use std::sync::Arc;
 use app::domain::checks::job::JobId;
 use app::domain::checks::pool::{Isolation, Pool, PoolKinds, PoolName, PoolRepositories};
 use app::domain::checks::runner::{Registration, RegistrationId};
-use app::domain::tenancy::name::{Label, RepositoryName};
+use app::domain::organisation::name::{Label, RepositoryName};
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driving::checks::runners::{PoolRequest, PoolRunner, Scope};
 use axum::Json;

@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use app::domain::source::address::Address;
-use app::domain::source::ancestry::Skip;
-use app::domain::source::changeset::Changeset;
+use app::domain::index::ancestry::Skip;
+use app::domain::ledger::changeset::Changeset;
+use app::domain::store::address::Address;
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 

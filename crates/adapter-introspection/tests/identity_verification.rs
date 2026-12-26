@@ -6,9 +6,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use adapter_introspection::IntrospectionIdentityVerification;
-use app::domain::access::credential::Credential;
-use app::domain::access::delegation::Binding;
-use app::port::driven::access::identity_verification::{IdentityError, IdentityVerification};
+use app::domain::organisation::credential::Credential;
+use app::domain::organisation::delegation::Binding;
+use app::port::driven::organisation::identity_verification::{IdentityError, IdentityVerification};
 use serde_json::{Value, json};
 use test_support::{env, keycloak_token, token_endpoint, wait_for_token_endpoint};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::domain::source::address::Address;
-use crate::domain::source::file::FileKind;
-use crate::domain::source::path::{Component, Path, Prefix};
-use crate::domain::tenancy::name::{CheckName, Label};
+use crate::domain::organisation::name::{CheckName, Label};
+use crate::domain::store::address::Address;
+use crate::domain::store::file::FileKind;
+use crate::domain::store::path::{Component, Path, Prefix};
 
 /// The longest timeout a check may ask for, in seconds: one day.
 const MAX_TIMEOUT: u64 = 86_400;

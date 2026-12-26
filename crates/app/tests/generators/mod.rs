@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use app::domain::source::address::Address;
-use app::domain::source::changeset::{Change, Changeset};
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Path};
+use app::domain::ledger::changeset::{Change, Changeset};
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Component, Path};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 

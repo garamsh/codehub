@@ -7,22 +7,22 @@ use crate::contract::runner_deployment::{
     RunnerDeployment, Spec, check, definitions, land, land_checks_in, organisation, runner, text,
 };
 
-use app::domain::access::principal::Caller;
 use app::domain::checks::check::Command;
 use app::domain::checks::job::{Job, JobResult, Outcome, Produced};
-use app::domain::source::address::Address;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::source::revert::Revert;
-use app::port::driven::access::authorisation_decision::Action;
-use app::port::driven::access::membership::{Access, Role};
+use app::domain::checks::revert::Revert;
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
-use app::port::driving::access::AccessError;
-use app::port::driving::access::members::Members;
+use app::port::driven::organisation::authorisation_decision::Action;
+use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
-use app::port::driving::source::source_control::{LandError, SourceControlError};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::members::Members;
+use app::port::driving::workspaces::source_control::{LandError, SourceControlError};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
 fn result(outcome: Outcome, output: &[u8]) -> JobResult {
     JobResult {
@@ -97,7 +97,7 @@ async fn pass_all<H: RunnerDeployment>(harness: &H, bot: &Caller) {
 async fn shown<H: RunnerDeployment>(
     harness: &H,
     caller: &Caller,
-    repository: app::domain::tenancy::repository::RepositoryId,
+    repository: app::domain::organisation::repository::RepositoryId,
     changeset: Address,
 ) -> Vec<(String, String)> {
     let mut shown: Vec<(String, String)> = harness

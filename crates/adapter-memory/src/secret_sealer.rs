@@ -1,5 +1,5 @@
 use app::domain::checks::secret::{Sealed, SecretName, SecretValue};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::secret_sealer::{SealerError, SecretSealer};
 
 /// A sealer for tests: it keeps the value behind the repository and name it was sealed for, with

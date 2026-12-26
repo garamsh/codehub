@@ -55,7 +55,7 @@ How the server is run in production: what bounds a process under load, what it r
 
 ## Built
 
-- **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/rate_allowance.rs`.
+- **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/organisation/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The metrics address** `--metrics-listen` in `listen_and_serve` (`crates/codehub/src/lib.rs`), asserted per role by `crates/codehub/tests/roles.rs`.
 - **The chart** `deploy/helm/codehub`: the roles' Deployments (`templates/roles.yaml`), with `/metrics` on its own port (`crates/codehub/tests/chart.rs`), the migrate Job, the `Ingress` and `HTTPRoute`, the runner and KEDA examples, checked by `make helm-check`; the release workflow `.github/workflows/release.yml` pushes it to `registry.garam.sh`.

@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use app::domain::source::file::FileKind;
-use app::domain::source::merge::{Change, FileConflict, FileVersion, Rebase, merge_file, rebase};
+use app::domain::ledger::merge::{Change, FileConflict, FileVersion, Rebase, merge_file, rebase};
+use app::domain::store::file::FileKind;
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 

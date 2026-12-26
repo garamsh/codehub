@@ -2,15 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::source::address::Address;
-use app::domain::source::upload::UploadId;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
-use app::port::driven::source::object_store::{
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::upload::UploadId;
+use app::port::driven::store::incoming_uploads::{IncomingUploads, IncomingUploadsError};
+use app::port::driven::store::object_store::{
     Grant, GrantMethod, Holder, ObjectStore, ObjectStoreError, Written,
 };
 
-use app::port::driven::tenancy::ownership::{
+use app::port::driven::organisation::ownership::{
     MarkVersion, Marked, OwnershipError, StoreMark, StoreMarker,
 };
 

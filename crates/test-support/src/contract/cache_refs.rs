@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use crate::contract::Deployment;
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
-use app::domain::source::address::Address;
-use app::domain::source::draft::Instance;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
+use app::domain::workspaces::draft::Instance;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driving::checks::runs::RunsError;
 use app::use_case::checks::cache_refs::{

@@ -8,17 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use adapter_memory::MemoryObjectStore;
-use app::domain::source::address::Address;
-use app::domain::source::upload::UploadId;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::content_holds::ContentHolds;
-use app::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
-use app::port::driven::source::object_store::{
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::upload::UploadId;
+use app::port::driven::store::content_holds::ContentHolds;
+use app::port::driven::store::incoming_uploads::{IncomingUploads, IncomingUploadsError};
+use app::port::driven::store::object_store::{
     Grant, Holder, ObjectStore, ObjectStoreError, Written,
 };
-use app::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
+use app::port::driving::store::upload::{Acceptance, Upload, UploadAnswer};
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::source::upload::{UploadPorts, accept, grant_uploads};
+use app::use_case::store::upload::{UploadPorts, accept, grant_uploads};
 use common::Harness;
 use test_support::contract::uploads::{self, draft_of};
 use test_support::contract::{Deployment, RealTime};

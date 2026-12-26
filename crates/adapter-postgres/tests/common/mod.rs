@@ -16,10 +16,10 @@ use adapter_postgres::{
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckFileError;
-use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
+use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::Deployment;

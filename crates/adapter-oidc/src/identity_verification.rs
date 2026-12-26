@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::Credential;
-use app::domain::access::delegation::{Binding, CLOCK_SKEW, Scope, TokenTerms};
-use app::domain::access::principal::Identity;
-use app::port::driven::access::identity_verification::{
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::credential::Credential;
+use app::domain::organisation::delegation::{Binding, CLOCK_SKEW, Scope, TokenTerms};
+use app::domain::organisation::principal::Identity;
+use app::port::driven::organisation::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
 use futures_util::future::{BoxFuture, FutureExt, Shared};

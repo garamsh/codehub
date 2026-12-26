@@ -6,26 +6,26 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::domain::access::principal::Caller;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Prefix};
-use app::domain::source::upload::{HeldBy, UploadId};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::source::content_holds::{ContentHolds, Registered, UploadGrant};
-use app::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
-use app::port::driven::source::object_store::{Grant, Holder, ObjectStore};
-use app::port::driving::access::members::Members;
-use app::port::driving::source::source_control::{
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Component, Prefix};
+use app::domain::store::upload::{HeldBy, UploadId};
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::content_holds::{ContentHolds, Registered, UploadGrant};
+use app::port::driven::store::incoming_uploads::{IncomingUploads, IncomingUploadsError};
+use app::port::driven::store::object_store::{Grant, Holder, ObjectStore};
+use app::port::driving::organisation::members::Members;
+use app::port::driving::store::upload::{ACCEPT_BYTES, Registering, UploadAnswer};
+use app::port::driving::workspaces::source_control::{
     SourceControl, SourceControlError, WorkspaceError,
 };
-use app::port::driving::source::upload::{ACCEPT_BYTES, Registering, UploadAnswer};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
-use app::use_case::source::large_files::{CLAIM, LargeFileNaming};
-use app::use_case::source::upload::{ABANDONED_AFTER, SweepPorts, UploadSweep, grant_uploads};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
+use app::use_case::store::large_files::{CLAIM, LargeFileNaming};
+use app::use_case::store::upload::{ABANDONED_AFTER, SweepPorts, UploadSweep, grant_uploads};
 use chunking::{Chunk, ChunkList};
 use sha2::{Digest, Sha256};
 
@@ -92,7 +92,7 @@ async fn upload<D: Deployment>(
 ) -> Vec<UploadId> {
     let asked: Vec<_> = contents
         .iter()
-        .map(|bytes| app::port::driving::source::upload::Upload {
+        .map(|bytes| app::port::driving::store::upload::Upload {
             address: Address::of(bytes),
             size: bytes.len() as u64,
         })
@@ -134,7 +134,7 @@ async fn register<D: Deployment>(
     list: &ChunkList,
     size: u64,
     now: i64,
-) -> (app::domain::source::upload::RegisteredFileId, Registered) {
+) -> (app::domain::store::upload::RegisteredFileId, Registered) {
     repo.harness
         .source_control()
         .register_file(
@@ -480,7 +480,7 @@ pub async fn the_sweep_leaves_the_uploads_of_a_pending_registration<D: Deploymen
         &draft_of(&ada, "probe"),
         &BTreeSet::new(),
         Holder::Client,
-        &[app::port::driving::source::upload::Upload {
+        &[app::port::driving::store::upload::Upload {
             address: Address::of(b"probe"),
             size: 5,
         }],
@@ -539,7 +539,7 @@ pub async fn the_registrations_of_an_ended_holder_go_with_its_holds<D: Deploymen
                 .0,
         );
     }
-    let later = 1 + seconds(app::use_case::source::upload::HOLD_OUTLIVES) + 1;
+    let later = 1 + seconds(app::use_case::store::upload::HOLD_OUTLIVES) + 1;
 
     UploadSweep {
         ports: SweepPorts {
@@ -699,7 +699,7 @@ pub async fn a_named_file_whose_list_is_no_longer_held_is_named_anew<D: Deployme
     send(&repo, &work, &bytes, 0, 0).await;
     register(&repo, &ada, "work", "big.bin", &list, list.size(), 100).await;
     assert!(naming(&deployment, 50).step().await.unwrap());
-    let later = seconds(app::use_case::source::upload::HOLD_OUTLIVES) + 60;
+    let later = seconds(app::use_case::store::upload::HOLD_OUTLIVES) + 60;
     sweep(&deployment, later).await;
 
     let (_, answer) = register(&repo, &ada, "work", "big.bin", &list, list.size(), later).await;

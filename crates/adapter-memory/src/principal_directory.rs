@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::access::principal::{Identity, PrincipalId};
-use app::port::driven::access::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
+use app::domain::organisation::principal::{Identity, PrincipalId};
+use app::port::driven::organisation::principal_directory::{
+    PrincipalDirectory, PrincipalDirectoryError,
+};
 
 use crate::lock;
 

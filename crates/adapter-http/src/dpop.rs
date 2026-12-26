@@ -4,7 +4,7 @@
 //! that key, whether the proof is fresh and whether it was seen before is the application's
 //! (ADR 0102).
 
-use app::domain::access::credential::KeyProof;
+use app::domain::organisation::credential::KeyProof;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};

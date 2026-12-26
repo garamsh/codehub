@@ -17,10 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_garam::GrnAuthorisationDecision;
-use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::{Caller, Identity, Principal, PrincipalId};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
 use common::garam::Garam;

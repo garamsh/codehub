@@ -10,15 +10,15 @@ use crate::contract::runner_deployment::{
 use adapter_memory::MemoryIdentityTokenIssuance;
 use app::domain::checks::check::Command;
 use app::domain::checks::job::JobId;
-use app::domain::source::changeset::Change;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Path};
+use app::domain::ledger::changeset::Change;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Component, Path};
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::identity_token_issuance::IdentityClaims;
 use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runs::{Runs, StartRun};
-use app::port::driving::source::source_control::{Landing, SourceControl};
+use app::port::driving::workspaces::source_control::{Landing, SourceControl};
 use app::use_case::checks::jobs::{IdentityTokens, JobsService};
 
 /// The audience the scenarios configure.

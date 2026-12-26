@@ -4,26 +4,28 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use app::domain::access::credential::{Credential, EmptyCredential};
-use app::domain::access::principal::{Identity, InvalidIdentity, InvalidPrincipalId, PrincipalId};
 use app::domain::checks::check::{CheckError, CheckKey, Need, Pattern, Timeout};
 use app::domain::checks::job::JobId;
 use app::domain::checks::run::RunId;
 use app::domain::checks::runner::RegistrationId;
-use app::domain::source::address::{Address, AddressError};
-use app::domain::source::derivation::DerivationError;
-use app::domain::source::draft::{DraftId, Instance};
-use app::domain::source::encoding::{DecodeError, EncodeError};
-use app::domain::source::file::FileKind;
-use app::domain::source::file_version::FileVersionError;
-use app::domain::source::merge::{Change, FileConflict, FileVersion, rebase};
-use app::domain::source::path::{Path, PathError};
-use app::domain::source::tree::DeriveError;
-use app::domain::tenancy::name::{DraftName, NameError};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::index::file_version::FileVersionError;
+use app::domain::ledger::merge::{Change, FileConflict, FileVersion, rebase};
+use app::domain::organisation::credential::{Credential, EmptyCredential};
+use app::domain::organisation::name::{DraftName, NameError};
+use app::domain::organisation::principal::{
+    Identity, InvalidIdentity, InvalidPrincipalId, PrincipalId,
+};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::{Address, AddressError};
+use app::domain::store::derivation::DerivationError;
+use app::domain::store::encoding::{DecodeError, EncodeError};
+use app::domain::store::file::FileKind;
+use app::domain::store::path::{Path, PathError};
+use app::domain::store::tree::DeriveError;
+use app::domain::workspaces::draft::{DraftId, Instance};
 use app::port::driving::checks::revert::{QueueChecksError, RevertError};
-use app::port::driving::source::source_control::LandError;
-use app::use_case::source::source_control::AfterLandingError;
+use app::port::driving::workspaces::source_control::LandError;
+use app::use_case::workspaces::source_control::AfterLandingError;
 
 #[cfg(test)]
 fn path(text: &str) -> Path {

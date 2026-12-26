@@ -7,8 +7,8 @@ pub mod common;
 use std::time::Duration;
 
 use app::domain::checks::check::{CheckDefinition, Command, Need, Timeout};
-use app::domain::source::address::Address;
-use app::domain::source::path::{Path, Prefix};
+use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
 use common::{Server, User, put, repository, serve};
 use serde_json::{Value, json};
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_http::Workload;
-use app::domain::access::spiffe::SpiffeId;
+use app::domain::organisation::spiffe::SpiffeId;
 use axum::extract::{ConnectInfo, Request};
 use axum::middleware::Next;
 use axum::response::Response;

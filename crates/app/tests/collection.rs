@@ -6,13 +6,13 @@ pub mod common;
 use std::sync::Arc;
 
 use adapter_memory::MemoryRepositoryDirectory;
-use app::port::driven::source::collection_marks::CollectionMarks;
-use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::object_store::ObjectStore;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::source::collection::{
+use app::use_case::organisation::ownership::Ownership;
+use app::use_case::store::collection::{
     CollectionPorts, CollectionSettings, Collections, GRACE, RETRY, Swept,
 };
-use app::use_case::tenancy::ownership::Ownership;
 use common::Harness;
 use test_support::contract::{At, Deployment, RealTime, collection};
 

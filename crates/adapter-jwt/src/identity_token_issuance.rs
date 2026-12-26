@@ -69,8 +69,8 @@ impl IdentityTokenIssuance for JwtIdentityTokenIssuance {
 mod tests {
     use app::domain::checks::check::CheckId;
     use app::domain::checks::job::JobId;
-    use app::domain::source::path::Path;
-    use app::domain::tenancy::repository::RepositoryId;
+    use app::domain::organisation::repository::RepositoryId;
+    use app::domain::store::path::Path;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
     use base64::Engine as _;
     use jsonwebtoken::{DecodingKey, Validation};

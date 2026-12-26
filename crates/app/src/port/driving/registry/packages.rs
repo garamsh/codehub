@@ -4,15 +4,15 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::principal::Caller;
 use crate::domain::registry::package::{
     DistTag, Origin, PackageName, PackageVersion, RepositoryUrlError, TarballDigest,
 };
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
-use crate::port::driven::access::authorisation_decision::AuthorisationError;
+use crate::port::driven::organisation::authorisation_decision::AuthorisationError;
+use crate::port::driven::organisation::repository_directory::DirectoryError;
 use crate::port::driven::registry::package_index::{PackageIndexError, PublishedVersion};
 use crate::port::driven::registry::package_tarballs::PackageTarballsError;
-use crate::port::driven::tenancy::repository_directory::DirectoryError;
 
 /// One version, as a client publishes it.
 #[derive(Clone, PartialEq, Eq, Debug)]

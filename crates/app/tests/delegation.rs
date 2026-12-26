@@ -9,23 +9,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adapter_memory::{MemoryIdentityVerification, MemoryPrincipalDirectory};
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::{Credential, KeyProof, Presentation};
-use app::domain::access::delegation::{Binding, Delegation, Scope};
-use app::domain::access::principal::{Caller, Identity};
-use app::domain::tenancy::deletion::Retention;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::credential::{Credential, KeyProof, Presentation};
+use app::domain::organisation::delegation::{Binding, Delegation, Scope};
+use app::domain::organisation::deletion::Retention;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::{Caller, Identity};
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::identity_verification::{IdentityError, Verified};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::port::driving::access::AccessError;
-use app::port::driving::access::authentication::{Authentication, AuthenticationError};
-use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::authentication::{AuthenticationService, PROOF_WINDOW};
-use app::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesService};
+use app::port::driven::organisation::identity_verification::{IdentityError, Verified};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::authentication::{Authentication, AuthenticationError};
+use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::authentication::{AuthenticationService, PROOF_WINDOW};
+use app::use_case::organisation::repositories::{RepositoriesAdapters, RepositoriesService};
 use common::Harness;
 use test_support::contract::Deployment;
 

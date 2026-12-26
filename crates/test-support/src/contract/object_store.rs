@@ -1,8 +1,8 @@
 //! What an object store answers about a blob's size.
 
-use app::domain::source::address::Address;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 
 /// A stored blob's size is its length, an empty blob's is zero, and a blob stored in `other` is
 /// not found in `repository`, nor is one never stored. `repository` and `other` are repositories

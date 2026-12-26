@@ -10,14 +10,14 @@ use app::domain::checks::job::{
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::RunnerStatement;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Changeset;
-use app::domain::source::revert::Revert;
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::checks::revert::Revert;
+use app::domain::ledger::changeset::Changeset;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 use app::port::driven::checks::job_queue::{JobQueue, Reporter};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::source::changeset_log::ChangesetLog;
+use app::port::driven::ledger::changeset_log::ChangesetLog;
 
 use super::Deployment;
 use super::runner_deployment::{LEASE, RunnerDeployment, organisation, runner};

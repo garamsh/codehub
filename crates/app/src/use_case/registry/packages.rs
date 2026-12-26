@@ -3,22 +3,24 @@
 
 use std::sync::Arc;
 
-use crate::domain::access::principal::Caller;
+use crate::domain::organisation::name::OrganisationName;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::registry::package::{
     DistTag, NamedRepository, Origin, PackageName, PackageVersion, TarballDigest,
 };
-use crate::domain::tenancy::name::OrganisationName;
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::{
+use crate::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
+};
+use crate::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory,
 };
 use crate::port::driven::registry::package_index::{
     PackageIndex, PackageIndexError, PublishedVersion,
 };
 use crate::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
-use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use crate::port::driving::registry::packages::{Packages, PackagesError, Packument, Publication};
-use crate::use_case::access::{decide, decide_all};
+use crate::use_case::organisation::{decide, decide_all};
 
 /// The driven ports the registry is built over.
 pub struct PackagesAdapters {

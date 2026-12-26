@@ -4,17 +4,17 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use app::domain::access::principal::Caller;
 use app::domain::checks::job::JobId;
-use app::domain::source::address::Address;
-use app::domain::source::draft::DraftId;
-use app::domain::source::upload::{HeldBy, UploadId};
-use app::port::driven::source::content_holds::ContentHolds;
-use app::port::driven::source::object_store::Holder;
-use app::port::driving::source::upload::{
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
+use app::domain::store::upload::{HeldBy, UploadId};
+use app::domain::workspaces::draft::DraftId;
+use app::port::driven::store::content_holds::ContentHolds;
+use app::port::driven::store::object_store::Holder;
+use app::port::driving::store::upload::{
     ACCEPT_BYTES, Acceptance, Upload, UploadAnswer, UploadsError,
 };
-use app::use_case::source::upload::{
+use app::use_case::store::upload::{
     ABANDONED_AFTER, HOLD_OUTLIVES, SweepPorts, UploadPorts, UploadSweep, accept, grant_uploads,
 };
 

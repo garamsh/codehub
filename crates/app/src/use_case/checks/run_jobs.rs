@@ -4,8 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::domain::access::actor::Act;
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::JobId;
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::pool::RunnerStatement;
@@ -13,34 +11,36 @@ use crate::domain::checks::run::{
     NewRun, NotWritten, Run, RunOutcome, RunReport, RunResult, RunState, WriteBack,
 };
 use crate::domain::checks::runner::RegistrationId;
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::Change;
-use crate::domain::source::draft::{Draft, DraftId, Edit};
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::source::upload::HeldBy;
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
-use crate::port::driven::access::membership::Access;
-use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::organisation::actor::Act;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::store::upload::HeldBy;
+use crate::domain::workspaces::draft::{Draft, DraftId, Edit};
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError, Reporter};
-use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
-use crate::port::driven::source::content_holds::ContentHolds;
-use crate::port::driven::source::derived_data::DerivedData;
-use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::object_store::ObjectStore;
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use crate::port::driven::organisation::membership::Access;
+use crate::port::driven::organisation::principal_directory::PrincipalDirectory;
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::store::content_holds::ContentHolds;
+use crate::port::driven::store::object_store::ObjectStore;
+use crate::port::driven::workspaces::draft_store::{DraftStore, DraftStoreError};
 use crate::port::driving::checks::jobs::{ClaimedCache, ClaimedFile, ClaimedRun, JobsError};
-use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use crate::use_case::access::principals::known_principal;
-use crate::use_case::access::require_paths;
+use crate::port::driving::organisation::AccessError;
+use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::use_case::checks::cache_refs::{CacheOutcome, move_workspace_cache_refs};
 use crate::use_case::checks::jobs::{claimed_file, covered, relative, sent, store_tree, walk_tree};
 use crate::use_case::checks::runs::workspace_files;
-use crate::use_case::source::list_files::files_under;
-use crate::use_case::source::stored_file::{Nameable, first_defect, keep};
+use crate::use_case::index::list_files::files_under;
+use crate::use_case::organisation::principals::known_principal;
+use crate::use_case::organisation::require_paths;
+use crate::use_case::store::stored_file::{Nameable, first_defect, keep};
 
 /// Hands out the jobs of runs and ends them.
 pub(crate) struct RunJobs {

@@ -5,7 +5,7 @@ pub mod common;
 
 use std::os::unix::fs::PermissionsExt;
 
-use app::domain::source::address::Address;
+use app::domain::store::address::Address;
 use common::{User, env, file, put, repository, serve, serve_with_public_keys, unique};
 use serde_json::{Value, json};
 

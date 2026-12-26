@@ -1,8 +1,8 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::TarballDigest;
-use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use reqwest::{Client, StatusCode};
 use rusty_s3::actions::{DeleteObjectsResponse, ListObjectsV2, ObjectIdentifier};

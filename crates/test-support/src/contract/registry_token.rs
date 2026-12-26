@@ -6,19 +6,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::contract::Deployment;
 use crate::contract::access::Admin;
 use adapter_memory::{IssuedRecord, MemoryRegistryTokenIssuance};
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::delegation::{Delegation, Scope};
-use app::domain::access::principal::Caller;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::delegation::{Delegation, Scope};
+use app::domain::organisation::principal::Caller;
 use app::domain::registry::image::ImageAction;
-use app::port::driven::access::authorisation_decision::{
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driven::registry::registry_token_issuance::GrantedEntry;
+use app::port::driving::organisation::repositories::Repositories;
 use app::port::driving::registry::registry_token::{
     MAX_SCOPES, RegistryToken, RegistryTokenError, RegistryTokenRequest,
 };
-use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
 
 const SERVICE: &str = "registry.test";

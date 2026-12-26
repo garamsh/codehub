@@ -6,7 +6,7 @@ use std::fmt;
 use crate::domain::checks::secret::{
     REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
 };
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
 
 /// Holds each repository's sealed job secrets.
 #[async_trait::async_trait]

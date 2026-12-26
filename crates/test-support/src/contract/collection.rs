@@ -8,31 +8,31 @@ use app::domain::checks::job::{CacheRef, JobResult, Outcome, Produced, ProducedF
 use app::domain::checks::run::{
     ObjectCounts, RunOutcome, RunReport, RunSettings, RunStream, WriteBack,
 };
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::draft::DraftId;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::Component;
-use app::domain::source::tree::{Entry, Tree};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::Component;
+use app::domain::store::tree::{Entry, Tree};
+use app::domain::workspaces::draft::DraftId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::collection_marks::{CollectionMarks, Mark};
-use app::port::driven::source::draft_store::DraftStore;
-use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::store::collection_marks::{CollectionMarks, Mark};
+use app::port::driven::store::object_store::ObjectStore;
+use app::port::driven::workspaces::draft_store::DraftStore;
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::runs::{Runs, StartRun};
-use app::port::driving::source::source_control::{Landing, ReleaseChange};
-use app::port::driving::source::source_control::{
+use app::port::driving::store::upload::Acceptance;
+use app::port::driving::workspaces::source_control::{Landing, ReleaseChange};
+use app::port::driving::workspaces::source_control::{
     SourceControl, SourceControlError, WorkspaceError,
 };
-use app::port::driving::source::upload::Acceptance;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::source::collection::CollectError;
-use app::use_case::source::collection::{Collect, Collected, CollectionPorts, GRACE};
-use app::use_case::tenancy::bundle_writing::Progress;
-use app::use_case::tenancy::bundle_writing::Unstopped;
+use app::use_case::organisation::bundle_writing::Progress;
+use app::use_case::organisation::bundle_writing::Unstopped;
+use app::use_case::store::collection::CollectError;
+use app::use_case::store::collection::{Collect, Collected, CollectionPorts, GRACE};
 use chunking::{Chunk, ChunkList, MAX_CHUNK};
 
 use crate::contract::runner_deployment::{

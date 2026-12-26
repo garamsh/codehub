@@ -3,10 +3,10 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::source::changeset::Change;
-use app::domain::source::file::{File, FileKind};
-use app::port::driving::source::file_refusal::FileRefusal;
-use app::port::driving::source::source_control::{
+use app::domain::ledger::changeset::Change;
+use app::domain::store::file::{File, FileKind};
+use app::port::driving::store::file_refusal::FileRefusal;
+use app::port::driving::workspaces::source_control::{
     SourceControl, SourceControlError, WorkspaceError,
 };
 use common::Harness;

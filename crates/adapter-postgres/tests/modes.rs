@@ -15,13 +15,13 @@ use adapter_postgres::{
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::RunnerStatement;
 use app::domain::checks::runner::{NewRegistration, Placement, Registration};
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Changeset;
-use app::domain::tenancy::name::Label;
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::ledger::changeset::Changeset;
+use app::domain::organisation::name::Label;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use common::Harness;
 use common::proxy::{Fault, Proxy};
 use sqlx::postgres::PgConnectOptions;

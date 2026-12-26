@@ -19,31 +19,31 @@ pub(crate) mod visibility;
 
 use std::sync::Arc;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::{Job, JobId};
-use crate::domain::source::address::Address;
-use crate::domain::source::draft::DraftId;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::DraftName;
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::{
-    Action, AuthorisationDecision, Resource,
-};
-use crate::port::driven::access::membership::Access;
+use crate::domain::organisation::name::DraftName;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::workspaces::draft::DraftId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::job_queue::JobQueue;
-use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use crate::port::driven::source::derived_data::DerivedData;
-use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::object_store::ObjectStore;
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::organisation::authorisation_decision::{
+    Action, AuthorisationDecision, Resource,
+};
+use crate::port::driven::organisation::membership::Access;
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::object_store::ObjectStore;
+use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::{Checks, ChecksError, Plan, PlanError};
-use crate::use_case::access::{readable_repository, require, require_paths};
 use crate::use_case::checks::plan::{PlanPorts, plan};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::checks::visibility::{Reader, holds_whole, visible_jobs, visible_plan};
+use crate::use_case::organisation::{readable_repository, require, require_paths};
 
 /// The driven ports the checks are built over.
 pub struct ChecksAdapters {

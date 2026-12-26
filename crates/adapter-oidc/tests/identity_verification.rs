@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_oidc::OidcIdentityVerification;
-use app::domain::access::credential::Credential;
-use app::domain::access::delegation::Binding;
-use app::domain::access::principal::Identity;
-use app::port::driven::access::identity_verification::{
+use app::domain::organisation::credential::Credential;
+use app::domain::organisation::delegation::Binding;
+use app::domain::organisation::principal::Identity;
+use app::port::driven::organisation::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
 use aws_lc_rs::rand::SystemRandom;

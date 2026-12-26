@@ -13,21 +13,21 @@ pub mod secrets;
 
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::check::{CheckId, Pattern};
 use crate::domain::checks::job::{Job, JobId};
-use crate::domain::source::address::Address;
-use crate::domain::tenancy::name::DraftName;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::DraftName;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
 use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
-use crate::port::driven::source::changeset_log::{ChangesetLogError, Ref};
-use crate::port::driven::source::derived_data::DerivedDataError;
-use crate::port::driven::source::draft_store::DraftStoreError;
-use crate::port::driven::source::object_store::ObjectStoreError;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::index::derived_data::DerivedDataError;
+use crate::port::driven::ledger::changeset_log::{ChangesetLogError, Ref};
+use crate::port::driven::store::object_store::ObjectStoreError;
+use crate::port::driven::workspaces::draft_store::DraftStoreError;
 use crate::port::driving::checks::revert::RevertError;
-use crate::port::driving::source::source_control::LandError;
+use crate::port::driving::organisation::AccessError;
+use crate::port::driving::workspaces::source_control::LandError;
 
 /// What the outside asks of a repository's checks.
 #[async_trait::async_trait]

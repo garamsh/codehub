@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::{DistTag, PackageName, PackageVersion, TarballDigest};
-use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::registry::package_index::{
     Package, PackageIndex, PackageIndexError, PublishedVersion,
 };

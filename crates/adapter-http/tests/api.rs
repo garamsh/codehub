@@ -9,17 +9,17 @@ use std::time::{Duration, Instant};
 
 use adapter_http::{AcceptRate, Limits};
 use adapter_memory::MemoryIdentityTokenIssuance;
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::delegation::{Delegation, Scope};
-use app::domain::access::principal::PrincipalId;
-use app::domain::source::address::Address;
-use app::domain::source::upload::UploadId;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::identity_verification::Verified;
-use app::port::driven::tenancy::repository_directory::DirectoryError;
-use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
-use app::use_case::access::administration::Administration;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::delegation::{Delegation, Scope};
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::upload::UploadId;
+use app::port::driven::organisation::identity_verification::Verified;
+use app::port::driven::organisation::repository_directory::DirectoryError;
+use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
+use app::use_case::organisation::administration::Administration;
 use axum::http::{Method, StatusCode};
 use common::{Api, HOLD, Reply, router, router_limited, router_ready, router_with, send, state};
 use serde_json::{Value, json};
@@ -857,7 +857,7 @@ struct Failing;
 impl Repositories for Failing {
     async fn create_organisation(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _name: &OrganisationName,
     ) -> Result<(), RepositoriesError> {
         Err(failure())
@@ -865,7 +865,7 @@ impl Repositories for Failing {
 
     async fn create_repository(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -874,7 +874,7 @@ impl Repositories for Failing {
 
     async fn find_repository(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -883,7 +883,7 @@ impl Repositories for Failing {
 
     async fn delete_repository(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
         _now: i64,
@@ -893,7 +893,7 @@ impl Repositories for Failing {
 
     async fn undelete_repository(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
     ) -> Result<RepositoryId, RepositoriesError> {
@@ -902,7 +902,7 @@ impl Repositories for Failing {
 
     async fn delete_organisation(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _name: &OrganisationName,
         _now: i64,
     ) -> Result<i64, RepositoriesError> {
@@ -911,7 +911,7 @@ impl Repositories for Failing {
 
     async fn undelete_organisation(
         &self,
-        _caller: &app::domain::access::principal::Caller,
+        _caller: &app::domain::organisation::principal::Caller,
         _name: &OrganisationName,
     ) -> Result<(), RepositoriesError> {
         Err(failure())
@@ -3256,7 +3256,7 @@ async fn reads_a_registration_past_the_body_limit_only_for_a_caller_who_may_draf
     assert!(
         serde_json::to_vec(&larger).unwrap().len()
             > adapter_http::registration_body_bytes(
-                app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE
+                app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE
             )
     );
     let too_large = api
@@ -3343,8 +3343,8 @@ async fn records_a_runs_large_change_only_once_the_worker_has_named_it_for_the_r
         )
         .await;
     assert_eq!(registered.body["state"], "pending", "{}", registered.body);
-    let naming = app::use_case::source::large_files::LargeFileNaming {
-        ports: app::use_case::source::upload::UploadPorts {
+    let naming = app::use_case::store::large_files::LargeFileNaming {
+        ports: app::use_case::store::upload::UploadPorts {
             incoming: api.stores.objects.clone(),
             objects: api.stores.objects.clone(),
             marks: api.stores.marks.clone(),

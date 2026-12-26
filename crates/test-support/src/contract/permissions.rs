@@ -4,28 +4,28 @@
 use std::sync::Arc;
 
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::access::principal::Caller;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Path, Prefix};
-use app::domain::source::proposal::ProposalName;
-use app::domain::source::release::ReleaseName;
-use app::domain::tenancy::name::{OrganisationName, TeamName};
-use app::port::driven::access::authorisation_decision::{
+use app::domain::ledger::changeset::Change;
+use app::domain::ledger::proposal::ProposalName;
+use app::domain::ledger::release::ReleaseName;
+use app::domain::organisation::name::{OrganisationName, TeamName};
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Path, Prefix};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, MembershipError, Role};
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driving::access::AccessError;
-use app::port::driving::access::members::{Members, MembersError};
-use app::port::driving::source::source_control::{
+use app::port::driven::organisation::membership::{Access, MembershipError, Role};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::members::{Members, MembersError};
+use app::port::driving::organisation::repositories::Repositories;
+use app::port::driving::workspaces::source_control::{
     LandError, Landing, ProposalError, ReleaseChange, SourceControl, SourceControlError,
 };
-use app::port::driving::tenancy::repositories::Repositories;
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
-use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 
 fn acme() -> OrganisationName {
     "acme".parse().unwrap()
