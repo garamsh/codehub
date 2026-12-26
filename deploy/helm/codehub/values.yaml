@@ -250,6 +250,48 @@ login:
   tolerations: []
   podAnnotations: {}
 
+# The web role (ADR 0127), off by default: a Deployment and a Service, and, where httpRoute is on, the
+# paths /, /assets, /auth and /web/api sent to it. It takes none of the core's configuration: it calls
+# the API through api's Service and serves its probes and /metrics on metrics.port alone, which it
+# requires. publicUrl is the screens' origin (https, no path); issuer, clientId and audience are
+# the issuer people sign in at, the client the role signs in as and codehub's audience, the one
+# `aud` the access tokens it keeps may carry; resource, sent where given, asks for it (RFC 8707).
+# The session cookie is sealed by `file`, the standard base64 form of a 256-bit key in keySecret,
+# mounted read-only, or by `transit`, the OpenBao Transit key transitKey, reached as `transit` below
+# says, logging in as transitRole under the ServiceAccount below; keySecret must then name no Secret.
+# Every pod uses the same key. The download URLs the API answers are signed for s3.publicEndpoint,
+# so the role's pods must reach the store at that address (docs/guide/deployment.md).
+web:
+  enabled: false
+  publicUrl: ""
+  issuer: ""
+  clientId: ""
+  audience: ""
+  scope: openid offline_access
+  resource: ""
+  # The garam link of the top bar; empty, none is shown.
+  garamUrl: ""
+  sessionLifetimeSeconds: 43200
+  sealer: file
+  keySecret: {name: "", key: key}
+  transitKey: codehub-web
+  transitRole: ""
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  service: {type: ClusterIP, port: 8070}
+  # Seconds a pod gets to finish its requests after SIGTERM; the role's own deadline is 25.
+  terminationGracePeriodSeconds: 40
+  probes:
+    startup: {periodSeconds: 2, failureThreshold: 60}
+    liveness: {periodSeconds: 10, failureThreshold: 3}
+    readiness: {periodSeconds: 5, failureThreshold: 2}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
 # Routes /v1/runner/ and /v1/job/ to runner-api and every other path to api. Off where the cluster has its own routing.
 ingress:
   enabled: false

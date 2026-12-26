@@ -12,6 +12,12 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
   - package-ecosystem: "rust-toolchain"
     directory: "/"
     schedule:

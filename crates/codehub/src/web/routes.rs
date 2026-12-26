@@ -636,15 +636,18 @@ async fn logout(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
 struct SessionView<'a> {
     name: &'a str,
     ends_at: i64,
+    expires_at: i64,
     garam_url: Option<&'a str>,
 }
 
-/// What the top bar reads: the name to show, when the session ends and garam's link.
+/// What the top bar reads: the name to show, when the session ends and garam's link; and when
+/// the access token expires, which the app refreshes ahead of.
 async fn session(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
     match current(&web, &headers).await {
         Ok(session) => axum::Json(SessionView {
             name: &session.name,
             ends_at: session.ends_at,
+            expires_at: session.expires_at,
             garam_url: web.garam.as_deref(),
         })
         .into_response(),
