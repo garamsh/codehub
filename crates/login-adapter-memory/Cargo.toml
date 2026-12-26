@@ -1,0 +1,12 @@
+[package]
+name = "login-adapter-memory"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+login = { path = "../login" }
+
+[lints]
+workspace = true
