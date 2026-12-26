@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use login::domain::people::attempt::{AttemptKey, AttemptLimit};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::recovery_code::hash_presented;
@@ -304,6 +304,16 @@ pub fn subject(seed: u8) -> Subject {
     Subject::new_v7(1_766_000_000_000, [seed; ID_RANDOM_BYTES])
 }
 
+/// The source of a client at `address`.
+///
+/// # Panics
+///
+/// Where `address` is not an IP address.
+#[cfg(test)]
+pub fn source(address: &str) -> RecoverySource {
+    RecoverySource::from(address.parse::<std::net::IpAddr>().unwrap())
+}
+
 /// The recovery code of the admin in [`people`].
 pub const ADMIN_CODE: &str = "ADM1-ADM1-ADM1-ADM1";
 
@@ -326,43 +336,21 @@ pub struct PeopleHarness {
 /// Never: the in-memory store does not fail.
 #[cfg(test)]
 pub async fn people() -> PeopleHarness {
-    let grants = Arc::new(MemoryGrantStore::new());
-    let store = Arc::new(MemoryPeopleStore::new(grants.clone()));
-    people_over(store.clone(), store, grants).await
+    people_over(|store| store).await
 }
 
-/// The people's use cases as in [`people`], over a store that holds a second admin, subject 8,
-/// who suspends subject 9 right after subject 9's session is first read.
+/// [`people`], with the use cases over the store `wrap` makes of the in-memory one; the provider
+/// reads suspensions from the in-memory one, which revokes grants in the provider's store.
 ///
 /// # Panics
 ///
 /// Never: the in-memory store does not fail.
 #[cfg(test)]
-pub async fn people_where_the_admin_is_suspended_on_reading() -> PeopleHarness {
-    let grants = Arc::new(MemoryGrantStore::new());
-    let inner = Arc::new(MemoryPeopleStore::new(grants.clone()));
-    inner.put_person(Person {
-        subject: subject(8),
-        name: "Other".parse().unwrap(),
-        admin: true,
-        suspended: false,
-        created_at: NOW,
-    });
-    let store = Arc::new(SuspendedOnReading {
-        inner: inner.clone(),
-        slipped: AtomicBool::new(false),
-    });
-    people_over(store, inner, grants).await
-}
-
-/// The people's use cases over `store`, which keeps its people in `memory`, holding the admin of
-/// [`people`], with the provider over `grants`.
-#[cfg(test)]
-async fn people_over(
-    store: Arc<dyn PeopleStore>,
-    memory: Arc<MemoryPeopleStore>,
-    grants: Arc<MemoryGrantStore>,
+pub async fn people_over(
+    wrap: impl FnOnce(Arc<MemoryPeopleStore>) -> Arc<dyn PeopleStore>,
 ) -> PeopleHarness {
+    let grants = Arc::new(MemoryGrantStore::new());
+    let memory = Arc::new(MemoryPeopleStore::new(grants.clone()));
     memory.put_person(Person {
         subject: subject(9),
         name: "Admin".parse().unwrap(),
@@ -381,10 +369,38 @@ async fn people_over(
         settings(),
     ));
     PeopleHarness {
-        accounts: Accounts::new(store, provider.clone(), PeopleSettings::default()),
+        accounts: Accounts::new(
+            wrap(memory.clone()),
+            provider.clone(),
+            PeopleSettings::default(),
+        ),
         provider,
         people: memory,
     }
+}
+
+/// The people's use cases as in [`people`], over a store that holds a second admin, subject 8,
+/// who suspends subject 9 right after subject 9's session is first read.
+///
+/// # Panics
+///
+/// Never: the in-memory store does not fail.
+#[cfg(test)]
+pub async fn people_where_the_admin_is_suspended_on_reading() -> PeopleHarness {
+    people_over(|inner| {
+        inner.put_person(Person {
+            subject: subject(8),
+            name: "Other".parse().unwrap(),
+            admin: true,
+            suspended: false,
+            created_at: NOW,
+        });
+        Arc::new(SuspendedOnReading {
+            inner,
+            slipped: AtomicBool::new(false),
+        })
+    })
+    .await
 }
 
 /// A people store in memory where subject 8 suspends subject 9 right after subject 9's session is
@@ -425,9 +441,12 @@ impl PeopleStore for SuspendedOnReading {
         &self,
         code: &SecretHash,
         session: &SessionStart,
+        attempt: &AttemptKey,
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError> {
-        self.inner.redeem_recovery_code(code, session, now).await
+        self.inner
+            .redeem_recovery_code(code, session, attempt, now)
+            .await
     }
 
     async fn replace_recovery_codes(
