@@ -10,7 +10,7 @@ use login::domain::people::person::Person;
 use login::domain::people::recovery_code::hash_presented;
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::client::{Client, Clients};
-use login::domain::provider::device::{Decision, DeviceAuthorization};
+use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
@@ -183,6 +183,16 @@ impl GrantStore for Interposed {
     ) -> Result<(), GrantStoreError> {
         self.inner
             .put_device_authorization(authorization, now)
+            .await
+    }
+
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError> {
+        self.inner
+            .pending_device_authorization(user_code, now)
             .await
     }
 

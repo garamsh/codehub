@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use login::domain::provider::client::ClientId;
 use login::domain::provider::code_challenge::CodeChallenge;
-use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
+use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest, DeviceState};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, Subject};
 use login::domain::provider::scope::Scope;
@@ -187,6 +187,30 @@ impl GrantStore for PostgresGrantStore {
             }
             Err(error) => Err(unavailable(error)),
         }
+    }
+
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "select client_id, scope from login.device_authorizations \
+             where user_code = $1 and subject is null and not denied and expires_at > $2",
+        )
+        .bind(user_code.as_stored())
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        row.map(|(client_id, scope)| {
+            Ok(DeviceRequest {
+                user_code: *user_code,
+                client_id: parse::<ClientId>(&client_id, "client id")?,
+                scope: parse::<Scope>(&scope, "scope")?,
+            })
+        })
+        .transpose()
     }
 
     async fn decide_device_authorization(

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
+use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest, DeviceState};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, Subject};
 use login::domain::provider::secret::SecretHash;
@@ -89,6 +89,24 @@ impl GrantStore for MemoryGrantStore {
         }
         state.devices.push(authorization.clone());
         Ok(())
+    }
+
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError> {
+        let state = self.state();
+        let pending = state.devices.iter().find(|kept| {
+            kept.user_code == *user_code
+                && kept.state == DeviceState::Pending
+                && kept.expires_at > now
+        });
+        Ok(pending.map(|kept| DeviceRequest {
+            user_code: kept.user_code,
+            client_id: kept.client_id.clone(),
+            scope: kept.scope.clone(),
+        }))
     }
 
     async fn decide_device_authorization(

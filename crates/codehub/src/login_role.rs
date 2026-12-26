@@ -1,6 +1,6 @@
 //! The login module's composition (ADR 0108): its settings, the `login` role, which serves the
-//! OpenID Connect provider on its own listening address and database connection, and the
-//! migrations of schema `login`, which `migrate` and `all` apply where the login module is
+//! OpenID Connect provider and the pages on its own listening address and database connection,
+//! and the migrations of schema `login`, which `migrate` and `all` apply where the login module is
 //! configured.
 
 use std::fmt;
@@ -12,14 +12,19 @@ use std::time::Duration;
 
 use clap::Args;
 use jwt_signer::{FileSigner, Signer};
+use login::domain::passkey::relying_party::RelyingParty;
 use login::domain::provider::client::{Client, ClientId, Clients};
 use login::domain::provider::issuer::{Audience, Issuer};
+use login::use_case::passkey::{PasskeySettings, Passkeys};
+use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_http::{Bounds, DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady, Readiness};
+use login_adapter_http::{
+    Bounds, DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady, ProxyRange, Readiness, TrustedProxies,
+};
 use login_adapter_jwt::JwtAccessTokenSigning;
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseError, LoginDatabaseOptions, PostgresGrantStore,
-    PostgresPeopleStore,
+    PostgresPasskeyStore, PostgresPeopleStore,
 };
 use tokio::time::timeout;
 
@@ -100,6 +105,16 @@ pub struct LoginOptions {
     /// `Retry-After`. The probes are not counted.
     #[arg(long, env = "CODEHUB_LOGIN_MAX_IN_FLIGHT", default_value_t = DEFAULT_IN_FLIGHT)]
     pub login_max_in_flight: NonZeroUsize,
+    /// The proxies in front of the login module, as addresses or blocks (`10.0.0.0/8`) separated
+    /// by commas, whose `X-Forwarded-For` names where a request came from; none by default, so
+    /// that each request is taken to come from its peer.
+    #[arg(
+        long,
+        env = "CODEHUB_LOGIN_TRUSTED_PROXIES",
+        value_delimiter = ',',
+        num_args = 0..
+    )]
+    pub login_trusted_proxies: Vec<String>,
 }
 
 impl fmt::Debug for LoginOptions {
@@ -117,6 +132,7 @@ impl fmt::Debug for LoginOptions {
             login_access_token_lifetime,
             login_request_timeout_seconds,
             login_max_in_flight,
+            login_trusted_proxies,
         } = self;
         let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::settings::REDACTED);
         f.debug_struct("LoginOptions")
@@ -141,6 +157,7 @@ impl fmt::Debug for LoginOptions {
                 login_request_timeout_seconds,
             )
             .field("login_max_in_flight", login_max_in_flight)
+            .field("login_trusted_proxies", login_trusted_proxies)
             .finish()
     }
 }
@@ -173,6 +190,8 @@ fn require<'a, T>(value: &'a Option<T>, setting: &'static str) -> Result<&'a T, 
 struct Configured {
     listen: SocketAddr,
     issuer: Issuer,
+    relying_party: RelyingParty,
+    trusted_proxies: TrustedProxies,
     audience: Audience,
     url: String,
     pool_size: u32,
@@ -194,6 +213,20 @@ impl LoginOptions {
         let issuer = require(&self.login_issuer, "--login-issuer (CODEHUB_LOGIN_ISSUER)")?
             .parse::<Issuer>()
             .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_ISSUER: {error}")))?;
+        // The passkeys are bound to the issuer's host, so an issuer that names no domain signs
+        // nobody in with one (issue #470, lead decision of 2026-12-26 15:30Z).
+        let relying_party = RelyingParty::of_issuer(&issuer).map_err(|error| {
+            Error::Login(format!(
+                "CODEHUB_LOGIN_ISSUER gives no passkey relying party: {error}"
+            ))
+        })?;
+        let trusted_proxies = self
+            .login_trusted_proxies
+            .iter()
+            .filter(|written| !written.trim().is_empty())
+            .map(|written| written.trim().parse::<ProxyRange>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_TRUSTED_PROXIES: {error}")))?;
         let audience = require(
             &self.login_audience,
             "--login-audience (CODEHUB_LOGIN_AUDIENCE)",
@@ -234,6 +267,8 @@ impl LoginOptions {
         Ok(Configured {
             listen: self.login_listen,
             issuer,
+            relying_party,
+            trusted_proxies: TrustedProxies::new(trusted_proxies),
             audience,
             url,
             pool_size: self.login_postgres_pool_size,
@@ -270,7 +305,7 @@ pub(crate) async fn migrate(url: &str) -> Result<(), Error> {
     database.migrate().await.map_err(Error::LoginDatabase)
 }
 
-/// The login module's routes, with the probes, and the address they are served on. `/metrics` is
+/// The login module's routes and pages, with the probes, and the address they are served on. `/metrics` is
 /// not among them: the `login` role serves it beside them, and `all` on its own addresses
 /// (ADR 0125).
 ///
@@ -303,10 +338,11 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
     })
     .await
     .map_err(Error::LoginDatabase)?;
+    let people_store = Arc::new(PostgresPeopleStore::new(&database));
     let provider = Arc::new(Provider::new(
         Arc::new(PostgresGrantStore::new(&database)),
         Arc::new(JwtAccessTokenSigning::new(Arc::clone(&signer))),
-        Arc::new(PostgresPeopleStore::new(&database)),
+        people_store.clone(),
         ProviderSettings {
             issuer: configured.issuer.clone(),
             audience: configured.audience,
@@ -316,11 +352,25 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
             lifetimes: configured.lifetimes,
         },
     ));
+    let people = Arc::new(Accounts::new(
+        people_store.clone(),
+        provider.clone(),
+        PeopleSettings::default(),
+    ));
+    let passkeys = Arc::new(Passkeys::new(
+        Arc::new(PostgresPasskeyStore::new(&database)),
+        people_store,
+        PasskeySettings::new(configured.relying_party.clone()),
+    ));
     let router = login_adapter_http::router(LoginRoutes {
         issuer: configured.issuer,
         device: provider.clone(),
         tokens: provider.clone(),
         introspection: provider,
+        people,
+        passkeys,
+        relying_party: configured.relying_party,
+        trusted_proxies: configured.trusted_proxies,
         signer,
         readiness: Arc::new(LoginProbe {
             schema: Arc::new(database),
@@ -411,6 +461,7 @@ mod tests {
             login_access_token_lifetime: 3_600,
             login_request_timeout_seconds: 60,
             login_max_in_flight: DEFAULT_IN_FLIGHT,
+            login_trusted_proxies: Vec::new(),
         }
     }
 
@@ -423,6 +474,54 @@ mod tests {
         );
         // The control: an https issuer passes, and the next refusal is the missing key file.
         let next = options(Some("https://login.example.com")).configure().err();
+        assert!(
+            matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_to_start_on_an_issuer_that_gives_no_passkey_relying_party() {
+        for issuer in [
+            "https://192.0.2.10",
+            "https://[2001:db8::1]",
+            "https://user@login.example.com",
+        ] {
+            let refused = options(Some(issuer)).configure().err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_ISSUER gives no passkey relying party")),
+                "{issuer}: {refused:?}"
+            );
+        }
+        // The control: a domain passes, and the next refusal is the missing key file.
+        let next = options(Some("https://login.example.com")).configure().err();
+        assert!(
+            matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_trusted_proxy_that_is_no_address_or_block() {
+        for written in ["10.0.0.1/33", "proxy.example", "10.0.0.1/8", "10.0.0.0/+8"] {
+            let refused = LoginOptions {
+                login_trusted_proxies: vec!["10.0.0.9".to_owned(), written.to_owned()],
+                ..options(Some("https://login.example.com"))
+            }
+            .configure()
+            .err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_TRUSTED_PROXIES")),
+                "{written}: {refused:?}"
+            );
+        }
+        // The control: addresses and blocks pass, and the next refusal is the missing key file.
+        let next = LoginOptions {
+            login_trusted_proxies: vec!["10.0.0.9".to_owned(), " 2001:db8::/32".to_owned()],
+            ..options(Some("https://login.example.com"))
+        }
+        .configure()
+        .err();
         assert!(
             matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
             "{next:?}"

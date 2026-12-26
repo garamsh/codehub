@@ -346,7 +346,7 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
-    /// Serve the login module's OpenID Connect provider on its own address and database
+    /// Serve the login module's OpenID Connect provider and pages on its own address and database
     /// connection (ADR 0108).
     Login(LoginRoleOptions),
     /// Mark the object store as this installation's, and exit.
@@ -2215,6 +2215,7 @@ mod tests {
                 login_access_token_lifetime: 3_600,
                 login_request_timeout_seconds: 60,
                 login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
+                login_trusted_proxies: Vec::new(),
             }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
@@ -2613,7 +2614,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 128, "{all:?}");
+        assert_eq!(all.len(), 129, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2713,6 +2714,7 @@ mod tests {
             "login-access-token-lifetime",
             "login-request-timeout-seconds",
             "login-max-in-flight",
+            "login-trusted-proxies",
         ];
         let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let job_tokens = [
