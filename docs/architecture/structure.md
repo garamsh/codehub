@@ -38,12 +38,13 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), GitHub Actions workflows, HTTP, introspection, in-memory, an OCI image layout, OIDC, PostgreSQL, the registry's token, S3, TOML and zot.
 - **The ledger is a crate of its own**, `crates/ledger` (ADR 0114): its domain ring under `src/domain/` and its port under `src/port/driven/`, naming no crate of another system. Its adapters are modules of `adapter-postgres` and `adapter-memory`. It has no use case yet, since nothing calls it.
 - **The runner's core is the crate `runner`** (`crates/runner`): its loop and its two ports, the job source and the executor driver, which name no server and no backend. The drivers are crates of their own beside it, `crates/driver-host` and `crates/driver-kubernetes` (issue #447 item 17), and the HTTP job source is in `codehub-runner`.
+- **The login module's hexagon** (ADR 0108): its inside is `crates/login`, with the provider's domain, ports and use cases under the concern `provider`, and its adapters are `crates/login-adapter-postgres` and `crates/login-adapter-memory`. None of them names `app` or a core adapter, and no crate of the core names them.
 - **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 
 ## Decided, not built
 
 - **The division by system and its test** (ADR 0114), and the ledger's use cases in `crates/ledger`.
-- **The login module is a hexagon of its own** (ADR 0108): its inside is `crates/login` and its adapters are `crates/login-adapter-<technology>`, under the rules above, composed in the `codehub` package for its `login` role. No login crate names `app` or a core adapter, and neither names a login crate; the two share only libraries that hold no internal type of either side, such as `jwt-signer`.
+- **The login module's composition** (ADR 0108): its crates composed in the `codehub` package for its `login` role, sharing with the core only libraries that hold no internal type of either side, such as `jwt-signer`.
 
 ## Rationale
 
