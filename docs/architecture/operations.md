@@ -64,12 +64,12 @@ How the server is run in production: what bounds a process under load, what it r
 - **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
 - **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).
 - **The `login` role** (ADR 0108): its own listening address and database connection, schema `login` migrated by `migrate` and `all` where `--login-issuer` is given, `/readyz` 503 while that schema is older than the binary (`crates/codehub/src/login_role.rs`), and a chart Deployment and Service of its own, off by default (`templates/login.yaml`, `login` in the values); the privileges that keep its database user to schema `login` are the operator's to set (`docs/guide/deployment.md` §PostgreSQL; issue #470, lead decision of 2026-12-22).
+- **The `web` role in the chart** (ADR 0127): a Deployment and a Service of its own, off by default, with its probes on `metrics.port`, which the render refuses to go without, and `/`, `/assets`, `/auth` and `/web/api` in the `HTTPRoute` (`templates/web.yaml`, `crates/codehub/tests/chart.rs`); the server image holds the app built in a stage of `deploy/server.Dockerfile` at `/usr/share/codehub/web`.
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`, which first removes from the runner what the run does not use and drops the Docker build cache once the server image is built.
 
 ## Decided, not built
 
 - **The age of the permission copy as a metric**, the setting of its limits, the operator's command that puts a repository's rules back or to none, and the one that raises the term after a dump is loaded (ADR 0115, ADR 0116, ADR 0117).
-- **The `web` values and routes of the chart**, and the built app in the server image (ADR 0127; issue #591).
 - **A position for each follower of `main` as a metric**, for checks and the index, so that one falling behind is seen (ADR 0118, ADR 0119).
 
 ## Rationale

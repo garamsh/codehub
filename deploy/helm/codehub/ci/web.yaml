@@ -1,0 +1,21 @@
+# The web role on (ADR 0127), sealing with a key file, beside the minimal values and the HTTPRoute.
+postgres:
+  urlSecret: {name: pg, key: url}
+s3:
+  endpoint: http://rustfs:9000
+  publicEndpoint: https://s3.example.com
+  region: us-east-1
+  bucket: codehub
+  accessKey: access
+  secretKeySecret: {name: s3, key: secret-key}
+httpRoute:
+  enabled: true
+  parentRefs: [{name: public, namespace: gateway}]
+  hostnames: [codehub.example.com]
+web:
+  enabled: true
+  publicUrl: https://codehub.example.com
+  issuer: https://login.example.com
+  clientId: codehub-web
+  audience: codehub
+  keySecret: {name: web-key, key: key}

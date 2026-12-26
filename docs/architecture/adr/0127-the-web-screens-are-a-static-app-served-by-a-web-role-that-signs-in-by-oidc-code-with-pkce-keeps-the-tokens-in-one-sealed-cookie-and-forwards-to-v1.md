@@ -114,3 +114,7 @@ What this ADR adds to those decisions, and the alternatives not taken:
 - An issuer that codehub must serve gives no access token whose audience is codehub's alone, or only opaque ones.
 - The screens need a URL of the store's in the browser, beyond the signed download URL.
 - A session is used after its person signed out, from a copied cookie, which says the limit on revoking a sealed cookie costs more than a store would.
+
+## Errata
+
+- 2026-12-26: The Consequences say that Dex gives an access token whose `aud` is codehub's alone by a scope. It does not: Dex v2.46.1 (the image `compose.yaml` pins) answers a token asked for with `audience:server:client_id:codehub` with `aud` holding codehub and the asking client both, so only a token issued to the client whose id is codehub's audience carries it alone. The browser test therefore signs in as that client, `codehub`, a public client in `dev/dex/config.yaml`. The decision stands: the code still names no provider, and the role still takes only a token whose `aud` is codehub's alone.
