@@ -74,7 +74,7 @@ pub trait JobApi: Send + Sync {
 
     /// Registers for the job the file above 8 MiB that `file` describes, and answers its id and
     /// where it stands; registered again, the same file has the same id (ADR 0113 "Large files",
-    /// ADR 0125). Each chunk must be held by the job, uploaded for it under a grant that still
+    /// ADR 0126). Each chunk must be held by the job, uploaded for it under a grant that still
     /// stands, or have been sent to it; otherwise it is answered missing. The `worker` then names
     /// the file, and only then may a run's report record it.
     ///

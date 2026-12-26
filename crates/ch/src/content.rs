@@ -1,6 +1,6 @@
 //! A file's content between `ch` and the object store: one blob where it is at most 8 MiB, and
 //! chunks and the list that names them above that (ADR 0082), which the server names once it has
-//! read them (ADR 0125). A chunked file is held in memory one chunk at a time.
+//! read them (ADR 0126). A chunked file is held in memory one chunk at a time.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -145,7 +145,7 @@ const REGISTERED_READS: u32 = 60;
 /// Where uploads go: the objects of the files added are sent by [`Store::send`], for the draft
 /// `draft`. An object of a file of at most 8 MiB is accepted before it is recorded; a larger file
 /// is registered, its chunks uploaded where the server misses them, until the server has named it
-/// (ADR 0113, ADR 0125).
+/// (ADR 0113, ADR 0126).
 pub(crate) struct Store<'a> {
     pub(crate) context: &'a Context,
     pub(crate) api: &'a Api<'a>,

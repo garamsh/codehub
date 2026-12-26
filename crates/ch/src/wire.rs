@@ -166,7 +166,7 @@ pub struct UploadAcceptance {
     pub missing: Vec<String>,
 }
 
-/// A file above 8 MiB registered for a draft, for the server's `worker` to name (ADR 0125).
+/// A file above 8 MiB registered for a draft, for the server's `worker` to name (ADR 0126).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DraftFileRegistration {
     /// The name of the caller's draft the file is registered for.

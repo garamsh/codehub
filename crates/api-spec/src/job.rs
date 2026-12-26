@@ -24,7 +24,7 @@ pub fn accept_path(job: u64) -> String {
     format!("/v1/job/{job}/uploads/accept")
 }
 
-/// The path that registers a job's file above 8 MiB (ADR 0125).
+/// The path that registers a job's file above 8 MiB (ADR 0126).
 #[must_use]
 pub fn files_path(job: u64) -> String {
     format!("/v1/job/{job}/uploads/files")

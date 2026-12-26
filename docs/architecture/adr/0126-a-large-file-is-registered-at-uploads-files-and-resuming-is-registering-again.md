@@ -1,4 +1,4 @@
-# ADR 0125: A large file is registered at `uploads/files` and asked after by its id, and resuming is registering again
+# ADR 0126: A large file is registered at `uploads/files` and asked after by its id, and resuming is registering again
 
 > Status: accepted
 > Date: 2026-12-26

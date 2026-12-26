@@ -557,7 +557,7 @@ pub async fn blame(
     Ok(Json(blame.into()))
 }
 
-/// A file above 8 MiB a holder registers (ADR 0113 "Large files", ADR 0125): its size and its
+/// A file above 8 MiB a holder registers (ADR 0113 "Large files", ADR 0126): its size and its
 /// chunks in file order, and, from a draft, the draft and the path it is to be recorded at.
 #[derive(Deserialize)]
 pub struct FileRegistrationBody {

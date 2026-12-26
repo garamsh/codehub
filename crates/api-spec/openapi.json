@@ -7705,7 +7705,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/uploads/files": {
       "post": {
-        "summary": "Register a file above 8 MiB for a draft, for the `worker` to name. A file above 8 MiB is registered once its chunks are uploaded, and the `worker` then reads them in order, checks their sizes, puts each at its own key and computes the whole file's SHA-256; only then may it be recorded (ADR 0113 \"Large files\", ADR 0125). Registering the same chunks again answers the same registration, and one found missing is pending again once none is missing.",
+        "summary": "Register a file above 8 MiB for a draft, for the `worker` to name. A file above 8 MiB is registered once its chunks are uploaded, and the `worker` then reads them in order, checks their sizes, puts each at its own key and computes the whole file's SHA-256; only then may it be recorded (ADR 0113 \"Large files\", ADR 0126). Registering the same chunks again answers the same registration, and one found missing is pending again once none is missing.",
         "parameters": [
           {
             "name": "org",
@@ -7827,7 +7827,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/uploads/files/{id}": {
       "get": {
-        "summary": "Where a file the caller registered for one of its drafts stands (ADR 0125).",
+        "summary": "Where a file the caller registered for one of its drafts stands (ADR 0126).",
         "parameters": [
           {
             "name": "org",
@@ -10658,7 +10658,7 @@
       "RegisteredFileId": {
         "type": "string",
         "pattern": "^[0-9a-f]{32}$",
-        "description": "A registered file's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0125). The same holder's registration of the same chunks keeps one id."
+        "description": "A registered file's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0126). The same holder's registration of the same chunks keeps one id."
       },
       "RegisteredFile": {
         "type": "object",

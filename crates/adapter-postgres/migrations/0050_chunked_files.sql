@@ -1,5 +1,5 @@
 -- Files above 8 MiB that a holder registered for the worker to name (ADR 0113 "Large files", ADR
--- 0125, issue #512). Times are seconds since 1970-01-01T00:00:00Z. A holder is stored as in
+-- 0126, issue #512). Times are seconds since 1970-01-01T00:00:00Z. A holder is stored as in
 -- `content_holds`.
 -- `id` is the registration's own, drawn at random, which its holder asks after it by. `list` is the
 -- address of the file's chunk list and `chunks` its encoding, which the worker reads the chunks in

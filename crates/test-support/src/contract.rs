@@ -642,7 +642,7 @@ impl<H: Deployment> Repo<'_, H> {
     }
 
     /// Registers for `held_by` the file of chunks `list`, which it holds, and has the `worker` name
-    /// it and every other file pending (ADR 0125); answers where it stands then.
+    /// it and every other file pending (ADR 0126); answers where it stands then.
     pub async fn register(&self, held_by: &HeldBy, list: ChunkList) -> Registered {
         let ports = UploadPorts {
             incoming: self.harness.objects().clone(),

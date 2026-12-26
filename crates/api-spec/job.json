@@ -255,7 +255,7 @@
     },
     "/v1/job/{id}/uploads/files": {
       "post": {
-        "summary": "Register a file above 8 MiB for the job, for the `worker` to name: a chunk the job was sent is not uploaded again. A file above 8 MiB is registered once its chunks are uploaded, and the `worker` then reads them in order, checks their sizes, puts each at its own key and computes the whole file's SHA-256; only then may it be recorded (ADR 0113 \"Large files\", ADR 0125). Registering the same chunks again answers the same registration, and one found missing is pending again once none is missing.",
+        "summary": "Register a file above 8 MiB for the job, for the `worker` to name: a chunk the job was sent is not uploaded again. A file above 8 MiB is registered once its chunks are uploaded, and the `worker` then reads them in order, checks their sizes, puts each at its own key and computes the whole file's SHA-256; only then may it be recorded (ADR 0113 \"Large files\", ADR 0126). Registering the same chunks again answers the same registration, and one found missing is pending again once none is missing.",
         "parameters": [
           {
             "name": "id",
@@ -349,7 +349,7 @@
     },
     "/v1/job/{id}/uploads/files/{file}": {
       "get": {
-        "summary": "Where a file the job registered stands (ADR 0125).",
+        "summary": "Where a file the job registered stands (ADR 0126).",
         "parameters": [
           {
             "name": "id",
@@ -1389,7 +1389,7 @@
       "RegisteredFileId": {
         "type": "string",
         "pattern": "^[0-9a-f]{32}$",
-        "description": "A registered file's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0125). The same holder's registration of the same chunks keeps one id."
+        "description": "A registered file's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0126). The same holder's registration of the same chunks keeps one id."
       },
       "RegisteredFile": {
         "type": "object",

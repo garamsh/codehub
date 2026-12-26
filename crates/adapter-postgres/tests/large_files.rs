@@ -1,4 +1,4 @@
-//! Files above 8 MiB (ADR 0113 "Large files", ADR 0125) against PostgreSQL.
+//! Files above 8 MiB (ADR 0113 "Large files", ADR 0126) against PostgreSQL.
 
 #[cfg(test)]
 pub mod common;

@@ -779,7 +779,7 @@ async fn a_runs_large_change_is_registered_its_missing_chunks_uploaded_and_repor
         .map(|chunk| chunk["address"].as_str().unwrap().to_owned())
         .collect();
     // Each chunk is asked for a grant once the server misses it, and the list is never sent: the
-    // server writes it once it has named the file (ADR 0125).
+    // server writes it once it has named the file (ADR 0126).
     let asked: Vec<String> = requests(&stub, "POST", "/v1/job/7/uploads")
         .iter()
         .flat_map(|body| {

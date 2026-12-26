@@ -50,7 +50,7 @@ async fn lands_a_change_to_a_large_file_by_uploading_the_chunks_that_differ() {
         .await;
     ada.ok(&["land", "-m", "base"]).await;
     // The chunks are uploaded, and the list is not: the server writes it once it has named the
-    // file (ADR 0125).
+    // file (ADR 0126).
     let uploaded: BTreeSet<String> = server.take_uploads().into_iter().collect();
     assert_eq!(uploaded, before);
     assert!(!uploaded.contains(&list_before));

@@ -1,4 +1,4 @@
-//! Files above 8 MiB (ADR 0113 "Large files", ADR 0125): what a registration answers, what the
+//! Files above 8 MiB (ADR 0113 "Large files", ADR 0126): what a registration answers, what the
 //! `worker` names and when another takes a file over, and that a file is recorded only once it is
 //! named.
 

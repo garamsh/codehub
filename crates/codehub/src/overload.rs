@@ -115,7 +115,7 @@ pub struct OverloadOptions {
     pub max_in_flight: NonZeroUsize,
     /// The registrations of files above 8 MiB a process reads the bodies of at once, each up to
     /// what the largest file's chunks take; one more is answered 503 with `Retry-After` before its
-    /// body is read (ADR 0125).
+    /// body is read (ADR 0126).
     #[arg(
         long,
         env = "CODEHUB_FILE_REGISTRATION_CONCURRENCY",

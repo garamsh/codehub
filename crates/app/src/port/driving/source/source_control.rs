@@ -94,7 +94,7 @@ pub trait SourceControl: Send + Sync {
     /// Registers, for the caller's draft `draft` at `now`, in seconds since 1970-01-01T00:00:00Z,
     /// the file above 8 MiB that `file` describes, to be recorded at `path`, and answers its id and
     /// where it stands; registered again, the same file has the same id (ADR 0113 "Large files",
-    /// ADR 0125). Each chunk must be held by the draft, uploaded for it under a grant that still
+    /// ADR 0126). Each chunk must be held by the draft, uploaded for it under a grant that still
     /// stands, or be one of the file the draft or its base holds at `path` where the caller may read
     /// it now; otherwise it is answered missing. The `worker` then names the file, and only then may
     /// the draft record it.

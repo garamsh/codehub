@@ -317,7 +317,7 @@ impl<'a> Api<'a> {
     }
 
     /// Registers `registration`'s file above 8 MiB for its draft, for the server to name (ADR
-    /// 0125). An answer of 429 or 503 is asked again as an acceptance is.
+    /// 0126). An answer of 429 or 503 is asked again as an acceptance is.
     ///
     /// # Errors
     ///

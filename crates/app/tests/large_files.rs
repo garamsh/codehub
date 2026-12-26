@@ -1,4 +1,4 @@
-//! Files above 8 MiB (ADR 0113 "Large files", ADR 0125) through the in-memory adapters.
+//! Files above 8 MiB (ADR 0113 "Large files", ADR 0126) through the in-memory adapters.
 
 #[cfg(test)]
 pub mod common;

@@ -375,7 +375,7 @@ impl JobApi {
     }
 
     /// Registers `file`, a run's change above 8 MiB, uploading the chunks the server answers
-    /// missing, and waits until the server names it (ADR 0113 "Large files", ADR 0125).
+    /// missing, and waits until the server names it (ADR 0113 "Large files", ADR 0126).
     ///
     /// # Errors
     ///

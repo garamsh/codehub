@@ -49,7 +49,7 @@ pub struct Limits {
     /// The largest request body the server reads, in bytes, the registration of a large file
     /// aside.
     pub body_bytes: usize,
-    /// Counts the registrations of large files whose bodies are being read (ADR 0125).
+    /// Counts the registrations of large files whose bodies are being read (ADR 0126).
     pub registrations: InFlight,
     /// The largest body of a registration of a large file, in bytes:
     /// [`registration_body_bytes`] of the largest file the server takes.
