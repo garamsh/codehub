@@ -7,6 +7,7 @@ use crate::domain::provider::scope::Scope;
 use crate::domain::provider::secret::{REDACTED, Secret};
 use crate::port::driven::provider::access_token_signing::SigningError;
 use crate::port::driven::provider::grant_store::GrantStoreError;
+use crate::port::driven::provider::suspensions::SuspensionsError;
 
 /// What a client asks of the token endpoint.
 #[async_trait::async_trait]
@@ -16,7 +17,7 @@ pub trait Tokens: Send + Sync {
     /// # Errors
     ///
     /// [`TokenError`]: a refusal the client is answered with its error code, or a failure of the
-    /// store, the signing key or the random number generator.
+    /// store, the suspensions, the signing key or the random number generator.
     async fn exchange(
         &self,
         request: TokenRequest<'_>,
@@ -136,7 +137,8 @@ pub enum TokenError {
     /// `invalid_client`: no client has the id.
     InvalidClient,
     /// `invalid_grant`: the code or refresh token is unknown, expired, used, issued to another
-    /// client or for another redirect URI, or the verifier does not meet the challenge.
+    /// client or for another redirect URI, the verifier does not meet the challenge, or the person
+    /// it would issue tokens to is suspended.
     InvalidGrant,
     /// `unauthorized_client`: the client may not use this grant type.
     UnauthorizedClient,
@@ -156,6 +158,8 @@ pub enum TokenError {
     Signing(SigningError),
     /// The store failed.
     Store(GrantStoreError),
+    /// Whether the person is suspended could not be read, so nothing is issued.
+    Suspensions(SuspensionsError),
 }
 
 impl TokenError {
@@ -173,7 +177,7 @@ impl TokenError {
             Self::SlowDown => Some("slow_down"),
             Self::AccessDenied => Some("access_denied"),
             Self::ExpiredToken => Some("expired_token"),
-            Self::Entropy | Self::Signing(_) | Self::Store(_) => None,
+            Self::Entropy | Self::Signing(_) | Self::Store(_) | Self::Suspensions(_) => None,
         }
     }
 }
@@ -185,6 +189,7 @@ impl fmt::Display for TokenError {
             Self::Entropy => f.write_str("no random bytes for the tokens"),
             Self::Signing(error) => write!(f, "{error}"),
             Self::Store(error) => write!(f, "{error}"),
+            Self::Suspensions(error) => write!(f, "{error}"),
             Self::InvalidClient
             | Self::InvalidGrant
             | Self::UnauthorizedClient

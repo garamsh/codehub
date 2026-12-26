@@ -10,24 +10,6 @@ use crate::domain::source::path::Path;
 use crate::port::driven::source::object_store::Grant;
 use crate::port::driving::source::chunk_download::ChunkDownload;
 
-/// A file a runner wants to upload: the address of its bytes and their size.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Upload {
-    /// The address of the file's bytes.
-    pub address: Address,
-    /// The file's size in bytes.
-    pub size: u64,
-}
-
-/// A grant to upload the bytes of one file.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UploadGrant {
-    /// The address of the file's bytes.
-    pub address: Address,
-    /// A grant to upload them.
-    pub grant: Grant,
-}
-
 /// A job a runner took, and the way to the files of the changeset it runs against.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Claimed {

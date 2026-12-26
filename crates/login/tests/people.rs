@@ -7,15 +7,20 @@ pub mod common;
 
 use std::sync::Arc;
 
-use common::{ADMIN_CODE, INTROSPECTION, NOW, people, people_over, source, subject};
+use common::{
+    ADMIN_CODE, CHALLENGE, INTROSPECTION, NOW, REDIRECT_URI, VERIFIER, people, people_over,
+    people_where_the_admin_is_suspended_on_reading, source, subject,
+};
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
+use login::port::driven::provider::suspensions::Suspensions;
 use login::port::driving::people::accounts::{People, PeopleError};
+use login::port::driving::provider::authorization_flow::{AuthorizationFlow, AuthorizationRequest};
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::{Introspected, Introspection};
 use login::port::driving::provider::tokens::{TokenError, TokenRequest, Tokens};
@@ -285,12 +290,20 @@ impl PeopleStore for FailingWithdrawals {
         self.0.end_session(token).await
     }
 
-    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
-        self.0.suspend(subject).await
+    async fn suspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        self.0.suspend(by, subject).await
     }
 
-    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
-        self.0.unsuspend(subject).await
+    async fn unsuspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        self.0.unsuspend(by, subject).await
     }
 
     async fn admit_attempt(
@@ -486,7 +499,10 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
         .invite(ada.session.as_str(), "Bob", false, NOW)
         .await
         .unwrap();
-    let device = provider.start("ch", None, NOW).await.unwrap();
+    let device = provider
+        .start("ch", Some("openid offline_access"), NOW)
+        .await
+        .unwrap();
     accounts
         .decide_device(
             ada.session.as_str(),
@@ -516,6 +532,17 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
         )
     };
     assert!(is_active(NOW + 11).await);
+    let refresh_token = tokens.refresh_token.as_ref().unwrap().as_str();
+    let refresh = || {
+        provider.exchange(
+            TokenRequest::RefreshToken {
+                client_id: Some("ch"),
+                refresh_token: Some(refresh_token),
+                scope: None,
+            },
+            NOW + 31,
+        )
+    };
     let later = provider.start("ch", None, NOW).await.unwrap();
 
     accounts
@@ -564,7 +591,98 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
             .await
             .is_ok()
     );
-    assert!(is_active(NOW + 30).await);
+    assert!(!is_active(NOW + 30).await);
+    assert_eq!(refresh().await, Err(TokenError::InvalidGrant));
+}
+
+#[tokio::test]
+async fn a_suspended_persons_approved_device_code_and_authorization_code_issue_no_token() {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+    let provider = &harness.provider;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let invitation = accounts.invite(&admin, "Ada", false, NOW).await.unwrap();
+    let ada = accounts.accept(invitation.as_str(), NOW).await.unwrap();
+    let device = provider.start("ch", None, NOW).await.unwrap();
+    accounts
+        .decide_device(
+            ada.session.as_str(),
+            &device.user_code.to_string(),
+            true,
+            NOW,
+        )
+        .await
+        .unwrap();
+    let checked = provider
+        .check(&AuthorizationRequest {
+            response_type: Some("code"),
+            client_id: Some("web"),
+            redirect_uri: Some(REDIRECT_URI),
+            scope: Some("openid"),
+            state: None,
+            code_challenge: Some(CHALLENGE),
+            code_challenge_method: Some("S256"),
+        })
+        .unwrap();
+    let approved = provider
+        .approve(checked, ada.person.subject, NOW)
+        .await
+        .unwrap();
+
+    accounts
+        .suspend(&admin, &ada.person.subject, NOW + 1)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        provider
+            .exchange(
+                TokenRequest::DeviceCode {
+                    client_id: Some("ch"),
+                    device_code: Some(device.device_code.as_str()),
+                },
+                NOW + 10,
+            )
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+    assert_eq!(
+        provider
+            .exchange(
+                TokenRequest::AuthorizationCode {
+                    client_id: Some("web"),
+                    code: Some(approved.code.as_str()),
+                    redirect_uri: Some(REDIRECT_URI),
+                    code_verifier: Some(VERIFIER),
+                },
+                NOW + 10,
+            )
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+}
+
+#[tokio::test]
+async fn an_admin_suspended_since_their_session_was_read_suspends_and_unsuspends_nobody() {
+    let harness = people_where_the_admin_is_suspended_on_reading().await;
+    let accounts = &harness.accounts;
+    let session = admin(accounts, "10.0.0.1", NOW).await;
+
+    assert_eq!(
+        accounts.unsuspend(&session, &subject(9), NOW).await,
+        Err(PeopleError::NotSignedIn)
+    );
+    assert_eq!(harness.people.suspended(&subject(9)).await, Ok(true));
+
+    let harness = people_where_the_admin_is_suspended_on_reading().await;
+    let accounts = &harness.accounts;
+    let session = admin(accounts, "10.0.0.1", NOW).await;
+
+    assert_eq!(
+        accounts.suspend(&session, &subject(8), NOW).await,
+        Err(PeopleError::NotSignedIn)
+    );
+    assert_eq!(harness.people.suspended(&subject(8)).await, Ok(false));
 }
 
 #[tokio::test]

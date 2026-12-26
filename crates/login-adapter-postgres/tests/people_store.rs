@@ -12,10 +12,10 @@ use login::domain::people::person::Person;
 use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::people::people_store::PeopleStore;
+use login::port::driven::people::people_store::{PeopleStore, StandingChange};
 use login::port::driven::provider::suspensions::Suspensions;
 use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
-use sqlx::{Connection, Executor, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
 /// The Unix time the tests start at.
 const NOW: i64 = 1_800_000_000;
@@ -37,6 +37,21 @@ async fn store() -> (PostgresPeopleStore, TestDatabase) {
         ))
         .await;
     (PostgresPeopleStore::new(&connected), database)
+}
+
+/// The admin every test's database holds.
+#[cfg(test)]
+fn admin() -> Subject {
+    ADMIN.parse().unwrap()
+}
+
+/// The lowercase hex of `hash`, as a `bytea` literal spells it after `\x`.
+#[cfg(test)]
+fn hex(hash: &SecretHash) -> String {
+    hash.as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// A subject drawn from `seed`.
@@ -294,7 +309,8 @@ async fn an_invitation_no_person_made_is_kept_and_accepted() {
 }
 
 #[tokio::test]
-async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until_it_ends() {
+async fn a_suspension_forgets_sessions_and_invitations_revokes_grants_and_refuses_sign_in_until_it_ends()
+ {
     let (store, database) = store().await;
     store
         .put_invitation(
@@ -323,8 +339,23 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
         ..invitation("invite-bob", "Bob")
     };
     assert_eq!(store.put_invitation(&by_ada, NOW).await, Ok(true));
+    database
+        .run(&format!(
+            "insert into login.grants (id, subject, client_id, scope, expires_at) \
+             values ('019b1f5e-a400-7a0a-8a0a-0b0b0b0b0b0b', '{ada}', 'ch', 'openid', {})",
+            NOW + 100
+        ))
+        .await;
+    let only_revoked_grants = "do $$ begin \
+           if exists (select from login.grants where not revoked) \
+           then raise exception 'a grant of the suspended person stands'; \
+           end if; \
+         end $$";
 
-    assert_eq!(store.suspend(&ada).await, Ok(true));
+    assert_eq!(
+        store.suspend(&admin(), &ada).await,
+        Ok(StandingChange::Made)
+    );
     assert_eq!(store.suspended(&ada).await, Ok(true));
     assert!(store.person(&ada).await.unwrap().unwrap().suspended);
     assert_eq!(
@@ -368,8 +399,13 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
              end $$",
         )
         .await;
+    database.run(only_revoked_grants).await;
 
-    assert_eq!(store.unsuspend(&ada).await, Ok(true));
+    assert_eq!(
+        store.unsuspend(&admin(), &ada).await,
+        Ok(StandingChange::Made)
+    );
+    database.run(only_revoked_grants).await;
     assert_eq!(store.suspended(&ada).await, Ok(false));
     assert_eq!(
         store.session(&SecretHash::of("ada-session"), NOW).await,
@@ -386,9 +422,111 @@ async fn a_suspension_forgets_sessions_and_invitations_and_refuses_sign_in_until
             .await,
         Ok(Some(ada))
     );
-    assert_eq!(store.suspend(&subject(9)).await, Ok(false));
-    assert_eq!(store.unsuspend(&subject(9)).await, Ok(false));
+    assert_eq!(
+        store.suspend(&admin(), &subject(9)).await,
+        Ok(StandingChange::UnknownPerson)
+    );
+    assert_eq!(
+        store.unsuspend(&admin(), &subject(9)).await,
+        Ok(StandingChange::UnknownPerson)
+    );
     assert_eq!(store.suspended(&subject(9)).await, Ok(false));
+}
+
+#[tokio::test]
+async fn only_a_kept_admin_not_suspended_suspends_or_unsuspends() {
+    let (store, database) = store().await;
+    let ada = subject(1);
+    let bob = subject(2);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, suspended, created_at) values \
+             ('{ada}', 'Ada', true, true, {NOW}), ('{bob}', 'Bob', false, false, {NOW})"
+        ))
+        .await;
+
+    for change in [
+        store.suspend(&ada, &bob).await,
+        store.unsuspend(&ada, &ada).await,
+        store.suspend(&subject(9), &bob).await,
+    ] {
+        assert_eq!(change, Ok(StandingChange::ActorNotInGoodStanding));
+    }
+    assert_eq!(
+        store.suspend(&bob, &admin()).await,
+        Ok(StandingChange::ActorNotAdmin)
+    );
+    assert_eq!(
+        store.unsuspend(&bob, &ada).await,
+        Ok(StandingChange::ActorNotAdmin)
+    );
+    assert_eq!(store.suspended(&ada).await, Ok(true));
+    assert_eq!(store.suspended(&bob).await, Ok(false));
+    assert_eq!(store.suspended(&admin()).await, Ok(false));
+}
+
+#[tokio::test]
+async fn a_recovery_code_or_an_invitation_beside_a_suspension_waits_for_it_and_is_refused() {
+    let (store, database) = store().await;
+    let ada = subject(1);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{ada}', 'Ada', true, {NOW}); \
+             insert into login.recovery_codes (code_hash, subject) \
+             values ('\\x{}', '{ada}')",
+            hex(&SecretHash::of("ada-code"))
+        ))
+        .await;
+    let mut suspending = PgConnection::connect(&database.url()).await.unwrap();
+    // A suspension that has made its change and not yet committed.
+    suspending.execute("begin").await.unwrap();
+    suspending
+        .execute(AssertSqlSafe(format!(
+            "update login.people set suspended = true where subject = '{ada}'"
+        )))
+        .await
+        .unwrap();
+    let redeeming = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .redeem_recovery_code(
+                    &SecretHash::of("ada-code"),
+                    &session("ada-session"),
+                    &attempt(),
+                    NOW,
+                )
+                .await
+        })
+    };
+    let inviting = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            let by_ada = Invitation {
+                invited_by: Some(ada),
+                ..invitation("invite-bob", "Bob")
+            };
+            store.put_invitation(&by_ada, NOW).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!redeeming.is_finished(), "the redemption did not wait");
+    assert!(!inviting.is_finished(), "the invitation did not wait");
+
+    suspending.execute("commit").await.unwrap();
+
+    assert_eq!(redeeming.await.unwrap(), Ok(None));
+    assert_eq!(inviting.await.unwrap(), Ok(false));
+    database
+        .run(
+            "do $$ begin \
+               if exists (select from login.sessions) or exists (select from login.invitations) \
+               then raise exception 'a session or an invitation outlived the suspension'; \
+               end if; \
+             end $$",
+        )
+        .await;
 }
 
 #[tokio::test]

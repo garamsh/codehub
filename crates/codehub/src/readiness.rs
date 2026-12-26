@@ -237,16 +237,6 @@ mod tests {
             .await
         }
 
-        async fn upload_grant(
-            &self,
-            _: RepositoryId,
-            address: Address,
-            _: u64,
-            _: Holder,
-        ) -> Result<Grant, ObjectStoreError> {
-            Err(ObjectStoreError::NotFound(address))
-        }
-
         async fn download_grant(
             &self,
             _: RepositoryId,

@@ -86,20 +86,6 @@ pub trait ObjectStore: Send + Sync {
         address: Address,
     ) -> Result<bool, ObjectStoreError>;
 
-    /// A grant to upload the `size` bytes stored under `address`, for `holder` to send. The store
-    /// takes bytes only of that size.
-    ///
-    /// # Errors
-    ///
-    /// The store's [`ObjectStoreError`].
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError>;
-
     /// A grant to download the bytes stored under `address`, for `holder` to send. It does not
     /// check that they exist.
     ///

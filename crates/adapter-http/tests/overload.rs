@@ -8,7 +8,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use adapter_http::{Admission, InFlight, Limits};
+use adapter_http::{AcceptRate, Admission, InFlight, Limits};
 use adapter_memory::MemoryRateAllowance;
 use app::domain::access::credential::Presentation;
 use app::domain::access::principal::{Caller, PrincipalId};
@@ -62,6 +62,7 @@ fn limits(
     max_in_flight: usize,
 ) -> Limits {
     Limits {
+        accepts: AcceptRate::new(NonZeroU32::MAX, NonZeroU32::MAX),
         rate: Admission::per_process(BucketShape {
             per_second: NonZeroU32::new(rate.0).unwrap(),
             burst: NonZeroU32::new(rate.1).unwrap(),
@@ -125,6 +126,46 @@ async fn answers_too_many_requests_past_the_burst_while_another_principal_is_ser
     // The control: another principal has a bucket of its own.
     let other = read(&router, &grace).await;
     assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Acceptances of uploads past the burst of a principal in one repository are answered 429 with
+/// `Retry-After`, while the same principal in another repository is served (issue #502).
+#[tokio::test]
+async fn answers_too_many_requests_past_the_accept_burst_of_a_principal_in_a_repository() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.repository(&ada, "beta").await;
+    let limits = Limits {
+        accepts: AcceptRate::new(NonZeroU32::MIN, NonZeroU32::new(2).unwrap()),
+        ..limits((1000, 1000), 1 << 20, Duration::from_secs(60), 100)
+    };
+    let (router, _) = stalling(&api, limits);
+    let accept = |org: &'static str| {
+        let (router, ada) = (router.clone(), ada.clone());
+        async move {
+            send(
+                router,
+                Method::POST,
+                &format!("/v1/orgs/{org}/repos/app/uploads/accept"),
+                Some(&ada),
+                Some(json!({"draft": "work", "uploads": []})),
+            )
+            .await
+        }
+    };
+
+    for attempt in 1..=2 {
+        assert_eq!(accept("acme").await.status, StatusCode::OK, "{attempt}");
+    }
+    let refused = accept("acme").await;
+
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.content_type, PROBLEM);
+    assert_eq!(refused.retry_after, "1");
+    // The control: another repository has a bucket of its own, and other requests are served.
+    assert_eq!(accept("beta").await.status, StatusCode::OK);
+    assert_eq!(read(&router, &ada).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -381,6 +422,7 @@ fn shared(allowance: Arc<dyn RateAllowance>) -> Limits {
         burst: NonZeroU32::MIN.saturating_add(2),
     };
     Limits {
+        accepts: AcceptRate::new(NonZeroU32::MAX, NonZeroU32::MAX),
         rate: Admission::across_replicas(shape, allowance),
         ..limits((1, 1), 1 << 20, Duration::from_secs(60), 100)
     }

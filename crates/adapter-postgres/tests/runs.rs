@@ -146,8 +146,8 @@ async fn a_run_left_reporting_fails_in_its_executor_once_its_deadline_passes() {
 }
 
 #[tokio::test]
-async fn a_stopped_run_takes_the_uploads_and_one_report_of_its_runner_and_writes_nothing() {
-    runs::a_stopped_run_takes_the_uploads_and_one_report_of_its_runner_and_writes_nothing::<Harness>().await;
+async fn a_stopped_run_takes_one_report_of_its_runner_and_writes_nothing() {
+    runs::a_stopped_run_takes_one_report_of_its_runner_and_writes_nothing::<Harness>().await;
 }
 
 #[tokio::test]

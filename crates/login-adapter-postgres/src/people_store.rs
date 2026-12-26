@@ -7,7 +7,7 @@ use login::domain::people::person::Person;
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
 use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
 use sqlx::{PgConnection, PgPool};
 
@@ -69,6 +69,41 @@ async fn in_good_standing(
             .await
             .map_err(unavailable)?;
     Ok(suspended == Some(false))
+}
+
+/// Whether the person named `by` may suspend or unsuspend the person named `subject`, or why not;
+/// [`StandingChange::Made`] where they may. Both rows are locked until `connection`'s transaction
+/// ends, in the order of their subjects, so that two such changes naming the same two people wait
+/// for each other rather than deadlock, and a suspension of `by` either commits before this reads
+/// them suspended or waits for this to end.
+async fn may_change_standing(
+    connection: &mut PgConnection,
+    by: &Subject,
+    subject: &Subject,
+) -> Result<StandingChange, PeopleStoreError> {
+    let rows: Vec<(String, bool, bool)> = sqlx::query_as(
+        "select subject::text, admin, suspended from login.people \
+         where subject = any($1::uuid[]) order by subject for update",
+    )
+    .bind(vec![by.to_string(), subject.to_string()])
+    .fetch_all(connection)
+    .await
+    .map_err(unavailable)?;
+    let mut actor = None;
+    let mut subject_kept = false;
+    for (kept, admin, suspended) in rows {
+        let kept: Subject = parse(&kept, "subject")?;
+        if kept == *by {
+            actor = Some((admin, suspended));
+        }
+        subject_kept |= kept == *subject;
+    }
+    Ok(match actor {
+        None | Some((_, true)) => StandingChange::ActorNotInGoodStanding,
+        Some((false, false)) => StandingChange::ActorNotAdmin,
+        Some((true, false)) if subject_kept => StandingChange::Made,
+        Some((true, false)) => StandingChange::UnknownPerson,
+    })
 }
 
 /// Keeps `session` for `subject` on `connection`, and forgets the sessions that ended by `now`.
@@ -304,20 +339,23 @@ impl PeopleStore for PostgresPeopleStore {
         Ok(())
     }
 
-    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+    async fn suspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
-        // The update locks the row, so a session or an invitation kept beside it waits for the
+        // The rows stay locked, so a session or an invitation kept beside this waits for the
         // commit and then finds the person suspended, or was kept first and is forgotten below.
-        let kept = sqlx::query("update login.people set suspended = true where subject = $1::uuid")
+        let change = may_change_standing(&mut transaction, by, subject).await?;
+        if change != StandingChange::Made {
+            return Ok(change);
+        }
+        sqlx::query("update login.people set suspended = true where subject = $1::uuid")
             .bind(subject.to_string())
             .execute(&mut *transaction)
             .await
-            .map_err(unavailable)?
-            .rows_affected()
-            > 0;
-        if !kept {
-            return Ok(false);
-        }
+            .map_err(unavailable)?;
         sqlx::query("delete from login.sessions where subject = $1::uuid")
             .bind(subject.to_string())
             .execute(&mut *transaction)
@@ -328,18 +366,32 @@ impl PeopleStore for PostgresPeopleStore {
             .execute(&mut *transaction)
             .await
             .map_err(unavailable)?;
+        sqlx::query("update login.grants set revoked = true where subject = $1::uuid")
+            .bind(subject.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
         transaction.commit().await.map_err(unavailable)?;
-        Ok(true)
+        Ok(StandingChange::Made)
     }
 
-    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
-        let updated =
-            sqlx::query("update login.people set suspended = false where subject = $1::uuid")
-                .bind(subject.to_string())
-                .execute(&self.pool)
-                .await
-                .map_err(unavailable)?;
-        Ok(updated.rows_affected() > 0)
+    async fn unsuspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        let change = may_change_standing(&mut transaction, by, subject).await?;
+        if change != StandingChange::Made {
+            return Ok(change);
+        }
+        sqlx::query("update login.people set suspended = false where subject = $1::uuid")
+            .bind(subject.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(StandingChange::Made)
     }
 
     async fn admit_attempt(

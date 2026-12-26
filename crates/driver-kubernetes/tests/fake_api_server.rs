@@ -18,7 +18,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use driver_kubernetes::KubernetesDriver;
 use driver_kubernetes::api::ApiClient;
-use driver_kubernetes::objects::{ENVIRONMENT_LABEL, POOL_LABEL, Resources, Template};
+use driver_kubernetes::objects::{
+    ENVIRONMENT_LABEL, POOL_LABEL, Placement, Resources, Template, VolumeLimits,
+};
 use runner::core::{Agent, Mode, Options};
 use runner::driver::{Driver, End, Environment, EnvironmentFile, Isolation};
 use runner::job_source::{Heartbeat, Job, JobId, JobSource, Report, SourceError};
@@ -166,6 +168,20 @@ fn script(image: &str) -> Script {
                 json!({"phase": "Failed", "containerStatuses": container(json!({
                     "terminated": {"exitCode": 137, "reason": "OOMKilled"}
                 }))}),
+            ),
+        ],
+        "disk-full" => vec![
+            (short, running),
+            (
+                short,
+                json!({
+                    "phase": "Failed",
+                    "reason": "Evicted",
+                    "message": "Usage of EmptyDir volume \"work\" exceeds the limit \"1Gi\". ",
+                    "containerStatuses": container(json!({
+                        "terminated": {"exitCode": 137, "reason": "Error"}
+                    })),
+                }),
             ),
         ],
         "bad-image" => vec![
@@ -520,6 +536,15 @@ async fn setup_pool(pool: &str) -> (Shared, KubernetesDriver) {
                 memory: "2Gi".into(),
                 ephemeral_storage: "10Gi".into(),
             },
+            volumes: VolumeLimits {
+                work: Some("1Gi".into()),
+                cache: Some("4Gi".into()),
+            },
+            placement: Placement {
+                node_selector: r#"{"pool": "jobs"}"#.parse().unwrap(),
+                tolerations: r#"[{"key": "jobs", "operator": "Exists"}]"#.parse().unwrap(),
+                priority_class_name: Some("codehub-jobs".into()),
+            },
         },
     )
     .unwrap();
@@ -599,6 +624,12 @@ async fn the_sandbox_and_the_secret_carry_the_environment_and_the_pools_labels()
     assert_eq!(secret["data"]["file-0"], "am9iLXRva2VuLWJ5dGVz");
     let pod = &sandbox["spec"]["podTemplate"]["spec"];
     assert_eq!(pod["runtimeClassName"], "gvisor");
+    assert_eq!(pod["nodeSelector"], json!({"pool": "jobs"}));
+    assert_eq!(
+        pod["tolerations"],
+        json!([{"key": "jobs", "operator": "Exists"}])
+    );
+    assert_eq!(pod["priorityClassName"], "codehub-jobs");
     assert_eq!(pod["activeDeadlineSeconds"], 660);
     assert_eq!(pod["automountServiceAccountToken"], false);
     assert_eq!(pod["securityContext"]["runAsNonRoot"], true);
@@ -648,7 +679,7 @@ async fn the_sandbox_and_the_secret_carry_the_environment_and_the_pools_labels()
         .find(|volume| volume["name"] == "cache")
         .unwrap()
         .clone();
-    assert_eq!(cache["emptyDir"], json!({}));
+    assert_eq!(cache["emptyDir"], json!({"sizeLimit": "4Gi"}));
     driver.remove(&environment.name).await.unwrap();
     let objects = fake.objects.lock().unwrap();
     assert!(objects.sandboxes.is_empty() && objects.secrets.is_empty());
@@ -942,15 +973,25 @@ async fn a_pod_made_again_ends_the_wait_and_deletes_the_sandbox() {
     driver.remove(&environment.name).await.unwrap();
 }
 
-/// A server that hands the runner one job and asks it to cancel the job at its first heartbeat.
-#[derive(Default)]
-struct Cancelling {
+/// A server that hands the runner one job and answers each of its heartbeats with `answer`.
+struct OneJob {
+    answer: Heartbeat,
     reports: Mutex<Vec<Report>>,
 }
 
 #[cfg(test)]
+impl OneJob {
+    fn answering(answer: Heartbeat) -> Self {
+        Self {
+            answer,
+            reports: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[cfg(test)]
 #[async_trait]
-impl JobSource for Cancelling {
+impl JobSource for OneJob {
     async fn claim(&self) -> Result<Option<Job>, SourceError> {
         Ok(Some(Job {
             id: JobId::new(7),
@@ -967,7 +1008,7 @@ impl JobSource for Cancelling {
     }
 
     async fn heartbeat(&self, _: JobId) -> Result<Heartbeat, SourceError> {
-        Ok(Heartbeat::Stop(runner::job_source::StopReason::Cancelled))
+        Ok(self.answer)
     }
 
     async fn report(&self, _: &Job, report: &Report) -> Result<(), SourceError> {
@@ -993,7 +1034,9 @@ impl JobSource for Cancelling {
 async fn a_stop_whose_deletion_failed_is_asked_again_and_the_job_ends_cancelled() {
     let (fake, driver) = setup().await;
     fake.objects.lock().unwrap().delete_faults = 2;
-    let server = Arc::new(Cancelling::default());
+    let server = Arc::new(OneJob::answering(Heartbeat::Stop(
+        runner::job_source::StopReason::Cancelled,
+    )));
     let agent = Agent {
         image: Some("runs".into()),
         command: "job-agent".into(),
@@ -1029,6 +1072,50 @@ async fn a_stop_whose_deletion_failed_is_asked_again_and_the_job_ends_cancelled(
 
 #[tokio::test]
 #[cfg(test)]
+async fn a_job_evicted_past_a_size_limit_is_reported_as_the_executors_end_with_the_kubelets_reason()
+{
+    let (_fake, driver) = setup().await;
+    let server = Arc::new(OneJob::answering(Heartbeat::Continue));
+    let agent = Agent {
+        image: Some("disk-full".into()),
+        command: "job-agent".into(),
+        server: "http://server".into(),
+        token_file: Some(PathBuf::from("/run/codehub/job-token")),
+    };
+    let options = Options {
+        mode: Mode::Once,
+        max_jobs: std::num::NonZeroUsize::MIN,
+        drain_timeout: Duration::from_secs(1),
+        start_timeout: Duration::from_secs(60),
+    };
+    tokio::time::timeout(
+        BOUND,
+        runner::core::run(
+            server.clone(),
+            Arc::new(driver),
+            &agent,
+            options,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reports = server.reports.lock().unwrap().clone();
+    let [report] = reports.try_into().unwrap();
+    assert_eq!(report.status, runner::job_source::Status::Failed);
+    assert!(
+        report.output.starts_with(
+            "the job agent exited with code 137 (Evicted: Usage of EmptyDir volume \"work\" \
+             exceeds the limit \"1Gi\".) without reporting the job"
+        ),
+        "{}",
+        report.output
+    );
+}
+
+#[tokio::test]
+#[cfg(test)]
 async fn the_driver_states_container_under_a_configured_runtime_class_and_under_the_default() {
     // No RuntimeClass is verified above `container` at the sandbox-capabilities revision that
     // `docs/architecture/execution.md` §Isolation levels names, whatever its runtime.
@@ -1045,6 +1132,8 @@ async fn the_driver_states_container_under_a_configured_runtime_class_and_under_
                 memory: "2Gi".into(),
                 ephemeral_storage: "10Gi".into(),
             },
+            volumes: VolumeLimits::default(),
+            placement: Placement::default(),
         },
     )
     .unwrap();

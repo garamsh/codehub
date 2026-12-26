@@ -96,8 +96,10 @@ pub trait People: Send + Sync {
     ) -> Result<(), PeopleError>;
 
     /// Suspends the person named `subject` on behalf of the admin signed in by `session`: their
-    /// sessions and the invitations they made are forgotten at once, no recovery code signs them
-    /// in, and introspection answers their tokens inactive, until [`People::unsuspend`].
+    /// sessions and the invitations they made are forgotten and their grants revoked at once, and
+    /// no recovery code signs them in, the provider issues them no token and introspection answers
+    /// their tokens inactive, until [`People::unsuspend`]. An admin suspended since `session` was
+    /// read suspends nobody.
     ///
     /// # Errors
     ///
@@ -106,8 +108,9 @@ pub trait People: Send + Sync {
     async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError>;
 
     /// Ends the suspension of the person named `subject` on behalf of the admin signed in by
-    /// `session`. They sign in again with a recovery code: the sessions the suspension forgot stay
-    /// forgotten.
+    /// `session`, unless that admin was suspended since `session` was read. They sign in again
+    /// with a recovery code: the sessions the suspension forgot stay forgotten, and the grants it
+    /// revoked revoked.
     ///
     /// # Errors
     ///

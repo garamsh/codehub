@@ -3,17 +3,20 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use login::domain::people::attempt::RecoverySource;
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::recovery_code::hash_presented;
+use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::client::{Client, Clients};
 use login::domain::provider::device::{Decision, DeviceAuthorization};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
-use login::port::driven::people::people_store::PeopleStore;
+use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
+use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
 use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
 use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
@@ -39,12 +42,15 @@ pub const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 /// The Unix time the tests start at.
 pub const NOW: i64 = 1_800_000_000;
 
-/// A provider over in-memory adapters, and the signer, to read what it signed.
+/// A provider over in-memory adapters, the signer, to read what it signed, and the people store
+/// it reads suspensions from, to keep people in.
 pub struct Harness {
     /// The provider.
     pub provider: Provider,
     /// The signer it signs with.
     pub signing: Arc<RecordingAccessTokenSigning>,
+    /// The people store it reads suspensions from.
+    pub people: Arc<MemoryPeopleStore>,
 }
 
 /// A client from its id, its redirect URIs and whether it takes the device grant.
@@ -104,15 +110,34 @@ pub fn harness_with(slip: Slip) -> Harness {
 
 #[cfg(test)]
 fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
+    let people = Arc::new(MemoryPeopleStore::new(Arc::new(MemoryGrantStore::new())));
     let signing = Arc::new(RecordingAccessTokenSigning::new());
     Harness {
-        provider: Provider::new(
-            store,
-            signing.clone(),
-            Arc::new(MemoryPeopleStore::new()),
-            settings(),
-        ),
+        provider: Provider::new(store, signing.clone(), people.clone(), settings()),
         signing,
+        people,
+    }
+}
+
+/// A provider with [`settings`] over in-memory adapters, reading whether a person is suspended
+/// from `suspensions`.
+#[cfg(test)]
+pub fn harness_reading(suspensions: Arc<dyn Suspensions>) -> Provider {
+    Provider::new(
+        Arc::new(MemoryGrantStore::new()),
+        Arc::new(RecordingAccessTokenSigning::new()),
+        suspensions,
+        settings(),
+    )
+}
+
+/// Suspensions that cannot be read.
+pub struct UnreadableSuspensions;
+
+#[async_trait::async_trait]
+impl Suspensions for UnreadableSuspensions {
+    async fn suspended(&self, _: &Subject) -> Result<bool, SuspensionsError> {
+        Err(SuspensionsError("the people store is down".to_owned()))
     }
 }
 
@@ -299,10 +324,12 @@ pub struct PeopleHarness {
     pub accounts: Accounts,
     /// The provider.
     pub provider: Arc<Provider>,
+    /// The people store in memory, to read whether a person is suspended.
+    pub people: Arc<MemoryPeopleStore>,
 }
 
 /// The people's use cases with the default settings, over a store holding one admin, subject 9,
-/// who signs in with [`ADMIN_CODE`].
+/// who signs in with [`ADMIN_CODE`], beside the provider's grant store.
 ///
 /// # Panics
 ///
@@ -313,7 +340,7 @@ pub async fn people() -> PeopleHarness {
 }
 
 /// [`people`], with the use cases over the store `wrap` makes of the in-memory one; the provider
-/// reads suspensions from the in-memory one.
+/// reads suspensions from the in-memory one, which revokes grants in the provider's store.
 ///
 /// # Panics
 ///
@@ -322,26 +349,167 @@ pub async fn people() -> PeopleHarness {
 pub async fn people_over(
     wrap: impl FnOnce(Arc<MemoryPeopleStore>) -> Arc<dyn PeopleStore>,
 ) -> PeopleHarness {
-    let store = Arc::new(MemoryPeopleStore::new());
-    store.put_person(Person {
+    let grants = Arc::new(MemoryGrantStore::new());
+    let memory = Arc::new(MemoryPeopleStore::new(grants.clone()));
+    memory.put_person(Person {
         subject: subject(9),
         name: "Admin".parse().unwrap(),
         admin: true,
         suspended: false,
         created_at: NOW,
     });
-    store
+    memory
         .replace_recovery_codes(&subject(9), &[hash_presented(ADMIN_CODE)])
         .await
         .unwrap();
     let provider = Arc::new(Provider::new(
-        Arc::new(MemoryGrantStore::new()),
+        grants,
         Arc::new(RecordingAccessTokenSigning::new()),
-        store.clone(),
+        memory.clone(),
         settings(),
     ));
     PeopleHarness {
-        accounts: Accounts::new(wrap(store), provider.clone(), PeopleSettings::default()),
+        accounts: Accounts::new(
+            wrap(memory.clone()),
+            provider.clone(),
+            PeopleSettings::default(),
+        ),
         provider,
+        people: memory,
+    }
+}
+
+/// The people's use cases as in [`people`], over a store that holds a second admin, subject 8,
+/// who suspends subject 9 right after subject 9's session is first read.
+///
+/// # Panics
+///
+/// Never: the in-memory store does not fail.
+#[cfg(test)]
+pub async fn people_where_the_admin_is_suspended_on_reading() -> PeopleHarness {
+    people_over(|inner| {
+        inner.put_person(Person {
+            subject: subject(8),
+            name: "Other".parse().unwrap(),
+            admin: true,
+            suspended: false,
+            created_at: NOW,
+        });
+        Arc::new(SuspendedOnReading {
+            inner,
+            slipped: AtomicBool::new(false),
+        })
+    })
+    .await
+}
+
+/// A people store in memory where subject 8 suspends subject 9 right after subject 9's session is
+/// first read; once.
+struct SuspendedOnReading {
+    inner: Arc<MemoryPeopleStore>,
+    slipped: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl PeopleStore for SuspendedOnReading {
+    async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
+        self.inner.person(subject).await
+    }
+
+    async fn put_invitation(
+        &self,
+        invitation: &Invitation,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.inner.put_invitation(invitation, now).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        token: &SecretHash,
+        subject: &Subject,
+        codes: &[SecretHash],
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<Option<Person>, PeopleStoreError> {
+        self.inner
+            .accept_invitation(token, subject, codes, session, now)
+            .await
+    }
+
+    async fn redeem_recovery_code(
+        &self,
+        code: &SecretHash,
+        session: &SessionStart,
+        attempt: &AttemptKey,
+        now: i64,
+    ) -> Result<Option<Subject>, PeopleStoreError> {
+        self.inner
+            .redeem_recovery_code(code, session, attempt, now)
+            .await
+    }
+
+    async fn replace_recovery_codes(
+        &self,
+        subject: &Subject,
+        codes: &[SecretHash],
+    ) -> Result<(), PeopleStoreError> {
+        self.inner.replace_recovery_codes(subject, codes).await
+    }
+
+    async fn session(
+        &self,
+        token: &SecretHash,
+        now: i64,
+    ) -> Result<Option<(Session, Person)>, PeopleStoreError> {
+        let read = self.inner.session(token, now).await?;
+        if read
+            .as_ref()
+            .is_some_and(|(_, person)| person.subject == subject(9))
+            && !self.slipped.swap(true, Ordering::SeqCst)
+        {
+            assert_eq!(
+                self.inner.suspend(&subject(8), &subject(9)).await,
+                Ok(StandingChange::Made)
+            );
+        }
+        Ok(read)
+    }
+
+    async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError> {
+        self.inner.end_session(token).await
+    }
+
+    async fn suspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        self.inner.suspend(by, subject).await
+    }
+
+    async fn unsuspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        self.inner.unsuspend(by, subject).await
+    }
+
+    async fn admit_attempt(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.inner.admit_attempt(key, limit, now).await
+    }
+
+    async fn withdraw_attempt(
+        &self,
+        key: &AttemptKey,
+        admitted_at: i64,
+    ) -> Result<(), PeopleStoreError> {
+        self.inner.withdraw_attempt(key, admitted_at).await
     }
 }

@@ -17,6 +17,8 @@ fn template() -> Template {
             memory: "4Gi".into(),
             ephemeral_storage: "20Gi".into(),
         },
+        volumes: VolumeLimits::default(),
+        placement: Placement::default(),
     }
 }
 
@@ -260,4 +262,80 @@ fn an_environment_with_no_image_or_a_file_at_the_root_is_unfit() {
     assert!(sandbox(&template(), "o", &at_root).is_err());
     // The control: the same environment with its file under a directory is fit.
     assert!(sandbox(&template(), "o", &environment()).is_ok());
+}
+
+#[test]
+fn the_placement_given_is_on_the_pod_and_none_leaves_the_pod_as_it_was() {
+    let unplaced = sandbox(&template(), "o", &environment()).unwrap();
+    let spec = &unplaced["spec"]["podTemplate"]["spec"];
+    for key in ["nodeSelector", "tolerations", "priorityClassName"] {
+        assert!(spec.get(key).is_none(), "{key}: {spec}");
+    }
+    let template = Template {
+        placement: Placement {
+            node_selector: r#"{"codehub.garam.sh/jobs": "true"}"#.parse().unwrap(),
+            tolerations: r#"[{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}]"#
+                .parse()
+                .unwrap(),
+            priority_class_name: Some("codehub-jobs".into()),
+        },
+        ..template()
+    };
+    let placed = sandbox(&template, "o", &environment()).unwrap();
+    let spec = &placed["spec"]["podTemplate"]["spec"];
+    assert_eq!(
+        spec["nodeSelector"],
+        json!({"codehub.garam.sh/jobs": "true"})
+    );
+    assert_eq!(
+        spec["tolerations"],
+        json!([{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}])
+    );
+    assert_eq!(spec["priorityClassName"], "codehub-jobs");
+}
+
+#[test]
+fn a_size_limit_bounds_its_empty_directory_and_none_leaves_it_to_the_pods_storage() {
+    let template = Template {
+        volumes: VolumeLimits {
+            work: Some("5Gi".into()),
+            cache: None,
+        },
+        ..template()
+    };
+    let sandbox = sandbox(&template, "o", &environment()).unwrap();
+    let volumes = sandbox["spec"]["podTemplate"]["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let empty_dir = |name: &str| {
+        volumes
+            .iter()
+            .find(|volume| volume["name"] == name)
+            .unwrap()["emptyDir"]
+            .clone()
+    };
+    assert_eq!(empty_dir("work"), json!({"sizeLimit": "5Gi"}));
+    assert_eq!(empty_dir("cache"), json!({}));
+}
+
+#[test]
+fn a_node_selector_is_an_object_of_strings_and_a_toleration_has_only_its_own_fields() {
+    let selector: NodeSelector = r#"{"pool": "jobs"}"#.parse().unwrap();
+    assert_eq!(selector.0.get("pool").map(String::as_str), Some("jobs"));
+    for text in [r#"{"pool": 1}"#, r#"["pool"]"#, "pool=jobs"] {
+        assert!(text.parse::<NodeSelector>().is_err(), "{text}");
+    }
+    let tolerations: Tolerations =
+        r#"[{"key": "jobs", "value": "true", "effect": "NoExecute", "tolerationSeconds": 60}]"#
+            .parse()
+            .unwrap();
+    assert_eq!(
+        json!(tolerations),
+        json!([{"key": "jobs", "value": "true", "effect": "NoExecute", "tolerationSeconds": 60}])
+    );
+    // A misspelt field is refused rather than dropped, which would tolerate every taint's key.
+    for text in [r#"[{"keys": "jobs"}]"#, r#"{"key": "jobs"}"#] {
+        assert!(text.parse::<Tolerations>().is_err(), "{text}");
+    }
 }
