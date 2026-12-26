@@ -1,0 +1,27 @@
+{
+	"name": "codehub-web",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "vite build",
+		"format": "biome ci .",
+		"types": "tsc --noEmit",
+		"test": "vitest run",
+		"e2e": "playwright test"
+	},
+	"dependencies": {
+		"react": "19.3.1",
+		"react-dom": "19.3.1"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.12",
+		"@playwright/test": "1.66.1",
+		"@types/node": "26.6.12",
+		"@types/react": "19.3.4",
+		"@types/react-dom": "19.3.0",
+		"typescript": "7.1.2",
+		"vite": "8.4.6",
+		"vitest": "5.1.2"
+	}
+}
