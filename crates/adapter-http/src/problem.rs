@@ -678,6 +678,8 @@ impl From<RunnersError> for Problem {
             RunnersError::Registry(error) => error.into(),
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
+            RunnersError::Entropy => Self::failed(&error),
+            RunnersError::NotGranted => Self::forbidden(error.to_string()),
         }
     }
 }

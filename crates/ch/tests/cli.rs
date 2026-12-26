@@ -72,10 +72,11 @@ fn describes_the_runner_and_checks_verbs_in_help() -> io::Result<()> {
         assert!(runner.contains(verb), "{verb}");
     }
     let register = help(&["runner", "register", "--help"])?;
-    for flag in ["--label", "--repo"] {
+    for flag in ["--label", "--repo", "--spiffe-id"] {
         assert!(register.contains(flag), "{flag}");
     }
-    assert!(register.contains("<PRINCIPAL>"));
+    // The principal is named by its id or, with `--spiffe-id`, by the identity linked to it.
+    assert!(register.contains("[PRINCIPAL]"), "{register}");
 
     let checks = help(&["checks", "--help"])?;
     for flag in ["--wait", "--timeout", "[CHANGESET]", "head of `main`"] {

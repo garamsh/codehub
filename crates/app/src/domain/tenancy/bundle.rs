@@ -120,4 +120,9 @@ mod tests {
         entry.bytes = b"tampered".to_vec();
         assert!(!entry.is_intact());
     }
+
+    #[test]
+    fn a_layer_holds_up_to_1_gib_as_adr_0071_sets() {
+        assert_eq!(LAYER_LIMIT, 1 << 30);
+    }
 }

@@ -149,6 +149,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             retry_interval: Duration::from_millis(50),
             heartbeat_interval: Duration::from_secs(10),
             pause,
+            bearer: true,
         },
         readiness: Arc::new(()),
         limits: Limits {
