@@ -138,6 +138,8 @@ ch: this view is closed, its workspace landed or was discarded; run `ch open <di
 
 The last command exits 2. `ch restore <path>` returns a path to the base's content, and `ch open <directory> --prefix <path>` holds only the files under a path.
 
+A view writes only what is safe to write (ADR 0112). An entry that is not, such as `.git` or a name a filesystem reads as it, a symbolic link whose target leaves the repository, or a name the filesystem takes for one the view already holds, is held back: `ch` names it on standard error as `ch: <path> was not laid out: <why>`, lays out the rest, and never sends it as deleted when the view is snapshotted.
+
 ## 6. Read the history and the content
 
 ```console

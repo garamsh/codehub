@@ -302,40 +302,79 @@ async fn a_link_is_laid_out_as_one_and_left_as_it_was_it_is_no_change() {
 }
 
 #[tokio::test]
-async fn a_link_that_climbs_out_of_the_job_fails_it_and_runs_no_command() {
+async fn a_link_that_climbs_out_of_the_job_is_held_back_and_the_job_runs_on() {
     let work = scratch();
     let marker = work.join("ran");
-    let url = serve(b"../../../etc").await;
-    let mut job = job(&format!("touch {}", marker.display()));
-    job.files = vec![link("lib/out", b"../../../etc", &url)];
-    let error = run(&executor(&work), &job).await.unwrap_err();
+    let (out, data) = (serve(b"../../../etc").await, serve(b"data").await);
+    let mut job = job(&format!(
+        "test ! -e lib/out && test ! -L lib/out && test \"$(cat data.txt)\" = data && touch {}",
+        marker.display()
+    ));
+    job.files = vec![
+        link("lib/out", b"../../../etc", &out),
+        file("data.txt", b"data", &data, false),
+    ];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(marker.exists(), "the command did not run");
     assert!(
-        matches!(&error, ExecutorError::Download { path, reason }
-            if path == "lib/out" && reason.contains("climbs above the repository root")),
-        "{error}"
+        execution
+            .output
+            .starts_with("codehub: lib/out was not laid out: a link's target climbs above"),
+        "{}",
+        execution.output
     );
-    assert!(!marker.exists(), "the command ran");
     std::fs::remove_dir_all(&work).unwrap();
 }
 
 #[tokio::test]
-async fn a_file_is_not_written_under_a_link_of_the_job() {
+async fn a_file_under_a_link_of_the_job_is_held_back_and_never_written_through_it() {
     let work = scratch();
     let marker = work.join("ran");
     let (target, data) = (serve(b"..").await, serve(b"data").await);
-    let mut job = job(&format!("touch {}", marker.display()));
     // `lib/up` names `lib/`'s parent, the job's directory, so a file under it would be written
-    // through the link.
+    // through the link, at `x.txt`.
+    let mut job = job(&format!("test ! -e x.txt && touch {}", marker.display()));
     job.files = vec![
         link("lib/up", b"..", &target),
         file("lib/up/x.txt", b"data", &data, false),
     ];
-    let error = run(&executor(&work), &job).await.unwrap_err();
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(marker.exists(), "the command did not run");
     assert!(
-        matches!(&error, ExecutorError::Download { path, .. } if path == "lib/up/x.txt"),
-        "{error}"
+        execution.output.contains(
+            "codehub: lib/up/x.txt was not laid out: a folder above it is a symbolic link"
+        ),
+        "{}",
+        execution.output
     );
-    assert!(!marker.exists(), "the command ran");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_reports_no_deletion_of_a_file_held_back() {
+    let work = scratch();
+    let (out, data) = (serve(b"/etc").await, serve(b"data").await);
+    let job = run_of(
+        "rm data.txt",
+        vec![
+            link("lib/out", b"/etc", &out),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    let outcome = outcome(&execution);
+    // The control: the file the command removed is a deletion; the link never laid out is not.
+    assert!(deleted(outcome, "data.txt"));
+    assert!(!deleted(outcome, "lib/out"), "{:?}", outcome.changes);
+    assert_eq!(outcome.changes.len(), 1, "{:?}", outcome.changes);
+    let stderr = String::from_utf8_lossy(&outcome.stderr.as_ref().unwrap().bytes).into_owned();
+    assert!(
+        stderr.starts_with("codehub: lib/out was not laid out: a link's target is absolute"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&work).unwrap();
 }
 

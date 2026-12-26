@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
+use layout_rule::entry::HeldBack;
 use reqwest::Client;
 use serde::Serialize;
 
@@ -17,8 +18,25 @@ use crate::failure::Failure;
 use crate::view::{Entry, Phase, Rules, View, file_path, link_bytes, target_path};
 use crate::wire::{ChangedPath, DiffContent, Kind, Plan, Snapshot, SnapshotChange};
 
+/// What laying a path out came to.
+#[derive(Debug)]
+pub(super) enum Laid {
+    /// The view holds this there now.
+    Written(Entry),
+    /// The layout rules held it back (ADR 0112): nothing was written, and the view holds there
+    /// what it held before.
+    HeldBack(HeldBack),
+}
+
+/// Tells the user that `path` was not laid out, and why. An entry held back is not a deletion: no
+/// snapshot sends it as removed.
+pub(super) fn tell_held_back(path: &str, why: &HeldBack) {
+    eprintln!("ch: {path} was not laid out: {why}");
+}
+
 /// Writes the content of `remote` at `path` of `view`, keeps its chunk list and says what the view
-/// then holds there. A write that fails leaves the view's file as it was.
+/// then holds there, unless the layout rules hold it back (ADR 0112). A write that fails leaves
+/// the view's file as it was.
 pub(super) async fn lay_out(
     http: &Client,
     cache: &Cache,
@@ -26,10 +44,16 @@ pub(super) async fn lay_out(
     path: &str,
     kind: Kind,
     remote: Remote<'_>,
-) -> Result<Entry, Failure> {
+) -> Result<Laid, Failure> {
+    if let Some(why) = view.held_back(path, kind)? {
+        return Ok(Laid::HeldBack(why));
+    }
     let target = target_path(&view.root, path)?;
     let identity = if kind == Kind::Symlink {
-        receive_link(http, cache, remote, &view.staging(), &target, path).await?
+        match receive_link(http, cache, remote, &view.staging(), &target, path).await? {
+            Ok(identity) => identity,
+            Err(why) => return Ok(Laid::HeldBack(why)),
+        }
     } else {
         receive_file(
             http,
@@ -42,11 +66,11 @@ pub(super) async fn lay_out(
         .await?
     };
     view.keep_list(&identity)?;
-    Ok(Entry {
+    Ok(Laid::Written(Entry {
         kind,
         chunked: identity.chunked(),
         content: identity.content,
-    })
+    }))
 }
 
 /// Opens the workspace and writes its view into `arguments.directory`.
@@ -111,7 +135,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
                 chunked: file.chunked,
                 chunks: &file.chunks,
             };
-            lay_out(
+            let laid = lay_out(
                 &context.http,
                 &context.cache,
                 &view,
@@ -120,7 +144,12 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
                 remote,
             )
             .await?;
-            view.recorded.insert(file.path.clone(), entry.clone());
+            match laid {
+                Laid::Written(_) => {
+                    view.recorded.insert(file.path.clone(), entry.clone());
+                }
+                Laid::HeldBack(why) => tell_held_back(&file.path, &why),
+            }
         }
         view.base_files.insert(file.path, entry);
     }
@@ -134,7 +163,7 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
             chunked: change.chunked,
             chunks: &change.chunks,
         };
-        let entry = lay_out(
+        let laid = lay_out(
             &context.http,
             &context.cache,
             &view,
@@ -143,7 +172,12 @@ pub(super) async fn open(context: &Context, arguments: &Open) -> Result<(), Fail
             remote,
         )
         .await?;
-        view.recorded.insert(change.path.clone(), entry);
+        match laid {
+            Laid::Written(entry) => {
+                view.recorded.insert(change.path.clone(), entry);
+            }
+            Laid::HeldBack(why) => tell_held_back(&change.path, &why),
+        }
     }
     view.save()
 }
@@ -366,7 +400,7 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
             };
             view.recorded.insert(path.to_owned(), entry.clone());
             view.save()?;
-            lay_out(
+            let laid = lay_out(
                 &context.http,
                 &context.cache,
                 &view,
@@ -375,6 +409,12 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
                 remote,
             )
             .await?;
+            if let Laid::HeldBack(why) = laid {
+                // Not laid out, so not recorded: no snapshot sends it as removed.
+                view.recorded.remove(path);
+                view.save()?;
+                tell_held_back(path, &why);
+            }
             Ok(())
         }
         (Some(_), None) | (None, _) => {
@@ -511,7 +551,7 @@ mod tests {
         grant: &TransferGrant,
         path: &str,
         target: &[u8],
-    ) -> Result<Entry, Failure> {
+    ) -> Result<Laid, Failure> {
         cache.keep(Address::of(target), target);
         let content = address(target);
         let remote = Remote {
@@ -524,21 +564,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lays_out_a_link_that_keeps_inside_the_view_and_refuses_one_that_climbs_out() {
+    async fn lays_out_a_link_that_keeps_inside_the_view_and_holds_back_one_that_climbs_out() {
         let work = std::env::temp_dir().join(format!("ch-link-test-{}", std::process::id()));
         let (cache, view, grant) = cached_view(&work);
 
         let out = lay_link(&cache, &view, &grant, "lib/out", b"../../etc").await;
-        assert!(out.is_err());
+        assert!(
+            matches!(out, Ok(Laid::HeldBack(HeldBack::Link(_)))),
+            "{out:?}"
+        );
         assert!(std::fs::symlink_metadata(view.root.join("lib/out")).is_err());
         let root = lay_link(&cache, &view, &grant, "lib/root", b"/etc").await;
-        assert!(root.is_err());
+        assert!(
+            matches!(root, Ok(Laid::HeldBack(HeldBack::Link(_)))),
+            "{root:?}"
+        );
         assert!(std::fs::symlink_metadata(view.root.join("lib/root")).is_err());
 
         // The control: a target one level up from `lib/` is laid out as a link to it.
-        let entry = lay_link(&cache, &view, &grant, "lib/up", b"../b")
+        let Laid::Written(entry) = lay_link(&cache, &view, &grant, "lib/up", b"../b")
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("lib/up was held back");
+        };
         assert_eq!(entry.kind, Kind::Symlink);
         assert_eq!(entry.content, address(b"../b"));
         assert_eq!(
@@ -549,7 +598,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writes_no_file_through_a_link_in_place_of_a_directory() {
+    async fn holds_back_a_file_under_a_link_in_place_of_a_directory() {
         let work = std::env::temp_dir().join(format!("ch-through-test-{}", std::process::id()));
         let (cache, view, grant) = cached_view(&work);
         let http = Client::new();
@@ -567,7 +616,10 @@ mod tests {
         };
 
         let through = lay_out(&http, &cache, &view, "out/a.txt", Kind::Regular, remote).await;
-        assert!(through.is_err());
+        assert!(
+            matches!(through, Ok(Laid::HeldBack(HeldBack::ThroughALink))),
+            "{through:?}"
+        );
         assert!(std::fs::symlink_metadata(outside.join("a.txt")).is_err());
         // The control: the same file under a real directory is written.
         lay_out(&http, &cache, &view, "in/a.txt", Kind::Regular, remote)

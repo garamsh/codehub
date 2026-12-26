@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use layout_rule::entry::{self, HeldBack, Layout};
 use serde::{Deserialize, Serialize};
 
 use crate::command::address;
@@ -167,16 +168,28 @@ pub(crate) fn link_bytes(full: &Path) -> Result<Vec<u8>, Failure> {
         .map_err(|error| failure(full, &error))
 }
 
+/// The parts of the repository path `path`, for the layout rules.
+pub(crate) fn parts(path: &str) -> Vec<&[u8]> {
+    path.split('/').map(str::as_bytes).collect()
+}
+
 /// Lays out at `target`, the view's `path`, a symbolic link to `bytes`, by way of `staging` on the
 /// same file system, so that what stood at `target` is replaced whole and never followed. A target
-/// the format refuses (ADR 0107) is not laid out: it could lead out of the view.
+/// that breaks the rule (ADR 0107) is held back, and why is returned: it could lead out of the
+/// view.
 ///
 /// # Errors
 ///
-/// Fails where the target breaks the rule, or the link cannot be made.
-pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> Result<(), Failure> {
-    let depth = path.split('/').count().saturating_sub(1);
-    link_target::check(bytes, depth).map_err(|error| Failure::Other(format!("{path}: {error}")))?;
+/// Fails where the link cannot be made.
+pub(crate) fn link(
+    target: &Path,
+    path: &str,
+    bytes: &[u8],
+    staging: &Path,
+) -> Result<Option<HeldBack>, Failure> {
+    if let Layout::HoldBack(why) = entry::lay_out(&parts(path), entry::Kind::Link, Some(bytes)) {
+        return Ok(Some(why));
+    }
     if let Some(parent) = staging.parent() {
         fs::create_dir_all(parent).map_err(|error| failure(parent, &error))?;
     }
@@ -191,7 +204,8 @@ pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> R
         // The failure to report is the rename's.
         let _ = fs::remove_file(staging);
         failure(target, &error)
-    })
+    })?;
+    Ok(None)
 }
 
 /// Writes `bytes` at `path` of the view at `root` as a file of `kind`: a file with the mode it
@@ -199,12 +213,16 @@ pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> R
 ///
 /// # Errors
 ///
-/// Fails where the path is not one a view holds or the file cannot be written.
+/// Fails where the path is not one a view holds, the layout rules hold it back (ADR 0112) or the
+/// file cannot be written.
 pub fn write_file(root: &Path, path: &str, kind: Kind, bytes: &[u8]) -> Result<(), Failure> {
     let target = target_path(root, path)?;
     if kind == Kind::Symlink {
         let staging = root.join(STATE_DIRECTORY).join("link");
-        return link(&target, path, bytes, &staging);
+        return match link(&target, path, bytes, &staging)? {
+            Some(why) => Err(Failure::Other(format!("{path} was not laid out: {why}"))),
+            None => Ok(()),
+        };
     }
     fs::write(&target, bytes).map_err(|error| failure(&target, &error))?;
     set_mode(&target, kind)
@@ -399,6 +417,58 @@ impl View {
             .range(start.clone()..)
             .next()
             .is_some_and(|(held, _)| held.starts_with(&start))
+    }
+
+    /// Why the layout rules hold `path`, of `kind`, back (ADR 0112), judged before it is fetched:
+    /// a path no filesystem should be given, one under a link that stands in a directory's place,
+    /// or one the filesystem takes for a path the view already holds under another name. A link's
+    /// target is judged once fetched ([`link`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails where the view's files cannot be looked at.
+    pub fn held_back(&self, path: &str, kind: Kind) -> Result<Option<HeldBack>, Failure> {
+        let kind = match kind {
+            Kind::Regular => entry::Kind::File,
+            Kind::Executable => entry::Kind::Executable,
+            Kind::Symlink => entry::Kind::Link,
+        };
+        if let Layout::HoldBack(why) = entry::lay_out(&parts(path), kind, None) {
+            return Ok(Some(why));
+        }
+        let mut at = self.root.clone();
+        let above: Vec<Component<'_>> = Path::new(path).components().collect();
+        for part in above.split_last().map_or(&[][..], |(_, above)| above) {
+            at.push(part);
+            match fs::symlink_metadata(&at) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Ok(Some(HeldBack::ThroughALink));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(failure(&at, &error)),
+            }
+        }
+        let taken =
+            layout_rule::disk::taken(&self.root, Path::new(path), |relative| self.knows(relative))
+                .map_err(|error| failure(&self.root.join(path), &error))?;
+        Ok(taken.then_some(HeldBack::Taken))
+    }
+
+    /// Whether the view knows `relative` to stand on disk under its own name: a file it recorded
+    /// or its base holds, or a directory above one.
+    fn knows(&self, relative: &Path) -> bool {
+        let Some(path) = relative.to_str() else {
+            return false;
+        };
+        let start = format!("{path}/");
+        [&self.recorded, &self.base_files].iter().any(|files| {
+            files.contains_key(path)
+                || files
+                    .range(start.clone()..)
+                    .next()
+                    .is_some_and(|(held, _)| held.starts_with(&start))
+        })
     }
 
     /// What the view holds at `path` now: `None` where there is no such file.

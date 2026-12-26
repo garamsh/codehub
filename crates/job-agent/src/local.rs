@@ -1,6 +1,7 @@
 //! Runs a job's command as a process of the agent's machine, in a directory of its own, with the
 //! job's files fetched into it, and collects what the command left.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -12,6 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chunking::ChunkList;
+use layout_rule::disk;
+use layout_rule::entry::{self, HeldBack, Kind, Layout};
 use object_cache::ObjectCache;
 use rustix::process::{Pid, Signal};
 use sha2::{Digest, Sha256};
@@ -221,13 +224,22 @@ impl LocalExecutor {
             }
             fetched = self.fetch_all(job, dir, counts) => fetched,
         };
-        fetched?;
-        let mut execution = self.command(job, dir, stop).await?;
+        let held = fetched?;
+        // An entry held back fails nothing: the job's output and the agent's log name each one.
+        let notices: Vec<String> = held
+            .iter()
+            .map(|(path, why)| {
+                eprintln!("job {}: {path} was not laid out: {why}", job.id);
+                format!("codehub: {path} was not laid out: {why}\n")
+            })
+            .collect();
+        let held: HashSet<String> = held.iter().map(|(path, _)| path.to_string()).collect();
+        let mut execution = self.command(job, dir, stop, &notices).await?;
         match (&job.run, execution.end) {
             (None, End::Exited(0)) => execution.produced = collect_produced(dir, job).await?,
             (Some(run), End::Exited(_)) => {
                 execution.produced = collect_produced(dir, job).await?;
-                let (changes, refused) = changes(dir, job, run).await?;
+                let (changes, refused) = changes(dir, job, run, &held).await?;
                 if let Some(outcome) = &mut execution.run {
                     outcome.changes = changes;
                     outcome.refused = refused;
@@ -276,14 +288,21 @@ impl LocalExecutor {
         }
     }
 
+    /// Lays the job's files out into `dir`, and its run's caches at their paths, and says which
+    /// were held back, and why: an entry not safe to write is skipped and the rest laid out
+    /// (ADR 0112).
     async fn fetch_all(
         &self,
         job: &Job,
         dir: &Path,
         counts: &mut ObjectCounts,
-    ) -> Result<(), ExecutorError> {
+    ) -> Result<Vec<(RelativePath, HeldBack)>, ExecutorError> {
+        let mut made = Made::default();
+        let mut held = Vec::new();
         for file in &job.files {
-            self.fetch(job, file, dir, counts).await?;
+            if let Some(why) = self.fetch(job, file, dir, dir, &mut made, counts).await? {
+                held.push((file.path.clone(), why));
+            }
         }
         for cache in job.run.iter().flat_map(|run| &run.caches) {
             // A link of the job's files in the cache path's place would lead its files elsewhere.
@@ -301,8 +320,16 @@ impl LocalExecutor {
                     path: cache.path.to_string(),
                     reason: error.to_string(),
                 })?;
+            made.add(dir, &base);
             for file in &cache.files {
-                self.fetch(job, file, &base, counts).await?;
+                if let Some(why) = self.fetch(job, file, dir, &base, &mut made, counts).await? {
+                    let path = format!("{}/{}", cache.path, file.path);
+                    let path = path
+                        .parse()
+                        .map_err(|error| download_failed(&file.path, &error))?;
+                    held.push((path, why));
+                    continue;
+                }
                 if file.symlink {
                     // A link's own time is not set: setting it would set its target's.
                     continue;
@@ -316,32 +343,58 @@ impl LocalExecutor {
                     })?;
             }
         }
-        Ok(())
+        Ok(held)
     }
 
-    /// Writes the file into `dir`, putting a chunked one together from its chunks and making a
-    /// link where it is one. Nothing is written through a link.
+    /// Writes the file into `base`, under the job's directory `dir`, putting a chunked one
+    /// together from its chunks and making a link where it is one, unless the layout rules hold
+    /// it back (ADR 0112), which it then says why. Nothing is written through a link, nor under a
+    /// name the filesystem takes for one already laid out.
     async fn fetch(
         &self,
         job: &Job,
         file: &JobFile,
         dir: &Path,
+        base: &Path,
+        made: &mut Made,
         counts: &mut ObjectCounts,
-    ) -> Result<(), ExecutorError> {
-        let target = dir.join(file.path.as_path());
+    ) -> Result<Option<HeldBack>, ExecutorError> {
+        let target = base.join(file.path.as_path());
         let path = &file.path;
         let failed = |error: std::io::Error| download_failed(path, &error);
-        if matches!(place(dir, path).await?, Place::Linked) {
-            return Err(download_failed(path, &THROUGH_A_LINK));
+        let parts: Vec<&[u8]> = path
+            .as_path()
+            .components()
+            .map(|part| part.as_os_str().as_bytes())
+            .collect();
+        let kind = match (file.symlink, file.executable) {
+            (true, _) => Kind::Link,
+            (false, true) => Kind::Executable,
+            (false, false) => Kind::File,
+        };
+        if let Layout::HoldBack(why) = entry::lay_out(&parts, kind, None) {
+            return Ok(Some(why));
+        }
+        if matches!(place(base, path).await?, Place::Linked) {
+            return Ok(Some(HeldBack::ThroughALink));
+        }
+        let relative = target.strip_prefix(dir).unwrap_or(&target);
+        if disk::taken(dir, relative, |at| made.holds(dir, at)).map_err(failed)? {
+            return Ok(Some(HeldBack::Taken));
         }
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(failed)?;
         }
         if file.symlink {
-            return self.fetch_link(job, file, &target, counts).await;
+            let held = self.fetch_link(job, file, &parts, &target, counts).await?;
+            if held.is_none() {
+                made.add(dir, &target);
+            }
+            return Ok(held);
         }
         self.fetch_object(path, file.address, &file.download, &target, counts)
             .await?;
+        made.add(dir, &target);
         if file.chunked {
             // Outside the job's directory, so that no file of the job can be in its place.
             let part = self.work_dir.join(format!("chunk-{}", job.id));
@@ -357,18 +410,20 @@ impl LocalExecutor {
         let mode = if file.executable { 0o755 } else { 0o644 };
         tokio::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
             .await
-            .map_err(failed)
+            .map_err(failed)?;
+        Ok(None)
     }
 
-    /// Makes `target` the link `file` is, to the target its object holds. A target the format
-    /// refuses (ADR 0107) is not laid out: it could lead out of the job's directory.
+    /// Makes `target` the link `file` is, at `parts`, to the target its object holds. A target
+    /// that breaks the rule (ADR 0107) is held back: it could lead out of the job's directory.
     async fn fetch_link(
         &self,
         job: &Job,
         file: &JobFile,
+        parts: &[&[u8]],
         target: &Path,
         counts: &mut ObjectCounts,
-    ) -> Result<(), ExecutorError> {
+    ) -> Result<Option<HeldBack>, ExecutorError> {
         let path = &file.path;
         if file.chunked {
             return Err(download_failed(path, &"a symbolic link is never chunked"));
@@ -385,11 +440,13 @@ impl LocalExecutor {
             );
         }
         let bytes = read.map_err(|error| download_failed(path, &error))?;
-        let depth = path.as_path().components().count().saturating_sub(1);
-        link_target::check(&bytes, depth).map_err(|error| download_failed(path, &error))?;
+        if let Layout::HoldBack(why) = entry::lay_out(parts, Kind::Link, Some(&bytes)) {
+            return Ok(Some(why));
+        }
         tokio::fs::symlink(OsStr::from_bytes(&bytes), target)
             .await
-            .map_err(|error| download_failed(path, &error))
+            .map_err(|error| download_failed(path, &error))?;
+        Ok(None)
     }
 
     /// Replaces the chunk list at `target` with the file it lists, by way of `part`. Each chunk
@@ -494,11 +551,14 @@ impl LocalExecutor {
         Ok(())
     }
 
+    /// Runs the job's command in `dir`, its output opened by `notices`: a check's in its output,
+    /// a run's in its standard error.
     async fn command(
         &self,
         job: &Job,
         dir: &Path,
         stop: &mut Stop,
+        notices: &[String],
     ) -> Result<Execution, ExecutorError> {
         let is_run = job.run.is_some();
         let (out_reader, out_writer) = std::io::pipe().map_err(ExecutorError::Spawn)?;
@@ -549,6 +609,13 @@ impl LocalExecutor {
         let margin = values.first().map_or(0, |longest| longest.len());
         let out_tail = Arc::new(Mutex::new(Tail::with_margin(limit, margin)));
         let err_tail = Arc::new(Mutex::new(Tail::with_limit(limit)));
+        {
+            let opened = if is_run { &err_tail } else { &out_tail };
+            let mut opened = opened.lock().unwrap_or_else(PoisonError::into_inner);
+            for notice in notices {
+                opened.push(notice.as_bytes());
+            }
+        }
         let mut drains = vec![tokio::spawn(read_into(
             pipe::Receiver::from_owned_fd(OwnedFd::from(out_reader))
                 .map_err(ExecutorError::Spawn)?,
@@ -726,11 +793,13 @@ async fn collect_produced(dir: &Path, job: &Job) -> Result<Produced, ExecutorErr
 }
 
 /// The run's changes to the workspace's files, and what it left that cannot be a change.
-/// A path under a cache path is never a change.
+/// A path under a cache path is never a change, nor a file `held` back and still absent: it was
+/// never laid out, so it is not deleted (ADR 0112).
 async fn changes(
     dir: &Path,
     job: &Job,
     run: &RunWork,
+    held: &HashSet<String>,
 ) -> Result<(Vec<Change>, Vec<String>), ExecutorError> {
     let under_cache = |path: &Path| {
         job.caches
@@ -751,6 +820,7 @@ async fn changes(
             continue;
         }
         match place(dir, &file.path).await? {
+            Place::Reached(None) if held.contains(&file.path.to_string()) => {}
             Place::Reached(None) => changes.push(Change::Deleted(file.path.clone())),
             Place::Linked => refused.push(file.path.to_string()),
             // A link is never written back (ADR 0051); one the run left as it was sent is no
@@ -831,6 +901,32 @@ async fn changes(
     refused.sort();
     refused.dedup();
     Ok((changes, refused))
+}
+
+/// The paths a layout wrote, files and the folders made for them, under the job's directory, by
+/// which [`disk::taken`] knows them without looking again.
+#[derive(Default)]
+struct Made(HashSet<PathBuf>);
+
+impl Made {
+    /// Records `target`, under `dir`, and every folder between them.
+    fn add(&mut self, dir: &Path, target: &Path) {
+        let mut at = target;
+        while at != dir && at.starts_with(dir) {
+            if !self.0.insert(at.to_path_buf()) {
+                break;
+            }
+            match at.parent() {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+    }
+
+    /// Whether `relative`, under `dir`, was written by the layout.
+    fn holds(&self, dir: &Path, relative: &Path) -> bool {
+        self.0.contains(&dir.join(relative))
+    }
 }
 
 /// Why a file is not written where a link stands in the way.
