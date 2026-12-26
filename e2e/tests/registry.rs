@@ -152,6 +152,35 @@ fn is_denied<T>(result: &Result<T, OciDistributionError>) -> bool {
     )
 }
 
+/// Waits until the registry answers its readiness probe with 200. `up --wait` returns once a
+/// container has started, as zot's has no healthcheck, and until zot listens Docker's port forward
+/// resets the connections it accepts.
+///
+/// # Panics
+///
+/// Panics, with the last answer or error, if the registry is not ready within 30 seconds.
+#[cfg(test)]
+async fn until_ready() {
+    let url = format!("{}/readyz", env("CODEHUB_TEST_REGISTRY_URL"));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let last = match client.get(&url).send().await {
+            Ok(response) if response.status() == StatusCode::OK => return,
+            Ok(response) => format!("answered {}", response.status()),
+            Err(error) => format!("{error:?}"),
+        };
+        assert!(
+            Instant::now() < deadline,
+            "the registry was not ready at {url}: {last}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// `token` with its signature made by a key the registry does not trust: the header and claims
 /// of `token` signed again with a P-256 key generated here.
 #[cfg(test)]
@@ -472,8 +501,8 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     assert_eq!(deleted.status(), StatusCode::ACCEPTED);
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
 
-    // Step 8: zot is started again in a new container over the same bucket, and the images are
-    // there: it keeps nothing of its own.
+    // Step 8: zot is started again in a new container over the same bucket, and once it is ready
+    // the images are there: it keeps nothing of its own.
     let compose = tokio::process::Command::new("docker")
         .args(["compose", "--env-file"])
         .arg(env("CODEHUB_E2E_COMPOSE_ENV"))
@@ -484,12 +513,10 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
         .status()
         .await
         .unwrap();
+    assert!(compose.success(), "zot was not started again: {compose}");
+    until_ready().await;
     let kept = pull(&bob, "acme/pushonly").await;
-    eprintln!(
-        "step 8: zot started again {compose}; acme/pushonly {:?}",
-        kept.as_ref().map(Vec::len)
-    );
-    assert!(compose.success());
+    eprintln!("step 8: acme/pushonly {:?}", kept.as_ref().map(Vec::len));
     assert_eq!(kept.unwrap(), LAYER);
 
     // Step 9: bob pushes, as `docker push` does, a Docker schema2 manifest of the image's blobs
