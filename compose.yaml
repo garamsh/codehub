@@ -13,6 +13,7 @@ name: codehub
 #   cerbos    18082   (AuthZEN 1.0 decision point, policy in dev/cerbos/policies)
 #   registry  18083   (profile `registry`, below: not part of the services above)
 #   registry-mtls  18085   (profile `registry`: zot serving SPIFFE mTLS)
+#   (18070 is the web role's in the browser test, e2e/tests/web.rs: no service of this file.)
 #
 # The profile `pg-modes` is a primary with a hot standby and PgBouncer, for `make test-pg-modes`; it
 # runs as its own project (CODEHUB_PG_MODES_PROJECT), because its test stops the primary.

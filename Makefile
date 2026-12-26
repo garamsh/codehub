@@ -13,7 +13,7 @@ TEST_ARGS ?=
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 BIN := $(CARGO_TARGET_DIR)/debug
 
-.PHONY: lint format test without-garam e2e e2e-garam test-pg-modes loadtest loadtest-smoke loadtest-rate build images ci mutants services services-down
+.PHONY: lint format test without-garam web e2e e2e-web e2e-garam test-pg-modes loadtest loadtest-smoke loadtest-rate build images ci mutants services services-down
 
 lint:
 	CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
@@ -36,6 +36,13 @@ test: services
 without-garam:
 	CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --no-default-features --locked --no-tests=fail -E 'package(codehub) and kind(lib)'
 
+# The app of web/ (ADR 0127), on the Node line web/.node-version names: installs the packages
+# package-lock.json pins, checks their format and lint (Biome, which counts the files it checked)
+# and their types, runs the unit tests (Vitest, which fails where it finds none) and builds the app
+# into web/dist, which the web role serves.
+web:
+	cd web && npm ci && npm run format && npm run types && npm test && npm run build
+
 # The compose and environment files the e2e stacks and tests name.
 CODEHUB_E2E_COMPOSE := $(CURDIR)/compose.yaml
 CODEHUB_E2E_COMPOSE_ENV := $(CURDIR)/dev/test.env
@@ -57,7 +64,14 @@ E2E_STACK := "$(BIN)/e2e-stack"
 # TEST_ARGS to run only them, as `make e2e TEST_ARGS=registry_`.
 e2e: export CODEHUB_REGISTRY_E2E_DIR := $(CARGO_TARGET_DIR)/registry-e2e
 e2e: build services
-	$(E2E_STACK) registry -- cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_)' $(TEST_ARGS)
+	$(E2E_STACK) registry -- cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'not test(garam_) and not test(pg_modes_) and not binary_id(e2e::web)' $(TEST_ARGS)
+
+# The browser tests (e2e/tests/web.rs): the built codehub as the API and the web role against the
+# check services' Dex, serving the app `web` built, and the tests of web/e2e run by Playwright in
+# its Chromium, which it installs first. `e2e` leaves them out.
+e2e-web: build services web
+	cd web && npx playwright install chromium
+	cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::web)'
 
 # The e2e tests whose names contain garam_ run against garam's published images, compose.garam.yaml,
 # which the garam-e2e workflow alone may pull, so `e2e` skips them and this target runs them as a
@@ -145,7 +159,7 @@ images:
 ci:
 	$(MAKE) -j2 services ci-compile
 	$(MAKE) helm-check
-	$(MAKE) test without-garam e2e test-pg-modes loadtest-smoke
+	$(MAKE) web test without-garam e2e e2e-web test-pg-modes loadtest-smoke
 
 # Lints the chart (deploy/helm/codehub), renders it for each set of values in its ci/ directory and
 # reports how many sets and objects (a set that renders no object fails), then asserts what the

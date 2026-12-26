@@ -7,3 +7,5 @@ dev
 docs
 .env
 .env.*
+web/node_modules
+web/dist

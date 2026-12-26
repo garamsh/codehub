@@ -52,12 +52,17 @@ staticClients:
     redirectURIs:
       - http://127.0.0.1/callback
   # The resource server: its client id is the access-token audience. The
-  # clients above request it with the scope audience:server:client_id:codehub.
+  # clients above request it with the scope audience:server:client_id:codehub,
+  # which Dex adds to their own id in `aud`. The web role signs in as this
+  # client, a public one using PKCE, since a token Dex issues to it is the only
+  # one whose `aud` is codehub's alone (ADR 0127); its callback is
+  # CODEHUB_TEST_WEB_URL's.
   - id: codehub
     name: codehub
-    secret: codehub-resource-secret
+    public: true
     redirectURIs:
       - http://127.0.0.1/callback
+      - http://localhost:18070/auth/callback
     trustedPeers:
       - ch
       - codehub-test

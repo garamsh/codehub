@@ -604,6 +604,7 @@ fn clears(answer: &reqwest::Response, name: &str) -> bool {
 #[tokio::test]
 async fn signs_in_and_out_and_sends_the_issuer_the_code_flow_with_pkce() {
     let harness = Harness::start().await;
+    let before = crate::unix_now();
     let started = harness.begin("/orgs/o/repos/r").await;
     let request = reqwest::Url::parse(&started.location).unwrap();
     assert_eq!(request.path(), "/authorize");
@@ -645,6 +646,9 @@ async fn signs_in_and_out_and_sends_the_issuer_the_code_flow_with_pkce() {
     let session: Value = session.json().await.unwrap();
     assert_eq!(session["name"], "Ada Lovelace");
     assert_eq!(session["garam_url"], "https://garam.test");
+    // The access token's expiry, which the fake issuer sets 300 seconds after it signs.
+    let expires_at = session["expires_at"].as_i64().unwrap();
+    assert!((before + 300..=crate::unix_now() + 300).contains(&expires_at));
 
     let out = harness.post("/auth/logout", &cookie, ORIGIN).await;
     assert_eq!(out.status(), StatusCode::NO_CONTENT);
