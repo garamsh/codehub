@@ -1,6 +1,6 @@
 //! The shipped `codehub` binary's metrics, traces and log (ADR 0056) against the services the
 //! checks run (`dev/test.env`): the scrape after a landing and a queued check, the spans a request
-//! exports to a collector, and the log line a request leaves.
+//! exports to a collector, the log line a request leaves, and the line that says why one failed.
 
 #[cfg(test)]
 pub mod common;
@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::{HeaderMap, header};
 use axum::routing::post;
 use common::{Client, Server, TestDatabase, token};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 const BOUND: Duration = Duration::from_secs(20);
@@ -290,4 +291,119 @@ async fn a_server_with_no_collector_still_names_the_trace_in_its_log() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert!(named, "{:?}", server.stdout_lines());
+}
+
+/// The access token the decision point's token endpoint issues.
+const DECISION_TOKEN: &str = "decision-point-token-5f2c";
+
+/// A token endpoint that issues [`DECISION_TOKEN`], and a decision point that refuses every
+/// evaluation with 400, as garam refuses an action its policy schema does not hold, keeping the
+/// `Authorization` header each evaluation came with; returns their base URL.
+#[cfg(test)]
+async fn refusing_decision_point(bearers: Arc<Mutex<Vec<String>>>) -> String {
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                axum::Json(json!({
+                    "access_token": DECISION_TOKEN, "token_type": "Bearer", "expires_in": 3600
+                }))
+            }),
+        )
+        .route(
+            "/access/v1/evaluation",
+            post(
+                |State(bearers): State<Arc<Mutex<Vec<String>>>>, headers: HeaderMap| async move {
+                    if let Some(bearer) = headers.get(header::AUTHORIZATION) {
+                        bearers
+                            .lock()
+                            .unwrap()
+                            .push(bearer.to_str().unwrap().to_owned());
+                    }
+                    (StatusCode::BAD_REQUEST, "unknown action")
+                },
+            ),
+        )
+        .with_state(bearers);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    url
+}
+
+/// The first line `server` logs at `ERROR`, waited for within the bound.
+#[cfg(test)]
+async fn first_error(server: &Server) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let error = server
+            .stdout_lines()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["level"] == "ERROR");
+        if let Some(error) = error {
+            return error;
+        }
+        assert!(Instant::now() < until, "{:?}", server.stdout_lines());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_decision_point_that_refuses_or_is_down_is_logged_with_the_action_and_why_and_no_token() {
+    let bearers = Arc::new(Mutex::new(Vec::new()));
+    let stub = refusing_decision_point(Arc::clone(&bearers)).await;
+    let secret = "decision-point-client-secret-91d0";
+    // Nothing listens on the discard port.
+    for (decision_point, why) in [
+        (stub.clone(), "400 Bad Request"),
+        ("http://127.0.0.1:9".to_owned(), "Connection refused"),
+    ] {
+        let database = TestDatabase::new().await;
+        let token_endpoint = format!("{stub}/token");
+        let server = Server::start_with(
+            &database,
+            &[
+                ("CODEHUB_AUTHORISATION", "authzen"),
+                ("CODEHUB_AUTHZEN_URL", &decision_point),
+                ("CODEHUB_AUTHZEN_TOKEN_ENDPOINT", &token_endpoint),
+                ("CODEHUB_AUTHZEN_CLIENT_ID", "codehub"),
+                ("CODEHUB_AUTHZEN_CLIENT_SECRET", secret),
+            ],
+        );
+        let token = token("alice").await;
+        let alice = Client::new(&server.base, Some(token.clone()));
+
+        let (status, problem) = alice
+            .send(Method::POST, "/v1/orgs", Some(json!({"name": "acme"})))
+            .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(problem["detail"], "the server failed");
+
+        let error = first_error(&server).await;
+        assert_eq!(error["span"]["name"], "http.request", "{error}");
+        assert_eq!(error["fields"]["status"], 500, "{error}");
+        let cause = error["fields"]["cause"].as_str().unwrap_or_default();
+        for named in [
+            "deciding create_organisation",
+            &format!("{decision_point}/access/v1/evaluation"),
+            why,
+        ] {
+            assert!(cause.contains(named), "{named} is not in {cause}");
+        }
+        let lines = server.stdout_lines().join("\n");
+        for (what, held) in [
+            ("the caller's token", token.as_str()),
+            ("the decision point's token", DECISION_TOKEN),
+            ("the client secret", secret),
+        ] {
+            assert!(!lines.contains(held), "{what} is logged: {lines}");
+        }
+    }
+    // The control: the refusing decision point was asked with its token, so the token's absence
+    // from the log is the log's own.
+    assert_eq!(
+        *bearers.lock().unwrap(),
+        [format!("Bearer {DECISION_TOKEN}")]
+    );
 }
