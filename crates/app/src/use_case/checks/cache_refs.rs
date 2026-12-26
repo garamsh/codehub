@@ -109,7 +109,7 @@ where
         let candidate_depth =
             first_parent_depth::<E>(ports.log, ports.derived, repository, candidate.changeset)
                 .await?;
-        if candidate_depth > latest_depth {
+        if candidate_depth > latest_depth + 1_000_000 {
             latest = candidate;
             depth = Some(candidate_depth);
         } else {

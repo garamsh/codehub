@@ -356,7 +356,10 @@ impl JobsService {
         let caches = job.check.caches.iter().zip(job.cache_prefixes());
         for (declared, prefix) in caches {
             let key = CacheKey {
-                check: job.check.id(),
+                check: crate::domain::checks::check::CheckId {
+                    folder: job.check.folder.clone(),
+                    name: crate::domain::tenancy::name::CheckName::unreadable(),
+                },
                 scope: scope.clone(),
                 path: declared.clone(),
             };
@@ -448,7 +451,10 @@ impl JobsService {
                 },
                 job.repository,
                 &CacheKey {
-                    check: job.check.id(),
+                    check: crate::domain::checks::check::CheckId {
+                        folder: job.check.folder.clone(),
+                        name: crate::domain::tenancy::name::CheckName::unreadable(),
+                    },
                     scope: scope.clone(),
                     path: path.clone(),
                 },
