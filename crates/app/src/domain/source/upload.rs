@@ -1,5 +1,5 @@
-//! Uploads and holds (ADR 0113): the id of one upload's own key, and who holds the content a caller
-//! uploaded.
+//! Uploads and holds (ADR 0113): the id of one upload's own key, the id of a large file's
+//! registration, and who holds the content a caller uploaded.
 
 use std::fmt;
 use std::str::FromStr;
@@ -33,7 +33,7 @@ impl fmt::Display for UploadId {
     }
 }
 
-/// Why text is not an upload id.
+/// Why text is not an upload id or a registered file's id.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UploadIdError {
     /// The text is not 32 digits; carries its length in bytes.
@@ -45,11 +45,10 @@ pub enum UploadIdError {
 impl fmt::Display for UploadIdError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Length(length) => write!(f, "an upload id has 32 hex digits, not {length}"),
-            Self::InvalidDigit(byte) => write!(
-                f,
-                "an upload id holds lowercase hex digits, not byte {byte:#04x}"
-            ),
+            Self::Length(length) => write!(f, "an id has 32 hex digits, not {length}"),
+            Self::InvalidDigit(byte) => {
+                write!(f, "an id holds lowercase hex digits, not byte {byte:#04x}")
+            }
         }
     }
 }
@@ -66,20 +65,64 @@ impl FromStr for UploadId {
     /// [`UploadIdError::Length`] where the text is not 32 bytes long, and
     /// [`UploadIdError::InvalidDigit`] where a byte is not `0`-`9` or `a`-`f`.
     fn from_str(text: &str) -> Result<Self, UploadIdError> {
-        if text.len() != 32 {
-            return Err(UploadIdError::Length(text.len()));
-        }
-        let digit = |byte: u8| match byte {
-            b'0'..=b'9' => Ok(byte - b'0'),
-            b'a'..=b'f' => Ok(byte - b'a' + 10),
-            _ => Err(UploadIdError::InvalidDigit(byte)),
-        };
-        let mut bytes = [0_u8; 16];
-        let (pairs, _) = text.as_bytes().as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = digit(*high)? << 4 | digit(*low)?;
-        }
-        Ok(Self(bytes))
+        sixteen_bytes(text).map(Self)
+    }
+}
+
+/// The 16 bytes that 32 lowercase hex digits write.
+fn sixteen_bytes(text: &str) -> Result<[u8; 16], UploadIdError> {
+    if text.len() != 32 {
+        return Err(UploadIdError::Length(text.len()));
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(UploadIdError::InvalidDigit(byte)),
+    };
+    let mut bytes = [0_u8; 16];
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = digit(*high)? << 4 | digit(*low)?;
+    }
+    Ok(bytes)
+}
+
+/// The random id of a holder's registration of a file above 8 MiB (ADR 0113 "Large files"), which
+/// it asks after the file by. It is written and read as an [`UploadId`] is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RegisteredFileId([u8; 16]);
+
+impl RegisteredFileId {
+    /// The id made of `bytes`.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// The id's 16 bytes.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl fmt::Display for RegisteredFileId {
+    /// 32 lowercase hex digits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl FromStr for RegisteredFileId {
+    type Err = UploadIdError;
+
+    /// Parses what [`Display`](fmt::Display) writes.
+    ///
+    /// # Errors
+    ///
+    /// As for an [`UploadId`].
+    fn from_str(text: &str) -> Result<Self, UploadIdError> {
+        sixteen_bytes(text).map(Self)
     }
 }
 

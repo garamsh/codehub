@@ -13,7 +13,10 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 
-use adapter_http::{AcceptRate, Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
+use adapter_http::{
+    AcceptRate, Admission, ApiState, InFlight, Limits, Pause, RunnerSettings,
+    registration_body_bytes,
+};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::access::actor::{Act, ActEntry};
@@ -30,8 +33,11 @@ use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::port::driving::access::authentication::Authentication;
 use app::port::driving::access::members::Members;
+use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::use_case::source::large_files::LargeFileNaming;
+use app::use_case::source::upload::UploadPorts;
 use serde_json::json;
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, RealTime};
 use test_support::{MemoryDeployment, Taught};
 
 pub use test_support::{ChUser, Run, env, unique};
@@ -77,10 +83,15 @@ pub struct Server {
     url: String,
     stores: Arc<Stores>,
     uploads: Uploads,
+    requests: Requests,
 }
 
 /// The addresses upload grants were asked for.
 type Uploads = Arc<Mutex<Vec<String>>>;
+
+/// The requests of the user API's uploads, each as its method and its path from `/uploads` on, in
+/// the order they came.
+type Requests = Arc<Mutex<Vec<String>>>;
 
 /// Serves the API on a port of `127.0.0.1` for as long as the test runs.
 ///
@@ -157,7 +168,24 @@ async fn bind(
     let mut assembly = stores.assembly();
     let objects = Arc::new(objects);
     assembly.objects = objects.clone();
-    assembly.incoming = objects;
+    assembly.incoming = objects.clone();
+    // The `worker`'s naming of large files, which a server deployed beside a worker has.
+    let naming = LargeFileNaming {
+        ports: UploadPorts {
+            incoming: objects.clone(),
+            objects,
+            marks: assembly.marks.clone(),
+            holds: assembly.holds.clone(),
+        },
+        environment: Arc::new(RealTime),
+    };
+    tokio::spawn(async move {
+        loop {
+            if !naming.step().await.unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    });
     assembly.identity = identity;
     assembly.max_upload_size = MAX_UPLOAD_SIZE;
     let router = adapter_http::router(ApiState {
@@ -189,12 +217,16 @@ async fn bind(
             in_flight: InFlight::new(NonZeroUsize::MIN.saturating_add(9_999)),
             request_timeout: Duration::from_secs(60),
             body_bytes: 1 << 20,
+            registrations: InFlight::new(NonZeroUsize::MIN),
+            registration_bytes: registration_body_bytes(DEFAULT_MAX_FILE_SIZE),
         },
         npm: None,
         public_url: None,
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));
+    let requests = Requests::default();
+    let router = router.layer(middleware::from_fn_with_state(requests.clone(), seen));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -202,7 +234,20 @@ async fn bind(
         url,
         stores,
         uploads,
+        requests,
     }
+}
+
+async fn seen(State(requests): State<Requests>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if let Some(at) = path
+        .find("/uploads")
+        .filter(|_| path.starts_with("/v1/orgs/"))
+    {
+        let seen = format!("{} {}", request.method(), &path[at..]);
+        requests.lock().unwrap().push(seen);
+    }
+    next.run(request).await
 }
 
 async fn record(State(uploads): State<Uploads>, request: Request, next: Next) -> Response {
@@ -242,6 +287,17 @@ impl Server {
     #[must_use]
     pub fn take_uploads(&self) -> Vec<String> {
         std::mem::take(&mut self.uploads.lock().unwrap())
+    }
+
+    /// The requests of the user API's uploads since the last call, each as its method and path
+    /// with the repository's part left out (`POST /uploads/accept`), in the order they came.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a request of the server panicked while recording.
+    #[must_use]
+    pub fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.requests.lock().unwrap())
     }
 
     /// A user named `name` whose credential the server accepts, logged in through a state file

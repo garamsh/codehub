@@ -351,19 +351,20 @@ impl RunJobs {
             .chain(&report.stderr)
             .map(|stream| stream.address)
             .collect();
-        let changed = report
+        let changed: Vec<(&Path, File)> = report
             .changes
             .iter()
             .filter_map(|(path, change)| match change {
                 Change::File(file) => Some((path, *file)),
                 Change::Deletion => None,
-            });
+            })
+            .collect();
         let files: Vec<(&Path, File)> = report
             .outputs
             .iter()
             .chain(&report.caches)
             .map(|file| (&file.path, file.file))
-            .chain(changed)
+            .chain(changed.iter().copied())
             .collect();
         // A runner's report names no object, and is answered without reading what the run was
         // sent.
@@ -390,7 +391,7 @@ impl RunJobs {
                 return Ok(false);
             }
         }
-        Ok(first_defect(
+        if first_defect(
             &*self.objects,
             &*self.marks,
             repository,
@@ -399,7 +400,15 @@ impl RunJobs {
             &nameable,
         )
         .await?
-        .is_none())
+        .is_some()
+        {
+            return Ok(false);
+        }
+        // Its outputs and caches are not source (ADR 0113 "Layout"); its changes are.
+        Ok(nameable
+            .first_unregistered(repository, changed.iter().map(|(_, file)| *file))
+            .await?
+            .is_none())
     }
 
     /// The workspace of `held`'s principal, where it is still the instance `held` started in.

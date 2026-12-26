@@ -308,7 +308,8 @@ pub(crate) struct Recording<'a> {
 /// Requires that every file `edits` records in `draft` may enter a tree, with its content and
 /// chunks in `repository`'s object store and each one the draft may name (ADR 0113), so that a
 /// snapshot applies whole or not at all. Content the draft does not hold, or does not read at the
-/// path it is recorded at, is missing whether or not it is stored.
+/// path it is recorded at, is missing whether or not it is stored; so is a file above 8 MiB that
+/// the `worker` has not named for the draft (ADR 0113 "Large files").
 pub(crate) async fn require_uploaded(
     ports: &Recording<'_>,
     repository: RepositoryId,
@@ -339,11 +340,20 @@ pub(crate) async fn require_uploaded(
     .await
     .map_err(WorkspaceError::from)?;
     match defect {
-        None => Ok(()),
         Some((_, Defect::Missing(address))) => Err(WorkspaceError::ObjectMissing(address).into()),
         Some((file, Defect::Refused(refusal))) => {
             Err(WorkspaceError::FileRefused(file.content, refusal).into())
         }
+        // Asked once each file may enter a tree, so that a list that breaks a rule is refused as
+        // such and not as unnamed.
+        None => match nameable
+            .first_unregistered(repository, files.iter().map(|(_, file)| *file))
+            .await
+            .map_err(WorkspaceError::from)?
+        {
+            Some(list) => Err(WorkspaceError::ObjectMissing(list).into()),
+            None => Ok(()),
+        },
     }
 }
 
@@ -368,6 +378,18 @@ async fn readable(
         .filter(|(_, file)| file.chunked || !held.contains(&file.content))
         .map(|(path, _)| *path)
         .collect();
+    readable_at(ports, repository, draft, wanted).await
+}
+
+/// What `draft` reads at `wanted` where the caller may read it: the file the draft holds at each
+/// path, and the one its base holds there, or `main` where the draft is not open; for a chunked
+/// one, its chunks too.
+pub(crate) async fn readable_at(
+    ports: &Recording<'_>,
+    repository: RepositoryId,
+    draft: &DraftId,
+    wanted: Vec<&Path>,
+) -> Result<BTreeSet<Address>, SourceControlError> {
     let mut readable = BTreeSet::new();
     if wanted.is_empty() {
         return Ok(readable);

@@ -48,7 +48,9 @@ mod tests {
                 "/v1/job/{id}/result",
                 "/v1/job/{id}/secrets",
                 "/v1/job/{id}/uploads",
-                "/v1/job/{id}/uploads/accept"
+                "/v1/job/{id}/uploads/accept",
+                "/v1/job/{id}/uploads/files",
+                "/v1/job/{id}/uploads/files/{file}"
             ]
         );
         let codehub_paths = paths(&codehub);

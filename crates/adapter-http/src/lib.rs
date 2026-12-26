@@ -53,7 +53,7 @@ use crate::problem::Problem;
 pub use crate::extract::Workload;
 pub use crate::jwks::JobKeys;
 pub use crate::npm::{NpmRegistry, Publishing};
-pub use crate::overload::{AcceptRate, Admission, InFlight, Limits};
+pub use crate::overload::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 
 /// The dependencies the readiness probe asks about.
 #[async_trait]
@@ -184,6 +184,8 @@ routes! {
         put(members::make_public), delete(members::make_private);
     "/v1/orgs/{org}/repos/{repo}/uploads" => post(source_control::request_uploads);
     "/v1/orgs/{org}/repos/{repo}/uploads/accept" => post(source_control::accept_uploads);
+    "/v1/orgs/{org}/repos/{repo}/uploads/files" => post(source_control::register_file);
+    "/v1/orgs/{org}/repos/{repo}/uploads/files/{id}" => get(source_control::registered_file);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{*path}" =>
         put(source_control::stage_file), delete(source_control::stage_deletion);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}" =>
@@ -265,6 +267,8 @@ routes! {
     "/v1/job/{id}" => get(job_api::describe);
     "/v1/job/{id}/uploads" => post(job_api::uploads);
     "/v1/job/{id}/uploads/accept" => post(job_api::accept_uploads);
+    "/v1/job/{id}/uploads/files" => post(job_api::register_file);
+    "/v1/job/{id}/uploads/files/{file}" => get(job_api::registered_file);
     "/v1/job/{id}/result" => post(job_api::report);
     "/v1/job/{id}/secrets" => get(secrets::job_secrets);
     "/v1/job/{id}/identity-token" => get(job_api::identity_token);

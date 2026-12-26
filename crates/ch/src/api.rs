@@ -14,7 +14,7 @@ use crate::wire::{
     Principal, PutReleaseRef, Ref, RefList, Repository, Run, RunFiles, Runner, Runners, Snapshot,
     StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants, Workspace,
 };
-use crate::wire::{DraftAcceptance, DraftUploads};
+use crate::wire::{DraftAcceptance, DraftFileRegistration, DraftUploads, RegisteredFile};
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
 #[must_use]
@@ -313,12 +313,55 @@ impl<'a> Api<'a> {
         acceptance: &DraftAcceptance,
     ) -> Result<UploadAcceptance, Failure> {
         let path = format!("{}/uploads/accept", repo_path(repository));
+        self.post_when_free(&path, acceptance).await
+    }
+
+    /// Registers `registration`'s file above 8 MiB for its draft, for the server to name (ADR
+    /// 0126). An answer of 429 or 503 is asked again as an acceptance is.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn register_file(
+        &self,
+        repository: &RepositoryRef,
+        registration: &DraftFileRegistration,
+    ) -> Result<RegisteredFile, Failure> {
+        let path = format!("{}/uploads/files", repo_path(repository));
+        self.post_when_free(&path, registration).await
+    }
+
+    /// Where the file `id` the caller registered stands, the server holding the read up to `wait`
+    /// seconds while it is pending.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn registered_file(
+        &self,
+        repository: &RepositoryRef,
+        id: &str,
+        wait: u64,
+    ) -> Result<RegisteredFile, Failure> {
+        let path = format!(
+            "{}/uploads/files/{}?wait={wait}",
+            repo_path(repository),
+            encode(id)
+        );
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
+            .await
+    }
+
+    /// POSTs `body` to `path`; an answer of 429 or 503 is asked again, after the `Retry-After` it
+    /// names, up to [`ACCEPT_TRIES`] times.
+    async fn post_when_free<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<R, Failure> {
         let mut tries = 1;
         loop {
-            let response = self
-                .build(Method::POST, &path, Some(acceptance))
-                .send()
-                .await?;
+            let response = self.build(Method::POST, path, Some(body)).send().await?;
             let status = response.status();
             let busy = matches!(
                 status,

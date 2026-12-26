@@ -8,6 +8,7 @@ rust-version.workspace = true
 api-spec = { path = "../api-spec" }
 app = { path = "../app" }
 async-trait.workspace = true
+chunking = { path = "../chunking" }
 axum = { workspace = true, features = ["json", "matched-path", "query"] }
 base64.workspace = true
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }

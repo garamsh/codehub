@@ -11,10 +11,11 @@ use app::domain::access::spiffe::SpiffeId;
 use app::domain::checks::job_token::JobToken;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::repository::RepositoryId;
-use axum::body::Bytes;
+use axum::body::{Bytes, HttpBody};
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -252,4 +253,28 @@ impl PrincipalBody {
     pub fn principal(&self) -> Result<PrincipalId, Problem> {
         parse("principal id", &self.principal)
     }
+}
+
+/// The bytes of `body`, of at most `limit`, gathered into one buffer as they arrive: a body
+/// collected in pieces and then joined is held twice while it is joined. For a route whose body
+/// may be larger than the limit of the settings, which reads it once it has checked the caller.
+///
+/// # Errors
+///
+/// A 413 problem past `limit`, and a 400 one where the body could not be read.
+pub(crate) async fn read_up_to(body: axum::body::Body, limit: usize) -> Result<Vec<u8>, Problem> {
+    let declared = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
+    if declared > limit {
+        return Err(Problem::payload_too_large());
+    }
+    let mut bytes = Vec::with_capacity(declared);
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| Problem::bad_request("the body could not be read"))?;
+        if chunk.len() > limit - bytes.len() {
+            return Err(Problem::payload_too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
