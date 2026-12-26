@@ -1082,6 +1082,63 @@ fn the_runner_gives_each_job_its_pool_image_resources_and_the_servers_cluster_ad
 }
 
 #[test]
+fn the_runner_gives_each_job_the_placement_and_size_limits_given_and_none_where_none_is() {
+    let placed = render(&[
+        "-f",
+        RUNNER_KUBERNETES,
+        "--set-json",
+        r#"runner.kubernetes.nodeSelector={"pool":"jobs"}"#,
+        "--set-json",
+        r#"runner.kubernetes.tolerations=[{"key":"jobs","operator":"Exists","effect":"NoSchedule"}]"#,
+        "--set",
+        "runner.kubernetes.priorityClassName=codehub-jobs",
+        "--set",
+        "runner.kubernetes.volumes.work=5Gi",
+        "--set",
+        "runner.kubernetes.volumes.cache=2Gi",
+    ]);
+    let runner = pod(&placed, "Deployment", "codehub-runner");
+    let json = |name: &str| -> serde_json::Value {
+        serde_json::from_str(variable(runner, name).unwrap()).unwrap()
+    };
+    assert_eq!(
+        json("CODEHUB_RUNNER_KUBERNETES_NODE_SELECTOR"),
+        serde_json::json!({"pool": "jobs"})
+    );
+    assert_eq!(
+        json("CODEHUB_RUNNER_KUBERNETES_TOLERATIONS"),
+        serde_json::json!([{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}])
+    );
+    for (name, given) in [
+        (
+            "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME",
+            "codehub-jobs",
+        ),
+        ("CODEHUB_RUNNER_KUBERNETES_WORK_SIZE_LIMIT", "5Gi"),
+        ("CODEHUB_RUNNER_KUBERNETES_CACHE_SIZE_LIMIT", "2Gi"),
+    ] {
+        assert_eq!(variable(runner, name), Some(given), "{name}");
+    }
+    // The runner's own pod is not placed by its jobs' values.
+    assert!(runner.get("nodeSelector").is_none() && runner.get("tolerations").is_none());
+    let unplaced = render(&["-f", RUNNER_KUBERNETES]);
+    let runner = pod(&unplaced, "Deployment", "codehub-runner");
+    assert_eq!(
+        variable(runner, "CODEHUB_RUNNER_KUBERNETES_POOL"),
+        Some("main")
+    );
+    for name in [
+        "CODEHUB_RUNNER_KUBERNETES_NODE_SELECTOR",
+        "CODEHUB_RUNNER_KUBERNETES_TOLERATIONS",
+        "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME",
+        "CODEHUB_RUNNER_KUBERNETES_WORK_SIZE_LIMIT",
+        "CODEHUB_RUNNER_KUBERNETES_CACHE_SIZE_LIMIT",
+    ] {
+        assert_eq!(variable(runner, name), None, "{name}");
+    }
+}
+
+#[test]
 fn the_job_network_policy_admits_no_ingress_and_no_egress_to_the_runner_or_the_api_server() {
     let objects = render(&["-f", RUNNER_KUBERNETES]);
     let policy = object(&objects, "NetworkPolicy", "codehub-runner-jobs");
@@ -1125,6 +1182,30 @@ fn the_job_network_policy_admits_no_ingress_and_no_egress_to_the_runner_or_the_a
             );
         }
     }
+    // The rule to the runner API opens its serving port alone, not the port that serves
+    // `/metrics`.
+    let server_rule = spec["egress"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|rule| {
+            rule["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/component"]
+                == "runnerApi"
+        })
+        .unwrap();
+    let ports: Vec<u64> = server_rule["ports"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|port| port["port"].as_u64().unwrap())
+        .collect();
+    let runner_api = pod(&objects, "Deployment", "codehub-runner-api");
+    let (http, metrics) = (
+        container_port(runner_api, "http").unwrap(),
+        container_port(runner_api, "metrics").unwrap(),
+    );
+    assert_eq!(ports, [http]);
+    assert_ne!(metrics, http);
     // DNS, the server's runner API, and the object store and the destination listed: no address
     // range beyond those, so the API server and the runner are not reached.
     destinations.sort();
@@ -1556,4 +1637,89 @@ fn gives_the_public_endpoint_of_the_object_store_to_the_api_alone() {
         ),
         None
     );
+}
+
+/// The port named `name` of the first container of `pod`, none where it has none.
+#[cfg(test)]
+fn container_port(pod: &Value, name: &str) -> Option<u64> {
+    pod["containers"][0]["ports"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|port| port["name"] == name)
+        .and_then(|port| port["containerPort"].as_u64())
+}
+
+/// The port named `name` of the Service `service`, none where it has none.
+#[cfg(test)]
+fn named_service_port(objects: &[Value], service: &str, name: &str) -> Option<u64> {
+    object(objects, "Service", service)["spec"]["ports"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|port| port["name"] == name)
+        .and_then(|port| port["port"].as_u64())
+}
+
+#[test]
+fn serves_metrics_on_a_port_of_its_own_named_by_the_scrape_annotations_and_the_services() {
+    let apart = render(&[]);
+    for role in ["codehub-api", "codehub-runner-api", "codehub-worker"] {
+        let deployment = object(&apart, "Deployment", role);
+        let pod = &deployment["spec"]["template"]["spec"];
+        assert_eq!(
+            variable(pod, "CODEHUB_METRICS_LISTEN"),
+            Some("0.0.0.0:9090"),
+            "{role}"
+        );
+        assert_eq!(container_port(pod, "metrics"), Some(9090), "{role}");
+        assert_eq!(container_port(pod, "http"), Some(8080), "{role}");
+        let annotations = &deployment["spec"]["template"]["metadata"]["annotations"];
+        assert_eq!(annotations["prometheus.io/port"], "9090", "{role}");
+        assert_eq!(annotations["prometheus.io/path"], "/metrics", "{role}");
+    }
+    for service in ["codehub-api", "codehub-runner-api"] {
+        assert_eq!(
+            named_service_port(&apart, service, "metrics"),
+            Some(9090),
+            "{service}"
+        );
+        assert_eq!(
+            named_service_port(&apart, service, "http"),
+            Some(8080),
+            "{service}"
+        );
+    }
+    // The control: with no metrics port, the serving port serves the scrape, as before.
+    let together = render(&["--set", "metrics.port="]);
+    for role in ["codehub-api", "codehub-runner-api", "codehub-worker"] {
+        let deployment = object(&together, "Deployment", role);
+        let pod = &deployment["spec"]["template"]["spec"];
+        assert_eq!(variable(pod, "CODEHUB_METRICS_LISTEN"), None, "{role}");
+        assert_eq!(container_port(pod, "metrics"), None, "{role}");
+        assert_eq!(
+            deployment["spec"]["template"]["metadata"]["annotations"]["prometheus.io/port"], "8080",
+            "{role}"
+        );
+    }
+    assert_eq!(
+        named_service_port(&together, "codehub-api", "metrics"),
+        None
+    );
+}
+
+#[test]
+fn refuses_a_metrics_port_that_the_role_already_serves_on() {
+    for (set, role) in [
+        ("metrics.port=8080", "api"),
+        ("metrics.port=8443", "runnerApi"),
+    ] {
+        let error = helm(&["-f", RUNNER_SPIFFE, "--set", set]).unwrap_err();
+        assert!(
+            error.contains(&format!("{role}: metrics.port")),
+            "{set}: {error}"
+        );
+    }
+    // The control: a port of its own renders, beside the mTLS port.
+    assert!(helm(&["-f", RUNNER_SPIFFE, "--set", "metrics.port=9100"]).is_ok());
 }

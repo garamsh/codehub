@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_http::Scrape;
 use clap::Args;
 use jwt_signer::{FileSigner, Signer};
 use login::domain::provider::client::{Client, ClientId, Clients};
@@ -270,17 +269,15 @@ pub(crate) async fn migrate(url: &str) -> Result<(), Error> {
     database.migrate().await.map_err(Error::LoginDatabase)
 }
 
-/// The login module's routes, with the probes and `/metrics` over `scrape`, and the address they
-/// are served on.
+/// The login module's routes, with the probes, and the address they are served on. `/metrics` is
+/// not among them: the `login` role serves it beside them, and `all` on its own addresses
+/// (ADR 0125).
 ///
 /// # Errors
 ///
 /// [`Error::MissingSetting`] or [`Error::Login`] where a setting is missing or refused, and
 /// [`Error::LoginDatabase`] where the database cannot be reached.
-pub(crate) async fn server(
-    options: &LoginOptions,
-    scrape: Arc<dyn Scrape>,
-) -> Result<(SocketAddr, axum::Router), Error> {
+pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::Router), Error> {
     let configured = options.configure()?;
     let signer: Arc<dyn Signer> = Arc::new(
         FileSigner::new(&configured.pem, configured.key_id.as_deref()).map_err(|error| {
@@ -329,10 +326,7 @@ pub(crate) async fn server(
         clock: Arc::new(unix_now),
         bounds: configured.bounds,
     });
-    Ok((
-        configured.listen,
-        router.merge(adapter_http::metrics_router(scrape)),
-    ))
+    Ok((configured.listen, router))
 }
 
 /// What schema `login` must be for this binary.

@@ -164,6 +164,17 @@ async fn the_login_role_is_not_ready_until_migrate_brings_schema_login_forward()
 }
 
 #[tokio::test]
+async fn the_login_role_serves_metrics_where_it_listens() {
+    let database = TestDatabase::new().await;
+    migrate(&database, true);
+    let key = key_file();
+    let server = login_role(&database, &key);
+
+    let (status, _) = get(&server, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_login_role_serves_discovery_its_key_and_the_device_flow() {
     let database = TestDatabase::new().await;
     migrate(&database, true);

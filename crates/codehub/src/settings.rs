@@ -742,6 +742,10 @@ pub struct ListenOptions {
     /// The address to listen on; port 0 takes any free port.
     #[arg(long, env = "CODEHUB_LISTEN", default_value = "127.0.0.1:8080")]
     pub listen: SocketAddr,
+    /// The address `/metrics` is served on, alone; the listening address then answers it 404.
+    /// Where absent, the listening address serves it.
+    #[arg(long, env = "CODEHUB_METRICS_LISTEN")]
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 /// The database every role reaches.
@@ -2072,6 +2076,7 @@ mod tests {
             },
             listen: ListenOptions {
                 listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+                metrics_listen: None,
             },
             database: DatabaseOptions {
                 postgres_url: postgres_url.to_owned(),
@@ -2444,7 +2449,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 124, "{all:?}");
+        assert_eq!(all.len(), 125, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all

@@ -271,3 +271,66 @@ async fn a_role_refuses_an_option_it_does_not_have() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--listen"));
 }
+
+/// The status `GET /metrics` answers at `base`, whose body is the Prometheus text and not JSON.
+#[cfg(test)]
+async fn scrape_status(base: &str) -> StatusCode {
+    reqwest::get(format!("{base}/metrics"))
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn a_serving_role_given_a_metrics_address_serves_metrics_there_alone() {
+    let database = TestDatabase::new().await;
+    migrate(&database);
+    for role in ["api", "runner-api", "worker"] {
+        // The control: with no metrics address, the listening address serves the scrape.
+        let together = Server::start_role(role, &database, &[]);
+        assert_eq!(
+            scrape_status(&together.base).await,
+            StatusCode::OK,
+            "{role}"
+        );
+
+        let apart = Server::start_role(
+            role,
+            &database,
+            &[("CODEHUB_METRICS_LISTEN", "127.0.0.1:0")],
+        );
+        let line = apart.next_stderr_line();
+        let metrics = line
+            .strip_prefix("codehub serving /metrics on ")
+            .unwrap_or_else(|| panic!("{role}: {line}"));
+        assert_ne!(format!("http://{metrics}"), apart.base, "{role}");
+        assert_eq!(
+            scrape_status(&apart.base).await,
+            StatusCode::NOT_FOUND,
+            "{role}"
+        );
+        assert_eq!(
+            status(&apart, Method::GET, "/healthz").await,
+            StatusCode::OK,
+            "{role}: the listening address still serves the probes"
+        );
+        let scrape = reqwest::get(format!("http://{metrics}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(scrape.status(), StatusCode::OK, "{role}");
+        assert!(
+            scrape
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/plain")),
+            "{role}: {:?}",
+            scrape.headers()
+        );
+        // The metrics address serves nothing else.
+        let probe = reqwest::get(format!("http://{metrics}/healthz"))
+            .await
+            .unwrap();
+        assert_eq!(probe.status(), StatusCode::NOT_FOUND, "{role}");
+    }
+}
