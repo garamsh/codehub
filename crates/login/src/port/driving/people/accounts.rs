@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::domain::people::attempt::RecoverySource;
 use crate::domain::people::person::{InvalidName, Person};
 use crate::domain::people::recovery_code::RecoveryCode;
 use crate::domain::provider::id::Subject;
@@ -37,15 +38,20 @@ pub trait People: Send + Sync {
     /// and [`PeopleError::Entropy`] or [`PeopleError::Store`].
     async fn accept(&self, token: &str, now: i64) -> Result<Accepted, PeopleError>;
 
-    /// Signs in with the recovery code `code`, typed by whoever is at `source`, the address their
-    /// request came from: the session's token. The code is used up.
+    /// Signs in with the recovery code `code`, typed by whoever is at `source`: the session's
+    /// token. The code is used up.
     ///
     /// # Errors
     ///
     /// [`PeopleError::TooManyAttempts`] where `source` tried too many codes lately,
     /// [`PeopleError::UnknownCode`] where no kept code matches or its person is suspended, and [`PeopleError::Entropy`] or
     /// [`PeopleError::Store`].
-    async fn recover(&self, code: &str, source: &str, now: i64) -> Result<Secret, PeopleError>;
+    async fn recover(
+        &self,
+        code: &str,
+        source: RecoverySource,
+        now: i64,
+    ) -> Result<Secret, PeopleError>;
 
     /// Replaces the recovery codes of the person signed in by `session`: the new codes, handed
     /// out once.
@@ -74,7 +80,9 @@ pub trait People: Send + Sync {
     async fn sign_out(&self, session: &str) -> Result<(), PeopleError>;
 
     /// Approves, or where `approve` is false denies, the device authorization of `user_code` on
-    /// behalf of the person signed in by `session`, whose tokens it then names.
+    /// behalf of the person signed in by `session`, whose tokens it then names. A recorded decision
+    /// is answered as made; where its attempt cannot then be withdrawn, it stays counted against
+    /// the person's limit until its window passes.
     ///
     /// # Errors
     ///

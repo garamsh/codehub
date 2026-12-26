@@ -951,6 +951,12 @@ fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_c
     assert!(!objects.iter().any(|o| o["kind"] == "CronJob"));
 }
 
+#[test]
+fn logs_zot_from_warn_so_that_no_request_and_its_headers_are_logged() {
+    let (config, _) = registry_config(&[]);
+    assert_eq!(config["log"]["level"], "warn", "{:?}", config["log"]);
+}
+
 /// zot's configuration and the checksum of it on the registry's pod, rendered with `extra`.
 #[cfg(test)]
 fn registry_config(extra: &[&str]) -> (Value, Value) {
@@ -1664,6 +1670,87 @@ fn gives_the_public_endpoint_of_the_object_store_to_the_api_alone() {
         ),
         None
     );
+}
+
+/// The Secret and key the first container of `pod` takes the variable `name` from, none where it
+/// takes it from none.
+#[cfg(test)]
+fn secret_variable<'a>(pod: &'a Value, name: &str) -> Option<(&'a str, &'a str)> {
+    let reference = &pod["containers"][0]["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|var| var["name"] == name)?["valueFrom"]["secretKeyRef"];
+    Some((reference["name"].as_str()?, reference["key"].as_str()?))
+}
+
+/// The values of a public endpoint with keys of its own (issue #606).
+#[cfg(test)]
+const PUBLIC_KEYS: [&str; 6] = [
+    "--set",
+    "s3.publicEndpoint=https://objects.example.org",
+    "--set",
+    "s3.publicAccessKey=codehub-outside",
+    "--set",
+    "s3.publicSecretKeySecret.name=codehub-s3-outside",
+];
+
+#[test]
+fn gives_the_public_keys_of_the_object_store_to_the_api_alone() {
+    let objects = render(&PUBLIC_KEYS);
+    let api = pod(&objects, "Deployment", "codehub-api");
+    assert_eq!(
+        variable(api, "CODEHUB_S3_PUBLIC_ACCESS_KEY"),
+        Some("codehub-outside")
+    );
+    assert_eq!(
+        secret_variable(api, "CODEHUB_S3_PUBLIC_SECRET_KEY"),
+        Some(("codehub-s3-outside", "secret-key"))
+    );
+    for role in ["runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        for name in [
+            "CODEHUB_S3_PUBLIC_ACCESS_KEY",
+            "CODEHUB_S3_PUBLIC_SECRET_KEY",
+        ] {
+            assert!(
+                pod["containers"][0]["env"]
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .all(|var| var["name"] != name),
+                "{role}: {name}"
+            );
+        }
+    }
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    assert!(config.get("CODEHUB_S3_PUBLIC_ACCESS_KEY").is_none());
+    assert!(config.get("CODEHUB_S3_PUBLIC_SECRET_KEY").is_none());
+
+    // The control: with the endpoint alone, the api signs with the server's keys.
+    let objects = render(&["--set", "s3.publicEndpoint=https://objects.example.org"]);
+    let api = pod(&objects, "Deployment", "codehub-api");
+    assert_eq!(variable(api, "CODEHUB_S3_PUBLIC_ACCESS_KEY"), None);
+    assert_eq!(secret_variable(api, "CODEHUB_S3_PUBLIC_SECRET_KEY"), None);
+}
+
+#[test]
+fn refuses_one_public_key_without_the_other_and_the_keys_without_the_public_endpoint() {
+    // The control: both keys with the endpoint render.
+    assert!(helm(&PUBLIC_KEYS).is_ok());
+    let apart = "s3.publicAccessKey and s3.publicSecretKeySecret are given together or not at all";
+    let alone = "s3.publicAccessKey and s3.publicSecretKeySecret sign only the grants for \
+                 s3.publicEndpoint, which is empty";
+    for (set, what) in [
+        ("s3.publicAccessKey=", apart),
+        ("s3.publicSecretKeySecret.name=", apart),
+        ("s3.publicEndpoint=", alone),
+    ] {
+        let mut args = PUBLIC_KEYS.to_vec();
+        args.extend(["--set", set]);
+        let refusal = helm(&args).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
 }
 
 /// The port named `name` of the first container of `pod`, none where it has none.

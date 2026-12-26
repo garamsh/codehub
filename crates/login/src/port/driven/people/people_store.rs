@@ -51,9 +51,10 @@ pub trait PeopleStore: Send + Sync {
     ) -> Result<Option<Person>, PeopleStoreError>;
 
     /// Redeems the recovery code that hashes to `code`: it is forgotten, so that it is used once,
-    /// and in the same step `session` is kept for its person, whose subject is answered, and the
-    /// sessions that ended by `now` are forgotten. `None` where no such code is kept or its person
-    /// is suspended, and the code is kept then.
+    /// and in the same step `session` is kept for its person, whose subject is answered, the
+    /// sessions that ended by `now` are forgotten and one attempt counted under `attempt` and
+    /// admitted at `now` is withdrawn, as [`Self::withdraw_attempt`] does. `None` where no such
+    /// code is kept or its person is suspended, and the code is kept and the attempt counted then.
     ///
     /// # Errors
     ///
@@ -62,6 +63,7 @@ pub trait PeopleStore: Send + Sync {
         &self,
         code: &SecretHash,
         session: &SessionStart,
+        attempt: &AttemptKey,
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError>;
 

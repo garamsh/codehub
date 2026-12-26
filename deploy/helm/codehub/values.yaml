@@ -49,6 +49,12 @@ s3:
   # it; the job API's grants and the server's own requests stay at `endpoint`. Empty signs every
   # grant for `endpoint`.
   publicEndpoint: ""
+  # The keys the api signs the grants for `publicEndpoint` with instead of `accessKey` and
+  # `secretKeySecret` (issue #606): a key that may only get `objects/*` and put `incoming/*` of the
+  # bucket, so that what leaves the cluster carries no signature of the server's own key. Both or
+  # neither, and only with `publicEndpoint`. Empty signs them with the server's keys.
+  publicAccessKey: ""
+  publicSecretKeySecret: {name: "", key: secret-key}
   region: ""
   bucket: ""
   accessKey: ""

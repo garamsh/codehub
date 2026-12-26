@@ -152,6 +152,25 @@ async fn insert_codes(
     Ok(())
 }
 
+/// Withdraws one attempt counted under `key` and admitted at `admitted_at` on `connection`.
+async fn withdraw_attempt(
+    connection: &mut PgConnection,
+    key: &AttemptKey,
+    admitted_at: i64,
+) -> Result<(), PeopleStoreError> {
+    // Attempts under one key and one second are alike, so any one of them is the one withdrawn.
+    sqlx::query(
+        "delete from login.attempts where ctid = ( \
+           select ctid from login.attempts where key = $1 and admitted_at = $2 limit 1)",
+    )
+    .bind(key.as_str())
+    .bind(admitted_at)
+    .execute(connection)
+    .await
+    .map_err(unavailable)?;
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl PeopleStore for PostgresPeopleStore {
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
@@ -236,10 +255,28 @@ impl PeopleStore for PostgresPeopleStore {
         &self,
         code: &SecretHash,
         session: &SessionStart,
+        attempt: &AttemptKey,
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
-        // The delete locks the row, so of two redemptions of one code the second finds none.
+        let owner: Option<String> = sqlx::query_scalar(
+            "select subject::text from login.recovery_codes where code_hash = $1",
+        )
+        .bind(code.as_bytes().as_slice())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        // The person's row is locked before their code, in the order a replacement of their codes
+        // takes, so a redemption and a replacement wait for each other rather than deadlock. A
+        // suspended person's code is not deleted, so it is kept.
+        if !in_good_standing(&mut transaction, &owner).await? {
+            return Ok(None);
+        }
+        // The delete locks the code's row, so of two redemptions of one code the second finds
+        // none, and a code a replacement took while this waited is not found either.
         let subject: Option<String> = sqlx::query_scalar(
             "delete from login.recovery_codes where code_hash = $1 returning subject::text",
         )
@@ -250,12 +287,9 @@ impl PeopleStore for PostgresPeopleStore {
         let Some(subject) = subject else {
             return Ok(None);
         };
-        // Dropping the transaction rolls the delete back, so a suspended person's code is kept.
-        if !in_good_standing(&mut transaction, &subject).await? {
-            return Ok(None);
-        }
         let subject: Subject = parse(&subject, "subject")?;
         start_session(&mut transaction, &subject, session, now).await?;
+        withdraw_attempt(&mut transaction, attempt, now).await?;
         transaction.commit().await.map_err(unavailable)?;
         Ok(Some(subject))
     }
@@ -281,6 +315,13 @@ impl PeopleStore for PostgresPeopleStore {
         codes: &[SecretHash],
     ) -> Result<(), PeopleStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        // Two replacements of one person's codes take turns here, so the second deletes what the
+        // first kept rather than leaving both sets.
+        sqlx::query("select 1 from login.people where subject = $1::uuid for no key update")
+            .bind(subject.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
         sqlx::query("delete from login.recovery_codes where subject = $1::uuid")
             .bind(subject.to_string())
             .execute(&mut *transaction)
@@ -395,28 +436,36 @@ impl PeopleStore for PostgresPeopleStore {
             .execute(&mut *transaction)
             .await
             .map_err(unavailable)?;
-        let since = now - i64::from(limit.window);
-        sqlx::query("delete from login.attempts where key = $1 and admitted_at <= $2")
-            .bind(key.as_str())
-            .bind(since)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-        let admitted: i64 =
-            sqlx::query_scalar("select count(*) from login.attempts where key = $1")
-                .bind(key.as_str())
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(unavailable)?;
+        // Every key's expired attempts go, so keys tried once each do not pile up. A row another
+        // admission is deleting is skipped rather than waited for: that one forgets it.
+        sqlx::query(
+            "delete from login.attempts where ctid in ( \
+               select ctid from login.attempts where expires_at <= $1 for update skip locked)",
+        )
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        let admitted: i64 = sqlx::query_scalar(
+            "select count(*) from login.attempts where key = $1 and expires_at > $2",
+        )
+        .bind(key.as_str())
+        .bind(now)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
         if admitted >= i64::from(limit.max) {
             return Ok(false);
         }
-        sqlx::query("insert into login.attempts (key, admitted_at) values ($1, $2)")
-            .bind(key.as_str())
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
+        sqlx::query(
+            "insert into login.attempts (key, admitted_at, expires_at) values ($1, $2, $3)",
+        )
+        .bind(key.as_str())
+        .bind(now)
+        .bind(now + i64::from(limit.window))
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
         transaction.commit().await.map_err(unavailable)?;
         Ok(true)
     }
@@ -426,17 +475,8 @@ impl PeopleStore for PostgresPeopleStore {
         key: &AttemptKey,
         admitted_at: i64,
     ) -> Result<(), PeopleStoreError> {
-        // Attempts under one key and one second are alike, so any one of them is the one withdrawn.
-        sqlx::query(
-            "delete from login.attempts where ctid = ( \
-               select ctid from login.attempts where key = $1 and admitted_at = $2 limit 1)",
-        )
-        .bind(key.as_str())
-        .bind(admitted_at)
-        .execute(&self.pool)
-        .await
-        .map_err(unavailable)?;
-        Ok(())
+        let mut connection = self.pool.acquire().await.map_err(unavailable)?;
+        withdraw_attempt(&mut connection, key, admitted_at).await
     }
 }
 

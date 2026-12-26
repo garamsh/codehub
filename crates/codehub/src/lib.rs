@@ -105,8 +105,8 @@ pub use settings::{
     SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, SealerMode, Serving,
-    SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, PublicObjects, SealerMode,
+    Serving, SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -579,9 +579,9 @@ struct Http<'a> {
     /// Where migrations are applied, for the role that migrates.
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
-    /// The address clients of the user API reach the object store at, for a role that serves the
-    /// user API and was given one (issue #495).
-    public_objects: Option<&'a str>,
+    /// The address clients of the user API reach the object store at, and the keys its grants are
+    /// signed with, for a role that serves the user API and was given one (issues #495, #606).
+    public_objects: Option<PublicObjects<'a>>,
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
@@ -667,7 +667,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
-                public_objects: options.public_objects.endpoint(),
+                public_objects: options.public_objects.select()?,
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: options.expiry.idle(),
@@ -725,7 +725,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
                 objects: &options.objects,
-                public_objects: options.public_objects.endpoint(),
+                public_objects: options.public_objects.select()?,
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
@@ -1272,12 +1272,19 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
     // The grants the user API answers are signed for the address its clients reach the store at,
-    // where it has one; the job API's and the server's own requests stay at the endpoint.
+    // where it has one, with the keys given for it; the job API's and the server's own requests
+    // stay at the endpoint, with the store's own keys.
     let store = || {
         let store = object_store(object_options, &overload.objects)?;
-        match public_objects {
-            Some(endpoint) => store
-                .with_public_endpoint(endpoint)
+        let Some(public) = public_objects else {
+            return Ok(store);
+        };
+        let store = store
+            .with_public_endpoint(public.endpoint)
+            .map_err(Error::ObjectStore)?;
+        match public.keys {
+            Some(keys) => store
+                .with_public_credentials(keys.access_key, keys.secret_key)
                 .map_err(Error::ObjectStore),
             None => Ok(store),
         }

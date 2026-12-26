@@ -132,6 +132,11 @@ spec:
             {{- if and (eq $role.command "api") $.Values.s3.publicEndpoint }}
             - name: CODEHUB_S3_PUBLIC_ENDPOINT
               value: {{ $.Values.s3.publicEndpoint | quote }}
+            {{- if $.Values.s3.publicAccessKey }}
+            - name: CODEHUB_S3_PUBLIC_ACCESS_KEY
+              value: {{ $.Values.s3.publicAccessKey | quote }}
+            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_S3_PUBLIC_SECRET_KEY" "secret" $.Values.s3.publicSecretKeySecret "what" "s3.publicSecretKeySecret") | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_URL" "secret" $.Values.postgres.urlSecret "what" "postgres.urlSecret") | nindent 12 }}
             {{- if $.Values.postgres.readUrlSecret.name }}

@@ -477,7 +477,7 @@ async fn a_registration_finishes_only_under_the_session_that_started_it() {
         .unwrap();
     let second_session = harness
         .accounts
-        .recover(other[0].as_str(), "10.0.0.2", NOW)
+        .recover(other[0].as_str(), common::source("10.0.0.2"), NOW)
         .await
         .unwrap();
     let authenticator = Authenticator::es256(1);
