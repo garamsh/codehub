@@ -72,7 +72,7 @@ const REMOVALS: [&str; 30] = [
 /// The purge in PostgreSQL. A claim is the `purge_lease_expires_at` of a repository or an
 /// organisation, which the directory's undeletion refuses once it is set, and its token the
 /// `purge_claim` beside it, a value the sequence `purge_claims` gives out once. A repository's
-/// first look is its `purge_looked_at` (migration 0046).
+/// first look is its `purge_looked_at` (migration 0048).
 pub struct PostgresDirectoryPurge {
     pool: PgPool,
     statements: Statements,
