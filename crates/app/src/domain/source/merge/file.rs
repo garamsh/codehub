@@ -437,6 +437,36 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_chunked_files_content_change_beside_a_kind_change_on_the_other_side() {
+        let made_executable = chunked("a\n").map(|version| FileVersion {
+            kind: FileKind::Executable,
+            ..version
+        });
+        let changed = Some(FileVersion {
+            kind: FileKind::Executable,
+            chunked: true,
+            content: b"b\n".to_vec(),
+        });
+
+        assert_eq!(
+            merge_file(
+                chunked("a\n").as_ref(),
+                chunked("b\n").as_ref(),
+                made_executable.as_ref()
+            ),
+            Ok(changed.clone())
+        );
+        assert_eq!(
+            merge_file(
+                chunked("a\n").as_ref(),
+                made_executable.as_ref(),
+                chunked("b\n").as_ref()
+            ),
+            Ok(changed)
+        );
+    }
+
+    #[test]
     fn keeps_changes_to_different_lines_from_both_sides() {
         assert_eq!(
             merge_text("a\nb\nc\nd\ne\n", "A\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n"),
