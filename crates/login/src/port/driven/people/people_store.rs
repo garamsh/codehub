@@ -1,0 +1,132 @@
+//! Where people, their invitations, recovery codes and sessions, and the attempts to guess a code
+//! are kept.
+
+use std::fmt;
+
+use crate::domain::people::attempt::{AttemptKey, AttemptLimit};
+use crate::domain::people::invitation::Invitation;
+use crate::domain::people::person::Person;
+use crate::domain::people::session::{Session, SessionStart};
+use crate::domain::provider::id::Subject;
+use crate::domain::provider::secret::SecretHash;
+
+/// The people's state. Every code and token is kept as its hash.
+#[async_trait::async_trait]
+pub trait PeopleStore: Send + Sync {
+    /// The person named `subject`, if kept.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError>;
+
+    /// Keeps `invitation`, and forgets the invitations that expired by `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn put_invitation(
+        &self,
+        invitation: &Invitation,
+        now: i64,
+    ) -> Result<(), PeopleStoreError>;
+
+    /// Accepts the invitation whose token hashes to `token`, where it has not expired by `now`: it
+    /// is forgotten, and in the same step a person named `subject` is kept with its name and admin
+    /// flag, created at `now`, holding the recovery codes that hash to `codes` and signed in by
+    /// `session`. `None` where no such invitation is kept, and nothing is kept then.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn accept_invitation(
+        &self,
+        token: &SecretHash,
+        subject: &Subject,
+        codes: &[SecretHash],
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<Option<Person>, PeopleStoreError>;
+
+    /// Redeems the recovery code that hashes to `code`: it is forgotten, so that it is used once,
+    /// and in the same step `session` is kept for its person, whose subject is answered, and the
+    /// sessions that ended by `now` are forgotten. `None` where no such code is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn redeem_recovery_code(
+        &self,
+        code: &SecretHash,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<Option<Subject>, PeopleStoreError>;
+
+    /// Replaces every recovery code of the person named `subject` with the codes that hash to
+    /// `codes`.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn replace_recovery_codes(
+        &self,
+        subject: &Subject,
+        codes: &[SecretHash],
+    ) -> Result<(), PeopleStoreError>;
+
+    /// The session whose token hashes to `token`, where it has not ended by `now`, and its person.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn session(
+        &self,
+        token: &SecretHash,
+        now: i64,
+    ) -> Result<Option<(Session, Person)>, PeopleStoreError>;
+
+    /// Forgets the session whose token hashes to `token`, if kept.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn end_session(&self, token: &SecretHash) -> Result<(), PeopleStoreError>;
+
+    /// Admits one more attempt counted under `key` at `now`, unless `limit.max` attempts were
+    /// admitted under it within the last `limit.window` seconds; admitting and counting are one
+    /// step, so concurrent attempts cannot pass the limit together. Whether it was admitted.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn admit_attempt(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError>;
+
+    /// Forgets the attempts counted under `key`, after one succeeded.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn forget_attempts(&self, key: &AttemptKey) -> Result<(), PeopleStoreError>;
+}
+
+/// Why the store did not do what it was asked.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PeopleStoreError {
+    /// The store failed; carries why.
+    Unavailable(String),
+}
+
+impl fmt::Display for PeopleStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(reason) => write!(f, "the people store failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for PeopleStoreError {}

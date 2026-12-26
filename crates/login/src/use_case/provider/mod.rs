@@ -121,14 +121,14 @@ impl Provider {
 }
 
 /// `N` bytes from the system's random number generator, or `None` where it fails.
-fn random<const N: usize>() -> Option<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0_u8; N];
     aws_lc_rs::rand::fill(&mut bytes).ok()?;
     Some(bytes)
 }
 
 /// The Unix time `now`, in seconds, in milliseconds; a time before 1970 is 1970.
-fn unix_millis(now: i64) -> u64 {
+pub(crate) fn unix_millis(now: i64) -> u64 {
     u64::try_from(now).unwrap_or(0).saturating_mul(1_000)
 }
 
