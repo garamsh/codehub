@@ -1,6 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import type { Api } from "./api";
+import { organisations } from "./data";
+import { FolderScreen } from "./folder-screen";
+import { HomeScreen } from "./home-screen";
+import { Problem } from "./problem";
+import { RepoScreen } from "./repo-screen";
+import { parseRoute, type Route } from "./route";
 import {
+	callRole,
 	type Fetch,
 	type Locks,
 	logout,
@@ -10,17 +18,21 @@ import {
 	type Session,
 	signInUrl,
 } from "./session";
-import { organisationOf, TopBar } from "./top-bar";
+import { TopBar } from "./top-bar";
+import { useLoad } from "./use-load";
 
 /** How long to wait before trying a refresh again that the role could not make, in
  * milliseconds. */
 const RETRY_WAIT = 10_000;
 
-/** Where the app runs: the page's address and how it leaves for another. */
+/** Where the app runs: the page's address, how it leaves for another, and the browser's keys
+ * and clipboard. */
 export interface Place {
 	path: string;
 	query: string;
 	assign(url: string): void;
+	keys(listener: (event: KeyboardEvent) => void): () => void;
+	copy(text: string): Promise<void>;
 }
 
 type State =
@@ -98,14 +110,145 @@ export function App({
 			);
 		case "signed-in":
 			return (
-				<TopBar
+				<Screens
 					session={state.session}
-					organisation={organisationOf(place.path)}
+					fetch={fetch}
+					locks={locks}
+					place={place}
 					onLogout={async () => {
 						await logout(locks, fetch);
 						setState({ kind: "signed-out" });
 					}}
 				/>
+			);
+	}
+}
+
+/** The top bar and the screen the address names. */
+function Screens({
+	session,
+	fetch,
+	locks,
+	place,
+	onLogout,
+}: {
+	session: Session;
+	fetch: Fetch;
+	locks: Locks;
+	place: Place;
+	onLogout: () => void;
+}) {
+	// Requests with the person's session, which leave for sign-in once the session is gone.
+	const [api, content] = useMemo((): [Api, Fetch] => {
+		const send: Fetch = async (url, init) => {
+			const answer = await callRole(url, init ?? {}, locks, fetch);
+			if (answer.status === 401) {
+				place.assign(signInUrl(place.path + place.query));
+			}
+			return answer;
+		};
+		return [(path, init) => send(`/web/api/${path}`, init), send];
+	}, [fetch, locks, place]);
+	const route = parseRoute(place.path, place.query);
+	const first = useLoad(route.kind, async () =>
+		route.kind === "start" ? ((await organisations(api))[0] ?? null) : null,
+	);
+	const org =
+		"org" in route ? route.org : first.kind === "ready" ? first.value : null;
+	return (
+		<>
+			<TopBar
+				session={session}
+				route={route}
+				org={org}
+				api={api}
+				keys={place.keys}
+				onLogout={onLogout}
+			/>
+			<Screen
+				route={route}
+				org={org}
+				failure={first.kind === "failed" ? first.error : null}
+				none={first.kind === "ready" && first.value === null}
+				api={api}
+				fetch={content}
+				place={place}
+			/>
+		</>
+	);
+}
+
+/** The screen `route` names. */
+function Screen({
+	route,
+	org,
+	failure,
+	none,
+	api,
+	fetch,
+	place,
+}: {
+	route: Route;
+	org: string | null;
+	/** Why the organisations of `/` could not be read. */
+	failure: unknown;
+	/** Whether the person is in no organisation. */
+	none: boolean;
+	api: Api;
+	fetch: Fetch;
+	place: Place;
+}) {
+	const now = Math.floor(Date.now() / 1000);
+	switch (route.kind) {
+		case "start":
+		case "org":
+			if (org) {
+				return (
+					<HomeScreen
+						key={org}
+						api={api}
+						org={org}
+						now={now}
+						assign={place.assign}
+					/>
+				);
+			}
+			if (failure) {
+				return <Problem error={failure} />;
+			}
+			return none ? (
+				<main className="notice">
+					<p>들어갈 수 있는 조직이 없습니다.</p>
+				</main>
+			) : null;
+		case "repo":
+			return (
+				<RepoScreen
+					api={api}
+					fetch={fetch}
+					org={route.org}
+					name={route.repo}
+					at={route.at}
+					now={now}
+					copy={place.copy}
+				/>
+			);
+		case "files":
+			return (
+				<FolderScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					path={route.path}
+					at={route.at}
+					now={now}
+				/>
+			);
+		case "missing":
+			return (
+				<main className="notice">
+					<p>없는 주소입니다.</p>
+				</main>
 			);
 	}
 }

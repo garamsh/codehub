@@ -17,6 +17,11 @@ if (root) {
 					path: location.pathname,
 					query: location.search,
 					assign: (url) => location.assign(url),
+					keys: (listener) => {
+						document.addEventListener("keydown", listener);
+						return () => document.removeEventListener("keydown", listener);
+					},
+					copy: (text) => navigator.clipboard.writeText(text),
 				}}
 			/>
 		</StrictMode>,
