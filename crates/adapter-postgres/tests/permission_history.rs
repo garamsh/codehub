@@ -363,3 +363,30 @@ async fn the_history_outlives_the_organisation_and_its_repository() {
         Some(&(4, true, "member bob admin".to_owned()))
     );
 }
+
+/// An organisation made through its use case has its first administrator as number 1, so the
+/// number 0, which says the history had not begun, is read in none made since.
+#[tokio::test]
+async fn the_first_administrator_of_a_new_organisation_is_its_first_number() {
+    let harness = Harness::new().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+
+    let lines: Vec<(i64, String, bool, String, String)> = sqlx::query_as(
+        "select number, subject, given, role, principal::text \
+         from organisation.permission_changes order by number",
+    )
+    .fetch_all(&mut PgConnection::connect(&harness.url()).await.unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        lines,
+        [(
+            1,
+            "member".to_owned(),
+            true,
+            "admin".to_owned(),
+            ada.principal().id().to_string(),
+        )]
+    );
+}
