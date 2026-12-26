@@ -14,6 +14,7 @@ use app::domain::checks::job::{
     empty_output_tree,
 };
 use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Component, Path, Prefix};
 use app::domain::source::tree::Entry;
@@ -32,7 +33,7 @@ use app::port::driving::checks::jobs::{Claimed, Jobs, Upload};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
-use app::port::driving::source::source_control::LandError;
+use app::port::driving::source::source_control::{LandError, Landing, SourceControl};
 use app::use_case::access::administration::Administration;
 use app::use_case::access::members::{MembersAdapters, MembersService};
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
@@ -965,6 +966,57 @@ pub async fn a_check_whose_key_passed_is_not_queued_again<H: RunnerDeployment>()
     let elsewhere = land_checks_with(&other, &ada, "first", folders, &files).await;
     let after = jobs(&harness, &ada, &other, elsewhere, 3).await;
     assert_eq!(job_of(&after, "lib:unit").state, JobState::Queued);
+}
+
+/// A file made executable runs the checks that read it again, though its content is the same; a
+/// landing that leaves it as it is passes them from the cache (ADR 0112).
+pub async fn a_file_made_executable_runs_its_checks_again<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("lib", &[check("unit")])];
+    let files = [("lib/a", "1\n"), ("docs/x", "1\n")];
+    land_checks_with(&repo, &ada, "first", folders, &files).await;
+    run_all(&harness, &bot, &[], 0).await;
+
+    let chmod = draft("chmod");
+    let executable = File {
+        kind: FileKind::Executable,
+        chunked: false,
+        content: repo.upload("1\n").await,
+    };
+    harness
+        .source_control()
+        .stage(
+            &ada,
+            repo.id,
+            &chmod,
+            "lib/a".parse().unwrap(),
+            Change::File(executable),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let landing = Landing {
+        message: "chmod".to_owned(),
+        timestamp: 0,
+    };
+    let made = harness
+        .checked_source_control()
+        .land(&ada, repo.id, &chmod, landing)
+        .await
+        .unwrap();
+    let after = jobs(&harness, &ada, &repo, made, 1).await;
+    assert_eq!(job_of(&after, "lib:unit").state, JobState::Queued);
+    run_all(&harness, &bot, &[], 2).await;
+
+    // Control: a landing that leaves the file as it is passes the check from the cache.
+    let unchanged = land(&repo, &ada, "edit-docs", &[("docs/x", "2\n")])
+        .await
+        .unwrap();
+    let after = jobs(&harness, &ada, &repo, unchanged, 3).await;
+    assert_eq!(job_of(&after, "lib:unit").state, JobState::Cached);
 }
 
 /// A run that did not pass is not cached: the next landing queues the same key again, and once a

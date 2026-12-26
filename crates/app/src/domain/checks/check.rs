@@ -6,6 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::domain::source::address::Address;
+use crate::domain::source::file::FileKind;
 use crate::domain::source::path::{Component, Path, Prefix};
 use crate::domain::tenancy::name::{CheckName, Label};
 
@@ -411,8 +412,8 @@ impl fmt::Display for CheckId {
     }
 }
 
-/// What a check's result depends on: a digest of its definition, the files its inputs select and
-/// the keys and output trees of the checks it needs (ADR 0049). A check whose key passed need not
+/// What a check's result depends on: a digest of its definition, the files its inputs select, each
+/// with its mode, and the keys and output trees of the checks it needs (ADR 0049, ADR 0112). A check whose key passed need not
 /// run again.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CheckKey(Address);
@@ -430,7 +431,7 @@ impl CheckKey {
         self.0
     }
 
-    /// The key of `definition` given `inputs`, the path and content address of each file its
+    /// The key of `definition` given `inputs`, the path, mode and content address of each file its
     /// patterns select in the landed tree, and `needed`, the key and output tree of each check it
     /// needs, in the order of the definition's `needs`. Neither list is reordered, so `inputs` is
     /// given sorted by path. The definition's caches are not part of the key: a cache makes a run
@@ -438,7 +439,7 @@ impl CheckKey {
     #[must_use]
     pub fn new(
         definition: &CheckDefinition,
-        inputs: &[(Path, Address)],
+        inputs: &[(Path, FileKind, Address)],
         needed: &[(CheckKey, Address)],
     ) -> Self {
         let mut bytes = KeyBytes(Vec::new());
@@ -467,8 +468,13 @@ impl CheckKey {
             bytes.text(&output.to_string());
         }
         bytes.count(inputs.len());
-        for (path, content) in inputs {
+        for (path, kind, content) in inputs {
             bytes.text(&path.to_string());
+            bytes.text(match kind {
+                FileKind::Regular => "regular",
+                FileKind::Executable => "executable",
+                FileKind::Symlink => "symlink",
+            });
             bytes.0.extend_from_slice(content.digest());
         }
         bytes.count(needed.len());
@@ -732,8 +738,12 @@ mod tests {
         check
     }
 
-    fn file(path: &str) -> (Path, Address) {
-        (path.parse().unwrap(), Address::of(path.as_bytes()))
+    fn file(path: &str) -> (Path, FileKind, Address) {
+        (
+            path.parse().unwrap(),
+            FileKind::Regular,
+            Address::of(path.as_bytes()),
+        )
     }
 
     fn prefixes(scope: &CheckScope) -> Vec<String> {
@@ -851,8 +861,23 @@ mod tests {
         assert_ne!(key, CheckKey::new(&other, &inputs, &[]));
         assert_ne!(key, CheckKey::new(&named("", "lint", &[]), &inputs, &[]));
         assert_ne!(key, CheckKey::new(&check, &[file("a")], &[]));
-        let changed = [file("a"), (inputs[1].0.clone(), Address::of(b"new"))];
+        let changed = [
+            file("a"),
+            (inputs[1].0.clone(), FileKind::Regular, Address::of(b"new")),
+        ];
         assert_ne!(key, CheckKey::new(&check, &changed, &[]));
+        // The mode alone changes it too.
+        let (path, _, content) = file("b");
+        for kind in [FileKind::Executable, FileKind::Symlink] {
+            let moded = [file("a"), (path.clone(), kind, content)];
+            assert_ne!(key, CheckKey::new(&check, &moded, &[]), "{kind:?}");
+        }
+        let executable = [file("a"), (path.clone(), FileKind::Executable, content)];
+        let symlink = [file("a"), (path, FileKind::Symlink, content)];
+        assert_ne!(
+            CheckKey::new(&check, &executable, &[]),
+            CheckKey::new(&check, &symlink, &[])
+        );
 
         let needs = named("", "ship", &["unit"]);
         let before = CheckKey::new(&needs, &[], &[(key, Address::of(b"one"))]);
