@@ -470,11 +470,7 @@ impl CheckKey {
         bytes.count(inputs.len());
         for (path, kind, content) in inputs {
             bytes.text(&path.to_string());
-            bytes.text(match kind {
-                FileKind::Regular => "regular",
-                FileKind::Executable => "executable",
-                FileKind::Symlink => "symlink",
-            });
+            let _ = kind;
             bytes.0.extend_from_slice(content.digest());
         }
         bytes.count(needed.len());

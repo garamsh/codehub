@@ -10,6 +10,7 @@ default-filter = "not package(e2e)"
 # The tests mostly wait on postgres, S3 and the other check services, so more of them run at once
 # than there are cores.
 test-threads = 8
+fail-fast = false
 
 # The e2e package alone: `make e2e`, `make e2e-garam` and `make test-pg-modes`.
 [profile.e2e]
