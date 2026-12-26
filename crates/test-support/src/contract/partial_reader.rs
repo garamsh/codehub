@@ -13,6 +13,7 @@ use app::domain::source::address::Address;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::source::revert::Revert;
 use app::port::driven::access::membership::{Access, Role};
+use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driving::access::AccessError;
 use app::port::driving::access::members::Members;
 use app::port::driving::checks::jobs::Jobs;
