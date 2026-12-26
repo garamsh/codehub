@@ -270,6 +270,8 @@ async fn prints_json_for_land_read_log_and_create() {
     );
 
     let log: Value = serde_json::from_str(&ada.ok(&["log", "tool.sh", "--json"]).await).unwrap();
+    // The landing's time is the server's clock.
+    assert!(log[0]["timestamp"].as_i64().is_some_and(|time| time > 0));
     assert_eq!(
         log,
         json!([{
@@ -279,6 +281,8 @@ async fn prints_json_for_land_read_log_and_create() {
             "chunked": false,
             "content": address("#!/bin/sh\n"),
             "previous": [],
+            "author": "https://id.test ada",
+            "timestamp": log[0]["timestamp"],
             "message": "tool",
         }])
     );
