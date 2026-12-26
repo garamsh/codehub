@@ -325,6 +325,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
+    pub(crate) spiffe: SpiffeOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -951,6 +953,15 @@ pub struct RunnerMtlsOptions {
     /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
     #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
     pub spiffe_trust_domain: Option<String>,
+    #[command(flatten)]
+    /// The SVID the listener presents.
+    pub spiffe: SpiffeOptions,
+}
+
+/// This process's X.509-SVID (ADR 0093), which it presents to the peers it calls or serves over
+/// SPIFFE mTLS: the runner API's mTLS listener, and the purge's calls to zot.
+#[derive(Args, Clone, Debug, Default)]
+pub struct SpiffeOptions {
     /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
     /// again when it changes.
     #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
@@ -958,8 +969,8 @@ pub struct RunnerMtlsOptions {
     /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
     #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
     pub spiffe_key: Option<PathBuf>,
-    /// The file holding the trust domain's bundle, its CA certificates, PEM, which a runner's SVID
-    /// chains to; read again when it changes.
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which the SVIDs of
+    /// the peers chain to; read again when it changes.
     #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
     pub spiffe_bundle: Option<PathBuf>,
 }
@@ -1930,7 +1941,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 99, "{all:?}");
+        assert_eq!(all.len(), 100, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1959,10 +1970,9 @@ mod tests {
             "runner-mtls-listen",
             "runner-mtls-only",
             "spiffe-trust-domain",
-            "spiffe-certificate",
-            "spiffe-key",
-            "spiffe-bundle",
         ];
+        // The SVID: the runner API's mTLS listener presents it, and the purge to zot.
+        let svid = ["spiffe-certificate", "spiffe-key", "spiffe-bundle"];
         let directory_settings = ["directory-changes", "directory-garam-url"];
         let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
@@ -1972,7 +1982,11 @@ mod tests {
             "registry-key-file",
             "registry-key-id",
         ];
-        let purge = ["abandoned-import-days", "registry-url"];
+        let purge = [
+            "abandoned-import-days",
+            "registry-url",
+            "registry-spiffe-id",
+        ];
         let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
@@ -2012,6 +2026,7 @@ mod tests {
             "api",
             &concat(&[
                 &runner_settings,
+                &svid,
                 &backlog,
                 &migration,
                 &owed_checks,
@@ -2067,6 +2082,39 @@ mod tests {
                 "postgres-url"
             ]
         );
+    }
+
+    #[test]
+    fn takes_zots_spiffe_id_only_beside_the_registry_url_and_the_svids_files() {
+        let worker = |id: &str, extra: &[&str]| {
+            let id = format!("--registry-spiffe-id={id}");
+            let mut words = vec![
+                "worker",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+                &id,
+            ];
+            words.extend(extra);
+            Cli::try_from_args(command_line(&words)).is_ok()
+        };
+        let zot = "spiffe://example.org/zot";
+        let url = "--registry-url=https://zot.example";
+        let all = [
+            url,
+            "--spiffe-certificate=/svid.pem",
+            "--spiffe-key=/key.pem",
+            "--spiffe-bundle=/bundle.pem",
+        ];
+        assert!(!worker(zot, &all[1..]));
+        assert!(!worker(zot, &all[..1]));
+        assert!(!worker(zot, &all[..2]));
+        assert!(!worker("https://zot.example", &all));
+        // The control: all of them, with a SPIFFE ID.
+        assert!(worker(zot, &all));
     }
 
     #[test]

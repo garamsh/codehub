@@ -90,7 +90,7 @@ pub use settings::{
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
-    UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+    SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -554,7 +554,7 @@ struct Http<'a> {
     /// The registry token endpoint, for a role that serves the user API.
     registry: Option<&'a RegistryOptions>,
     /// The purge's options, for the role that runs the background work.
-    purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions)>,
+    purge: Option<(&'a PurgeOptions, &'a ImageRemovalOptions, &'a SpiffeOptions)>,
     /// The npm registries, for a role that serves the user API.
     npm: Option<&'a NpmOptions>,
     /// The backups' options, for the role that runs the background work.
@@ -661,7 +661,11 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 telemetry,
                 backlog: Some(options.backlog.backlog_interval),
                 registry: Some(&options.registry),
-                purge: Some((&options.purge, &options.image_removal)),
+                purge: Some((
+                    &options.purge,
+                    &options.image_removal,
+                    &options.runner_mtls.spiffe,
+                )),
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
@@ -829,15 +833,18 @@ fn collecting(
 async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Error> {
     let delivery = select_delivery(&options.authzen, &options.directory)?;
     let timeouts = options.object_timeouts.object_timeouts();
-    let images = options
+    let removal = options
         .image_removal
         .configure(
             &options.registry,
             &options.objects,
+            &options.spiffe,
             timeouts.connect,
             timeouts.read,
         )
         .map_err(Error::Registry)?;
+    let (images, svid) =
+        removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
     let database = connect(&options.database).await?;
     let changes: Arc<dyn DirectoryChanges> = match delivery {
         None => Arc::new(()),
@@ -892,6 +899,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         );
     }
     let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    background.extend(svid.map(mtls::reloading));
     background.extend(
         bundle::backups(
             &database,
@@ -968,11 +976,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .flatten();
     let purge = purge
         .zip(registry)
-        .map(|((purge, removal), tokens)| {
+        .map(|((purge, removal, spiffe), tokens)| {
             let timeouts = overload.objects.object_timeouts();
             removal
-                .configure(tokens, object_options, timeouts.connect, timeouts.read)
-                .map(|images| (purge, images))
+                .configure(
+                    tokens,
+                    object_options,
+                    spiffe,
+                    timeouts.connect,
+                    timeouts.read,
+                )
+                .map(|removal| (purge, removal))
         })
         .transpose()
         .map_err(Error::Registry)?;
@@ -1043,15 +1057,18 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let tarballs: Arc<dyn PackageTarballs> =
         Arc::new(package_tarballs(object_options, &overload.objects)?);
-    let purge = purge.map(|(options, images)| {
-        purging(
+    let (purge, purge_svid) = purge.map_or((None, None), |(options, removal)| {
+        let (images, svid) =
+            removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
+        let purge = purging(
             &database,
             objects.clone(),
             Arc::clone(&tarballs),
             images,
             retention,
             options,
-        )
+        );
+        (Some(purge), svid)
     });
     let backups = match backup {
         Some(backup) => bundle::backups(
@@ -1166,6 +1183,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);
+            background.extend(purge_svid.map(mtls::reloading));
             background.extend(backups);
             background.extend(collection);
             if with_mtls {

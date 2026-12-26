@@ -214,10 +214,14 @@ dependencies = [
  "async-trait",
  "axum",
  "reqwest",
+ "rustls",
  "rusty-s3",
  "serde",
  "serde_json",
+ "spiffe-tls",
+ "test-support",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

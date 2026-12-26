@@ -52,9 +52,9 @@ pub(crate) async fn bind(options: &RunnerMtlsOptions) -> Result<Option<Mtls>, Er
     };
     let (Some(trust_domain), Some(certificate), Some(key), Some(bundle)) = (
         options.spiffe_trust_domain.as_deref(),
-        options.spiffe_certificate.clone(),
-        options.spiffe_key.clone(),
-        options.spiffe_bundle.clone(),
+        options.spiffe.spiffe_certificate.clone(),
+        options.spiffe.spiffe_key.clone(),
+        options.spiffe.spiffe_bundle.clone(),
     ) else {
         return Err(Error::MissingSetting(
             "CODEHUB_SPIFFE_TRUST_DOMAIN, CODEHUB_SPIFFE_CERTIFICATE, CODEHUB_SPIFFE_KEY and \
@@ -83,7 +83,7 @@ pub(crate) async fn bind(options: &RunnerMtlsOptions) -> Result<Option<Mtls>, Er
 
 /// Reads `svid`'s files again every [`RELOAD_INTERVAL`], as a background task. Where they cannot
 /// be used, the SVID read before stays in use and the failure is logged.
-fn reloading(svid: Arc<Svid>) -> Background {
+pub(crate) fn reloading(svid: Arc<Svid>) -> Background {
     Box::pin(async move {
         let mut ticks = tokio::time::interval(RELOAD_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -226,6 +226,7 @@ mod tests {
     use test_support::tls::Authority;
 
     use super::*;
+    use crate::settings::SpiffeOptions;
 
     const SERVER: &str = "spiffe://example.org/codehub/runner-api";
 
@@ -277,9 +278,11 @@ mod tests {
             runner_mtls_listen: Some("127.0.0.1:0".parse().unwrap()),
             runner_mtls_only: false,
             spiffe_trust_domain: Some("example.org".to_owned()),
-            spiffe_certificate: Some(write(&dir, "server.pem", &server.certificate)),
-            spiffe_key: Some(write(&dir, "server-key.pem", &server.key)),
-            spiffe_bundle: Some(bundle.clone()),
+            spiffe: SpiffeOptions {
+                spiffe_certificate: Some(write(&dir, "server.pem", &server.certificate)),
+                spiffe_key: Some(write(&dir, "server-key.pem", &server.key)),
+                spiffe_bundle: Some(bundle.clone()),
+            },
         };
         let Mtls {
             listen, listener, ..
