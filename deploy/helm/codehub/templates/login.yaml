@@ -1,0 +1,133 @@
+{{- /*
+The login module's `login` role (ADR 0108), off by default: its Deployment and Service. It takes
+none of the core's configuration, connects as a database user of its own and signs with a key of
+its own, so the core's settings and the login module's stay apart.
+*/ -}}
+{{- if .Values.login.enabled }}
+{{- $values := .Values.login }}
+{{- $name := printf "%s-login" (include "codehub.fullname" .) }}
+{{- $selector := dict "root" . "component" "login" }}
+{{- /* The role lets requests in flight finish for 25 seconds after SIGTERM; the pod must outlive it. */ -}}
+{{- if le ($values.terminationGracePeriodSeconds | int) 25 }}
+{{- fail (printf "login: terminationGracePeriodSeconds (%v) must exceed the login role's shutdown deadline (25)" $values.terminationGracePeriodSeconds) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: login
+spec:
+  replicas: {{ $values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "codehub.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/login: {{ toJson $values | sha256sum }}
+        {{- if .Values.metrics.annotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $values.service.port | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with $values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "codehub.labels" . | nindent 8 }}
+        app.kubernetes.io/component: login
+    spec:
+      terminationGracePeriodSeconds: {{ $values.terminationGracePeriodSeconds }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: login
+          image: {{ include "codehub.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [login]
+          ports:
+            - name: http
+              containerPort: {{ $values.service.port }}
+          env:
+            - name: CODEHUB_LOGIN_LISTEN
+              value: {{ printf "0.0.0.0:%v" $values.service.port | quote }}
+            - name: CODEHUB_LOGIN_ISSUER
+              value: {{ required "login.issuer is required where login.enabled is set" $values.issuer | quote }}
+            - name: CODEHUB_LOGIN_AUDIENCE
+              value: {{ required "login.audience is required where login.enabled is set" $values.audience | quote }}
+            - name: CODEHUB_LOGIN_KEY_FILE
+              value: /etc/codehub/login/key.pem
+            - name: CODEHUB_LOGIN_INTROSPECTION_CLIENT_ID
+              value: {{ required "login.introspection.clientId is required where login.enabled is set" $values.introspection.clientId | quote }}
+            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_LOGIN_POSTGRES_URL" "secret" $values.postgresUrlSecret "what" "login.postgresUrlSecret") | nindent 12 }}
+            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET" "secret" $values.introspection.secretSecret "what" "login.introspection.secretSecret") | nindent 12 }}
+            {{- with $values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: login-key
+              mountPath: /etc/codehub/login
+              readOnly: true
+          resources:
+            {{- toYaml $values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            {{- toYaml $values.probes.startup | nindent 12 }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            {{- toYaml $values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            {{- toYaml $values.probes.readiness | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: login-key
+          secret:
+            secretName: {{ required "login.keySecret names no Secret" $values.keySecret.name }}
+            items:
+              - key: {{ required "login.keySecret names no key" $values.keySecret.key }}
+                path: key.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: login
+spec:
+  type: {{ $values.service.type }}
+  selector:
+    {{- include "codehub.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $values.service.port }}
+      targetPort: http
+{{- end }}

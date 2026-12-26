@@ -40,8 +40,8 @@ const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 
 /// The default of `--file-registration-concurrency`.
 const DEFAULT_REGISTRATIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
-/// The default of `--max-in-flight`.
-const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+/// The default of `--max-in-flight`, and of the login module's `--login-max-in-flight`.
+pub(crate) const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
 
 /// What the rate limit counts over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]

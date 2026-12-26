@@ -203,6 +203,40 @@ migrate:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 256Mi}
 
+# The login module's `login` role (ADR 0108), off by default: an OpenID Connect provider on a port,
+# a database user and a signing key of its own, which the core verifies as any issuer. Where it is
+# on, the migrate Job applies schema `login`'s migrations too. Its routes are not added to the
+# Ingress or the HTTPRoute: route its Service to `issuer` with the cluster's own routing.
+login:
+  enabled: false
+  # The issuer identifier, an https URL with no query, fragment or trailing slash.
+  issuer: ""
+  # codehub's audience, the one `aud` of every access token it issues.
+  audience: ""
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  service: {type: ClusterIP, port: 8090}
+  # A user with privileges on schema `login` alone (docs/guide/deployment.md, PostgreSQL).
+  postgresUrlSecret: {name: "", key: url}
+  # The login module's own signing key, a PEM, RSA or P-256.
+  keySecret: {name: "", key: key.pem}
+  # The client the core introspects with, and the Secret holding its secret.
+  introspection:
+    clientId: ""
+    secretSecret: {name: "", key: secret}
+  # Seconds a pod gets to finish its requests after SIGTERM; the role's own deadline is 25.
+  terminationGracePeriodSeconds: 40
+  probes:
+    startup: {periodSeconds: 2, failureThreshold: 60}
+    liveness: {periodSeconds: 10, failureThreshold: 3}
+    readiness: {periodSeconds: 5, failureThreshold: 2}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
 # Routes /v1/runner/ and /v1/job/ to runner-api and every other path to api. Off where the cluster has its own routing.
 ingress:
   enabled: false
@@ -366,12 +400,10 @@ runner:
     limits: {memory: 2Gi}
   # The server's base URL; the chart's runner-api Service where empty.
   server: ""
-  # The OAuth client-credentials grant: the token endpoint, the client id and the Secret holding the client secret.
-  tokenEndpoint: ""
-  clientId: ""
-  clientSecretSecret: {name: "", key: client-secret}
-  # In place of the grant above, the pod's X.509-SVID, presented to runner-api's mTLS port
-  # (runnerApi.mtls, ADR 0093). The runner is registered with `ch runner register --spiffe-id`.
+  # The pod's X.509-SVID, presented to runner-api's mTLS port (runnerApi.mtls, ADR 0093), the one
+  # way the chart's runner names itself: it keeps no client secret (ADR 0124), so a runner with
+  # runner.spiffe.enabled false is refused. The runner is registered with
+  # `ch runner register --spiffe-id`.
   # The server is then the runner-api Service's mTLS port where runner.server is empty, and jobs
   # reach its http port, since the mTLS port answers no job agent.
   spiffe:

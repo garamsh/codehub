@@ -11,6 +11,7 @@ mod remote;
 mod scenario;
 mod services;
 mod stats;
+mod tokens;
 
 use std::fmt;
 use std::path::PathBuf;

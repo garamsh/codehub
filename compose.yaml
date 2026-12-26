@@ -68,7 +68,7 @@ services:
   # console off). It runs as root here, so the data directory needs no owner prepared for it. Its
   # readiness is s3-init's first request, which curl retries until the store answers.
   s3:
-    image: ghcr.io/rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+    image: ghcr.io/rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     entrypoint: ["/usr/bin/rustfs"]
     user: "0:0"
     environment:
@@ -133,7 +133,7 @@ services:
   # curl, so the healthcheck sends the request over bash's /dev/tcp to the management port's
   # readiness endpoint.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+    image: quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     command: ["start-dev", "--import-realm"]
     environment:
       KC_HOSTNAME: http://127.0.0.1:18081
@@ -223,7 +223,7 @@ services:
   # (`MAX_PREPARED_STATEMENTS`), which the named statements of sqlx need. Set to 0 the landings
   # fail: sqlx sends the Parse and the Bind of a statement in separate rounds (ADR 0054).
   pgbouncer:
-    image: edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+    image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
     profiles: [pg-modes]
     environment:
       DATABASE_URL: postgres://${CODEHUB_TEST_POSTGRES_USER:-}:${CODEHUB_TEST_POSTGRES_PASSWORD:-}@pg-primary:5432/codehub

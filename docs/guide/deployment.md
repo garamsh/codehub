@@ -15,6 +15,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Secret contract
 - Server settings
 - Runner options
+- Removed settings
 - Kubernetes executor
 - Checking an executor
 - The job agent
@@ -64,10 +65,12 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
+| `login` | The login module's OpenID Connect provider (ADR 0108) on its own listening address and database connection: discovery, the JWKS, the device authorization and token endpoints, and introspection. It calls no code of the core and reads none of its tables. Until the pages where a person signs in and approves come with step 2 of issue #470, it issues no token: a device authorization stays pending until it expires (issue #470, lead decision of 2026-12-23). |
 | `bucket` | `bucket claim`: marks the object store as this installation's, or with `--take-over` takes it over, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
-- Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
+- `all` runs the login module too where `--login-issuer` is given, on `--login-listen`, after applying schema `login`'s migrations; the core still verifies its tokens over HTTP, as any issuer's.
+- Only `migrate` and `all` change the schema. `migrate` applies schema `login`'s migrations too where `--login-issuer` is given, through the same URL as the core's, whose user then owns both schemas. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
 - Each role takes only the options its row in the table below lists, and refuses another with exit code 2. An environment variable of an option a role does not take is ignored.
 - `api` and `runner-api` serve the probes below on the listening address, as `worker` does for its own.
 
@@ -189,8 +192,7 @@ Every Secret the chart reads, by value path. A Secret is never a value: it exist
 | `transit.caSecret` | `ca.crt` | The certificate authorities OpenBao's certificate must chain to (ADR 0068); mounted at `/etc/codehub/transit-ca/ca.crt`, named by `CODEHUB_TRANSIT_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` where `authzen.signer` is `transit`; `api` and `runner-api` where only `jobToken.signer` is | no; read only where a signer is `transit`, and OpenBao is trusted through the system roots where it names none |
 | `authzen.tokenCaSecret` | `ca.crt` | The certificate authorities the token endpoint's certificate must chain to, in place of the system roots (ADR 0059); mounted at `/etc/codehub/authzen-token-ca/ca.crt`, named by `CODEHUB_AUTHZEN_TOKEN_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; the token endpoint is trusted through the system roots where it names none |
 | `authzen.caSecret` | `ca.crt` | The certificate authorities the decision point's and garam's policy service's certificates must chain to, in place of the system roots (ADR 0059); mounted at `/etc/codehub/authzen-ca/ca.crt`, named by `CODEHUB_AUTHZEN_CA_FILE`. | PEM, one or several certificates | `api`, `runner-api`, `worker` | no; the policy service is trusted through the system roots where it names none |
-| `secretEnv[]` | the entry's `key` | Any secret setting of the server, such as `CODEHUB_AUTHZEN_CLIENT_SECRET`, as the variable the entry names. | string | api, runner-api, worker | no |
-| `runner.clientSecretSecret` | `client-secret` | The runner example's OAuth client secret. | string | the runner example | where `runner.enabled` |
+| `secretEnv[]` | the entry's `key` | Any secret setting of the server, such as `CODEHUB_INTROSPECTION_CLIENT_SECRET`, as the variable the entry names. | string | api, runner-api, worker | no |
 | `imagePullSecrets[]` | by `name` | The credentials for pulling the images. | `kubernetes.io/dockerconfigjson` | every pod and the `migrate` Job | no |
 
 - **Names on the cluster that runs codehub for garam** (garamsh/discussions#6, discussioncomment-19779859, agreed 2026-11-21): namespace `codehub`, release `codehub`.
@@ -225,8 +227,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--landing-attempts` | `CODEHUB_LANDING_ATTEMPTS` | no | api, runner-api, worker, all | How often a landing is tried while `main` moves under it (ADR 0036). |
 | `--owed-checks-grace-seconds` | `CODEHUB_OWED_CHECKS_GRACE_SECONDS` | no | worker, all | Seconds, 0 to 3600, default 60, a landing has to queue its checks itself before they are queued in the background (ADR 0076). |
 | `--deletion-retention-seconds` | `CODEHUB_DELETION_RETENTION_SECONDS` | no | api, worker, all | Seconds a deleted organisation or repository can be undeleted before its purge is due, default 604800 (7 days); a purge is never due sooner than 300 seconds after the deletion (ADR 0072). |
-| `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
-| `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
+| `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all, login | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
+| `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all, login | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
 | `--backlog-interval` | `CODEHUB_BACKLOG_INTERVAL` | no | worker, all | Seconds, 1 to 120, between reads of the queue depth and age, each runner pool's queued and held jobs (ADR 0080) and the directory outbox size, 15 by default (ADR 0056). |
 | `--rate-limit-per-second` | `CODEHUB_RATE_LIMIT_PER_SECOND` | no | api, runner-api, all | Requests a second each caller of the user API may make (default 100), counted over what `--rate-limit-scope` names; runner routes are not limited (ADR 0055). |
 | `--rate-limit-burst` | `CODEHUB_RATE_LIMIT_BURST` | no | api, runner-api, all | Requests a caller may make at once before the rate applies (default 200). |
@@ -274,11 +276,10 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authzen-url` | `CODEHUB_AUTHZEN_URL` | no | api, runner-api, all | The AuthZEN decision point; required with `authzen`. |
 | `--authzen-token-endpoint` | `CODEHUB_AUTHZEN_TOKEN_ENDPOINT` | no | api, runner-api, worker, all | The token endpoint for the decision point's bearer token; required with `authzen`. |
 | `--authzen-client-id` | `CODEHUB_AUTHZEN_CLIENT_ID` | no | api, runner-api, worker, all | The client id there; required with `authzen`, except under `--authzen-profile grn`, where it defaults to `grn:{organisation}/iam/installation/codehub` (ADR 0070). With `private-key-jwt` a template holding `{organisation}`. |
-| `--authzen-client-secret` | `CODEHUB_AUTHZEN_CLIENT_SECRET` | yes | api, runner-api, worker, all | The client secret there; required with `client-secret`, unused with `private-key-jwt`. |
 | `--authzen-evaluations` | `CODEHUB_AUTHZEN_EVALUATIONS` | no | api, runner-api, all | Send Access Evaluations where the decision point offers them (ADR 0041). |
-| `--authzen-profile` | `CODEHUB_AUTHZEN_PROFILE` | no | api, runner-api, worker, all | The names the adapter sends: `plain` (default) or `grn`, garam's. `grn` needs `authzen` and `private-key-jwt` (ADR 0043). |
-| `--authzen-client-authentication` | `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` | no | api, runner-api, worker, all | `client-secret` (default) or `private-key-jwt`, one client and token per organisation (ADR 0042). |
-| `--authzen-key-file` | `CODEHUB_AUTHZEN_KEY_FILE` | no | api, runner-api, worker, all | The path of the PEM PKCS#8 RSA or P-256 private key that signs the assertions; required with `private-key-jwt`. The key is read from the file, never from a setting. |
+| `--authzen-profile` | `CODEHUB_AUTHZEN_PROFILE` | no | api, runner-api, worker, all | The names the adapter sends: `plain` (default) or `grn`, garam's. `grn` needs `authzen` (ADR 0043). |
+| `--authzen-client-authentication` | `CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION` | no | api, runner-api, worker, all | `private-key-jwt` (default and the only value), one client and token per organisation (ADR 0042); see [Removed settings](#removed-settings). |
+| `--authzen-key-file` | `CODEHUB_AUTHZEN_KEY_FILE` | no | api, runner-api, worker, all | The path of the PEM PKCS#8 RSA or P-256 private key that signs the assertions; required with `--authzen-signer file`. The key is read from the file, never from a setting. |
 | `--authzen-token-ca-file` | `CODEHUB_AUTHZEN_TOKEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the token endpoint's certificate must chain to one of them and the system roots are not trusted for it. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
 | `--authzen-ca-file` | `CODEHUB_AUTHZEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the decision point's and garam's policy service's certificates must chain to one of them and the system roots are not trusted for them. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
 | `--authzen-signer` | `CODEHUB_AUTHZEN_SIGNER` | no | api, runner-api, worker, all | What signs the assertions (ADR 0068): `file` (default), the key of `CODEHUB_AUTHZEN_KEY_FILE`, or `transit`, the OpenBao Transit key `CODEHUB_AUTHZEN_TRANSIT_KEY`, which needs `private-key-jwt` and refuses a key file or a key id. |
@@ -328,6 +329,18 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083), where the object store is marked as this installation's; `true` by default, `false` turns it off. |
 | `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
 | `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
+| `--login-listen` | `CODEHUB_LOGIN_LISTEN` | no | login, all | The address the login module listens on, apart from the core's; default `127.0.0.1:8090`. |
+| `--login-issuer` | `CODEHUB_LOGIN_ISSUER` | no | migrate, login, all | The login module's issuer identifier, an https URL with no query, fragment or trailing slash: every token's `iss`, and the base of its discovery document. Given, `all` runs the login module and `migrate` applies schema `login`'s migrations (ADR 0108). |
+| `--login-audience` | `CODEHUB_LOGIN_AUDIENCE` | no | login, all | codehub's audience, the one `aud` of every access token the login module issues: the audience the core verifies tokens for (ADR 0028). |
+| `--login-postgres-url` | `CODEHUB_LOGIN_POSTGRES_URL` | yes | login, all | The database holding schema `login`, as a user with privileges on that schema alone (§PostgreSQL). |
+| `--login-postgres-pool-size` | `CODEHUB_LOGIN_POSTGRES_POOL_SIZE` | no | login, all | Connections the login module holds, default 10; counted with the core's against `max_connections`. |
+| `--login-key-file` | `CODEHUB_LOGIN_KEY_FILE` | no | login, all | The PEM file of the login module's own signing key, RSA or P-256; its public half is served at `/.well-known/jwks.json` on the login module's address. |
+| `--login-key-id` | `CODEHUB_LOGIN_KEY_ID` | no | login, all | The key's `kid`; unset names it by its RFC 7638 thumbprint. |
+| `--login-introspection-client-id` | `CODEHUB_LOGIN_INTROSPECTION_CLIENT_ID` | no | login, all | The client the core introspects with (RFC 7662), its `--introspection-client-id`. |
+| `--login-introspection-client-secret` | `CODEHUB_LOGIN_INTROSPECTION_CLIENT_SECRET` | yes | login, all | That client's secret, sent with HTTP Basic. Use unreserved characters (letters, digits, `-._~`), which read the same whether or not the client form-encodes them (RFC 6749, section 2.3.1). |
+| `--login-access-token-lifetime` | `CODEHUB_LOGIN_ACCESS_TOKEN_LIFETIME` | no | login, all | Seconds an access token is valid, 60 to 86400, default 3600. |
+| `--login-request-timeout-seconds` | `CODEHUB_LOGIN_REQUEST_TIMEOUT_SECONDS` | no | login, all | Seconds a request to the login module may take before it is answered 503, 1 to 3600, default 60; the probes are not subject to it. |
+| `--login-max-in-flight` | `CODEHUB_LOGIN_MAX_IN_FLIGHT` | no | login, all | The most requests the login module serves at once, default 512; one more is answered 503 with `Retry-After`. The probes are not counted. |
 
 ## Runner options
 
@@ -335,15 +348,12 @@ A runner is registered into a pool of its organisation, which says the repositor
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
-The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`; or `--token-endpoint` with `--client-id` and `--client-secret-env`; or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the three. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
+The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`, or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the two, and keeps no client secret (see [Removed settings](#removed-settings)).
 
 | Option | Variable | Secret | Purpose |
 |---|---|---|---|
 | `--server` | `CODEHUB_RUNNER_SERVER` | no | The server's base URL. |
 | `--token-file` | `CODEHUB_RUNNER_TOKEN_FILE` | no | A file holding the bearer token, read again before each request; the file's content is a secret. |
-| `--token-endpoint` | `CODEHUB_RUNNER_TOKEN_ENDPOINT` | no | The OAuth token endpoint for the client-credentials grant. |
-| `--client-id` | `CODEHUB_RUNNER_CLIENT_ID` | no | The OAuth client id. |
-| `--client-secret-env` | `CODEHUB_RUNNER_CLIENT_SECRET_ENV` | no | The name of the variable holding the OAuth client secret. |
 | `--spiffe-certificate` | `CODEHUB_RUNNER_SPIFFE_CERTIFICATE` | no | The file holding the runner's X.509-SVID, PEM, leaf first, which it presents to the server's mTLS listener in place of a token. `--server` is then that listener's `https://` URL, which answers no job agent, so `--job-server-url` is required and names the server's HTTP listener. The files are read again every 10 seconds; a change applies to new connections. |
 | `--spiffe-key` | `CODEHUB_RUNNER_SPIFFE_KEY` | no | The file holding the SVID's private key, PEM; the file's content is a secret. |
 | `--spiffe-bundle` | `CODEHUB_RUNNER_SPIFFE_BUNDLE` | no | The file holding the trust domain's CA certificates, PEM, which the server's SVID must chain to. |
@@ -370,6 +380,22 @@ The runner is configured by options, and by the variables where the table gives 
 | `--kubernetes-api-server` | `CODEHUB_RUNNER_KUBERNETES_API_SERVER` | no | The Kubernetes API server's base URL; inside a cluster, the address its Pods are given in `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` where absent. |
 | `--kubernetes-token-file` | `CODEHUB_RUNNER_KUBERNETES_TOKEN_FILE` | no | A file holding the bearer token for the API server, read again before each call; the Pod's service-account token by default, `/var/run/secrets/kubernetes.io/serviceaccount/token`. The file's content is a secret. |
 | `--kubernetes-ca-file` | `CODEHUB_RUNNER_KUBERNETES_CA_FILE` | no | The PEM bundle the API server's certificate is checked against, alone; the Pod's, `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`, by default. |
+
+## Removed settings
+
+codehub keeps no shared secret (ADR 0068, ADR 0124). A process given one of these settings, as an option or as a variable, stops at start naming it and what takes its place; no other name stands for it.
+
+| Removed | Of | In its place |
+|---|---|---|
+| `authzen-client-secret`, variable `AUTHZEN_CLIENT_SECRET` | `codehub` | The AuthZEN client's signed assertion, its key in `authzen-key-file` or Transit (`authzen-signer`). |
+| the value `client-secret` of `authzen-client-authentication` | `codehub` | `private-key-jwt`, the default and only value. |
+| `token-endpoint`, `client-id`, `client-secret-env`, variables `RUNNER_TOKEN_ENDPOINT`, `RUNNER_CLIENT_ID`, `RUNNER_CLIENT_SECRET_ENV` | `codehub-runner` | `token-file`, or the runner's X.509-SVID ([SPIFFE mTLS](#spiffe-mtls)). |
+| `runner.tokenEndpoint`, `runner.clientId`, `runner.clientSecretSecret` | the chart | `runner.spiffe` with `runnerApi.mtls`: the chart's runner names itself by its SVID alone. |
+
+Each option is written here without its leading `--`, and each variable without its `CODEHUB_` prefix, since this file's settings tables name only the settings the binaries take.
+
+- Remove from the runner's environment, with `client-secret-env`, the variable it named. The host driver kept that variable from every job; it now keeps only the runner's `CODEHUB_*` variables and its trace export's headers, so a client secret left under another name is given to every job a host runner runs.
+- Upgrade a release of an older chart with `helm upgrade --reset-then-reuse-values`, not `--reuse-values`: the release's values hold that chart's defaults, `runner.tokenEndpoint: ""` and the others above, which `--reuse-values` carries over and the chart refuses.
 
 ## Kubernetes executor
 
@@ -417,8 +443,8 @@ An identity provider:
 A decision point is needed only with `CODEHUB_AUTHORISATION=authzen`, the external mode; the default, `postgres`, needs none (ADR 0030, ADR 0065). It:
 
 - **Answers OpenID AuthZEN Authorization API 1.0 Access Evaluation over HTTP** (ADR 0030).
-- **Accepts a bearer token obtained by OAuth client credentials**, with a client secret or, where configured, a `private_key_jwt` assertion (RFC 7523) and one token per organisation (ADR 0030, ADR 0042).
-- **Understands one of the two profiles**, `plain` or `grn`, selected by `CODEHUB_AUTHZEN_PROFILE`; `grn` needs `private_key_jwt` (ADR 0043). The names each sends are in `crates/adapter-authzen/src/lib.rs` and `docs/architecture/access.md`.
+- **Accepts a bearer token obtained by OAuth client credentials** with a `private_key_jwt` assertion (RFC 7523), one client and token per organisation (ADR 0030, ADR 0042); codehub sends no client secret (ADR 0124).
+- **Understands one of the two profiles**, `plain` or `grn`, selected by `CODEHUB_AUTHZEN_PROFILE` (ADR 0043). The names each sends are in `crates/adapter-authzen/src/lib.rs` and `docs/architecture/access.md`.
 - **Matches a path prefix by whole components**, where its policies grant by path: `src` covers `src/a` and not `srcx/a` (ADR 0021, ADR 0065).
 - **Answers each evaluation of an Access Evaluations request on its own**, wherever `CODEHUB_AUTHZEN_EVALUATIONS` is on. It is off by default, and codehub then sends one Access Evaluation per resource (ADR 0041, ADR 0065).
 - **Is reachable.** An unreachable or failing decision point fails the request as a server error and allows nothing (ADR 0033).
@@ -438,7 +464,7 @@ The server must be PostgreSQL 18 or later (ADR 0022). `migrate` and `all` read `
 
 List every host of a cluster in `CODEHUB_POSTGRES_URL` with `target_session_attrs=read-write`, or front the cluster with a proxy and list one; after a failover `/readyz` is 503 until a primary answers, and requests wait up to about 20 seconds. Zero loss of an acknowledged landing needs synchronous replication (`synchronous_standby_names`) on the primary. Failover tooling must clear or reconfigure `synchronous_standby_names` on the promoted node before it takes writes: left as it was, with no standby to acknowledge, every commit waits for ever and every landing hangs. The role codehub connects as needs `pg_signal_backend` for the swap settle to stop a statement still running after a connection failure. The sum of pool sizes now includes the replica pool, the same size as the primary's and opened lazily, against the replica's own `max_connections`; each process also holds one connection for the supervisor.
 
-The login module's tables go in a schema `login` of the same database, used by its `login` role (ADR 0108), which is not built yet. Where it runs, give it a database user of its own and set the privileges so that neither side reads the other's tables: the user the core's roles connect as has no privilege on schema `login`, and the login role's user has privileges on schema `login` alone and none on the core's tables. The user migrations run as owns the tables of both schemas, and an owner reads its own tables, so the serving roles, `all` included, connect with `--postgres-url` as a user other than the one in `--postgres-migrate-url` (issue #470, lead decision of 2026-12-22).
+The login module's tables go in a schema `login` of the same database, used by its `login` role (ADR 0108). Where it runs, give it a database user of its own and set the privileges so that neither side reads the other's tables: the user the core's roles connect as has no privilege on schema `login`, and the login role's user has privileges on schema `login` alone and none on the core's tables. The user migrations run as owns the tables of both schemas, and an owner reads its own tables, so the serving roles, `all` included, connect with `--postgres-url` as a user other than the one in `--postgres-migrate-url` (issue #470, lead decision of 2026-12-22).
 
 ## Health
 
@@ -449,6 +475,8 @@ Every role that serves (`api`, `runner-api`, `worker` and `all`) answers both pr
 | Liveness | `GET /healthz` | 200 while the process serves requests; depends on nothing. |
 | Readiness | `GET /readyz` | 200 where PostgreSQL answers within 2 seconds with a schema at least as new as the binary's latest migration, and the object store answers within 2 seconds; otherwise 503, with a problem detail naming the one that did not. PostgreSQL answers only where the server it uses is a writable primary, `pg_is_in_recovery()` false (ADR 0054), and a process that is stopping answers 503 for its drain notice (ADR 0055). `api`, `runner-api` and `worker` do not migrate, so on a database that `migrate` has not brought forward they stay not ready; a newer schema is accepted, so a rolling upgrade can run the old binary beside the new one. A missing bucket is not detected: the probe asks for an object, and a 404 for it is an answer whether the object or the bucket is missing. |
 | Metrics | `GET /metrics` | The Prometheus text format: request, landing gate, outbound call, queue and database pool metrics (ADR 0056). Unauthenticated and outside `/v1`; the queue and outbox gauges come from `worker` and `all` only. |
+
+The `login` role answers the same three paths on its own address. Its readiness is 200 where its database answers within 2 seconds with schema `login` at least as new as the binary's latest login migration, and 503 naming what did not otherwise; it does not migrate. In `all` the login module's address answers them too, its readiness asking about schema `login`, while `all`'s own address does not.
 
 The runner serves no port and has no probe.
 
