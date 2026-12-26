@@ -11,6 +11,7 @@ use crate::domain::source::path::{Path, PathError};
 use crate::domain::source::tree::DeriveError;
 use crate::port::driven::access::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::checks::cache_refs::CacheRefsError;
+use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::checks::runner_registry::RunnerRegistryError;
 use crate::port::driven::source::changeset_log::ChangesetLogError;
@@ -24,7 +25,9 @@ pub use crate::port::driving::checks::job_files::{
 use crate::port::driving::checks::revert::RevertError;
 
 /// What a registered runner asks of the application. Each operation is refused with
-/// [`JobsError::NotRegistered`] where the caller is not registered as a runner. Each takes `now`,
+/// [`JobsError::Acting`] where a bot acts for the caller, since no scope names a runner's calls
+/// (ADR 0102), and with [`JobsError::NotRegistered`] where the caller is not registered as a
+/// runner. Each takes `now`,
 /// in seconds since 1970-01-01T00:00:00Z.
 #[async_trait::async_trait]
 pub trait Jobs: Send + Sync {
@@ -167,6 +170,9 @@ pub trait Jobs: Send + Sync {
 /// Why a runner's call was refused or failed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum JobsError {
+    /// A bot acts for the caller. No scope names a runner's calls, so a bot's token takes no job
+    /// and reports none, as it administers no members (ADR 0102).
+    Acting,
     /// The caller is not registered as a runner.
     NotRegistered,
     /// The runner states a weaker isolation than every pool it is registered in asks for.
@@ -179,6 +185,8 @@ pub enum JobsError {
     Entropy,
     /// The job queue refused or failed.
     Queue(JobQueueError),
+    /// The check planning refused or failed.
+    Planning(CheckPlanningError),
     /// The cache refs failed.
     CacheRefs(CacheRefsError),
     /// The runner registry failed.
@@ -204,11 +212,28 @@ pub enum JobsError {
     /// A run's report names changes to paths the run was neither sent nor allowed to add, or under
     /// one of its cache paths.
     UnboundChanges(Vec<Path>),
+    /// A job that is not trusted asked for what only a trusted job is given: one whose changeset
+    /// has not landed on `main` and whose ref is no release ref, such as a run's (ADR 0095).
+    Untrusted(JobId),
+    /// The repository's job secrets could not be read or opened; carries a description that
+    /// names no value.
+    Secrets(String),
+    /// No job identity token is issued, since no key signs them (ADR 0094).
+    NoIdentityTokens,
+    /// A run's job asked for an identity token, which only a check's job is given (ADR 0094).
+    NotACheck(JobId),
+    /// The job's check is in a folder whose name is not UTF-8, so its identity token could not
+    /// name it apart from a check of another folder (ADR 0122).
+    FolderNotText(JobId),
+    /// The job's identity token could not be signed; carries a description that names no key
+    /// material.
+    IdentityToken(String),
 }
 
 impl fmt::Display for JobsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Acting => f.write_str("a bot does not act as a runner"),
             Self::NotRegistered => f.write_str("the caller is not a registered runner"),
             Self::BelowIsolation(isolation) => write!(
                 f,
@@ -219,6 +244,7 @@ impl fmt::Display for JobsError {
             Self::Unstored => f.write_str("the report names an object the store does not hold"),
             Self::Entropy => f.write_str("no random bytes were to be had for a job token"),
             Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::CacheRefs(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
@@ -230,6 +256,19 @@ impl fmt::Display for JobsError {
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
             Self::WrongKind(job) => write!(f, "the report does not fit the kind of job {job}"),
+            Self::Untrusted(job) => write!(f, "job {job} is not trusted, so it is given no secret"),
+            Self::Secrets(description) => write!(f, "{description}"),
+            Self::NoIdentityTokens => f.write_str("no job identity token is issued here"),
+            Self::NotACheck(job) => write!(
+                f,
+                "job {job} is a run's, and only a check's job is given an identity token"
+            ),
+            Self::FolderNotText(job) => write!(
+                f,
+                "job {job}'s check is in a folder whose name is not UTF-8, so no identity token \
+                 can name it"
+            ),
+            Self::IdentityToken(description) => write!(f, "{description}"),
             Self::UnboundChanges(paths) => write!(
                 f,
                 "the report changes paths the run was not sent or allowed to add: {}",
@@ -247,13 +286,21 @@ impl std::error::Error for JobsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::BelowIsolation(_)
+            | Self::Acting
             | Self::NotRegistered
             | Self::TokenRefused
             | Self::Unstored
             | Self::Entropy
             | Self::WrongKind(_)
+            | Self::Untrusted(_)
+            | Self::Secrets(_)
+            | Self::NoIdentityTokens
+            | Self::NotACheck(_)
+            | Self::FolderNotText(_)
+            | Self::IdentityToken(_)
             | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::CacheRefs(error) => Some(error),
             Self::Registry(error) => Some(error),
             Self::Objects(error) => Some(error),
@@ -271,6 +318,12 @@ impl std::error::Error for JobsError {
 impl From<JobQueueError> for JobsError {
     fn from(error: JobQueueError) -> Self {
         Self::Queue(error)
+    }
+}
+
+impl From<CheckPlanningError> for JobsError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 

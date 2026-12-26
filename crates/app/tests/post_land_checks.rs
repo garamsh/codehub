@@ -6,27 +6,21 @@ pub mod common;
 
 use std::sync::Arc;
 
-use adapter_memory::MemoryJobQueue;
-use app::domain::access::principal::PrincipalId;
+use adapter_memory::MemoryCheckPlanning;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobId, JobResult, NewJob, Outcome, Resolution, empty_output_tree,
+    Job, JobId, JobResult, NewJob, Outcome, Resolution, empty_output_tree,
 };
-use app::domain::checks::job_token::JobTokenHash;
-use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
-use app::domain::checks::run::{NewRun, Run, RunId, RunResult};
 use app::domain::checks::runner::RegistrationId;
 use app::domain::source::address::Address;
-use app::domain::source::draft::{DraftId, Instance};
+use app::domain::source::draft::DraftId;
 use app::domain::source::path::Path;
 use app::domain::source::revert::Revert;
-use app::domain::tenancy::name::{DraftName, OrganisationName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::checks::job_queue::{
-    JobQueue, JobQueueError, Referenced, Reporter, TokenClaim,
-};
+use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
+use app::port::driven::checks::job_queue::{JobQueue, Reporter};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::draft_store::DraftStore;
@@ -48,32 +42,21 @@ use test_support::contract::{Deployment, draft};
 
 const QUEUE_DOWN: &str = "queue is down";
 
-/// A queue that refuses to queue and does everything else as the [`MemoryJobQueue`] it wraps does.
-struct RefusingQueue(Arc<MemoryJobQueue>);
+/// A check planning that refuses to queue and does everything else as the
+/// [`MemoryCheckPlanning`] it wraps does.
+struct RefusingPlanning(Arc<MemoryCheckPlanning>);
 
 #[async_trait::async_trait]
-impl JobQueue for RefusingQueue {
-    async fn queue(&self, _jobs: Vec<NewJob>) -> Result<Vec<JobId>, JobQueueError> {
-        Err(JobQueueError::Backend(QUEUE_DOWN.to_owned()))
+impl CheckPlanning for RefusingPlanning {
+    async fn queue(&self, _jobs: Vec<NewJob>) -> Result<Vec<JobId>, CheckPlanningError> {
+        Err(CheckPlanningError::Backend(QUEUE_DOWN.to_owned()))
     }
 
-    async fn referenced(&self, repository: RepositoryId) -> Result<Referenced, JobQueueError> {
-        self.0.referenced(repository).await
-    }
-
-    async fn open_runs(
+    async fn resolve(
         &self,
-        repository: RepositoryId,
-        principal: PrincipalId,
-        draft: &DraftName,
-        instance: Instance,
-    ) -> Result<Vec<RunId>, JobQueueError> {
-        self.0
-            .open_runs(repository, principal, draft, instance)
-            .await
-    }
-
-    async fn resolve(&self, job: JobId, resolution: Resolution) -> Result<bool, JobQueueError> {
+        job: JobId,
+        resolution: Resolution,
+    ) -> Result<bool, CheckPlanningError> {
         self.0.resolve(job, resolution).await
     }
 
@@ -81,65 +64,19 @@ impl JobQueue for RefusingQueue {
         &self,
         repository: RepositoryId,
         key: CheckKey,
-    ) -> Result<Option<Address>, JobQueueError> {
+    ) -> Result<Option<Address>, CheckPlanningError> {
         self.0.passed_with_key(repository, key).await
     }
 
-    async fn record_failed(&self, job: NewJob, output: Vec<u8>) -> Result<Job, JobQueueError> {
+    async fn record_failed(&self, job: NewJob, output: Vec<u8>) -> Result<Job, CheckPlanningError> {
         self.0.record_failed(job, output).await
     }
 
-    async fn claim(
-        &self,
-        registrations: &[RegistrationId],
-        runner: &RunnerStatement,
-        now: i64,
-        lease: i64,
-        token: JobTokenHash,
-    ) -> Result<Option<Job>, JobQueueError> {
-        self.0.claim(registrations, runner, now, lease, token).await
-    }
-
-    async fn heartbeat(
-        &self,
-        job: JobId,
-        runners: &[RegistrationId],
-        now: i64,
-        lease: i64,
-    ) -> Result<Heartbeat, JobQueueError> {
-        self.0.heartbeat(job, runners, now, lease).await
-    }
-
-    async fn running(&self, job: JobId, runners: &[RegistrationId]) -> Result<Job, JobQueueError> {
-        self.0.running(job, runners).await
-    }
-
-    async fn complete(
-        &self,
-        job: JobId,
-        runners: &[RegistrationId],
-        result: JobResult,
-        output_tree: Address,
-        reporter: Reporter,
-    ) -> Result<Job, JobQueueError> {
-        self.0
-            .complete(job, runners, result, output_tree, reporter)
-            .await
-    }
-
-    async fn cancel(
-        &self,
-        organisation: &OrganisationName,
-        job: JobId,
-    ) -> Result<Job, JobQueueError> {
-        self.0.cancel(organisation, job).await
-    }
-
-    async fn reserve_revert(&self, job: JobId) -> Result<bool, JobQueueError> {
+    async fn reserve_revert(&self, job: JobId) -> Result<bool, CheckPlanningError> {
         self.0.reserve_revert(job).await
     }
 
-    async fn record_revert(&self, job: JobId, revert: Revert) -> Result<Job, JobQueueError> {
+    async fn record_revert(&self, job: JobId, revert: Revert) -> Result<Job, CheckPlanningError> {
         self.0.record_revert(job, revert).await
     }
 
@@ -147,141 +84,19 @@ impl JobQueue for RefusingQueue {
         &self,
         repository: RepositoryId,
         changeset: Address,
-    ) -> Result<Vec<Job>, JobQueueError> {
+    ) -> Result<Vec<Job>, CheckPlanningError> {
         self.0.of_changeset(repository, changeset).await
-    }
-
-    async fn queue_run(&self, run: NewRun) -> Result<Run, JobQueueError> {
-        self.0.queue_run(run).await
-    }
-
-    async fn run(&self, run: RunId) -> Result<Run, JobQueueError> {
-        self.0.run(run).await
-    }
-
-    async fn cancel_run(&self, run: RunId) -> Result<Run, JobQueueError> {
-        self.0.cancel_run(run).await
-    }
-
-    async fn latest_run(
-        &self,
-        repository: RepositoryId,
-        principal: PrincipalId,
-        draft: &DraftName,
-        instance: Instance,
-    ) -> Result<Option<Run>, JobQueueError> {
-        self.0
-            .latest_run(repository, principal, draft, instance)
-            .await
-    }
-
-    async fn claim_run(
-        &self,
-        registrations: &[RegistrationId],
-        runner: &RunnerStatement,
-        now: i64,
-        lease: i64,
-        token: JobTokenHash,
-    ) -> Result<Option<Run>, JobQueueError> {
-        self.0
-            .claim_run(registrations, runner, now, lease, token)
-            .await
-    }
-
-    async fn heartbeat_run(
-        &self,
-        run: RunId,
-        runners: &[RegistrationId],
-        now: i64,
-        lease: i64,
-    ) -> Result<Heartbeat, JobQueueError> {
-        self.0.heartbeat_run(run, runners, now, lease).await
-    }
-
-    async fn held_run(&self, run: RunId, runners: &[RegistrationId]) -> Result<Run, JobQueueError> {
-        self.0.held_run(run, runners).await
-    }
-
-    async fn begin_report(
-        &self,
-        run: RunId,
-        runners: &[RegistrationId],
-        now: i64,
-        lease: i64,
-        reporter: Reporter,
-    ) -> Result<Run, JobQueueError> {
-        self.0
-            .begin_report(run, runners, now, lease, reporter)
-            .await
-    }
-
-    async fn token_claim(&self, job: JobId, now: i64) -> Result<Option<TokenClaim>, JobQueueError> {
-        self.0.token_claim(job, now).await
-    }
-
-    async fn attend(
-        &self,
-        registrations: &[RegistrationId],
-        instance: &InstanceName,
-        now: i64,
-    ) -> Result<(), JobQueueError> {
-        self.0.attend(registrations, instance, now).await
-    }
-
-    async fn touch(
-        &self,
-        job: JobId,
-        registrations: &[RegistrationId],
-        now: i64,
-    ) -> Result<(), JobQueueError> {
-        self.0.touch(job, registrations, now).await
-    }
-
-    async fn instances(
-        &self,
-        registrations: &[RegistrationId],
-    ) -> Result<Vec<InstanceRecord>, JobQueueError> {
-        self.0.instances(registrations).await
-    }
-
-    async fn release(&self, job: JobId, runners: &[RegistrationId]) -> Result<(), JobQueueError> {
-        self.0.release(job, runners).await
-    }
-
-    async fn held_among(
-        &self,
-        jobs: &[JobId],
-        organisations: &[OrganisationName],
-    ) -> Result<Vec<JobId>, JobQueueError> {
-        self.0.held_among(jobs, organisations).await
-    }
-
-    async fn complete_run(
-        &self,
-        run: RunId,
-        runners: &[RegistrationId],
-        result: RunResult,
-    ) -> Result<Run, JobQueueError> {
-        self.0.complete_run(run, runners, result).await
-    }
-
-    async fn expire_runs(&self, now: i64) -> Result<(), JobQueueError> {
-        self.0.expire_runs(now).await
-    }
-
-    async fn expire(&self, now: i64) -> Result<Vec<Job>, JobQueueError> {
-        self.0.expire(now).await
     }
 }
 
-#[cfg(test)]
-fn adapters(harness: &Harness, queue: Arc<dyn JobQueue>) -> PostLandChecksAdapters {
+fn adapters(harness: &Harness, planning: Arc<dyn CheckPlanning>) -> PostLandChecksAdapters {
     PostLandChecksAdapters {
         objects: harness.objects().clone(),
         derived: harness.derived().clone(),
         log: harness.log().clone(),
         directory: harness.directory().clone(),
-        queue,
+        queue: harness.queue.clone(),
+        planning,
         definitions: harness.definitions().clone(),
         owed: harness.owed().clone(),
     }
@@ -355,7 +170,7 @@ async fn a_landing_whose_checks_cannot_be_queued_names_the_queue() {
         .land(&ada, repo.id, &name, landing)
         .await
         .unwrap();
-    let refusing = Arc::new(RefusingQueue(harness.queue.clone()));
+    let refusing = Arc::new(RefusingPlanning(harness.planning.clone()));
     let checks = PostLandChecks::new(
         adapters(&harness, refusing.clone()),
         LandingAttempts::default(),
@@ -365,24 +180,28 @@ async fn a_landing_whose_checks_cannot_be_queued_names_the_queue() {
 
     assert_eq!(
         error,
-        AfterLandingError::Queue(QueueChecksError::Queue(JobQueueError::Backend(
+        AfterLandingError::Queue(QueueChecksError::Planning(CheckPlanningError::Backend(
             QUEUE_DOWN.to_owned()
         )))
     );
     assert!(
         harness
-            .queue
+            .planning
             .of_changeset(repo.id, landed)
             .await
             .unwrap()
             .is_empty()
     );
     let checks = PostLandChecks::new(
-        adapters(&harness, harness.queue.clone()),
+        adapters(&harness, harness.planning.clone()),
         LandingAttempts::default(),
     );
     checks.after_landing(repo.id, landed, 0).await.unwrap();
-    let queued = harness.queue.of_changeset(repo.id, landed).await.unwrap();
+    let queued = harness
+        .planning
+        .of_changeset(repo.id, landed)
+        .await
+        .unwrap();
     assert_eq!(queued.len(), 1);
 }
 
@@ -397,7 +216,7 @@ async fn a_landing_whose_checks_cannot_be_queued_still_landed_and_says_so() {
     let file = harness.definitions().file().to_string();
     let name = draft("checks");
     repo.stage(&ada, &name, &[(&file, &body)]).await;
-    let refusing = Arc::new(RefusingQueue(harness.queue.clone()));
+    let refusing = Arc::new(RefusingPlanning(harness.planning.clone()));
     let checked = harness
         .source_control()
         .with_after_landing(PostLandChecks::new(
@@ -446,7 +265,7 @@ async fn settling_a_failed_blocking_job_reverts_its_changeset() {
         .await
         .unwrap();
     let checks = PostLandChecks::new(
-        adapters(&harness, harness.queue.clone()),
+        adapters(&harness, harness.planning.clone()),
         LandingAttempts::default(),
     );
 
@@ -456,7 +275,7 @@ async fn settling_a_failed_blocking_job_reverts_its_changeset() {
     assert_ne!(reverted, held.bad);
     assert_eq!(held.repo.read("a").await.as_deref(), Some("1\n"));
     let recorded = harness
-        .queue
+        .planning
         .of_changeset(held.repo.id, held.bad)
         .await
         .unwrap();
@@ -485,7 +304,7 @@ async fn settling_the_last_passing_blocking_job_moves_last_green() {
         .await
         .unwrap();
     let checks = PostLandChecks::new(
-        adapters(&harness, harness.queue.clone()),
+        adapters(&harness, harness.planning.clone()),
         LandingAttempts::default(),
     );
 
@@ -505,7 +324,7 @@ async fn expiring_a_blocking_job_past_its_timeout_reverts_its_changeset() {
     let harness = Harness::start().await;
     let held = claimed(&harness).await;
     let checks = PostLandChecks::new(
-        adapters(&harness, harness.queue.clone()),
+        adapters(&harness, harness.planning.clone()),
         LandingAttempts::default(),
     );
 
@@ -535,7 +354,7 @@ async fn a_revert_whose_checks_cannot_be_queued_has_landed_and_names_the_queue()
         )
         .await
         .unwrap();
-    let refusing = Arc::new(RefusingQueue(harness.queue.clone()));
+    let refusing = Arc::new(RefusingPlanning(harness.planning.clone()));
     let checks = PostLandChecks::new(
         adapters(&harness, refusing.clone()),
         LandingAttempts::default(),
@@ -545,8 +364,8 @@ async fn a_revert_whose_checks_cannot_be_queued_has_landed_and_names_the_queue()
 
     assert_eq!(
         error,
-        SettleError::Revert(RevertError::ChecksNotQueued(QueueChecksError::Queue(
-            JobQueueError::Backend(QUEUE_DOWN.to_owned())
+        SettleError::Revert(RevertError::ChecksNotQueued(QueueChecksError::Planning(
+            CheckPlanningError::Backend(QUEUE_DOWN.to_owned())
         )))
     );
     assert_ne!(held.repo.main().await, Some(held.bad));
@@ -576,7 +395,7 @@ async fn a_landing_whose_checks_cannot_be_queued_still_removes_the_workspaces_ca
             .await
             .unwrap()
     );
-    let refusing = Arc::new(RefusingQueue(harness.queue.clone()));
+    let refusing = Arc::new(RefusingPlanning(harness.planning.clone()));
     let checked = harness
         .source_control()
         .with_after_landing(PostLandChecks::new(

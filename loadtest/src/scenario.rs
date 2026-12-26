@@ -1,7 +1,10 @@
-//! The four scenarios: what each sets up, and what each agent does until the run is over.
+//! The scenarios: what each sets up, and what each agent does until the run is over, or, in
+//! `landing-rate`, which landings start when.
 
+use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
@@ -12,9 +15,12 @@ use tokio::task::JoinSet;
 use crate::Failure;
 use crate::api::{Api, Session};
 use crate::cpu::{PostgresCpu, Sampler};
-use crate::proxy::Proxy;
+use crate::proxy::{Proxy, Relay};
 use crate::services::{self, Bucket, Database, Replica};
-use crate::stats::{ExternalCalls, Kind, Recorder, Report, succeeded};
+use crate::stats::{
+    EndToEnd, ExternalCalls, Kind, Rate, Recorder, Report, RoundTrips, ratio, succeeded,
+};
+use crate::tokens::Tokens;
 
 /// How many `codehub` processes a scenario starts; agents are spread over them round robin.
 const REPLICAS: usize = 2;
@@ -36,6 +42,15 @@ const SEEDED_FILES: u64 = 20;
 /// How often the replicas are checked for being alive.
 const WATCH: Duration = Duration::from_millis(250);
 
+/// Files `landing-rate` lands in each draft of the seed.
+const SEED_BATCH: u64 = 1000;
+
+/// Drafts of the seed staged at once.
+const SEED_DRAFTS: usize = 16;
+
+/// Land requests `landing-rate` makes one at a time, before the run, to count their round trips.
+const PROBES: u64 = 10;
+
 /// A kind of load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Scenario {
@@ -47,10 +62,13 @@ pub enum Scenario {
     ReadHeavy,
     /// Introspection identity and AuthZEN authorisation, many paths per landing.
     External,
+    /// Landings start at a set rate however long each takes, each changing files of a repository
+    /// seeded with a set number, with the database reached through a relay that delays it.
+    LandingRate,
 }
 
 impl Scenario {
-    /// Every scenario, in the order `all` runs them.
+    /// The scenarios of agents, in the order `all` runs them.
     pub const ALL: [Self; 4] = [
         Self::Disjoint,
         Self::SameFile,
@@ -65,6 +83,7 @@ impl Scenario {
             Self::SameFile => "same-file",
             Self::ReadHeavy => "read-heavy",
             Self::External => "external",
+            Self::LandingRate => "landing-rate",
         }
     }
 }
@@ -85,8 +104,14 @@ pub struct Plan {
     pub agents: usize,
     /// When each stops.
     pub limit: Limit,
-    /// Files per landing of `external`.
+    /// Files per landing of `external` and `landing-rate`.
     pub paths_per_landing: usize,
+    /// Landings `landing-rate` starts a second.
+    pub rate: f64,
+    /// Files `landing-rate` seeds the repository with.
+    pub files: u64,
+    /// What `landing-rate` adds to each round trip to the database.
+    pub database_delay: Duration,
 }
 
 /// How one operation ended.
@@ -120,6 +145,8 @@ enum Work {
     Shared,
     /// Many files under `docs/`.
     Many,
+    /// Files of the seeded repository, chosen by the operation.
+    Seeded,
 }
 
 struct Context {
@@ -128,7 +155,9 @@ struct Context {
     plan: Plan,
     bases: Vec<String>,
     tokens: Vec<String>,
-    deadline: Option<Instant>,
+    /// Set once, when the measured period starts; never in `landing-rate`, whose landings run to
+    /// their end.
+    deadline: OnceLock<Instant>,
 }
 
 impl Context {
@@ -142,14 +171,17 @@ impl Context {
     }
 
     fn past_deadline(&self) -> bool {
-        self.deadline.is_some_and(|end| Instant::now() >= end)
+        self.deadline
+            .get()
+            .is_some_and(|end| Instant::now() >= *end)
     }
 
     /// Whether a landing whose first land request was made at `began` started inside the window
     /// and is still running after it.
     fn outlasts_window(&self, began: Instant) -> bool {
         self.deadline
-            .is_some_and(|end| began < end && Instant::now() >= end)
+            .get()
+            .is_some_and(|end| began < *end && Instant::now() >= *end)
     }
 
     fn finished(&self, operations: u64) -> bool {
@@ -205,14 +237,15 @@ fn oidc_settings() -> Result<Vec<(&'static str, String)>, Failure> {
     ])
 }
 
-/// The settings of the external mode, with the introspection endpoint at `introspection` and the
-/// decision point at `decisions`.
+/// The settings of the external mode, with the introspection endpoint at `introspection`, the
+/// decision point at `decisions` and its client's tokens from `tokens`.
 fn external_settings(
     introspection: &str,
     decisions: &str,
+    tokens: &Tokens,
 ) -> Result<Vec<(&'static str, String)>, Failure> {
     let issuer = services::env("CODEHUB_TEST_KEYCLOAK_ISSUER")?;
-    Ok(vec![
+    let mut settings = vec![
         ("CODEHUB_IDENTITY", "introspection".to_owned()),
         ("CODEHUB_INTROSPECTION_ENDPOINT", introspection.to_owned()),
         (
@@ -230,19 +263,9 @@ fn external_settings(
         ),
         ("CODEHUB_AUTHORISATION", "authzen".to_owned()),
         ("CODEHUB_AUTHZEN_URL", decisions.to_owned()),
-        (
-            "CODEHUB_AUTHZEN_TOKEN_ENDPOINT",
-            format!("{issuer}/protocol/openid-connect/token"),
-        ),
-        (
-            "CODEHUB_AUTHZEN_CLIENT_ID",
-            services::env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID")?,
-        ),
-        (
-            "CODEHUB_AUTHZEN_CLIENT_SECRET",
-            services::env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET")?,
-        ),
-    ])
+    ];
+    settings.extend(tokens.settings());
+    Ok(settings)
 }
 
 /// The origin of `url` and its path: `http://host:port` and `/path`.
@@ -277,21 +300,30 @@ async fn measure(
         let (cerbos_origin, _) = split_origin(&services::env("CODEHUB_TEST_AUTHZEN_URL")?)?;
         let introspection = Proxy::start(&keycloak_origin).await?;
         let decisions = Proxy::start(&cerbos_origin).await?;
+        let tokens = Tokens::start().await?;
         let endpoint = format!(
             "{}{issuer_path}/protocol/openid-connect/token/introspect",
             introspection.origin
         );
         (
-            external_settings(&endpoint, &decisions.origin)?,
-            Some((introspection, decisions)),
+            external_settings(&endpoint, &decisions.origin, &tokens)?,
+            Some((introspection, decisions, tokens)),
         )
     } else {
         (oidc_settings()?, None)
     };
 
+    let landing_rate = scenario == Scenario::LandingRate;
+    let relay = if landing_rate {
+        // The delay starts after the seed, which it would only slow.
+        Some(Relay::start(&database.address()?, Duration::ZERO).await?)
+    } else {
+        None
+    };
+    let database_url = database.url(relay.as_ref().map(|relay| relay.address.as_str()))?;
     let mut replicas = Vec::new();
     for _ in 0..REPLICAS {
-        replicas.push(Replica::start(binary, database, bucket, &settings).await?);
+        replicas.push(Replica::start(binary, &database_url, bucket, &settings).await?);
     }
     let bases: Vec<String> = replicas
         .iter()
@@ -300,39 +332,43 @@ async fn measure(
     // Tokens last minutes; they are fetched now so the whole measured period is inside one.
     let alice = services::token("TEST", "alice").await?;
     let bob = services::token("TEST", "bob").await?;
-    let mut context = Context {
+    let context = Arc::new(Context {
         api: Api::new(),
         scenario,
         plan,
         bases,
         tokens: vec![alice, bob],
-        deadline: None,
-    };
+        deadline: OnceLock::new(),
+    });
     prepare(&context).await?;
+    let probe = if let Some(relay) = &relay {
+        seed_repository(&context).await?;
+        relay.set_delay(plan.database_delay);
+        probe(&context, relay).await?
+    } else {
+        Vec::new()
+    };
 
     let before = proxies
         .as_ref()
-        .map(|(introspection, decisions)| (introspection.count(), decisions.count()));
+        .map(|(introspection, decisions, _)| (introspection.count(), decisions.count()));
     let requests_before = context.api.requests();
+    let round_trips_before = relay.as_ref().map_or(0, Relay::round_trips);
     let sampler = Sampler::start().await?;
     let started = Instant::now();
-    if let Limit::Duration(length) = plan.limit {
-        context.deadline = Some(started + length);
+    if let (Limit::Duration(length), false) = (plan.limit, landing_rate) {
+        let _ = context.deadline.set(started + length);
     }
-    let context = Arc::new(context);
-    let mut agents = JoinSet::new();
-    for index in 0..plan.agents {
-        agents.spawn(agent(context.clone(), index));
-    }
-    let collect = async {
-        let mut total = Recorder::default();
-        while let Some(joined) = agents.join_next().await {
-            total.merge(joined.map_err(|error| Failure::new(format!("an agent failed: {error}")))?);
+    let run = async {
+        if landing_rate {
+            let (total, arrivals) = arrive(context.clone()).await?;
+            Ok::<_, Failure>((total, Some(arrivals)))
+        } else {
+            Ok((drive(context.clone()).await?, None))
         }
-        Ok::<_, Failure>(total)
     };
-    let total = tokio::select! {
-        total = collect => total?,
+    let (total, arrivals) = tokio::select! {
+        outcome = run => outcome?,
         failure = watch(&mut replicas) => return Err(failure),
     };
     let elapsed = started.elapsed();
@@ -348,9 +384,26 @@ async fn measure(
         replica.stop().await;
     }
 
-    let mut report = total.report(scenario.name(), plan.agents, elapsed);
+    let agents = if landing_rate { 0 } else { plan.agents };
+    let mut report = total.report(scenario.name(), agents, elapsed);
     report.postgres_cpu = Some(PostgresCpu::of(cpu));
-    if let (Some((introspection, decisions)), Some((introspection_before, decisions_before))) =
+    if let (Some(relay), Some(arrivals)) = (&relay, arrivals) {
+        let landed = arrivals.landed.len() as f64;
+        report.rate = Some(Rate {
+            landings_per_second: plan.rate,
+            files: plan.files,
+            database_delay_ms: plan.database_delay.as_secs_f64() * 1000.0,
+            arrivals: arrivals.started,
+            arrival_to_landed: EndToEnd::of(arrivals.landed),
+            max_in_flight: arrivals.max_in_flight,
+            round_trips_per_land: RoundTrips::of(probe),
+            round_trips_per_landing_over_run: ratio(
+                relay.round_trips() - round_trips_before,
+                landed,
+            ),
+        });
+    }
+    if let (Some((introspection, decisions, _)), Some((introspection_before, decisions_before))) =
         (proxies, before)
     {
         report.external_calls = Some(ExternalCalls::new(
@@ -455,7 +508,7 @@ async fn prepare(context: &Context) -> Result<(), Failure> {
                 .collect();
             seed(&admin, &files).await
         }
-        Scenario::Disjoint | Scenario::External => Ok(()),
+        Scenario::Disjoint | Scenario::External | Scenario::LandingRate => Ok(()),
     }
 }
 
@@ -475,6 +528,228 @@ async fn seed(session: &Session<'_>, files: &[(String, String)]) -> Result<(), F
         "landing the seed",
         session.land("seed", "seed").await.status,
     )
+}
+
+/// The path of seeded file `number` of `landing-rate`: a hundred files to a folder, a hundred
+/// folders to a folder above.
+fn seeded_path(number: u64) -> String {
+    format!(
+        "tree/{}/{}/file-{number}.txt",
+        number / 10_000,
+        number / 100 % 100
+    )
+}
+
+/// Seeds the repository with the plan's count of files, in drafts of `SEED_BATCH`, `SEED_DRAFTS`
+/// at once, and reads the first and the last back.
+async fn seed_repository(context: &Arc<Context>) -> Result<(), Failure> {
+    let began = Instant::now();
+    let count = context.plan.files;
+    let next = Arc::new(AtomicU64::new(0));
+    let landed = Arc::new(AtomicU64::new(0));
+    let mut workers: JoinSet<Result<(), Failure>> = JoinSet::new();
+    for worker in 0..SEED_DRAFTS {
+        let (context, next, landed) = (context.clone(), next.clone(), landed.clone());
+        workers.spawn(async move {
+            let session = context.session(worker);
+            loop {
+                let first = next.fetch_add(SEED_BATCH, Ordering::Relaxed);
+                if first >= count {
+                    return Ok(());
+                }
+                let last = (first + SEED_BATCH).min(count);
+                seed_batch(&session, first..last).await?;
+                let done = landed.fetch_add(last - first, Ordering::Relaxed) + last - first;
+                if done * 10 / count > (done - (last - first)) * 10 / count {
+                    eprintln!("loadtest: seeded {done} of {count} files");
+                }
+            }
+        });
+    }
+    while let Some(joined) = workers.join_next().await {
+        joined.map_err(|error| Failure::new(format!("a seeding task failed: {error}")))??;
+    }
+    let session = context.session(0);
+    for number in [0, count.saturating_sub(1)] {
+        let (status, _) = session.read(&seeded_path(number)).await;
+        check("reading a seeded file back", status)?;
+    }
+    eprintln!(
+        "loadtest: seeded {count} files in {:.1} s",
+        began.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// Stages the files numbered `numbers` in a draft of their own and lands it, landing again while
+/// it loses the swap on `main` to another batch.
+async fn seed_batch(session: &Session<'_>, numbers: std::ops::Range<u64>) -> Result<(), Failure> {
+    let draft = format!("seed-{}", numbers.start);
+    for number in numbers {
+        let text = format!("seeded file {number}\n");
+        check(
+            "staging a seed file",
+            session
+                .stage(&draft, &seeded_path(number), text.as_bytes())
+                .await,
+        )?;
+    }
+    for _ in 0..ATTEMPTS {
+        let landing = session.land(&draft, "seed").await;
+        if !landing.lost_swap {
+            return check("landing a seed batch", landing.status);
+        }
+    }
+    Err(Failure::new("setup: a seed batch lost every swap it tried"))
+}
+
+/// Stages and lands `PROBES` landings one at a time, and counts the database round trips each land
+/// request makes.
+async fn probe(context: &Context, relay: &Relay) -> Result<Vec<u64>, Failure> {
+    let session = context.session(0);
+    let mut recorder = Recorder::default();
+    let mut counts = Vec::new();
+    for number in 0..PROBES {
+        let draft = format!("probe-{number}");
+        if !stage(
+            &session,
+            &mut recorder,
+            0,
+            number,
+            &draft,
+            Work::Seeded,
+            context,
+        )
+        .await
+        {
+            return Err(Failure::new("setup: staging a probe failed"));
+        }
+        let before = relay.round_trips();
+        let landing = session.land(&draft, "probe").await;
+        counts.push(relay.round_trips() - before);
+        check("landing a probe", landing.status)?;
+    }
+    Ok(counts)
+}
+
+/// Runs an agent for each of the plan's agents until each stops, and merges what they recorded.
+async fn drive(context: Arc<Context>) -> Result<Recorder, Failure> {
+    let mut agents = JoinSet::new();
+    for index in 0..context.plan.agents {
+        agents.spawn(agent(context.clone(), index));
+    }
+    let mut total = Recorder::default();
+    while let Some(joined) = agents.join_next().await {
+        total.merge(joined.map_err(|error| Failure::new(format!("an agent failed: {error}")))?);
+    }
+    Ok(total)
+}
+
+/// What came of the landings `landing-rate` started.
+pub struct Arrivals {
+    /// Landings started.
+    pub started: u64,
+    /// Each success's time from its scheduled start.
+    pub landed: Vec<Duration>,
+    /// The most running at once.
+    pub max_in_flight: usize,
+}
+
+/// When each landing starts, from the start of the run: one every `1 / rate` seconds, for
+/// `limit`'s length or its count.
+fn schedule(rate: f64, limit: Limit) -> Vec<Duration> {
+    let at = |number: u64| Duration::from_secs_f64(number as f64 / rate);
+    match limit {
+        Limit::Operations(count) => (0..count).map(at).collect(),
+        Limit::Duration(length) => (0..)
+            .map(at)
+            .take_while(|offset| *offset < length)
+            .collect(),
+    }
+}
+
+/// Starts `begin(number, due)` at each offset of `offsets` from now, without waiting for the ones
+/// before to end, and answers what each answered, in order, with the most that ran at once.
+async fn open_loop<T, F, Fut>(
+    offsets: &[Duration],
+    mut begin: F,
+) -> Result<(Vec<T>, usize), Failure>
+where
+    F: FnMut(usize, Instant) -> Fut,
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let start = Instant::now();
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let mut tasks = JoinSet::new();
+    for (number, offset) in offsets.iter().enumerate() {
+        let due = start + *offset;
+        tokio::time::sleep_until(due.into()).await;
+        let work = begin(number, due);
+        let (running, most) = (running.clone(), most.clone());
+        tasks.spawn(async move {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            let answer = work.await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            (number, answer)
+        });
+    }
+    let mut answers = Vec::with_capacity(offsets.len());
+    while let Some(joined) = tasks.join_next().await {
+        answers.push(joined.map_err(|error| Failure::new(format!("a landing failed: {error}")))?);
+    }
+    answers.sort_by_key(|(number, _)| *number);
+    Ok((
+        answers.into_iter().map(|(_, answer)| answer).collect(),
+        most.load(Ordering::SeqCst),
+    ))
+}
+
+/// Starts the landings of `landing-rate` at the plan's rate and waits for every one to end.
+async fn arrive(context: Arc<Context>) -> Result<(Recorder, Arrivals), Failure> {
+    let offsets = schedule(context.plan.rate, context.plan.limit);
+    let (answers, max_in_flight) = open_loop(&offsets, |number, due| {
+        let context = context.clone();
+        async move { arrival(&context, number, due).await }
+    })
+    .await?;
+    let mut total = Recorder::default();
+    let mut landed = Vec::new();
+    for (recorder, took) in answers {
+        total.merge(recorder);
+        landed.extend(took);
+    }
+    Ok((
+        total,
+        Arrivals {
+            started: offsets.len() as u64,
+            landed,
+            max_in_flight,
+        },
+    ))
+}
+
+/// One landing of `landing-rate`, due at `due`: what it recorded, and its time from `due` to its
+/// success where it succeeded.
+async fn arrival(context: &Context, number: usize, due: Instant) -> (Recorder, Option<Duration>) {
+    let mut recorder = Recorder::default();
+    let session = context.session(number);
+    let mut drafts = 0;
+    let outcome = land(
+        &session,
+        &mut recorder,
+        number,
+        number as u64,
+        &mut drafts,
+        Work::Seeded,
+        context,
+    )
+    .await;
+    recorder.operation();
+    let took = (outcome == Outcome::Done).then(|| due.elapsed());
+    (recorder, took)
 }
 
 /// What one agent does until it is told to stop; stops early on a status it did not expect.
@@ -522,6 +797,8 @@ async fn agent(context: Arc<Context>, index: usize) -> Recorder {
                 )
                 .await
             }
+            // `landing-rate` starts no agents, its landings start in `arrive`; one would stop at once.
+            Scenario::LandingRate => Outcome::Failed,
             Scenario::ReadHeavy => {
                 let roll = random.below(100);
                 let path = seeded(random.below(SEEDED_FILES));
@@ -651,6 +928,16 @@ async fn stage(
                 ));
             }
         }
+        Work::Seeded => {
+            let files_in_repository = context.plan.files.max(1);
+            let per_landing = context.plan.paths_per_landing as u64;
+            for slot in 0..per_landing {
+                files.push((
+                    seeded_path((operation * per_landing + slot) % files_in_repository),
+                    format!("{draft} file {slot}\n").into_bytes(),
+                ));
+            }
+        }
         Work::Shared => {
             // The draft is based on `main` as it stands at its first staging, so a marker is staged
             // first; the shared file is read after, and what it holds is at least as new as the base.
@@ -768,5 +1055,66 @@ mod tests {
         let (origin, path) = split_origin("http://127.0.0.1:18081/realms/codehub").unwrap();
         assert_eq!(origin, "http://127.0.0.1:18081");
         assert_eq!(path, "/realms/codehub");
+    }
+
+    #[test]
+    fn schedules_landings_evenly_at_the_rate_for_a_length_or_a_count() {
+        let offsets = schedule(3.5, Limit::Duration(Duration::from_secs(2)));
+        assert_eq!(offsets.len(), 7);
+        assert_eq!(offsets.first(), Some(&Duration::ZERO));
+        let gap = offsets[1] - offsets[0];
+        assert!((gap.as_secs_f64() - 1.0 / 3.5).abs() < 1e-9, "{gap:?}");
+        // Each start is placed from the run's start, so rounding does not add up across them.
+        assert!(
+            offsets
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).abs_diff(gap) <= Duration::from_nanos(1))
+        );
+        assert!(
+            offsets
+                .iter()
+                .all(|offset| *offset < Duration::from_secs(2))
+        );
+        assert_eq!(schedule(35.0, Limit::Operations(5)).len(), 5);
+    }
+
+    #[tokio::test]
+    async fn starts_each_landing_on_time_however_long_the_ones_before_take() {
+        // Five starts 50 ms apart, each taking a second: all five run at once.
+        let offsets = schedule(20.0, Limit::Operations(5));
+        let (answers, most) = open_loop(&offsets, |number, due| async move {
+            let late = due.elapsed();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            (number, late)
+        })
+        .await
+        .unwrap();
+        assert_eq!(answers.len(), 5);
+        for (index, (number, late)) in answers.iter().enumerate() {
+            assert_eq!(*number, index);
+            assert!(*late < Duration::from_millis(500), "{late:?}");
+        }
+        assert_eq!(most, 5);
+
+        // The control: starts further apart than each takes never overlap.
+        let (_, most) = open_loop(
+            &[Duration::ZERO, Duration::from_millis(300)],
+            |_, _| async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(most, 1);
+    }
+
+    #[test]
+    fn puts_a_hundred_seeded_files_in_each_folder() {
+        assert_eq!(seeded_path(0), "tree/0/0/file-0.txt");
+        assert_eq!(seeded_path(99), "tree/0/0/file-99.txt");
+        assert_eq!(seeded_path(100), "tree/0/1/file-100.txt");
+        assert_eq!(seeded_path(999_999), "tree/99/99/file-999999.txt");
+        let paths: std::collections::BTreeSet<String> = (0..20_000).map(seeded_path).collect();
+        assert_eq!(paths.len(), 20_000);
     }
 }

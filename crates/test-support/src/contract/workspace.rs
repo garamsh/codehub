@@ -9,7 +9,7 @@ use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
 use app::domain::access::actor::Actor;
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::diff::{ContentDiff, KindChange};
@@ -24,7 +24,7 @@ use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driven::source::derived_data::DerivedDataError;
 use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
-use app::port::driven::source::object_store::{GrantMethod, ObjectStore};
+use app::port::driven::source::object_store::{GrantMethod, Holder, ObjectStore};
 use app::port::driving::access::AccessError;
 use app::port::driving::source::file_refusal::{FileRefusal, ListError, TargetError};
 use app::port::driving::source::source_control::{
@@ -275,7 +275,7 @@ pub async fn a_snapshot_of_an_add_a_modify_and_a_delete_answers_those_three_stat
         a_download.url,
         harness
             .objects()
-            .download_grant(repo.id, Address::of(b"a2\n"))
+            .download_grant(repo.id, Address::of(b"a2\n"), Holder::Client)
             .await
             .unwrap()
             .url
@@ -564,7 +564,7 @@ pub async fn the_file_listing_returns_every_file_the_caller_may_read_and_omits_t
         a.download.url,
         harness
             .objects()
-            .download_grant(repo.id, a.content)
+            .download_grant(repo.id, a.content, Holder::Client)
             .await
             .unwrap()
             .url
@@ -624,7 +624,7 @@ struct FailsMany {
 impl AuthorisationDecision for FailsMany {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -633,7 +633,7 @@ impl AuthorisationDecision for FailsMany {
 
     async fn decide_all(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -657,6 +657,7 @@ fn deciding_by<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation,
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )
@@ -1480,6 +1481,7 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
                 edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
                 fired: AtomicBool::new(false),
             }),
+            definitions: assembly.definitions.clone(),
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,
             releases: assembly.releases,
@@ -1920,6 +1922,7 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
                     edits,
                     fired: AtomicBool::new(false),
                 }),
+                definitions: assembly.definitions.clone(),
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
                 directory: assembly.directory,

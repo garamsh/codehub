@@ -8,8 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::source::address::Address;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::{Grant, GrantMethod, ObjectStore, ObjectStoreError};
+use app::port::driven::source::incoming_uploads::IncomingUploads;
+use app::port::driven::source::object_store::{
+    Grant, GrantMethod, Holder, ObjectStore, ObjectStoreError,
+};
 use reqwest::StatusCode;
 
 const MAX_UPLOAD_SIZE: u64 = 1024;
@@ -83,7 +87,7 @@ async fn stores_bytes_uploaded_through_a_grant() {
     assert!(!store.exists(repository, address).await.unwrap());
 
     let grant = store
-        .upload_grant(repository, address, bytes.len() as u64)
+        .upload_grant(repository, address, bytes.len() as u64, Holder::Client)
         .await
         .unwrap();
 
@@ -105,7 +109,7 @@ async fn rejects_an_upload_whose_bytes_do_not_match_the_address() {
     let bytes = b"the bytes the address names";
     let address = Address::of(bytes);
     let grant = store
-        .upload_grant(repository, address, bytes.len() as u64)
+        .upload_grant(repository, address, bytes.len() as u64, Holder::Client)
         .await
         .unwrap();
 
@@ -125,7 +129,7 @@ async fn rejects_an_upload_of_another_size_than_the_grant() {
     let bytes = b"a body of the size granted";
     let address = Address::of(bytes);
     let too_short = store
-        .upload_grant(repository, address, bytes.len() as u64 - 1)
+        .upload_grant(repository, address, bytes.len() as u64 - 1, Holder::Client)
         .await
         .unwrap();
 
@@ -134,7 +138,7 @@ async fn rejects_an_upload_of_another_size_than_the_grant() {
     assert!(!store.exists(repository, address).await.unwrap());
 
     let exact = store
-        .upload_grant(repository, address, bytes.len() as u64)
+        .upload_grant(repository, address, bytes.len() as u64, Holder::Client)
         .await
         .unwrap();
     assert!(upload(&exact, bytes).await.is_success());
@@ -148,13 +152,13 @@ async fn refuses_a_grant_above_the_maximum_size() {
 
     assert!(matches!(
         store
-            .upload_grant(repository, address, MAX_UPLOAD_SIZE + 1)
+            .upload_grant(repository, address, MAX_UPLOAD_SIZE + 1, Holder::Client)
             .await,
         Err(ObjectStoreError::Backend(_))
     ));
     assert!(
         store
-            .upload_grant(repository, address, MAX_UPLOAD_SIZE)
+            .upload_grant(repository, address, MAX_UPLOAD_SIZE, Holder::Client)
             .await
             .is_ok()
     );
@@ -187,10 +191,16 @@ async fn serves_a_download_grant() {
     let bytes = b"downloaded through a grant";
     let address = store.put(repository, bytes.to_vec()).await.unwrap();
 
-    let grant = store.download_grant(repository, address).await.unwrap();
+    let grant = store
+        .download_grant(repository, address, Holder::Client)
+        .await
+        .unwrap();
     assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
 
-    let elsewhere = store.download_grant(other, address).await.unwrap();
+    let elsewhere = store
+        .download_grant(other, address, Holder::Client)
+        .await
+        .unwrap();
     assert_eq!(download(&elsewhere).await.0, StatusCode::NOT_FOUND);
 }
 
@@ -215,7 +225,10 @@ async fn stops_a_grant_working_when_its_expiry_passes() {
         .await
         .unwrap();
     let store = store(MAX_UPLOAD_SIZE).with_expiry(Duration::from_secs(1));
-    let grant = store.download_grant(repository, address).await.unwrap();
+    let grant = store
+        .download_grant(repository, address, Holder::Client)
+        .await
+        .unwrap();
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -232,7 +245,7 @@ async fn gives_a_grant_the_default_expiry_of_fifteen_minutes() {
     let store = store(MAX_UPLOAD_SIZE);
     let repository = fresh_repository();
     let grant = store
-        .download_grant(repository, Address::of(b"x"))
+        .download_grant(repository, Address::of(b"x"), Holder::Client)
         .await
         .unwrap();
 
@@ -343,17 +356,104 @@ async fn removes_a_repositorys_objects_and_no_other() {
     let address = Address::of(bytes);
     for repository in [removed, kept] {
         let grant = store
-            .upload_grant(repository, address, bytes.len() as u64)
+            .upload_grant(repository, address, bytes.len() as u64, Holder::Client)
             .await
             .unwrap();
         assert_eq!(upload(&grant, bytes).await, StatusCode::OK);
     }
 
-    assert_eq!(store.remove_batch(removed).await.unwrap(), 1);
-    assert_eq!(store.remove_batch(removed).await.unwrap(), 0);
+    assert_eq!(ObjectStore::remove_batch(&store, removed).await.unwrap(), 1);
+    assert_eq!(ObjectStore::remove_batch(&store, removed).await.unwrap(), 0);
 
     assert!(!store.exists(removed, address).await.unwrap());
     assert!(store.exists(kept, address).await.unwrap());
+}
+
+/// An upload id drawn as [`fresh_repository`] draws a repository's.
+#[cfg(test)]
+fn fresh_upload() -> UploadId {
+    let half = || fresh_repository().value().to_be_bytes();
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&half());
+    bytes[8..].copy_from_slice(&half());
+    UploadId::from_bytes(bytes)
+}
+
+#[tokio::test]
+async fn takes_an_upload_at_its_own_key_checked_as_its_grant_says_and_not_at_the_contents() {
+    let store = store(MAX_UPLOAD_SIZE);
+    let repository = fresh_repository();
+    let upload = fresh_upload();
+    let bytes = b"uploaded to its own key";
+    let address = Address::of(bytes);
+    let grant = IncomingUploads::grant(
+        &store,
+        repository,
+        upload,
+        address,
+        bytes.len() as u64,
+        Holder::Client,
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.read(repository, upload).await.unwrap(), None);
+
+    let wrong = bytes.to_ascii_uppercase();
+    assert_eq!(self::upload(&grant, &wrong).await, StatusCode::BAD_REQUEST);
+    assert_eq!(store.read(repository, upload).await.unwrap(), None);
+    assert!(self::upload(&grant, bytes).await.is_success());
+
+    assert_eq!(
+        store.read(repository, upload).await.unwrap(),
+        Some(bytes.to_vec())
+    );
+    assert!(!store.exists(repository, address).await.unwrap());
+    IncomingUploads::remove(&store, repository, &[upload])
+        .await
+        .unwrap();
+    assert_eq!(store.read(repository, upload).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn removes_a_repositorys_uploads_apart_from_its_objects_and_no_others() {
+    let store = store(MAX_UPLOAD_SIZE);
+    let (removed, kept) = (fresh_repository(), fresh_repository());
+    let upload = fresh_upload();
+    let bytes = b"an upload not yet accepted";
+    for repository in [removed, kept] {
+        let grant = IncomingUploads::grant(
+            &store,
+            repository,
+            upload,
+            Address::of(bytes),
+            bytes.len() as u64,
+            Holder::Job,
+        )
+        .await
+        .unwrap();
+        assert_eq!(self::upload(&grant, bytes).await, StatusCode::OK);
+    }
+    let object = store.put(removed, b"an object".to_vec()).await.unwrap();
+
+    assert_eq!(ObjectStore::remove_batch(&store, removed).await.unwrap(), 1);
+    assert!(store.read(removed, upload).await.unwrap().is_some());
+    assert_eq!(
+        IncomingUploads::remove_batch(&store, removed)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        IncomingUploads::remove_batch(&store, removed)
+            .await
+            .unwrap(),
+        0
+    );
+
+    assert_eq!(store.read(removed, upload).await.unwrap(), None);
+    assert!(!store.exists(removed, object).await.unwrap());
+    assert!(store.read(kept, upload).await.unwrap().is_some());
+    IncomingUploads::remove_batch(&store, kept).await.unwrap();
 }
 
 /// The status of `method` on the raw key `key` of the bucket.
@@ -399,8 +499,8 @@ async fn a_removal_leaves_the_other_formats_and_the_ids_that_only_start_alike() 
         assert_eq!(raw(reqwest::Method::PUT, key).await, StatusCode::OK);
     }
 
-    let first = store.remove_batch(removed).await.unwrap();
-    let second = store.remove_batch(removed).await.unwrap();
+    let first = ObjectStore::remove_batch(&store, removed).await.unwrap();
+    let second = ObjectStore::remove_batch(&store, removed).await.unwrap();
     let mut left = Vec::new();
     for key in &kept {
         left.push(raw(reqwest::Method::HEAD, key).await);
@@ -410,4 +510,52 @@ async fn a_removal_leaves_the_other_formats_and_the_ids_that_only_start_alike() 
     assert_eq!((first, second), (1, 0));
     assert!(!store.exists(removed, stored).await.unwrap());
     assert_eq!(left, [StatusCode::OK; 5]);
+}
+
+/// The test store's endpoint at another host that reaches the same store, `localhost` for
+/// `127.0.0.1` and the other way round, as the public endpoint of a store whose clients reach it
+/// by another name.
+#[cfg(test)]
+fn elsewhere(endpoint: &str) -> String {
+    if endpoint.contains("://127.0.0.1") {
+        endpoint.replacen("://127.0.0.1", "://localhost", 1)
+    } else {
+        endpoint.replacen("://localhost", "://127.0.0.1", 1)
+    }
+}
+
+#[tokio::test]
+async fn a_clients_grants_signed_for_the_public_endpoint_upload_and_download_there() {
+    let endpoint = env("CODEHUB_TEST_S3_ENDPOINT");
+    let public = elsewhere(&endpoint);
+    assert_ne!(public, endpoint);
+    let store = store(MAX_UPLOAD_SIZE)
+        .with_public_endpoint(&public)
+        .unwrap();
+    let repository = fresh_repository();
+    let bytes = b"uploaded at the public endpoint";
+    let address = Address::of(bytes);
+
+    let grant = store
+        .upload_grant(repository, address, bytes.len() as u64, Holder::Client)
+        .await
+        .unwrap();
+    assert!(grant.url.starts_with(&public), "{}", grant.url);
+    assert!(upload(&grant, bytes).await.is_success());
+
+    let grant = store
+        .download_grant(repository, address, Holder::Client)
+        .await
+        .unwrap();
+    assert!(grant.url.starts_with(&public), "{}", grant.url);
+    assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
+
+    // A job's grant, and the store's own reads, stay at the endpoint and find the same bytes.
+    let grant = store
+        .download_grant(repository, address, Holder::Job)
+        .await
+        .unwrap();
+    assert!(grant.url.starts_with(&endpoint), "{}", grant.url);
+    assert_eq!(download(&grant).await, (StatusCode::OK, bytes.to_vec()));
+    assert_eq!(store.get(repository, address).await.unwrap(), bytes);
 }

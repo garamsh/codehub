@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::contract::Deployment;
 use crate::contract::access::Admin;
 use adapter_memory::{IssuedRecord, MemoryRegistryTokenIssuance};
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::delegation::{Delegation, Scope};
+use app::domain::access::principal::Caller;
 use app::domain::registry::image::ImageAction;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -136,6 +138,60 @@ pub async fn a_caller_is_granted_the_image_actions_it_holds<H: Deployment>() {
     );
 }
 
+/// The bot `grn:acme/iam/bot/b` acting for `owner`, its token delegating `scope` until
+/// `expires_at`.
+fn bot_of(owner: &Caller, scope: &str, expires_at: i64) -> Caller {
+    let act = Act::from_entries(
+        owner.principal().identity().issuer(),
+        [ActEntry {
+            issuer: None,
+            subject: "grn:acme/iam/bot/b",
+        }],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .delegated(Delegation::new(
+        Scope::parse(scope),
+        u64::try_from(expires_at).unwrap(),
+    ));
+    Caller::acting(owner.principal().clone(), act)
+}
+
+/// A token issued on a bot's call grants only what the bot's scope names of what its owner holds,
+/// and lives no longer than the bot's token has left (ADR 0102).
+pub async fn a_bots_token_follows_its_scope_and_lives_no_longer_than_the_bots<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let (service, issuance) = service(&harness, harness.authorisation().clone());
+    let scope = ["repository:acme/app/web:pull,push"];
+    let soon = bot_of(&ada, "codehub:repo.image_pull", NOW + 60);
+    let later = bot_of(&ada, "codehub:repo.image_pull", NOW + 10_000);
+
+    let bots = carried(&service, &issuance, &soon, &scope).await;
+    assert_eq!(bots.entries, [entry("acme/app/web", &[ImageAction::Pull])]);
+    assert_eq!(bots.expires_at, NOW + 60);
+    // The controls: the owner holds the push and gets the whole lifetime, and a bot whose token
+    // lives longer gets no more than that.
+    let owners = carried(&service, &issuance, &ada, &scope).await;
+    assert_eq!(
+        owners.entries,
+        [entry(
+            "acme/app/web",
+            &[ImageAction::Pull, ImageAction::Push]
+        )]
+    );
+    assert_eq!(owners.expires_at, NOW + 300);
+    assert_eq!(
+        carried(&service, &issuance, &later, &scope)
+            .await
+            .expires_at,
+        NOW + 300
+    );
+}
+
 /// A scope that is malformed, names an unknown repository or organisation, has another type, or
 /// asks for another action is answered as a denied one is: its name echoed with no actions.
 pub async fn a_scope_that_cannot_be_granted_is_answered_like_a_denied_one<H: Deployment>() {
@@ -257,7 +313,7 @@ struct CountsCalls {
 impl AuthorisationDecision for CountsCalls {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -267,7 +323,7 @@ impl AuthorisationDecision for CountsCalls {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -337,7 +393,7 @@ struct Down;
 impl AuthorisationDecision for Down {
     async fn decide(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {

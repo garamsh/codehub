@@ -35,6 +35,23 @@ where
     }
 }
 
+/// The number of first-parent ancestors of `id`. Of two changesets of `main`, the later has more.
+///
+/// # Errors
+///
+/// The failure of the changeset log or of derived data.
+pub async fn first_parent_depth<E>(
+    log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    id: Address,
+) -> Result<u64, E>
+where
+    E: From<ChangesetLogError> + From<DerivedDataError>,
+{
+    Ok(skip_of::<E>(log, derived, repository, id).await?.depth)
+}
+
 /// Records the entry of the appended changeset `id`, whose first parent is `parent`.
 ///
 /// # Errors

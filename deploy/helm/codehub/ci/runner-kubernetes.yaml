@@ -8,11 +8,20 @@ s3:
   bucket: codehub
   accessKey: access
   secretKeySecret: {name: s3, key: secret-key}
+runnerApi:
+  mtls:
+    enabled: true
+    trustDomain: example.org
+    svidSecret: {name: runner-api-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+    orgs: ["spiffe://example.org/runner/=acme"]
 runner:
   enabled: true
-  tokenEndpoint: https://idp.example.com/token
-  clientId: runner
-  clientSecretSecret: {name: runner, key: client-secret}
+  spiffe:
+    enabled: true
+    svidSecret: {name: runner-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+    serverSpiffeId: spiffe://example.org/codehub/runner-api
   executor: kubernetes
   kubernetes:
     namespace: {name: codehub-jobs, create: true}

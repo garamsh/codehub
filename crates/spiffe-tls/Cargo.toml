@@ -1,0 +1,17 @@
+[package]
+name = "spiffe-tls"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustls.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

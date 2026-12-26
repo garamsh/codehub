@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
@@ -389,6 +389,81 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
     );
 }
 
+/// A repository's whole contents are read under a `read` or `write` grant on the empty prefix, by
+/// an admin, and by every principal where the repository is public; grants that cover every file it
+/// holds but not the empty prefix do not read them, and only `read` is asked of them (ADR 0123).
+pub async fn the_whole_contents_are_read_only_under_the_empty_prefix<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let eve = harness.caller("eve").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("seed"), &[("src/a", "a\n"), ("docs/b", "b\n")])
+        .await;
+    repo.land(&ada, &draft("seed"), "seed").await.unwrap();
+    add_member(&harness, &ada, &bob).await;
+    for folder in ["src", "docs"] {
+        members(&harness)
+            .add_grant(
+                &ada,
+                &acme(),
+                bob.principal().id(),
+                &"app".parse().unwrap(),
+                prefix(folder),
+                Access::Read,
+            )
+            .await
+            .unwrap();
+    }
+    let contents = Resource::Contents {
+        organisation: acme(),
+        name: "app".parse().unwrap(),
+        repository: repo.id,
+    };
+    let decide = |caller: &Caller, action: Action| {
+        let caller = caller.clone();
+        let contents = contents.clone();
+        let authorisation = harness.authorisation().clone();
+        async move {
+            authorisation
+                .decide(&caller, action, &contents)
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(decide(&bob, Action::Read).await, Decision::Deny);
+    assert_eq!(decide(&eve, Action::Read).await, Decision::Deny);
+    // Control: the same grants read each file there is.
+    for file in ["src/a", "docs/b"] {
+        let resource = Resource::Path {
+            organisation: acme(),
+            name: "app".parse().unwrap(),
+            repository: repo.id,
+            path: file.parse().unwrap(),
+        };
+        assert_eq!(
+            harness
+                .authorisation()
+                .decide(&bob, Action::Read, &resource)
+                .await,
+            Ok(Decision::Allow)
+        );
+    }
+    assert_eq!(decide(&ada, Action::Read).await, Decision::Allow);
+    assert_eq!(decide(&ada, Action::Write).await, Decision::Deny);
+
+    grant(&harness, &ada, &bob, Access::Write).await;
+    assert_eq!(decide(&bob, Action::Read).await, Decision::Allow);
+    assert_eq!(decide(&bob, Action::Write).await, Decision::Deny);
+
+    members(&harness)
+        .set_public(&ada, &acme(), &"app".parse().unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(decide(&eve, Action::Read).await, Decision::Allow);
+}
+
 /// `propose` lets a reader work in its draft and move proposal refs, and nothing else: it lands
 /// nothing and moves no release ref.
 pub async fn propose_moves_proposal_refs_and_lands_nothing<H: Deployment>() {
@@ -568,7 +643,7 @@ struct KnowsNoPropose(Arc<dyn AuthorisationDecision>);
 impl AuthorisationDecision for KnowsNoPropose {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -599,6 +674,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         releases: assembly.releases.clone(),
         directory: assembly.directory.clone(),
         authorisation: Arc::new(KnowsNoPropose(assembly.authorisation.clone())),
+        definitions: assembly.definitions.clone(),
     };
     let content = repo.upload("b\n").await;
     let change = Change::File(File {

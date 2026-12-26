@@ -7,7 +7,7 @@ use crate::domain::checks::job::Job;
 use crate::domain::source::address::Address;
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
+use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::use_case::checks::first_parent::advance_forward;
@@ -21,17 +21,17 @@ use crate::use_case::source::ancestry::is_first_parent_ancestor;
 ///
 /// # Errors
 ///
-/// The failure of the job queue, the changeset log or derived data.
+/// The failure of the check planning, the changeset log or derived data.
 pub(crate) async fn move_refs<E>(
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
-    queue: &dyn JobQueue,
+    planning: &dyn CheckPlanning,
     repository: RepositoryId,
     changeset: Address,
     jobs: &[Job],
 ) -> Result<(), E>
 where
-    E: From<JobQueueError> + From<ChangesetLogError> + From<DerivedDataError>,
+    E: From<CheckPlanningError> + From<ChangesetLogError> + From<DerivedDataError>,
 {
     if blocking_checks_passed(jobs) {
         advance::<E>(log, derived, repository, Ref::LastGreen, changeset).await?;
@@ -42,13 +42,13 @@ where
         }
         let name = Ref::FolderLastGreen(folder.clone());
         if log.read_ref(repository, name.clone()).await?.is_none()
-            && removed_since::<E>(log, derived, queue, repository, &folder, changeset).await?
+            && removed_since::<E>(log, derived, planning, repository, &folder, changeset).await?
         {
             continue;
         }
         advance::<E>(log, derived, repository, name, changeset).await?;
     }
-    remove_undeclared(log, derived, queue, repository).await
+    remove_undeclared(log, derived, planning, repository).await
 }
 
 /// Whether every blocking job of `jobs` has passed, by a run or from the cache; true where there
@@ -75,13 +75,13 @@ fn by_folder(jobs: &[Job]) -> BTreeMap<Path, Vec<&Job>> {
 async fn removed_since<E>(
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
-    queue: &dyn JobQueue,
+    planning: &dyn CheckPlanning,
     repository: RepositoryId,
     folder: &Path,
     changeset: Address,
 ) -> Result<bool, E>
 where
-    E: From<JobQueueError> + From<ChangesetLogError> + From<DerivedDataError>,
+    E: From<CheckPlanningError> + From<ChangesetLogError> + From<DerivedDataError>,
 {
     let Some(green) = log.read_ref(repository, Ref::LastGreen).await? else {
         return Ok(false);
@@ -89,7 +89,7 @@ where
     if green == changeset {
         return Ok(false);
     }
-    let declared = by_folder(&queue.of_changeset(repository, green).await?).contains_key(folder);
+    let declared = by_folder(&planning.of_changeset(repository, green).await?).contains_key(folder);
     Ok(!declared
         && is_first_parent_ancestor::<E>(log, derived, repository, changeset, green).await?)
 }
@@ -99,11 +99,11 @@ where
 async fn remove_undeclared<E>(
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
-    queue: &dyn JobQueue,
+    planning: &dyn CheckPlanning,
     repository: RepositoryId,
 ) -> Result<(), E>
 where
-    E: From<JobQueueError> + From<ChangesetLogError> + From<DerivedDataError>,
+    E: From<CheckPlanningError> + From<ChangesetLogError> + From<DerivedDataError>,
 {
     let refs = log.folder_refs(repository).await?;
     if refs.is_empty() {
@@ -112,7 +112,7 @@ where
     let Some(green) = log.read_ref(repository, Ref::LastGreen).await? else {
         return Ok(());
     };
-    let jobs = queue.of_changeset(repository, green).await?;
+    let jobs = planning.of_changeset(repository, green).await?;
     let declared = by_folder(&jobs);
     for (folder, target) in refs {
         if declared.contains_key(&folder)

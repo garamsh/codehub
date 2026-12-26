@@ -12,6 +12,7 @@ name: codehub
 #   keycloak  18081   (second identity provider: introspection, token exchange)
 #   cerbos    18082   (AuthZEN 1.0 decision point, policy in dev/cerbos/policies)
 #   registry  18083   (profile `registry`, below: not part of the services above)
+#   registry-mtls  18085   (profile `registry`: zot serving SPIFFE mTLS)
 #
 # The profile `pg-modes` is a primary with a hot standby and PgBouncer, for `make test-pg-modes`; it
 # runs as its own project (CODEHUB_PG_MODES_PROJECT), because its test stops the primary.
@@ -28,6 +29,12 @@ name: codehub
 # registry-jwks.json of the directory CODEHUB_REGISTRY_E2E_DIR (written by the e2e harness e2e-stack;
 # set by `make e2e`, defaulting to `.` so the file validates without it). Its token realm
 # is the codehub the test starts on CODEHUB_TEST_REGISTRY_REALM_PORT.
+#
+# The profile's registry-mtls is a second zot, for e2e/tests/registry_mtls.rs: it serves its X.509-SVID
+# and takes client SVIDs of the bundle beside the same tokens, with the access control the
+# deployment guide gives a zot that takes client certificates (docs/guide/deployment.md, SPIFFE
+# mTLS). Its SVID, its client's and the bundle are files of CODEHUB_REGISTRY_E2E_DIR too. It stores
+# on its own container's disk, so it shares no image with the registry.
 #
 # The service oras is the profile `oci-tool`: a command-line OCI tool, not codehub's, that
 # e2e/tests/bundle.rs runs once per command (`docker compose run`) over a layout codehub exported
@@ -61,7 +68,7 @@ services:
   # console off). It runs as root here, so the data directory needs no owner prepared for it. Its
   # readiness is s3-init's first request, which curl retries until the store answers.
   s3:
-    image: ghcr.io/rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+    image: ghcr.io/rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     entrypoint: ["/usr/bin/rustfs"]
     user: "0:0"
     environment:
@@ -126,7 +133,7 @@ services:
   # curl, so the healthcheck sends the request over bash's /dev/tcp to the management port's
   # readiness endpoint.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+    image: quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     command: ["start-dev", "--import-realm"]
     environment:
       KC_HOSTNAME: http://127.0.0.1:18081
@@ -216,7 +223,7 @@ services:
   # (`MAX_PREPARED_STATEMENTS`), which the named statements of sqlx need. Set to 0 the landings
   # fail: sqlx sends the Parse and the Bind of a statement in separate rounds (ADR 0054).
   pgbouncer:
-    image: edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+    image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
     profiles: [pg-modes]
     environment:
       DATABASE_URL: postgres://${CODEHUB_TEST_POSTGRES_USER:-}:${CODEHUB_TEST_POSTGRES_PASSWORD:-}@pg-primary:5432/codehub
@@ -277,6 +284,56 @@ services:
       retries: 60
     profiles: [registry]
 
+  # The same zot as the registry, its configuration the `registry-mtls` config below. It runs as
+  # root for the same reason.
+  registry-mtls:
+    image: ghcr.io/project-zot/zot:v2.1.24@sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030
+    command: ["serve", "/etc/zot/config.json"]
+    user: "0:0"
+    configs:
+      - source: registry-mtls
+        target: /etc/zot/config.json
+    volumes:
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/registry-jwks.json:/keys/registry-jwks.json:ro
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/spiffe-bundle.pem:/keys/spiffe-bundle.pem:ro
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/zot-svid.pem:/keys/zot-svid.pem:ro
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/zot-svid-key.pem:/keys/zot-svid-key.pem:ro
+    ports:
+      - "127.0.0.1:18085:5000"
+    profiles: [registry]
+
+  # Probes registry-mtls from beside, as registry-ready does the registry, presenting the client's
+  # SVID, which zot may require of every connection. It runs as root to read the key files.
+  registry-mtls-ready:
+    image: *curl
+    entrypoint: ["tail", "-f", "/dev/null"]
+    user: "0:0"
+    volumes:
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/spiffe-bundle.pem:/keys/spiffe-bundle.pem:ro
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/codehub-svid.pem:/keys/codehub-svid.pem:ro
+      - ${CODEHUB_REGISTRY_E2E_DIR:-.}/codehub-svid-key.pem:/keys/codehub-svid-key.pem:ro
+    depends_on:
+      registry-mtls:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -sf
+        - -o
+        - /dev/null
+        - --cacert
+        - /keys/spiffe-bundle.pem
+        - --cert
+        - /keys/codehub-svid.pem
+        - --key
+        - /keys/codehub-svid-key.pem
+        - https://registry-mtls:5000/readyz
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    profiles: [registry]
+
 configs:
   # zot's configuration in the profile `registry`. Without state: no deduplication, so no cache
   # database, local or remote (garamsh/codehub#447, item 6), and the images under `oci/` of the
@@ -315,6 +372,46 @@ configs:
               "service": "${CODEHUB_TEST_REGISTRY_SERVICE:?set from dev/test.env}",
               "issuer": "${CODEHUB_TEST_REGISTRY_ISSUER:?set from dev/test.env}",
               "cert": "/keys/registry-jwks.json"
+            }
+          }
+        },
+        "log": {
+          "level": "info"
+        }
+      }
+  # registry-mtls's configuration: the registry's bearer tokens, over TLS presenting zot's SVID and
+  # taking client SVIDs of the bundle (`cacert`). With `cacert`, zot also signs a client in by its
+  # certificate's CommonName, and the access control grants such an identity nothing on any
+  # repository, so the token alone grants an action.
+  registry-mtls:
+    content: |
+      {
+        "distSpecVersion": "1.1.1",
+        "storage": {
+          "rootDirectory": "/var/lib/registry",
+          "dedupe": false
+        },
+        "http": {
+          "address": "0.0.0.0",
+          "port": "5000",
+          "tls": {
+            "cert": "/keys/zot-svid.pem",
+            "key": "/keys/zot-svid-key.pem",
+            "cacert": "/keys/spiffe-bundle.pem"
+          },
+          "auth": {
+            "bearer": {
+              "realm": "http://127.0.0.1:${CODEHUB_TEST_REGISTRY_REALM_PORT:?set from dev/test.env}/v1/registry/token",
+              "service": "${CODEHUB_TEST_REGISTRY_SERVICE:?set from dev/test.env}",
+              "issuer": "${CODEHUB_TEST_REGISTRY_ISSUER:?set from dev/test.env}",
+              "cert": "/keys/registry-jwks.json"
+            }
+          },
+          "accessControl": {
+            "repositories": {
+              "**": {
+                "defaultPolicy": []
+              }
             }
           }
         },

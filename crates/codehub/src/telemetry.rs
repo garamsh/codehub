@@ -23,7 +23,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-use crate::settings::Role;
+use crate::settings::{BucketCommand, Role};
 use crate::{Error, database_timing};
 
 /// How often the database pool is sampled.
@@ -101,6 +101,9 @@ impl Role {
             Self::All(options) => &options.telemetry,
             Self::Bundle(options) => options.telemetry(),
             Self::Login(options) => &options.telemetry,
+            Self::Bucket(options) => match &options.command {
+                BucketCommand::Claim(options) => &options.deployment.telemetry,
+            },
         }
     }
 
@@ -114,6 +117,7 @@ impl Role {
             Self::All(_) => "all",
             Self::Bundle(_) => "bundle",
             Self::Login(_) => "login",
+            Self::Bucket(_) => "bucket",
         }
     }
 }

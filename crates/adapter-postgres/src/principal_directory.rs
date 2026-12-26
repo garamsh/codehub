@@ -88,6 +88,13 @@ impl PrincipalDirectory for PostgresPrincipalDirectory {
         Ok(new)
     }
 
+    async fn find(
+        &self,
+        identity: &Identity,
+    ) -> Result<Option<PrincipalId>, PrincipalDirectoryError> {
+        self.linked(identity).await
+    }
+
     async fn link(
         &self,
         principal: PrincipalId,

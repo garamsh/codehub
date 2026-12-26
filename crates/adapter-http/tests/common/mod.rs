@@ -6,7 +6,7 @@ use adapter_http::{
     Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
     RunnerSettings,
 };
-use adapter_memory::MemoryRegistryTokenIssuance;
+use adapter_memory::{MemoryIdentityTokenIssuance, MemoryRegistryTokenIssuance};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,13 +20,14 @@ use app::domain::source::revert::Revert;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::rate_allowance::BucketShape;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::source::object_store::ObjectStore;
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::port::driving::access::authentication::Authentication;
 use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::access::administration::Administration;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::jobs::IdentityTokens;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -52,6 +53,8 @@ pub struct Reply {
     pub content_type: String,
     /// The `Retry-After` header, empty where absent.
     pub retry_after: String,
+    /// The `Cache-Control` header, empty where absent.
+    pub cache_control: String,
     /// The JSON body, `null` where empty.
     pub body: Value,
 }
@@ -74,6 +77,7 @@ fn assembly(stores: &MemoryDeployment<Taught>, administration: Administration) -
 /// dependency answering.
 pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) -> ApiState {
     let assembly = assembly(stores, administration);
+    let vault = stores.vault();
     ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
@@ -81,9 +85,10 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs()),
+        job_api: Arc::new(assembly.jobs().with_secrets(vault.clone())),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
+        secrets: Arc::new(assembly.secrets(vault)),
         registry_token: Some(Arc::new(assembly.registry_token(
             Arc::new(MemoryRegistryTokenIssuance::default()),
             REGISTRY_SERVICE.to_owned(),
@@ -98,6 +103,7 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
             publish_limit: NPM_PUBLISH_LIMIT,
             publishing: Publishing::new(NPM_PUBLISH_CONCURRENCY),
         })),
+        public_url: Some(NPM_URL.to_owned()),
     }
 }
 
@@ -170,6 +176,7 @@ fn settings() -> RunnerSettings {
         retry_interval: Duration::from_millis(50),
         heartbeat_interval: Duration::from_secs(10),
         pause,
+        bearer: true,
     }
 }
 
@@ -188,6 +195,33 @@ impl Api {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A router over fresh in-memory adapters whose job API issues identity tokens through
+    /// `issuance`, for the audience `audience` and 300 seconds.
+    #[must_use]
+    pub fn issuing_identity_tokens(
+        issuance: Arc<MemoryIdentityTokenIssuance>,
+        audience: &str,
+    ) -> Self {
+        let stores: Arc<MemoryDeployment<Taught>> = Arc::default();
+        let base = state(&stores, Administration::BuiltIn);
+        let tokens = IdentityTokens {
+            issuance,
+            audience: audience.to_owned(),
+            lifetime: 300,
+        };
+        let job_api = assembly(&stores, Administration::BuiltIn)
+            .jobs()
+            .with_secrets(stores.vault())
+            .with_identity_tokens(tokens);
+        Self {
+            router: adapter_http::router(ApiState {
+                job_api: Arc::new(job_api),
+                ..base
+            }),
+            stores,
+        }
     }
 
     /// The bearer token the fixture registers for the principal `name`.
@@ -410,7 +444,7 @@ impl Api {
             reason: reason.to_owned(),
         };
         self.stores
-            .queue
+            .planning
             .record_revert(JobId::new(job), revert)
             .await
             .unwrap();
@@ -459,6 +493,11 @@ pub async fn send(
         .get(header::RETRY_AFTER)
         .map(|value| value.to_str().unwrap().to_owned())
         .unwrap_or_default();
+    let cache_control = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .map(|value| value.to_str().unwrap().to_owned())
+        .unwrap_or_default();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = if bytes.is_empty() {
         Value::Null
@@ -469,6 +508,7 @@ pub async fn send(
         status,
         content_type,
         retry_after,
+        cache_control,
         body,
     }
 }

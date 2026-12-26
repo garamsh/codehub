@@ -17,7 +17,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 pub use test_support::{ChUser, Run, TestDatabase, env, keycloak_token, unique};
-use test_support::{introspection_settings, pairs, token_endpoint};
+use test_support::{TokenEndpoint, introspection_settings, pairs, token_endpoint};
 
 /// The audience `codehub` accepts: the client `ch`, to which Dex issues the device grant's token.
 const AUDIENCE: &str = "ch";
@@ -158,27 +158,23 @@ impl Server {
     }
 
     /// Starts the built `codehub` in introspection mode with Cerbos deciding every request: the
-    /// external mode.
+    /// external mode. The decision point's client obtains its tokens by `private_key_jwt` from the
+    /// token endpoint returned beside the server, which is kept for as long as the server runs.
     ///
     /// # Panics
     ///
     /// Panics where [`Server::start`] does.
-    pub fn start_external(database: &TestDatabase) -> Self {
+    pub async fn start_external(database: &TestDatabase) -> (TokenEndpoint, Self) {
+        let tokens = TokenEndpoint::start("codehub-{organisation}").await;
+        let key_file =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.pem", unique("authzen-key")));
         let mut settings = introspection_settings();
         settings.extend([
             ("CODEHUB_AUTHORISATION", "authzen".to_owned()),
             ("CODEHUB_AUTHZEN_URL", env("CODEHUB_TEST_AUTHZEN_URL")),
-            ("CODEHUB_AUTHZEN_TOKEN_ENDPOINT", token_endpoint()),
-            (
-                "CODEHUB_AUTHZEN_CLIENT_ID",
-                env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID"),
-            ),
-            (
-                "CODEHUB_AUTHZEN_CLIENT_SECRET",
-                env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET"),
-            ),
         ]);
-        Self::start_with(database, settings)
+        settings.extend(tokens.authzen_settings(&key_file));
+        (tokens, Self::start_with(database, settings))
     }
 
     /// Starts the built `codehub` with `settings` set after the check environment's.

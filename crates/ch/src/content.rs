@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
+use layout_rule::entry::HeldBack;
 use object_cache::Address;
 use reqwest::Client;
 
@@ -279,12 +280,13 @@ pub(crate) async fn receive_file(
 }
 
 /// Lays out the symbolic link of `remote` at `target`, the view's `path`, by way of `staging`, and
-/// says what names it. The link's target is the object `remote` names, which the cache may hold.
+/// says what names it, or why the layout rules held it back (ADR 0112). The link's target is the
+/// object `remote` names, which the cache may hold.
 ///
 /// # Errors
 ///
 /// Fails where the download fails, the object is not at the address `remote` names, or the link
-/// cannot be laid out.
+/// cannot be made.
 pub(crate) async fn receive_link(
     http: &Client,
     cache: &Cache,
@@ -292,7 +294,7 @@ pub(crate) async fn receive_link(
     staging: &Path,
     target: &Path,
     path: &str,
-) -> Result<Identity, Failure> {
+) -> Result<Result<Identity, HeldBack>, Failure> {
     if remote.chunked {
         return Err(Failure::Other(format!(
             "{path} is named a chunked symbolic link, which the format does not hold"
@@ -306,11 +308,13 @@ pub(crate) async fn receive_link(
             target.display()
         )));
     }
-    crate::view::link(target, path, &bytes, staging)?;
-    Ok(Identity {
+    if let Some(why) = crate::view::link(target, path, &bytes, staging)? {
+        return Ok(Err(why));
+    }
+    Ok(Ok(Identity {
         content,
         list: None,
-    })
+    }))
 }
 
 fn failure(path: &Path, error: &io::Error) -> Failure {

@@ -39,7 +39,6 @@ pub struct HostDriver {
     work_dir: PathBuf,
     cache_dir: PathBuf,
     cache_size: Option<u64>,
-    hidden: Vec<String>,
     grace: Duration,
     /// The environments whose start was asked and that are not yet removed, by name.
     started: Mutex<HashMap<String, Arc<Held>>>,
@@ -80,18 +79,9 @@ impl HostDriver {
             cache_dir: work_dir.join("objects"),
             cache_size: None,
             work_dir,
-            hidden: Vec::new(),
             grace: STOP_GRACE,
             started: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// The same driver, keeping the runner's variable `name` from every environment, as it keeps
-    /// every `CODEHUB_*` variable of its own.
-    #[must_use]
-    pub fn hiding(mut self, name: String) -> Self {
-        self.hidden.push(name);
-        self
     }
 
     /// The same driver, giving every environment `size` in `CODEHUB_CACHE_MAX_BYTES` as the most
@@ -191,9 +181,6 @@ impl HostDriver {
             if name.to_string_lossy().starts_with("CODEHUB_") {
                 command.env_remove(&name);
             }
-        }
-        for name in &self.hidden {
-            command.env_remove(name);
         }
         // The headers of the runner's trace export may hold the collector's credential.
         for name in [

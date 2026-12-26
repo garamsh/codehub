@@ -1,6 +1,6 @@
 # Scale baseline
 
-Throughput and latency of codehub at 200 concurrent agents, measured with the load harness `loadtest/` (`make loadtest`; `crates/loadtest` before garamsh/codehub#446 bundle A), and the commit and machine each figure holds for.
+Throughput and latency of codehub at 200 concurrent agents, and of landings started at a given rate, measured with the load harness `loadtest/` (`make loadtest`, `make loadtest-rate`; `crates/loadtest` before garamsh/codehub#446 bundle A), and the commit and machine each figure holds for.
 
 ## How it is measured
 
@@ -14,7 +14,7 @@ Throughput and latency of codehub at 200 concurrent agents, measured with the lo
 | `disjoint` | Lands changes to paths no other agent touches |
 | `same-file` | Lands changes to its own region of one file shared by every agent |
 | `read-heavy` | Mostly reads files and history, and sometimes lands |
-| `external` | Lands changes to many paths, with authorisation through AuthZEN (Cerbos) and identity through introspection (Keycloak) |
+| `external` | Lands changes to many paths, with authorisation through AuthZEN (Cerbos), its bearer token by `private_key_jwt` from a stand-in token endpoint in the harness (`loadtest/src/tokens.rs`), and identity through introspection (Keycloak) |
 
 ## Before any improvement
 
@@ -67,3 +67,37 @@ Two runs back to back on the same machine, with other projects loading it: load 
 - `read-heavy` reads after: p50 1.9 ms, p95 15.0 ms, p99 66.0 ms. History: p50 19.7 ms, p95 192.3 ms, p99 394.1 ms.
 - `external` after: 59175 API requests made 205170 decision-point calls, 3.47 per request, against 11.08 before: fewer landings are retried, so fewer requests ask for every staged path again.
 - PostgreSQL CPU, sampled every 10 seconds with `docker stats` beside the harness: a median of about 2.0 cores, at most 2.7, before; a median of about 0.9 cores, at most 3.3, after. ADR 0040 reads the trigger for distributed SQL from this figure. `make loadtest` now reports the PostgreSQL CPU per scenario, from the container's cgroup `cpu.stat` read every second; the figures above are not re-measured.
+
+## Landings at a given rate
+
+The scenario `landing-rate` (`make loadtest-rate`) measures landing at the rates ADR 0114 calculates: 3.5 landings a second at the target's peak, 35 at ten times it.
+
+- **Open loop.** A landing starts every `1 / rate` seconds whether or not the ones before have answered, and its time is counted from when it was due to start, so a server that falls behind shows as latency and not as a lower rate.
+- **A repository of a chosen size.** Before the run the repository is seeded with `--files` files, a hundred to a folder, landed in drafts of 1,000, 16 at once. Each landing then changes `--paths-per-landing` (20) of those files, each landing different ones.
+- **A delay to the database.** The two replicas reach PostgreSQL through a relay in the harness, which holds what a replica sends for `--database-delay-ms` before passing it on, so each round trip takes that much longer. The answers are not held, and the seed runs before the delay starts.
+- **Round trips.** The relay counts a round trip each time a replica writes after an answer. Before the run, 10 landings are landed one at a time and the round trips of each land request alone are counted: the least, the median and the most are printed. Every round trip of the run, staging and the replicas' background work included, is also divided by the landings that succeeded.
+- **Its own window.** A landing that starts in the window runs to its end; none is cut at the deadline. A run fails where any landing does not succeed.
+- `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds and 1 ms of delay, in the debug build.
+
+### The runs for the figures
+
+Each run seeds a fresh database, prints how long the seed took, and writes its figures to `target/loadtest-rate-<files>-<rate>-<delay>.json`.
+
+| Files | Landings a second | Delay (ms) | Command |
+|---|---|---|---|
+| 100,000 | 3.5 | 0 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=0` |
+| 100,000 | 3.5 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=1` |
+| 100,000 | 35 | 0 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=0` |
+| 100,000 | 35 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=1` |
+| 1,000,000 | 3.5 | 0 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=0` |
+| 1,000,000 | 3.5 | 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=1` |
+| 1,000,000 | 35 | 0 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=0` |
+| 1,000,000 | 35 | 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=1` |
+
+- Each runs for `LOADTEST_DURATION` seconds, 60 unless given. The issue's own command, `cargo run --release -p loadtest -- --scenario landing-rate`, is the same run at 10,000 files, 3.5 a second and no delay, with the variables of `dev/test.env` set.
+- The table of figures records, for each run: landings started and succeeded, the most running at once, landing p50 / p95 / p99 from the scheduled start, land-request p50 / p95 / p99, the round trips of one land request alone (least, median, most) and per landing over the run, and the PostgreSQL CPU.
+
+### Figures
+
+None are recorded yet. The runs above are garamsh/codehub#505's, and their figures go here with the commit and machine they hold for.
+

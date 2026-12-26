@@ -1,3 +1,11 @@
+{{- /* Values of the runner's client-credentials grant (ADR 0124), which a render would otherwise
+pass over in silence. */}}
+{{- $removed := list "tokenEndpoint" "clientId" "clientSecretSecret" }}
+{{- range $removed }}
+{{- if hasKey $.Values.runner . }}
+{{- fail (printf "runner.%s is no longer a value: the runner keeps no client secret and names itself by its X.509-SVID (runner.spiffe); remove it" .) }}
+{{- end }}
+{{- end }}
 {{- if .Values.runner.enabled }}
 {{- $r := .Values.runner }}
 {{- $name := printf "%s-runner" (include "codehub.fullname" .) }}
@@ -7,7 +15,17 @@
 {{- fail (printf "runner.executor is host or kubernetes, not %v" $r.executor) }}
 {{- end }}
 {{- $image := printf "%s:%s" $r.image.repository (default .Chart.AppVersion $r.image.tag) }}
-{{- $server := default (printf "http://%s-runner-api:%v" (include "codehub.fullname" .) .Values.runnerApi.service.port) $r.server }}
+{{- $http := printf "http://%s-runner-api:%v" (include "codehub.fullname" .) .Values.runnerApi.service.port }}
+{{- $cluster := printf "http://%s-runner-api.%s.svc:%v" (include "codehub.fullname" .) .Release.Namespace .Values.runnerApi.service.port }}
+{{- if not $r.spiffe.enabled }}
+{{- fail "runner.spiffe.enabled is required: the chart's runner names itself by its X.509-SVID (ADR 0093, ADR 0124)" }}
+{{- end }}
+{{- if not .Values.runnerApi.mtls.enabled }}
+{{- fail "runner.spiffe needs runnerApi.mtls.enabled: the runner calls runner-api's mTLS port" }}
+{{- end }}
+{{- $server := default (printf "https://%s-runner-api:%v" (include "codehub.fullname" .) .Values.runnerApi.mtls.port) $r.server }}
+{{- /* A job's agent calls the job API, which the mTLS port does not answer. */ -}}
+{{- $jobServer := default (ternary $cluster $http $kubernetes) $r.jobServerUrl }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -56,12 +74,16 @@ spec:
           env:
             - name: CODEHUB_RUNNER_SERVER
               value: {{ $server | quote }}
-            - name: CODEHUB_RUNNER_TOKEN_ENDPOINT
-              value: {{ required "runner.tokenEndpoint is required" $r.tokenEndpoint | quote }}
-            - name: CODEHUB_RUNNER_CLIENT_ID
-              value: {{ required "runner.clientId is required" $r.clientId | quote }}
-            - name: CODEHUB_RUNNER_CLIENT_SECRET_ENV
-              value: CODEHUB_RUNNER_CLIENT_SECRET
+            - name: CODEHUB_RUNNER_SPIFFE_CERTIFICATE
+              value: /etc/codehub/spiffe/svid/svid.pem
+            - name: CODEHUB_RUNNER_SPIFFE_KEY
+              value: /etc/codehub/spiffe/svid/key.pem
+            - name: CODEHUB_RUNNER_SPIFFE_BUNDLE
+              value: /etc/codehub/spiffe/bundle/bundle.pem
+            - name: CODEHUB_RUNNER_SERVER_SPIFFE_ID
+              value: {{ required "runner.spiffe.serverSpiffeId is required" $r.spiffe.serverSpiffeId | quote }}
+            - name: CODEHUB_RUNNER_JOB_SERVER_URL
+              value: {{ $jobServer | quote }}
             - name: CODEHUB_RUNNER_WORK_DIR
               value: /work
             - name: CODEHUB_RUNNER_MAX_JOBS
@@ -74,8 +96,6 @@ spec:
               value: kubernetes
             - name: CODEHUB_RUNNER_JOB_AGENT_IMAGE
               value: {{ default $image $k.jobAgentImage | quote }}
-            - name: CODEHUB_RUNNER_JOB_SERVER_URL
-              value: {{ default (default (printf "http://%s-runner-api.%s.svc:%v" (include "codehub.fullname" .) .Release.Namespace .Values.runnerApi.service.port) $r.server) $r.jobServerUrl | quote }}
             - name: CODEHUB_RUNNER_KUBERNETES_NAMESPACE
               value: {{ required "runner.kubernetes.namespace.name is required" $k.namespace.name | quote }}
             - name: CODEHUB_RUNNER_KUBERNETES_POOL
@@ -93,12 +113,13 @@ spec:
             - name: CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE
               value: {{ $k.resources.ephemeralStorage | quote }}
             {{- end }}
-            {{- include "codehub.secretEnv" (dict "name" "CODEHUB_RUNNER_CLIENT_SECRET" "secret" $r.clientSecretSecret "what" "runner.clientSecretSecret") | nindent 12 }}
             {{- with $r.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - {name: work, mountPath: /work}
+            - {name: spiffe-svid, mountPath: /etc/codehub/spiffe/svid, readOnly: true}
+            - {name: spiffe-bundle, mountPath: /etc/codehub/spiffe/bundle, readOnly: true}
           resources:
             {{- toYaml $r.resources | nindent 12 }}
           securityContext:
@@ -108,4 +129,5 @@ spec:
       volumes:
         - name: work
           emptyDir: {}
+        {{- include "codehub.spiffeVolumes" (dict "values" $r.spiffe "what" "runner.spiffe") | nindent 8 }}
 {{- end }}

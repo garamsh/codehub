@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::Instant;
 
 use runner::driver::EnvironmentFile;
@@ -123,12 +124,36 @@ async fn the_environments_directories_are_0700_and_its_token_file_0600() {
 
 #[tokio::test]
 async fn the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_variables() {
+    // A variable of the runner's own is one its process was started with, and this crate sets
+    // none at run, so the check runs in a process of this binary started with one.
+    const RUNNERS: &str = "CODEHUB_RUNNER_TOKEN_FILE";
+    if std::env::var_os(RUNNERS).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tests::the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_variables",
+                "--exact",
+            ])
+            .env(RUNNERS, "/runner/token")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&child.stdout);
+        // A filter that names no test also succeeds, so the count is asserted too.
+        assert!(
+            child.status.success() && report.contains("1 passed"),
+            "{report}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    // The setup: the runner holds the variable the program must not be given.
+    assert_eq!(std::env::var(RUNNERS).unwrap(), "/runner/token");
+
     let work = scratch();
-    let driver = HostDriver::new(work.clone()).hiding("HOME".into());
+    let driver = HostDriver::new(work.clone());
     let ended = run(
         &driver,
         &environment(
-            "echo \"$CODEHUB_CACHE_DIR|${HOME-unset}|${PATH:+path}|$CODEHUB_JOB\"",
+            "echo \"$CODEHUB_CACHE_DIR|${PATH:+path}|$CODEHUB_JOB|${CODEHUB_RUNNER_TOKEN_FILE-unset}\"",
             &[("CODEHUB_JOB", "7")],
             Vec::new(),
         ),
@@ -136,7 +161,7 @@ async fn the_program_is_given_the_shared_cache_and_none_of_the_runners_codehub_v
     .await;
     assert_eq!(
         ended.log,
-        format!("{}|unset|path|7\n", work.join("objects").display())
+        format!("{}|path|7|unset\n", work.join("objects").display())
     );
     std::fs::remove_dir_all(&work).unwrap();
 }
@@ -326,35 +351,79 @@ fn a_file_path_is_kept_inside_the_directory() {
     assert_eq!(inside(Path::new("../../etc/x")), PathBuf::from("etc/x"));
 }
 
-#[tokio::test]
-async fn a_start_abandoned_partway_leaves_the_removal_its_directory() {
-    let work = scratch();
-    let driver = HostDriver::new(work.clone());
-    let token = EnvironmentFile {
-        path: PathBuf::from("/run/codehub/job-token"),
-        bytes: b"secret".to_vec(),
-        mode: 0o600,
-    };
-    let environment = environment("sleep 60", &[], vec![token]);
-    {
-        let mut start = std::pin::pin!(driver.start(&environment));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        // Each poll waits on a step done off the async threads, which the pause lets finish:
-        // after three, the directory is made and the start is not done.
-        for _ in 0..3 {
-            assert!(start.as_mut().poll(&mut context).is_pending());
-            std::thread::sleep(Duration::from_millis(100));
-        }
+/// Work queued for the runtime's blocking threads that holds the thread running it until released.
+struct Hold {
+    held: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+impl Hold {
+    /// Queues a hold behind the work already queued.
+    fn queue() -> Self {
+        let (holding, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || {
+            holding.send(()).unwrap();
+            let _ = released.recv();
+        }));
+        Self { held, release }
     }
-    assert_eq!(
-        left(&work).len(),
-        1,
-        "the abandoned start made its directory"
-    );
-    driver.remove(&environment.name).await.unwrap();
-    let left = left(&work);
-    assert!(left.is_empty(), "{left:?}");
-    std::fs::remove_dir_all(&work).unwrap();
+
+    /// Waits until the hold has the thread, so the work queued before it has run.
+    fn wait(&self) {
+        self.held.recv().unwrap();
+    }
+
+    fn release(self) {
+        drop(self.release);
+    }
+}
+
+#[test]
+fn a_start_abandoned_partway_leaves_the_removal_its_directory() {
+    // The one blocking thread runs the queued work in order, and a hold on it keeps the start's
+    // next step off the async threads from running: each poll takes the start one step further.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let work = scratch();
+        let driver = HostDriver::new(work.clone());
+        let token = EnvironmentFile {
+            path: PathBuf::from("/run/codehub/job-token"),
+            bytes: b"secret".to_vec(),
+            mode: 0o600,
+        };
+        let environment = environment("sleep 60", &[], vec![token]);
+        let mut hold = Hold::queue();
+        hold.wait();
+        {
+            let mut start = std::pin::pin!(driver.start(&environment));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            loop {
+                let poll = start.as_mut().poll(&mut context);
+                assert!(poll.is_pending(), "the start is not abandoned: {poll:?}");
+                if !left(&work).is_empty() {
+                    break;
+                }
+                let next = Hold::queue();
+                hold.release();
+                next.wait();
+                hold = next;
+            }
+        }
+        hold.release();
+        assert_eq!(
+            left(&work).len(),
+            1,
+            "the abandoned start made its directory"
+        );
+        driver.remove(&environment.name).await.unwrap();
+        let left = left(&work);
+        assert!(left.is_empty(), "{left:?}");
+        std::fs::remove_dir_all(&work).unwrap();
+    });
 }
 
 #[tokio::test]

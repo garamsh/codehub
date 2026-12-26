@@ -1,6 +1,6 @@
 # ADR 0068: codehub signs in Transit, publishes its public keys as JWKS, and holds no shared secret
 
-> Status: accepted
+> Status: accepted; "nothing else under `/.well-known/`" narrowed by ADR-0122 for the job identity token's two paths; the runner's host key registered by RFC 7591 superseded by ADR-0124, which gives that place to ADR-0093's SVID
 > Date: 2026-12-05
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

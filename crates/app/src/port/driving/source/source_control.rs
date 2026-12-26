@@ -18,7 +18,7 @@ use crate::domain::source::file_version::FileVersionError;
 use crate::domain::source::merge::FileConflict;
 use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::proposal::ProposalName;
-use crate::domain::source::release::{ReleaseName, ReleaseRef};
+use crate::domain::source::release::{RefNameError, ReleaseName, ReleaseRef};
 use crate::domain::source::tree::DeriveError;
 use crate::domain::tenancy::name::DraftName;
 use crate::domain::tenancy::repository::RepositoryId;
@@ -390,6 +390,11 @@ pub enum ReleaseError {
     },
     /// The repository has no release ref of this name to delete.
     Missing(ReleaseName),
+    /// The name is not one a release may be created under now (ADR 0112).
+    Name(RefNameError),
+    /// The repository holds a release ref whose name is a folder of the new one's, or lies under
+    /// it; carries that name. Git could not hold both as tags (ADR 0112).
+    Nested(ReleaseName),
     /// The target is not where the ref points or after it on `main`.
     Backward {
         /// Where the ref points.
@@ -416,6 +421,11 @@ impl fmt::Display for ReleaseError {
             } => write!(f, "the release ref is at {current}"),
             Self::Moved { current: None } => f.write_str("there is no such release ref"),
             Self::Missing(name) => write!(f, "there is no release ref {name}"),
+            Self::Name(error) => write!(f, "{error}"),
+            Self::Nested(held) => write!(
+                f,
+                "the release ref {held} is a folder of this name or lies under it"
+            ),
             Self::Backward { current } => {
                 write!(
                     f,
@@ -454,6 +464,7 @@ impl From<ReleaseRefsError> for ReleaseError {
     fn from(error: ReleaseRefsError) -> Self {
         match error {
             ReleaseRefsError::Moved { current } => Self::Moved { current },
+            ReleaseRefsError::Nested(held) => Self::Nested(held),
             ReleaseRefsError::Backend(_) => Self::Refs(error),
         }
     }
@@ -470,6 +481,8 @@ pub enum ProposalError {
     },
     /// The repository has no proposal ref of this name to delete.
     Missing(ProposalName),
+    /// The name is not one a proposal may be created under now (ADR 0112).
+    Name(RefNameError),
     /// The caller's draft could not be read.
     Drafts(DraftStoreError),
     /// The draft's changeset could not be made: its tree could not be derived, a file stands
@@ -489,6 +502,7 @@ impl fmt::Display for ProposalError {
             } => write!(f, "the proposal ref is at {current}"),
             Self::Moved { current: None } => f.write_str("there is no such proposal ref"),
             Self::Missing(name) => write!(f, "there is no proposal ref {name}"),
+            Self::Name(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Changeset(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
@@ -759,6 +773,9 @@ pub enum PathConflict {
     File(FileConflict),
     /// The path holds a file where the other side has a directory, or lies under one.
     FileAgainstDirectory,
+    /// The path is a check file the merge makes define a check that none of the trees it merges
+    /// defined, so that no landing judged it (ADR 0112); only a revert is refused for it.
+    UnjudgedCheck,
 }
 
 /// Why a draft did not land.

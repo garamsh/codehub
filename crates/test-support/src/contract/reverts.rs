@@ -9,7 +9,7 @@ use crate::contract::runner_deployment::{
 use crate::contract::{Repo, draft};
 use app::domain::access::principal::Caller;
 use app::domain::checks::job::{
-    Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason,
+    FIRST_RELEASE_WAIT, Heartbeat, Job, JobResult, JobState, Outcome, Produced, StopReason,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::RunnerStatement;
@@ -141,6 +141,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             log: log.clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
         },
@@ -150,6 +151,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
         JobsAdapters {
             registry: harness.registry().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             cache_refs: harness.cache_refs().clone(),
             objects: harness.objects().clone(),
             derived: harness.derived().clone(),
@@ -317,7 +319,7 @@ pub async fn a_failing_blocking_check_reverts_its_changeset_as_a_new_changeset<
     let landed = changeset(&repo, reverted).await;
     assert_eq!(landed.parents, [bad]);
     assert_eq!(landed.author, "codehub");
-    assert_eq!(landed.message, format!("Revert {bad}: check unit failed"));
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(landed.timestamp, 7);
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
@@ -361,10 +363,7 @@ pub async fn a_timed_out_blocking_check_reverts_its_changeset<H: RunnerDeploymen
     let reverted = repo.main().await.unwrap();
     assert_ne!(reverted, bad);
     let landed = changeset(&repo, reverted).await;
-    assert_eq!(
-        landed.message,
-        format!("Revert {bad}: check slow timed out")
-    );
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(landed.timestamp, 150);
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(seen[0].id, claimed.id);
@@ -400,7 +399,7 @@ pub async fn a_blocking_check_timed_out_by_a_heartbeat_reverts_its_changeset<
     assert_ne!(reverted, bad);
     assert_eq!(
         changeset(&repo, reverted).await.message,
-        format!("Revert {bad}: check slow timed out")
+        format!("Revert {bad}")
     );
     let job = job_of(&repo, &ada, bad, "slow").await;
     assert_eq!(job.state, JobState::TimedOut);
@@ -544,6 +543,37 @@ pub async fn a_failing_non_blocking_check_reverts_nothing<H: RunnerDeployment>()
     assert_eq!(job.revert, None);
 }
 
+/// A blocking check's job its runner gives back, as where its agent could not fetch the job's
+/// secrets (ADR 0111), reverts nothing: the job is queued again, and a runner takes it once its
+/// wait has passed.
+pub async fn a_released_blocking_check_reverts_nothing_and_is_queued_again<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let sound = land_with_checks(
+        &repo,
+        &ada,
+        "sound",
+        &[check("unit")],
+        &[("a", "x\n2\n3\n4\n5\n6\n7\n8\n")],
+    )
+    .await;
+    let claimed = harness.jobs().claim(&bot, 1).await.unwrap().unwrap().job;
+
+    harness.jobs().release(&bot, claimed.id, 2).await.unwrap();
+
+    assert_eq!(repo.main().await, Some(sound));
+    let released = job_of(&repo, &ada, sound, "unit").await;
+    assert_eq!(released.state, JobState::Queued);
+    assert_eq!(released.revert, None);
+    assert!(harness.jobs().claim(&bot, 3).await.unwrap().is_none());
+    let after_its_wait = 2 + FIRST_RELEASE_WAIT;
+    let again = harness.jobs().claim(&bot, after_its_wait).await.unwrap();
+    assert_eq!(again.unwrap().job.id, claimed.id);
+}
+
 /// A cancelled check reverts nothing.
 pub async fn a_cancelled_check_reverts_nothing<H: RunnerDeployment>() {
     let harness = H::start().await;
@@ -636,10 +666,7 @@ pub async fn a_landing_with_unreadable_definitions_is_reverted<H: RunnerDeployme
     let landed = changeset(&repo, reverted).await;
     assert_eq!(landed.parents, [bad]);
     assert_eq!(landed.author, "codehub");
-    assert_eq!(
-        landed.message,
-        format!("Revert {bad}: check checks-file failed")
-    );
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(repo.read(&file).await, None);
     let job = job_of(&repo, &ada, bad, "checks-file").await;
@@ -677,7 +704,7 @@ pub async fn a_runner_reported_timeout_reverts_its_changeset<H: RunnerDeployment
     assert_ne!(reverted, bad);
     assert_eq!(
         changeset(&repo, reverted).await.message,
-        format!("Revert {bad}: check unit timed out")
+        format!("Revert {bad}")
     );
     assert_eq!(ended.revert, Some(Revert::Landed(reverted)));
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));

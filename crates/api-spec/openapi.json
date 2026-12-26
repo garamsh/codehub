@@ -90,6 +90,41 @@
         }
       }
     },
+    "/registry/jwks.json": {
+      "get": {
+        "summary": "The public keys codehub signs registry tokens with, as a JWK Set (RFC 7517): at most two, the newest first, each named by its RFC 7638 thumbprint, or by CODEHUB_REGISTRY_KEY_ID for a key file. Needs no token; it is outside /v1, served by the api and all roles where the registry's token endpoint is on, for the image registry inside the cluster, and no public route names it (ADR 0068).",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JwkSet"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/readyz": {
       "get": {
         "summary": "Readiness: PostgreSQL and the object store each answer within 2 seconds. Needs no token.",
@@ -504,6 +539,86 @@
       }
     },
     "/v1/orgs/{org}/repos/{repo}": {
+      "get": {
+        "summary": "Answer a repository's name and identity, the identity a cloud's condition on a job identity token's `sub` names.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository, or the caller may not read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
       "delete": {
         "summary": "Delete a repository. It can be undeleted until the purge is due.",
         "parameters": [
@@ -897,7 +1012,7 @@
             "description": "The grant was given."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1009,7 +1124,8 @@
                 "image_pull",
                 "image_push",
                 "release",
-                "propose"
+                "propose",
+                "secrets"
               ]
             }
           }
@@ -1471,7 +1587,7 @@
             "description": "The grant is held."
           },
           "400": {
-            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or body is malformed, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1580,7 +1696,8 @@
                 "image_pull",
                 "image_push",
                 "release",
-                "propose"
+                "propose",
+                "secrets"
               ]
             }
           }
@@ -1590,7 +1707,7 @@
             "description": "The grant is not held."
           },
           "400": {
-            "description": "A name, path, address or query parameter is malformed or missing, or a `run`, `image_pull`, `image_push`, `release` or `propose` grant names a non-empty prefix.",
+            "description": "A name, path, address or query parameter is malformed or missing, or a `run`, `image_pull`, `image_push`, `release`, `propose` or `secrets` grant names a non-empty prefix.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4030,7 +4147,7 @@
             }
           },
           "403": {
-            "description": "The caller may not administer the organisation's runners.",
+            "description": "The caller may not administer the organisation's runners, or the operator did not grant the organisation the SPIFFE ID named.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4279,7 +4396,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4389,7 +4506,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4484,7 +4601,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4578,7 +4695,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5050,7 +5167,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The release ref's name, after `release/`; may hold `/`.",
+            "description": "The release ref's name, after `release/`; may hold `/`. A new ref's name must also pass `git check-ref-format` as `refs/tags/<name>`: no `..`, no segment that starts with `.` or ends in `.lock`, and no `.` at the end. A name stored before that rule is still moved.",
             "schema": {
               "type": "string",
               "maxLength": 100
@@ -5119,7 +5236,7 @@
             }
           },
           "409": {
-            "description": "The ref is not as expected, or the target is behind it or not on `main` at or before the bounding last-green.",
+            "description": "The ref is not as expected, the target is behind it or not on `main` at or before the bounding last-green, or a release ref is a folder of the new name or lies under it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5284,7 +5401,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The proposal ref's name, after `proposal/`; may hold `/`.",
+            "description": "The proposal ref's name, after `proposal/`; may hold `/`. A new ref's name must also pass `git check-ref-format` as a release's does. A name stored before that rule is still moved.",
             "schema": {
               "type": "string",
               "maxLength": 100
@@ -5825,7 +5942,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5907,7 +6024,7 @@
             }
           },
           "401": {
-            "description": "No valid bearer token was presented.",
+            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6389,6 +6506,328 @@
           },
           "404": {
             "description": "The organisation or the pool does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/secrets": {
+      "get": {
+        "summary": "List the repository's job secrets by name; no value is answered.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secrets' names, in name order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSecretNames"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/secrets/{name}": {
+      "put": {
+        "summary": "Set or replace a job secret; its value is sealed and never answered (ADR 0111).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetJobSecret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The secret is set."
+          },
+          "400": {
+            "description": "A name or the body is malformed; the problem quotes no part of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository would hold more than 100 job secrets, or more than 524288 bytes of them together, each its name, `=`, its value and a NUL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "No key to seal job secrets with is configured, so job secrets are off.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The key that seals job secrets cannot be reached now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove a job secret.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The secret is removed."
+          },
+          "400": {
+            "description": "A name is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist or the caller may not see it, or it holds no secret of that name.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7165,6 +7604,76 @@
           }
         }
       }
+    },
+    "/.well-known/job-jwks.json": {
+      "get": {
+        "summary": "The public keys codehub signs job identity tokens with, as a JWK Set (RFC 7517): the newest two versions of the job token key, each named by its RFC 7638 thumbprint, apart from the keys of /.well-known/jwks.json. Needs no token; it is outside /v1, served by the api and all roles only where a key signs job identity tokens and answering 404 elsewhere, and may be cached for the max-age of its Cache-Control (ADR 0068, ADR 0122).",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JwkSet"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "summary": "The OpenID discovery document of the job identity token's issuer, the server's URL: its `issuer`, its `jwks_uri` naming /.well-known/job-jwks.json, the algorithms of the keys published now and the claims a token carries. Needs no token; it is outside /v1, served by the api and all roles only where a key signs job identity tokens and answering 404 elsewhere, and may be cached for the max-age of its Cache-Control (ADR 0122).",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenIdConfiguration"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7263,6 +7772,10 @@
         }
       },
       "CreatedRepository": {
+        "$ref": "#/components/schemas/Repository"
+      },
+      "Repository": {
+        "description": "A repository: its name and its identity. Fields may be added later; a client ignores those it does not know.",
         "type": "object",
         "required": [
           "name",
@@ -7273,7 +7786,7 @@
             "$ref": "#/components/schemas/Name"
           },
           "id": {
-            "description": "The repository's identity, which a decision point may name it by.",
+            "description": "The repository's identity, never given to another repository: a decision point may name it by it, and a job identity token's `sub` carries it.",
             "type": "integer",
             "minimum": 0
           }
@@ -7380,9 +7893,10 @@
               "image_pull",
               "image_push",
               "release",
-              "propose"
+              "propose",
+              "secrets"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release`, `propose` and `secrets` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105); `secrets` governs the repository's job secrets, whose values it never reads back (ADR 0111)."
           }
         }
       },
@@ -7631,7 +8145,6 @@
       "NewRunner": {
         "type": "object",
         "required": [
-          "principal",
           "labels"
         ],
         "properties": {
@@ -7639,7 +8152,13 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
-            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+            "description": "The runner's principal id: an opaque UUIDv7 that carries no meaning (ADR 0091). Exactly one of `principal` and `spiffe_id` is sent."
+          },
+          "spiffe_id": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+            "description": "The SPIFFE ID of the runner's X.509-SVID, in place of `principal` (ADR 0093): the server makes a principal for the ID where none is linked to it, links it, and registers that principal. The runner then calls over the server's SPIFFE mTLS listener, presenting the SVID in place of a token. Exactly one of `principal` and `spiffe_id` is sent."
           },
           "labels": {
             "type": "array",
@@ -9625,9 +10144,10 @@
               "image_pull",
               "image_push",
               "release",
-              "propose"
+              "propose",
+              "secrets"
             ],
-            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release` and `propose` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105)."
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release`, `propose` and `secrets` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105); `secrets` governs the repository's job secrets, whose values it never reads back (ADR 0111)."
           }
         }
       },
@@ -9648,6 +10168,43 @@
           "message": {
             "type": "string",
             "description": "The changeset's message; empty or absent takes the draft's description."
+          }
+        }
+      },
+      "SetJobSecret": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The secret's value: UTF-8 text of at most 65536 bytes with no NUL."
+          }
+        }
+      },
+      "JobSecretNames": {
+        "type": "object",
+        "required": [
+          "secrets"
+        ],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The secret's name."
+                }
+              }
+            }
           }
         }
       },
@@ -9728,6 +10285,55 @@
             },
             "minProperties": 1,
             "maxProperties": 1
+          }
+        }
+      },
+      "OpenIdConfiguration": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "jwks_uri",
+          "response_types_supported",
+          "subject_types_supported",
+          "id_token_signing_alg_values_supported",
+          "claims_supported"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The job identity token's `iss`, the server's URL."
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "The issuer followed by /.well-known/job-jwks.json."
+          },
+          "response_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`id_token`."
+          },
+          "subject_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`public`."
+          },
+          "id_token_signing_alg_values_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The algorithms of the keys published now: `RS256`, `ES256` or both."
+          },
+          "claims_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The claims a job identity token carries (ADR 0094)."
           }
         }
       }

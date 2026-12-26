@@ -2,9 +2,11 @@ use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
 use app::port::driven::source::object_store::{
-    Grant, GrantMethod, ObjectStore, ObjectStoreError, Written,
+    Grant, GrantMethod, Holder, ObjectStore, ObjectStoreError, Written,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -32,13 +34,20 @@ pub struct Timeouts {
 /// The namespace of source objects in the bucket, which other formats share (ADR 0088).
 const OBJECTS: &str = "objects";
 
+/// The namespace of uploads not yet accepted, each under its own id (ADR 0113).
+const INCOMING: &str = "incoming";
+
 /// The most objects one removal takes, which is the most S3 takes in one request.
 const REMOVAL_BATCH: &str = "1000";
 
 /// Objects in one bucket of an S3-compatible store, each under
-/// `objects/<repository id>/<sha256 hex>`. The store addresses the bucket by path.
+/// `objects/<repository id>/<sha256 hex>`, and uploads not yet accepted, each under
+/// `incoming/<repository id>/<upload id>`. The store addresses the bucket by path.
 pub struct S3ObjectStore {
     bucket: Bucket,
+    /// The bucket at the address clients outside the server's network reach, where it has one
+    /// (issue #495); grants for [`Holder::Client`] are signed for it.
+    public: Option<Bucket>,
     credentials: Credentials,
     client: Client,
     expiry: Duration,
@@ -167,11 +176,100 @@ impl S3ObjectStore {
             .map_err(backend)?;
         Ok(Self {
             bucket,
+            public: None,
             credentials: Credentials::new(access_key, secret_key),
             client,
             expiry: DEFAULT_EXPIRY,
             max_upload_size,
         })
+    }
+
+    /// This store with the grants it gives clients of the user API signed for `endpoint`, the
+    /// address at which they reach the store, and every other request at the address it was made
+    /// with (issue #495). The bucket, region, keys and path style are the same at both addresses.
+    ///
+    /// # Errors
+    ///
+    /// [`ObjectStoreError::Backend`] where `endpoint` is not an `https` URL, or an `http` one of
+    /// a loopback host, which only a test uses.
+    pub fn with_public_endpoint(mut self, endpoint: &str) -> Result<Self, ObjectStoreError> {
+        let url: reqwest::Url = endpoint.parse().map_err(backend)?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+            return Err(backend(format!(
+                "the public endpoint {url} is not https; only a loopback host may be http"
+            )));
+        }
+        self.public = Some(
+            Bucket::new(
+                url,
+                UrlStyle::Path,
+                self.bucket.name().to_owned(),
+                self.bucket.region().to_owned(),
+            )
+            .map_err(backend)?,
+        );
+        Ok(self)
+    }
+
+    /// The bucket a grant for `holder` is signed for.
+    fn signing(&self, holder: Holder) -> &Bucket {
+        match holder {
+            Holder::Client => self.public.as_ref().unwrap_or(&self.bucket),
+            Holder::Job => &self.bucket,
+        }
+    }
+
+    /// A grant to upload, to `key`, `size` bytes whose SHA-256 is `address`'s, signed for
+    /// `bucket`.
+    fn upload(
+        &self,
+        bucket: &Bucket,
+        key: &str,
+        address: Address,
+        size: u64,
+    ) -> Result<Grant, ObjectStoreError> {
+        if size > self.max_upload_size {
+            return Err(backend(format!(
+                "object of {size} bytes exceeds the maximum upload size {}",
+                self.max_upload_size
+            )));
+        }
+        let issued_at = now();
+        let checksum = checksum(address);
+        let mut action = bucket.put_object(Some(&self.credentials), key);
+        action
+            .headers_mut()
+            .insert("content-length", size.to_string());
+        action
+            .headers_mut()
+            .insert("x-amz-checksum-sha256", checksum.clone());
+        let url = action.sign(self.expiry);
+        Ok(self.grant(
+            GrantMethod::Put,
+            url,
+            vec![
+                ("content-length".to_owned(), size.to_string()),
+                ("x-amz-checksum-sha256".to_owned(), checksum),
+            ],
+            issued_at,
+        ))
+    }
+
+    /// A grant to download the bytes stored under `key`, signed for `bucket`.
+    fn download(&self, bucket: &Bucket, key: &str) -> Grant {
+        let issued_at = now();
+        let url = bucket
+            .get_object(Some(&self.credentials), key)
+            .sign(self.expiry);
+        self.grant(GrantMethod::Get, url, Vec::new(), issued_at)
     }
 
     /// This store with grants that last `expiry`.
@@ -188,6 +286,66 @@ impl S3ObjectStore {
     /// What every key of the repository's objects starts with, and no other key does.
     fn prefix(repository: RepositoryId) -> String {
         format!("{OBJECTS}/{repository}/")
+    }
+
+    fn incoming_key(repository: RepositoryId, upload: UploadId) -> String {
+        format!("{}{upload}", Self::incoming_prefix(repository))
+    }
+
+    /// What every key of the repository's uploads starts with, and no other key does.
+    fn incoming_prefix(repository: RepositoryId) -> String {
+        format!("{INCOMING}/{repository}/")
+    }
+
+    /// Removes the objects at `keys`, at most 1,000 of them; a key that holds nothing is passed
+    /// over.
+    async fn remove_keys(&self, keys: &[String]) -> Result<(), ObjectStoreError> {
+        let objects: Vec<ObjectIdentifier> = keys
+            .iter()
+            .map(|key| ObjectIdentifier::new(key.clone()))
+            .collect();
+        let mut delete = self
+            .bucket
+            .delete_objects(Some(&self.credentials), objects.iter());
+        delete.set_quiet(true);
+        let url = delete.sign(self.expiry);
+        let (request, md5) = delete.body_with_md5();
+        let removed = self
+            .client
+            .post(url)
+            .header("content-md5", md5)
+            .body(request)
+            .send()
+            .await
+            .map_err(transport)?;
+        let removed = DeleteObjectsResponse::parse(&body(removed).await?).map_err(backend)?;
+        match removed.errors.first() {
+            Some(error) => Err(backend(format!(
+                "the store did not remove {}: {}",
+                error.key, error.code
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Removes up to 1,000 of the objects whose keys start with `prefix`, and returns how many.
+    async fn remove_listed(&self, prefix: String) -> Result<u64, ObjectStoreError> {
+        let mut list = self.bucket.list_objects_v2(Some(&self.credentials));
+        list.with_prefix(prefix);
+        list.query_mut().insert("max-keys", REMOVAL_BATCH);
+        let url = list.sign(self.expiry);
+        let listed = self.client.get(url).send().await.map_err(transport)?;
+        let listed = ListObjectsV2::parse_response(&body(listed).await?).map_err(backend)?;
+        let keys: Vec<String> = listed
+            .contents
+            .into_iter()
+            .map(|object| object.key)
+            .collect();
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        self.remove_keys(&keys).await?;
+        u64::try_from(keys.len()).map_err(backend)
     }
 
     fn grant(
@@ -248,7 +406,7 @@ impl ObjectStore for S3ObjectStore {
     ) -> Result<Address, ObjectStoreError> {
         let address = Address::of(&bytes);
         let size = u64::try_from(bytes.len()).map_err(backend)?;
-        let grant = self.upload_grant(repository, address, size).await?;
+        let grant = self.upload(&self.bucket, &Self::key(repository, address), address, size)?;
         let response = self.send(&grant, Some(bytes)).await?;
         if response.status().is_success() {
             Ok(address)
@@ -262,7 +420,7 @@ impl ObjectStore for S3ObjectStore {
         repository: RepositoryId,
         address: Address,
     ) -> Result<Vec<u8>, ObjectStoreError> {
-        let grant = self.download_grant(repository, address).await?;
+        let grant = self.download(&self.bucket, &Self::key(repository, address));
         let response = self.send(&grant, None).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(ObjectStoreError::NotFound(address)),
@@ -290,43 +448,7 @@ impl ObjectStore for S3ObjectStore {
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
-        let mut list = self.bucket.list_objects_v2(Some(&self.credentials));
-        list.with_prefix(Self::prefix(repository));
-        list.query_mut().insert("max-keys", REMOVAL_BATCH);
-        let url = list.sign(self.expiry);
-        let listed = self.client.get(url).send().await.map_err(transport)?;
-        let listed = ListObjectsV2::parse_response(&body(listed).await?).map_err(backend)?;
-        let objects: Vec<ObjectIdentifier> = listed
-            .contents
-            .into_iter()
-            .map(|object| ObjectIdentifier::new(object.key))
-            .collect();
-        if objects.is_empty() {
-            return Ok(0);
-        }
-        let count = u64::try_from(objects.len()).map_err(backend)?;
-        let mut delete = self
-            .bucket
-            .delete_objects(Some(&self.credentials), objects.iter());
-        delete.set_quiet(true);
-        let url = delete.sign(self.expiry);
-        let (request, md5) = delete.body_with_md5();
-        let removed = self
-            .client
-            .post(url)
-            .header("content-md5", md5)
-            .body(request)
-            .send()
-            .await
-            .map_err(transport)?;
-        let removed = DeleteObjectsResponse::parse(&body(removed).await?).map_err(backend)?;
-        match removed.errors.first() {
-            Some(error) => Err(backend(format!(
-                "the store did not remove {}: {}",
-                error.key, error.code
-            ))),
-            None => Ok(count),
-        }
+        self.remove_listed(Self::prefix(repository)).await
     }
 
     async fn written(
@@ -370,31 +492,11 @@ impl ObjectStore for S3ObjectStore {
         addresses: &[Address],
     ) -> Result<(), ObjectStoreError> {
         for batch in addresses.chunks(1000) {
-            let objects: Vec<ObjectIdentifier> = batch
+            let keys: Vec<String> = batch
                 .iter()
-                .map(|address| ObjectIdentifier::new(Self::key(repository, *address)))
+                .map(|address| Self::key(repository, *address))
                 .collect();
-            let mut delete = self
-                .bucket
-                .delete_objects(Some(&self.credentials), objects.iter());
-            delete.set_quiet(true);
-            let url = delete.sign(self.expiry);
-            let (request, md5) = delete.body_with_md5();
-            let removed = self
-                .client
-                .post(url)
-                .header("content-md5", md5)
-                .body(request)
-                .send()
-                .await
-                .map_err(transport)?;
-            let removed = DeleteObjectsResponse::parse(&body(removed).await?).map_err(backend)?;
-            if let Some(error) = removed.errors.first() {
-                return Err(backend(format!(
-                    "the store did not remove {}: {}",
-                    error.key, error.code
-                )));
-            }
+            self.remove_keys(&keys).await?;
         }
         Ok(())
     }
@@ -420,53 +522,180 @@ impl ObjectStore for S3ObjectStore {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        if size > self.max_upload_size {
-            return Err(backend(format!(
-                "object of {size} bytes exceeds the maximum upload size {}",
-                self.max_upload_size
-            )));
-        }
-        let issued_at = now();
-        let checksum = checksum(address);
-        let key = Self::key(repository, address);
-        let mut action = self.bucket.put_object(Some(&self.credentials), &key);
-        action
-            .headers_mut()
-            .insert("content-length", size.to_string());
-        action
-            .headers_mut()
-            .insert("x-amz-checksum-sha256", checksum.clone());
-        let url = action.sign(self.expiry);
-        Ok(self.grant(
-            GrantMethod::Put,
-            url,
-            vec![
-                ("content-length".to_owned(), size.to_string()),
-                ("x-amz-checksum-sha256".to_owned(), checksum),
-            ],
-            issued_at,
-        ))
+        self.upload(
+            self.signing(holder),
+            &Self::key(repository, address),
+            address,
+            size,
+        )
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        let issued_at = now();
-        let key = Self::key(repository, address);
-        let url = self
-            .bucket
-            .get_object(Some(&self.credentials), &key)
-            .sign(self.expiry);
-        Ok(self.grant(GrantMethod::Get, url, Vec::new(), issued_at))
+        Ok(self.download(self.signing(holder), &Self::key(repository, address)))
+    }
+}
+
+fn incoming_failed(error: ObjectStoreError) -> IncomingUploadsError {
+    IncomingUploadsError(error.to_string())
+}
+
+#[async_trait::async_trait]
+impl IncomingUploads for S3ObjectStore {
+    /// Signs the size and the checksum into the URL, as for an object at its own key.
+    async fn grant(
+        &self,
+        repository: RepositoryId,
+        upload: UploadId,
+        address: Address,
+        size: u64,
+        holder: Holder,
+    ) -> Result<Grant, IncomingUploadsError> {
+        self.upload(
+            self.signing(holder),
+            &Self::incoming_key(repository, upload),
+            address,
+            size,
+        )
+        .map_err(incoming_failed)
+    }
+
+    async fn read(
+        &self,
+        repository: RepositoryId,
+        upload: UploadId,
+    ) -> Result<Option<Vec<u8>>, IncomingUploadsError> {
+        let grant = self.download(&self.bucket, &Self::incoming_key(repository, upload));
+        let response = self.send(&grant, None).await.map_err(incoming_failed)?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            code if code.is_success() => Ok(Some(
+                response
+                    .bytes()
+                    .await
+                    .map_err(|error| incoming_failed(transport(error)))?
+                    .to_vec(),
+            )),
+            _ => Err(incoming_failed(status(&response))),
+        }
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        uploads: &[UploadId],
+    ) -> Result<(), IncomingUploadsError> {
+        for batch in uploads.chunks(1000) {
+            let keys: Vec<String> = batch
+                .iter()
+                .map(|upload| Self::incoming_key(repository, *upload))
+                .collect();
+            self.remove_keys(&keys).await.map_err(incoming_failed)?;
+        }
+        Ok(())
+    }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, IncomingUploadsError> {
+        self.remove_listed(Self::incoming_prefix(repository))
+            .await
+            .map_err(incoming_failed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn store_at(endpoint: &str) -> S3ObjectStore {
+        S3ObjectStore::new(
+            endpoint,
+            "eu-test-1",
+            "codehub",
+            "access",
+            "secret",
+            1024,
+            Timeouts {
+                connect: Duration::from_secs(1),
+                read: Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    /// The host of a grant's URL.
+    fn host(grant: &Grant) -> String {
+        let url: reqwest::Url = grant.url.parse().unwrap();
+        url.host_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn signs_a_clients_grants_for_the_public_endpoint_and_a_jobs_for_the_endpoint() {
+        let store = store_at("http://objects.svc:9000")
+            .with_public_endpoint("https://objects.example.org")
+            .unwrap();
+        let (repository, address) = (RepositoryId::new(7), Address::of(b"x"));
+        for holder in [Holder::Client, Holder::Job] {
+            let upload = store
+                .upload_grant(repository, address, 1, holder)
+                .await
+                .unwrap();
+            let download = store
+                .download_grant(repository, address, holder)
+                .await
+                .unwrap();
+            let expected = match holder {
+                Holder::Client => "objects.example.org",
+                Holder::Job => "objects.svc",
+            };
+            assert_eq!(host(&upload), expected, "{holder:?}");
+            assert_eq!(host(&download), expected, "{holder:?}");
+            assert!(upload.url.contains("X-Amz-Signature="), "{}", upload.url);
+        }
+
+        // The control: without a public endpoint, a client's grant is the endpoint's.
+        let store = store_at("http://objects.svc:9000");
+        let grant = store
+            .download_grant(repository, address, Holder::Client)
+            .await
+            .unwrap();
+        assert_eq!(host(&grant), "objects.svc");
+    }
+
+    #[test]
+    fn takes_a_public_endpoint_over_https_or_a_loopback_one_over_http_only() {
+        for endpoint in [
+            "https://objects.example.org",
+            "http://localhost:9000",
+            "http://127.0.0.1:9000",
+            "http://[::1]:9000",
+        ] {
+            assert!(
+                store_at("http://objects.svc:9000")
+                    .with_public_endpoint(endpoint)
+                    .is_ok(),
+                "{endpoint}"
+            );
+        }
+        for endpoint in [
+            "http://objects.example.org",
+            "http://10.0.0.1:9000",
+            "ftp://objects.example.org",
+            "objects.example.org",
+        ] {
+            assert!(
+                store_at("http://objects.svc:9000")
+                    .with_public_endpoint(endpoint)
+                    .is_err(),
+                "{endpoint}"
+            );
+        }
+    }
 
     #[test]
     fn encodes_the_digest_as_base64() {

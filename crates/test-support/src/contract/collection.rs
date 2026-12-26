@@ -12,10 +12,11 @@ use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Prefix};
+use app::domain::source::path::Component;
 use app::domain::source::tree::{Entry, Tree};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::collection_marks::{CollectionMarks, Mark};
 use app::port::driven::source::draft_store::DraftStore;
@@ -29,14 +30,16 @@ use app::port::driving::source::source_control::{
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::source::collection::CollectError;
 use app::use_case::source::collection::{Collect, Collected, CollectionPorts, GRACE};
+use app::use_case::source::upload::Acceptance;
 use app::use_case::tenancy::bundle_writing::Progress;
 use app::use_case::tenancy::bundle_writing::Unstopped;
 use chunking::{Chunk, ChunkList, MAX_CHUNK};
 
 use crate::contract::runner_deployment::{
-    RunnerDeployment, Spec, check, land_checks_with, organisation, runner,
+    RunnerDeployment, Spec, check, definitions, land_checks_with, organisation, runner, text,
 };
-use crate::contract::{Deployment, RealTime, draft};
+use crate::contract::uploads::{accepted, draft_of, upload};
+use crate::contract::{Deployment, RealTime, draft, root_cache_key};
 
 /// The grace of the sweeps, in seconds.
 const GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -50,6 +53,7 @@ fn ports<D: Deployment>(deployment: &D) -> CollectionPorts {
     CollectionPorts {
         objects: deployment.objects().clone(),
         marks: deployment.marks().clone(),
+        holds: deployment.holds().clone(),
         log: deployment.log().clone(),
         drafts: deployment.drafts().clone(),
         cache_refs: deployment.cache_refs().clone(),
@@ -127,12 +131,12 @@ pub async fn nothing_reachable_is_marked<D: Deployment>() {
         .cache_refs()
         .advance_cache_ref(
             repo.id,
-            &Prefix::whole(),
-            &"cache".parse().unwrap(),
+            &root_cache_key("build", "cache"),
             None,
             CacheRef {
                 tree,
                 changeset: repo.main().await.unwrap(),
+                declared: Address::of(b"declared"),
             },
         )
         .await
@@ -175,6 +179,43 @@ pub async fn an_abandoned_upload_is_deleted_a_grace_after_it_was_marked<D: Deplo
     assert_eq!(due.deleted, 1);
     assert!(!held(&deployment, repo.id, "abandoned").await);
     assert!(marks(&deployment, repo.id).await.is_empty());
+}
+
+/// Content a draft holds by an accepted upload, which nothing else references yet, is kept sweep
+/// after sweep past the grace and is then recorded as it is; content stored with no hold is deleted
+/// by the same sweeps.
+pub async fn an_accepted_upload_outlives_the_grace_and_is_recorded_as_it_is<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let work = draft_of(&ada, "work");
+    let uploaded = upload(&repo, &work, "accepted").await;
+    let content = Address::of(b"accepted");
+    assert_eq!(
+        accepted(&repo, &work, uploaded, RealTime.now()).await,
+        Acceptance::Accepted(content)
+    );
+    repo.upload("unheld").await;
+    let start = start();
+
+    assert_eq!(sweep(&deployment, repo.id, start).await.marked, 1);
+    let due = sweep(&deployment, repo.id, start + GRACE_SECONDS).await;
+
+    assert_eq!(due.deleted, 1);
+    assert!(!held(&deployment, repo.id, "unheld").await);
+    assert!(held(&deployment, repo.id, "accepted").await);
+    let staged = deployment
+        .source_control()
+        .stage(
+            &ada,
+            repo.id,
+            &draft("work"),
+            "accepted.txt".parse().unwrap(),
+            Change::File(regular(content)),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(staged, Ok(()));
 }
 
 /// An object staged after a sweep marked it loses its mark, and the next sweep keeps it.
@@ -347,12 +388,12 @@ async fn cache_ref<D: Deployment>(
         .cache_refs()
         .advance_cache_ref(
             repository,
-            &Prefix::whole(),
-            &"target".parse().unwrap(),
+            &root_cache_key("build", "target"),
             from,
             CacheRef {
                 tree,
                 changeset: Address::of(b"a changeset"),
+                declared: definitions(&[check("build")])[0].declared_digest(),
             },
         )
         .await
@@ -724,6 +765,14 @@ pub async fn what_a_run_was_sent_and_reported_is_kept<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
+    // `main` defines the root check `build`, whose cache a run seeds from.
+    let build = [check("build")];
+    let checks = text(&build);
+    harness.teach(&checks, Ok(definitions(&build)));
+    let file = harness.definitions().file().to_string();
+    repo.stage(&ada, &draft("checks"), &[(file.as_str(), checks.as_str())])
+        .await;
+    repo.land(&ada, &draft("checks"), "checks").await.unwrap();
     let cached = repo.upload("cached").await;
     let tree = put_tree(&harness, repo.id, vec![("c", Entry::File(regular(cached)))]).await;
     cache_ref(&harness, repo.id, None, tree).await;

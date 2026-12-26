@@ -131,7 +131,8 @@ mod tests {
             | Role::Worker(_)
             | Role::All(_)
             | Role::Bundle(_)
-            | Role::Login(_)) => {
+            | Role::Login(_)
+            | Role::Bucket(_)) => {
                 panic!("not the migrate role: {other:?}")
             }
         }

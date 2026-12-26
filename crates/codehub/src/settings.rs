@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -92,11 +93,10 @@ pub enum AuthzenProfile {
     Grn,
 }
 
-/// How the AuthZEN adapter authenticates to the token endpoint (ADR 0042).
+/// How the AuthZEN adapter authenticates to the token endpoint (ADR 0042): by a signed assertion
+/// alone, since codehub keeps no shared secret for it (ADR 0124).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub enum AuthzenClientAuthentication {
-    /// A client id and secret, one token for every organisation.
-    ClientSecret,
     /// A signed assertion (`private_key_jwt`), one client and token per organisation.
     PrivateKeyJwt,
 }
@@ -108,6 +108,84 @@ pub enum SignerKind {
     File,
     /// A key in OpenBao Transit, which never leaves it.
     Transit,
+}
+
+/// What seals job secrets (ADR 0111, issue #447 item 23).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub enum SealerKind {
+    /// Nothing: job secrets are off, and none is stored in clear.
+    None,
+    /// A 256-bit key in a file.
+    File,
+    /// An OpenBao Transit key, which never leaves it.
+    Transit,
+}
+
+/// How job secrets are sealed at rest (ADR 0111), for the roles that serve the user API or the
+/// job API.
+#[derive(Args, Debug)]
+pub struct SecretsOptions {
+    /// What seals job secrets: `none`, which turns them off, `file`, the key of
+    /// `CODEHUB_SECRETS_KEY_FILE`, or `transit`, the OpenBao Transit key
+    /// `CODEHUB_SECRETS_TRANSIT_KEY`.
+    #[arg(long, env = "CODEHUB_SECRETS_SEALER", value_enum, default_value_t = SealerKind::None)]
+    pub secrets_sealer: SealerKind,
+    /// The file holding the standard base64 form of a 256-bit key; required with
+    /// `--secrets-sealer file`.
+    #[arg(long, env = "CODEHUB_SECRETS_KEY_FILE")]
+    pub secrets_key_file: Option<PathBuf>,
+    /// The name of the Transit key that seals job secrets, with the Transit settings every key
+    /// shares.
+    #[arg(
+        long,
+        env = "CODEHUB_SECRETS_TRANSIT_KEY",
+        default_value = "codehub-secrets"
+    )]
+    pub secrets_transit_key: String,
+}
+
+/// The longest a job identity token may be valid, in seconds: one hour.
+const MAX_JOB_TOKEN_LIFETIME: u32 = 3_600;
+
+/// How check jobs' identity tokens are signed and what they say (ADR 0094, ADR 0122), for the
+/// roles that serve the user API or the job API. Off unless `CODEHUB_JOB_TOKEN_ISSUER` is given.
+#[derive(Args, Debug)]
+pub struct JobTokenOptions {
+    /// The `iss` of check jobs' identity tokens: the server's URL as an outside party reaches it,
+    /// `http` or `https` with a host and nothing after it. Given, the job API issues them and the
+    /// user API publishes their keys and discovery document; absent, both answer 404 and no
+    /// other `CODEHUB_JOB_TOKEN_*` setting may be given. It may not be the issuer of the tokens
+    /// the server accepts.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_ISSUER")]
+    pub job_token_issuer: Option<String>,
+    /// The `aud` of every identity token; required with `--job-token-issuer`.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_AUDIENCE")]
+    pub job_token_audience: Option<String>,
+    /// How long an identity token is valid from its issue, in seconds.
+    #[arg(
+        long,
+        env = "CODEHUB_JOB_TOKEN_LIFETIME_SECONDS",
+        default_value_t = 300,
+        value_parser = clap::value_parser!(u32).range(60..=i64::from(MAX_JOB_TOKEN_LIFETIME))
+    )]
+    pub job_token_lifetime_seconds: u32,
+    /// Where the key that signs identity tokens is held: a file (`file`) or OpenBao Transit
+    /// (`transit`). It is a key of its own, not the AuthZEN client's or the registry's.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
+    pub job_token_signer: SignerKind,
+    /// The path of the PEM PKCS#8 private key, RSA or P-256, that signs identity tokens; required
+    /// with `--job-token-signer file`. The key is read from the file, never from a setting's
+    /// value.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_KEY_FILE")]
+    pub job_token_key_file: Option<PathBuf>,
+    /// The name of the Transit key that signs identity tokens, with the Transit settings every
+    /// key shares.
+    #[arg(
+        long,
+        env = "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+        default_value = "codehub-job"
+    )]
+    pub job_token_transit_key: String,
 }
 
 /// The ServiceAccount token a pod's Kubernetes mounts by default.
@@ -168,7 +246,27 @@ impl Cli {
     where
         I: IntoIterator<Item = OsString>,
     {
-        Self::try_parse_from(with_default_role(args))
+        Self::try_from_args_in(args, |variable| std::env::var_os(variable).is_some())
+    }
+
+    /// [`Self::try_from_args`] in an environment where `is_set` tells which variables are set.
+    ///
+    /// # Errors
+    ///
+    /// The parser's error, and an error naming a setting the server no longer takes where `args`
+    /// or the environment gives one.
+    pub fn try_from_args_in<I>(args: I, is_set: impl Fn(&str) -> bool) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = OsString>,
+    {
+        let args = with_default_role(args);
+        if let Some(message) = removed_setting(&args, is_set) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::UnknownArgument,
+                format!("{message}\n"),
+            ));
+        }
+        Self::try_parse_from(args)
     }
 
     /// Parses the process's command line, printing the message and exiting where it is refused,
@@ -177,6 +275,43 @@ impl Cli {
     pub fn from_args() -> Self {
         Self::try_from_args(std::env::args_os()).unwrap_or_else(|error| error.exit())
     }
+}
+
+/// A setting the server no longer takes, with what takes its place. Given, it is refused by name
+/// at start rather than passed over, since a deployment that still names one meant something by it.
+struct Removed {
+    flag: &'static str,
+    variable: &'static str,
+    instead: &'static str,
+}
+
+/// The settings the server no longer takes (ADR 0124).
+const REMOVED: &[Removed] = &[Removed {
+    flag: "--authzen-client-secret",
+    variable: "CODEHUB_AUTHZEN_CLIENT_SECRET",
+    instead: "the AuthZEN client authenticates by a signed assertion alone, its key given by \
+              CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_AUTHZEN_SIGNER=transit",
+}];
+
+/// The message refusing the first setting of [`REMOVED`] that `args` gives as an option or the
+/// environment as a variable `is_set` says is set; none where neither gives one.
+fn removed_setting(args: &[OsString], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    REMOVED.iter().find_map(|removed| {
+        let named = args.iter().any(|arg| {
+            arg.to_str().is_some_and(|arg| {
+                arg == removed.flag
+                    || arg
+                        .strip_prefix(removed.flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        });
+        (named || is_set(removed.variable)).then(|| {
+            format!(
+                "{} ({}) is no longer a setting: {}; remove it",
+                removed.flag, removed.variable, removed.instead
+            )
+        })
+    })
 }
 
 /// `args` with the role `all` inserted after the program's name where the next argument is an
@@ -214,6 +349,8 @@ pub enum Role {
     /// Serve the login module's OpenID Connect provider on its own address and database
     /// connection (ADR 0108).
     Login(LoginRoleOptions),
+    /// Mark the object store as this installation's, and exit.
+    Bucket(BucketOptions),
 }
 
 /// The options of `api`.
@@ -228,6 +365,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -236,11 +375,17 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -275,9 +420,15 @@ pub struct RunnerApiOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
+    #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
     #[command(flatten)]
     pub(crate) overload: OverloadOptions,
     #[command(flatten)]
@@ -322,6 +473,8 @@ pub struct WorkerOptions {
     #[command(flatten)]
     pub(crate) image_removal: ImageRemovalOptions,
     #[command(flatten)]
+    pub(crate) spiffe: SpiffeOptions,
+    #[command(flatten)]
     pub(crate) timing: TimingOptions,
 }
 
@@ -356,6 +509,8 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -364,15 +519,23 @@ pub struct AllOptions {
     #[command(flatten)]
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
+    pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) owed_checks: OwedChecksOptions,
     #[command(flatten)]
     pub(crate) runner: RunnerOptions,
     #[command(flatten)]
+    pub(crate) runner_mtls: Box<RunnerMtlsOptions>,
+    #[command(flatten)]
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -412,6 +575,37 @@ impl BundleOptions {
             BundleCommand::Backup(options) => &options.deployment.telemetry,
         }
     }
+}
+
+/// The options of `bucket`.
+#[derive(Args, Debug)]
+pub struct BucketOptions {
+    /// What to do with the bucket.
+    #[command(subcommand)]
+    pub(crate) command: BucketCommand,
+}
+
+/// The operator's commands on the object store's bucket (issue #468).
+#[derive(Subcommand, Debug)]
+pub enum BucketCommand {
+    /// Mark the bucket as this installation's, though it holds objects and no mark: the step
+    /// after checking that its objects are this installation's. The purge and the collection
+    /// delete nothing from a bucket that holds objects and no mark, nor from one whose mark the
+    /// database does not agree with until it is taken over.
+    Claim(BucketClaimOptions),
+}
+
+/// The options of `bucket claim`.
+#[derive(Args, Debug)]
+pub struct BucketClaimOptions {
+    #[command(flatten)]
+    pub(crate) deployment: BundleDeploymentOptions,
+    /// Take over a bucket marked as this installation's that the database does not agree with:
+    /// the database was restored to an earlier point, or a copy of it used the bucket. The step
+    /// after stopping every other installation using the bucket. Numbers the next repositories
+    /// past the highest id the mark records, and writes the mark again.
+    #[arg(long)]
+    pub(crate) take_over: bool,
 }
 
 /// The operator's bundle commands (ADR 0071).
@@ -558,8 +752,14 @@ pub struct DatabaseOptions {
     pub postgres_url: String,
     /// The most connections this server process holds open to PostgreSQL. The sum over all server
     /// processes must stay below PostgreSQL's `max_connections`, less the connections other
-    /// clients use (ADR 0037).
-    #[arg(long, env = "CODEHUB_POSTGRES_POOL_SIZE", default_value_t = 40)]
+    /// clients use (ADR 0037). At least 2: a check of the object store's mark holds one
+    /// connection for its lock while it writes on another (issue #468).
+    #[arg(
+        long,
+        env = "CODEHUB_POSTGRES_POOL_SIZE",
+        default_value_t = 40,
+        value_parser = clap::value_parser!(u32).range(2..)
+    )]
     pub postgres_pool_size: u32,
     #[command(flatten)]
     /// How the pool to the primary behaves (ADR 0054).
@@ -593,6 +793,27 @@ pub struct ObjectOptions {
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
+}
+
+/// Where the clients of the user API reach the object store (issue #495).
+#[derive(Args, Debug, Default)]
+pub struct PublicObjectOptions {
+    /// The URL of the object store as clients of the user API reach it, such as `ch` outside the
+    /// cluster; `https`, or `http` for a loopback host only. Where given, the upload and download
+    /// grants the user API answers are signed for it, and the job API's grants and the server's
+    /// own requests stay at `--s3-endpoint`.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_ENDPOINT")]
+    pub s3_public_endpoint: Option<String>,
+}
+
+impl PublicObjectOptions {
+    /// The public endpoint, where one is given: an empty value is none, as where the variable is
+    /// set to nothing.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.s3_public_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.is_empty())
+    }
 }
 
 /// How callers are verified.
@@ -656,35 +877,30 @@ pub struct AuthorisationOptions {
 /// shares (ADR 0043).
 #[derive(Args)]
 pub struct AuthzenClientOptions {
-    /// The token endpoint the decision point's bearer token is obtained from by client
-    /// credentials; required with `--authorisation authzen`.
+    /// The token endpoint the decision point's bearer token is obtained from by a signed
+    /// assertion; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_TOKEN_ENDPOINT")]
     pub authzen_token_endpoint: Option<String>,
     /// The client id used at that token endpoint; required with `--authorisation authzen`, except
     /// under `--authzen-profile grn`, where it defaults to
-    /// `grn:{organisation}/iam/installation/codehub`. With
-    /// `--authzen-client-authentication private-key-jwt` it is a template holding
-    /// `{organisation}`.
+    /// `grn:{organisation}/iam/installation/codehub`. It is a template holding `{organisation}`,
+    /// one client per organisation.
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_ID")]
     pub authzen_client_id: Option<String>,
-    /// The client secret used at that token endpoint; required with
-    /// `--authzen-client-authentication client-secret`.
-    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_SECRET", hide_env_values = true)]
-    pub authzen_client_secret: Option<String>,
     /// The names the AuthZEN adapter sends: codehub's own (`plain`) or garam's (`grn`, which needs
-    /// `--authorisation authzen` and `--authzen-client-authentication private-key-jwt`).
+    /// `--authorisation authzen`).
     #[arg(long, env = "CODEHUB_AUTHZEN_PROFILE", value_enum, default_value_t = AuthzenProfile::Plain)]
     pub authzen_profile: AuthzenProfile,
-    /// How the adapter authenticates to the token endpoint: by client secret, or by a signed
-    /// assertion of one client per organisation (`private-key-jwt`).
-    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::ClientSecret)]
+    /// How the adapter authenticates to the token endpoint: by a signed assertion of one client
+    /// per organisation (`private-key-jwt`), the only way it has.
+    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::PrivateKeyJwt)]
     pub authzen_client_authentication: AuthzenClientAuthentication,
     /// Where the key that signs the assertions is held: a file (`file`) or OpenBao Transit
-    /// (`transit`, which needs `--authzen-client-authentication private-key-jwt`).
+    /// (`transit`).
     #[arg(long, env = "CODEHUB_AUTHZEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
     pub authzen_signer: SignerKind,
     /// The path of the PEM PKCS#8 private key that signs the assertions; required with
-    /// `--authzen-client-authentication private-key-jwt` and `--authzen-signer file`. The key is
+    /// `--authzen-signer file`. The key is
     /// read from the file, never from a setting's value.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_FILE")]
     pub authzen_key_file: Option<PathBuf>,
@@ -707,7 +923,7 @@ pub struct AuthzenClientOptions {
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_ID")]
     pub authzen_key_id: Option<String>,
     /// The issuer identifier of the token endpoint's authorization server, the assertions'
-    /// audience; required with `--authzen-client-authentication private-key-jwt`.
+    /// audience; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_ISSUER")]
     pub authzen_issuer: Option<String>,
     /// Sent as the token request's `audience` parameter where given.
@@ -851,10 +1067,15 @@ impl BackupOptions {
 /// The collection of the objects nothing references (ADR 0083), which every repository has.
 #[derive(Args, Debug)]
 pub struct CollectionOptions {
-    /// Sweeps the repositories' objects and deletes those nothing references; off unless given.
-    /// Two installations that share one object store would delete each other's objects, so it is
-    /// off until each installation can tell that the store is its own.
-    #[arg(long, env = "CODEHUB_COLLECTION_ENABLED")]
+    /// Sweeps the repositories' objects and deletes those nothing references; on unless given
+    /// `false`. A sweep deletes nothing from an object store not marked as this installation's.
+    #[arg(
+        long,
+        env = "CODEHUB_COLLECTION_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     pub collection_enabled: bool,
     /// The hours from one sweep of a repository's objects to its next.
     #[arg(
@@ -899,6 +1120,72 @@ pub struct RunnerOptions {
     /// heartbeat interval, or a runner loses its job between two heartbeats.
     #[arg(long, env = "CODEHUB_RUNNER_LEASE", default_value_t = DEFAULT_LEASE)]
     pub runner_lease: NonZeroU32,
+}
+
+/// The runner API over SPIFFE mTLS (ADR 0093, issue #436): a listener of its own that answers only
+/// `/v1/runner/`, to runners presenting an X.509-SVID of one trust domain, and the files the
+/// deployment writes this process's own SVID to. Off unless its listener is given.
+#[derive(Args, Debug, Default)]
+pub struct RunnerMtlsOptions {
+    /// The address of the runner API's mTLS listener, which answers only `/v1/runner/`, to a
+    /// runner presenting an X.509-SVID of `--spiffe-trust-domain`; none where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_LISTEN",
+        requires_all = ["spiffe_trust_domain", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub runner_mtls_listen: Option<SocketAddr>,
+    /// Refuses a runner's bearer token on the HTTP listener, so that a runner calls over the mTLS
+    /// listener alone. The job API's routes still take a job token there.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_ONLY",
+        requires = "runner_mtls_listen"
+    )]
+    pub runner_mtls_only: bool,
+    /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
+    #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
+    pub spiffe_trust_domain: Option<String>,
+    #[command(flatten)]
+    /// The SVID the listener presents.
+    pub spiffe: SpiffeOptions,
+}
+
+/// This process's X.509-SVID (ADR 0093), which it presents to the peers it calls or serves over
+/// SPIFFE mTLS: the runner API's mTLS listener, and the purge's calls to zot.
+#[derive(Args, Clone, Debug, Default)]
+pub struct SpiffeOptions {
+    /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
+    /// again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
+    pub spiffe_certificate: Option<PathBuf>,
+    /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
+    pub spiffe_key: Option<PathBuf>,
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which the SVIDs of
+    /// the peers chain to; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
+    pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Which SPIFFE IDs each organisation may register a runner by (issue #537), for a role that
+/// serves the user API.
+#[derive(Args, Debug, Default)]
+pub struct RunnerRegistrationOptions {
+    /// The SPIFFE IDs each organisation may register a runner by, as
+    /// `<SPIFFE ID or prefix ending in '/'>=<organisation>` entries separated by commas; empty
+    /// refuses every registration by a SPIFFE ID.
+    #[arg(long, env = "CODEHUB_RUNNER_SPIFFE_ORGS", default_value = "")]
+    pub runner_spiffe_orgs: SpiffeGrants,
+}
+
+/// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
+fn trust_domain(text: &str) -> Result<String, String> {
+    if spiffe_tls::trust_domain(&format!("spiffe://{text}")) == Some(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("a trust domain holds only lowercase letters, digits, '.', '-' and '_'".to_owned())
+    }
 }
 
 /// Where repository and organisation changes are delivered.
@@ -1022,7 +1309,6 @@ impl fmt::Debug for AuthzenClientOptions {
         let Self {
             authzen_token_endpoint,
             authzen_client_id,
-            authzen_client_secret,
             authzen_profile,
             authzen_client_authentication,
             authzen_signer,
@@ -1038,10 +1324,6 @@ impl fmt::Debug for AuthzenClientOptions {
         f.debug_struct("AuthzenClientOptions")
             .field("authzen_token_endpoint", authzen_token_endpoint)
             .field("authzen_client_id", authzen_client_id)
-            .field(
-                "authzen_client_secret",
-                &authzen_client_secret.as_ref().map(|_| REDACTED),
-            )
             .field("authzen_profile", authzen_profile)
             .field(
                 "authzen_client_authentication",
@@ -1069,6 +1351,37 @@ pub(crate) struct Selection<'a> {
     pub(crate) authorisation: AuthorisationMode<'a>,
     /// Who administers members, which the authorisation decision selects.
     pub(crate) administration: Administration,
+    /// What seals job secrets.
+    pub(crate) sealer: SealerMode,
+    /// How check jobs' identity tokens are issued; none where they are off.
+    pub(crate) job_tokens: Option<JobTokenMode>,
+}
+
+/// How check jobs' identity tokens are issued, with the key that signs them (ADR 0122).
+pub(crate) struct JobTokenMode {
+    /// Their `iss`, the server's URL.
+    pub(crate) issuer: String,
+    /// Their `aud`.
+    pub(crate) audience: String,
+    /// How long each is valid, in seconds.
+    pub(crate) lifetime: u32,
+    /// The key that signs them, already read where it is a file.
+    pub(crate) signer: SignerMode,
+}
+
+/// What seals job secrets, with the settings it needs (ADR 0111).
+pub(crate) enum SealerMode {
+    /// Nothing: job secrets are off.
+    None,
+    /// The key in the file at this path.
+    File(PathBuf),
+    /// A key in OpenBao Transit.
+    Transit {
+        settings: TransitSettings,
+        /// The only authorities OpenBao is trusted through, none for the system roots.
+        ca: Option<PinnedCa>,
+        key: String,
+    },
 }
 
 /// The identity verification selected, with the settings it needs.
@@ -1110,19 +1423,12 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) garam_url: Option<&'a str>,
 }
 
-/// How the token client authenticates, as selected; the composition site builds the signer.
-pub(crate) enum ClientAuthentication {
-    /// HTTP Basic, with a client id and secret that serve every organisation.
-    Secret {
-        client_id: String,
-        client_secret: String,
-    },
-    /// A signed assertion, one client per organisation (`private_key_jwt`).
-    Assertion {
-        client_id_template: String,
-        issuer: String,
-        signer: SignerMode,
-    },
+/// How the token client authenticates, as selected: a signed assertion, one client per
+/// organisation (`private_key_jwt`); the composition site builds the signer.
+pub(crate) struct ClientAuthentication {
+    pub(crate) client_id_template: String,
+    pub(crate) issuer: String,
+    pub(crate) signer: SignerMode,
 }
 
 /// The signer selected for a key, with what it needs.
@@ -1155,10 +1461,18 @@ pub(crate) struct Serving<'a> {
     pub(crate) identity: &'a IdentityOptions,
     pub(crate) authorisation: &'a AuthorisationOptions,
     pub(crate) client: &'a AuthzenClientOptions,
+    /// How job secrets are sealed.
+    pub(crate) secrets: &'a SecretsOptions,
+    /// How check jobs' identity tokens are issued.
+    pub(crate) job_tokens: &'a JobTokenOptions,
+    /// The registry's token endpoint, none for a role that serves none.
+    pub(crate) registry: Option<&'a RegistryOptions>,
     /// Where changes are delivered, none for a role that delivers none.
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
     pub(crate) runner: Option<&'a RunnerOptions>,
+    /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
+    pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1166,8 +1480,8 @@ impl<'a> Serving<'a> {
     /// AuthZEN key file where the selected authentication names one.
     ///
     /// The `grn` profile speaks to a decision point that binds each token to an organisation
-    /// (ADR 0043), so it needs the AuthZEN adapter and `private-key-jwt` (ADR 0042), and so does
-    /// delivering changes to garam.
+    /// (ADR 0043), so it needs the AuthZEN adapter, whose `private-key-jwt` client is one per
+    /// organisation (ADR 0042), and so does delivering changes to garam.
     ///
     /// # Errors
     ///
@@ -1180,6 +1494,7 @@ impl<'a> Serving<'a> {
         if let Some(runner) = self.runner {
             check_runner_lease(runner)?;
         }
+        self.refuse_a_shared_transit_key()?;
         let identity = select_identity(self.identity)?;
         let (authorisation, administration) = match self.authorisation.authorisation {
             Authorisation::Postgres => {
@@ -1204,7 +1519,166 @@ impl<'a> Serving<'a> {
             identity,
             authorisation,
             administration,
+            sealer: self.select_sealer()?,
+            job_tokens: self.select_job_tokens()?,
         })
+    }
+
+    /// How check jobs' identity tokens are issued, none where no issuer is given. The issuer
+    /// may not be one whose tokens the server accepts: its discovery document would be the
+    /// server's own, and the server would accept the jobs' tokens as callers (ADR 0122).
+    fn select_job_tokens(&self) -> Result<Option<JobTokenMode>, Error> {
+        let tokens = self.job_tokens;
+        let Some(issuer) = tokens.job_token_issuer.as_deref() else {
+            if tokens.job_token_audience.is_some() || tokens.job_token_key_file.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_JOB_TOKEN_AUDIENCE and CODEHUB_JOB_TOKEN_KEY_FILE go with \
+                     CODEHUB_JOB_TOKEN_ISSUER",
+                ));
+            }
+            return Ok(None);
+        };
+        if !is_bare_origin(issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER is an http or https URL with a host and nothing after \
+                 it, not even a slash",
+            ));
+        }
+        let accepted = match self.identity.identity {
+            Identity::Oidc => self.identity.oidc_issuer.as_deref(),
+            Identity::Introspection => self.identity.introspection_issuer.as_deref(),
+        };
+        if accepted.is_some_and(|accepted| accepted.trim_end_matches('/') == issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER may not be the issuer of the tokens the server \
+                 accepts (CODEHUB_OIDC_ISSUER or CODEHUB_INTROSPECTION_ISSUER), such as the \
+                 login module's",
+            ));
+        }
+        let audience = require(
+            &tokens.job_token_audience,
+            "--job-token-audience (CODEHUB_JOB_TOKEN_AUDIENCE)",
+        )?;
+        let signer = match tokens.job_token_signer {
+            SignerKind::File => {
+                let key_file = tokens
+                    .job_token_key_file
+                    .as_ref()
+                    .ok_or(Error::MissingSetting(
+                        "--job-token-key-file (CODEHUB_JOB_TOKEN_KEY_FILE)",
+                    ))?;
+                let pem = std::fs::read(key_file).map_err(|error| {
+                    Error::JobTokens(format!("reading {}: {error}", key_file.display()))
+                })?;
+                SignerMode::File { pem, kid: None }
+            }
+            SignerKind::Transit => {
+                if tokens.job_token_key_file.is_some() {
+                    return Err(Error::IncompatibleSettings(
+                        "CODEHUB_JOB_TOKEN_KEY_FILE goes with CODEHUB_JOB_TOKEN_SIGNER=file, \
+                         not transit",
+                    ));
+                }
+                select_transit(&self.client.transit, &tokens.job_token_transit_key)?
+            }
+        };
+        self.refuse_a_shared_job_key(&signer)?;
+        Ok(Some(JobTokenMode {
+            issuer: issuer.to_owned(),
+            audience: audience.to_owned(),
+            lifetime: tokens.job_token_lifetime_seconds,
+            signer,
+        }))
+    }
+
+    /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
+    /// of one key would then mint both (ADR 0122). A Transit key is refused in
+    /// [`Self::refuse_a_shared_transit_key`].
+    fn refuse_a_shared_job_key(&self, signer: &SignerMode) -> Result<(), Error> {
+        let SignerMode::File { pem, .. } = signer else {
+            return Ok(());
+        };
+        let shared = [
+            self.client.authzen_key_file.as_ref(),
+            self.registry
+                .and_then(|registry| registry.registry_key_file.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        // A file that cannot be read signs nothing; its own setting says so.
+        .any(|other| std::fs::read(other).is_ok_and(|other| other == *pem));
+        if shared {
+            return Err(Error::IncompatibleSettings(
+                "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold \
+                 the key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses one Transit key signing for two of the AuthZEN client, the registry's tokens and
+    /// the job identity tokens: they share the Transit mount, so one name is one key, and a leak
+    /// of it would mint the tokens of both (ADR 0068, ADR 0122). A key counts where its signer is
+    /// `transit` and the role signs with it.
+    fn refuse_a_shared_transit_key(&self) -> Result<(), Error> {
+        let authzen = (self.client.authzen_signer == SignerKind::Transit)
+            .then_some(self.client.authzen_transit_key.as_deref())
+            .flatten();
+        let registry = self
+            .registry
+            .filter(|registry| registry.registry_signer == SignerKind::Transit)
+            .map(|registry| registry.registry_transit_key.as_str());
+        let job = (self.job_tokens.job_token_issuer.is_some()
+            && self.job_tokens.job_token_signer == SignerKind::Transit)
+            .then_some(self.job_tokens.job_token_transit_key.as_str());
+        let same = |one: Option<&str>, other: Option<&str>| one.is_some() && one == other;
+        let shared = if same(authzen, registry) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_REGISTRY_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(authzen, job) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(registry, job) {
+            "CODEHUB_REGISTRY_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else {
+            return Ok(());
+        };
+        Err(Error::IncompatibleSettings(shared))
+    }
+
+    /// What seals job secrets: a key file or a Transit key with the Transit settings every key
+    /// shares, or nothing.
+    fn select_sealer(&self) -> Result<SealerMode, Error> {
+        let secrets = self.secrets;
+        match secrets.secrets_sealer {
+            SealerKind::None => match secrets.secrets_key_file {
+                Some(_) => Err(Error::IncompatibleSettings(
+                    "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file",
+                )),
+                None => Ok(SealerMode::None),
+            },
+            SealerKind::File => secrets
+                .secrets_key_file
+                .clone()
+                .map(SealerMode::File)
+                .ok_or(Error::MissingSetting(
+                    "--secrets-key-file (CODEHUB_SECRETS_KEY_FILE)",
+                )),
+            SealerKind::Transit => {
+                if secrets.secrets_key_file.is_some() {
+                    return Err(Error::IncompatibleSettings(
+                        "CODEHUB_SECRETS_KEY_FILE goes with CODEHUB_SECRETS_SEALER=file, not transit",
+                    ));
+                }
+                let (settings, ca) = transit_session(&self.client.transit)?;
+                Ok(SealerMode::Transit {
+                    settings,
+                    ca,
+                    key: secrets.secrets_transit_key.clone(),
+                })
+            }
+        }
     }
 
     fn select_authzen(&self) -> Result<AuthzenMode<'a>, Error> {
@@ -1325,28 +1799,6 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
     )?;
     let authentication = match client.authzen_client_authentication {
-        AuthzenClientAuthentication::ClientSecret => {
-            if client.authzen_profile == AuthzenProfile::Grn {
-                return Err(Error::IncompatibleSettings(
-                    "CODEHUB_AUTHZEN_PROFILE=grn needs \
-                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-                ));
-            }
-            if client.authzen_signer == SignerKind::Transit {
-                return Err(Error::IncompatibleSettings(
-                    "CODEHUB_AUTHZEN_SIGNER=transit needs \
-                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-                ));
-            }
-            ClientAuthentication::Secret {
-                client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
-                client_secret: require(
-                    &client.authzen_client_secret,
-                    "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
-                )?
-                .to_owned(),
-            }
-        }
         AuthzenClientAuthentication::PrivateKeyJwt => {
             let issuer = require(
                 &client.authzen_issuer,
@@ -1359,7 +1811,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
                     .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
                 AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
             };
-            ClientAuthentication::Assertion {
+            ClientAuthentication {
                 client_id_template: client_id_template.to_owned(),
                 issuer: issuer.to_owned(),
                 signer: select_authzen_signer(client)?,
@@ -1410,7 +1862,17 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 }
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
-fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+pub(crate) fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+    let (settings, ca) = transit_session(transit)?;
+    Ok(SignerMode::Transit {
+        settings,
+        ca,
+        key: key.to_owned(),
+    })
+}
+
+/// The settings every Transit key shares, and the authorities OpenBao is trusted through.
+fn transit_session(transit: &TransitOptions) -> Result<(TransitSettings, Option<PinnedCa>), Error> {
     let settings = TransitSettings {
         address: require(
             &transit.transit_addr,
@@ -1427,11 +1889,7 @@ fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Err
         token_file: transit.transit_token_file.clone(),
     };
     let ca = read_ca(transit.transit_ca_file.as_ref(), "CODEHUB_TRANSIT_CA_FILE")?;
-    Ok(SignerMode::Transit {
-        settings,
-        ca,
-        key: key.to_owned(),
-    })
+    Ok((settings, ca))
 }
 
 /// The authorities in the PEM file a CA setting names, none where it is unset.
@@ -1471,8 +1929,12 @@ impl AllOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1484,8 +1946,12 @@ impl ApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: None,
+            runner_mtls: None,
         }
     }
 }
@@ -1497,8 +1963,12 @@ impl RunnerApiOptions {
             identity: &self.identity,
             authorisation: &self.authorisation,
             client: &self.authzen,
+            secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: None,
             directory: None,
             runner: Some(&self.runner),
+            runner_mtls: Some(&self.runner_mtls),
         }
     }
 }
@@ -1561,6 +2031,20 @@ fn redact_userinfo(userinfo: &str) -> String {
     }
 }
 
+/// Whether `url` is `http://` or `https://` followed by a host, and a port where given, alone.
+fn is_bare_origin(url: &str) -> bool {
+    let authority = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    authority.is_some_and(|authority| {
+        !authority.is_empty()
+            && !authority.contains(['/', '?', '#', '@'])
+            && !authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+
 /// The value of an optional setting a mode needs, or [`Error::MissingSetting`] naming `setting`.
 fn require<'a>(value: &'a Option<String>, setting: &'static str) -> Result<&'a str, Error> {
     value.as_deref().ok_or(Error::MissingSetting(setting))
@@ -1598,6 +2082,7 @@ mod tests {
                     postgres_statement_cache: 100,
                 },
             },
+            public_objects: PublicObjectOptions::default(),
             replica: ReplicaOptions {
                 postgres_read_url: Some(
                     "postgres://reader:replica-secret-value@replica.example/db".to_owned(),
@@ -1641,6 +2126,8 @@ mod tests {
                 runner_heartbeat_interval: NonZeroU32::MIN,
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
+            runner_mtls: Box::default(),
+            runner_registration: RunnerRegistrationOptions::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1669,12 +2156,11 @@ mod tests {
             },
             authzen: AuthzenClientOptions {
                 authzen_token_endpoint: Some("http://issuer.example/token".to_owned()),
-                authzen_client_id: Some("authzen-client-visible".to_owned()),
-                authzen_client_secret: Some("authzen-secret-value".to_owned()),
+                authzen_client_id: Some("authzen-client-visible-{organisation}".to_owned()),
                 authzen_profile: AuthzenProfile::Plain,
-                authzen_client_authentication: AuthzenClientAuthentication::ClientSecret,
+                authzen_client_authentication: AuthzenClientAuthentication::PrivateKeyJwt,
                 authzen_signer: SignerKind::File,
-                authzen_key_file: Some(PathBuf::from("/keys/authzen-key-visible.pem")),
+                authzen_key_file: Some(key_file()),
                 authzen_transit_key: None,
                 authzen_token_ca_file: None,
                 authzen_ca_file: None,
@@ -1689,6 +2175,19 @@ mod tests {
                     transit_token_file: PathBuf::from(SERVICE_ACCOUNT_TOKEN),
                     transit_ca_file: None,
                 },
+            },
+            secrets: SecretsOptions {
+                secrets_sealer: SealerKind::None,
+                secrets_key_file: None,
+                secrets_transit_key: "codehub-secrets".to_owned(),
+            },
+            job_tokens: JobTokenOptions {
+                job_token_issuer: None,
+                job_token_audience: None,
+                job_token_lifetime_seconds: 300,
+                job_token_signer: SignerKind::File,
+                job_token_key_file: None,
+                job_token_transit_key: "codehub-job".to_owned(),
             },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
@@ -1715,7 +2214,7 @@ mod tests {
                 },
             }),
             collection: CollectionOptions {
-                collection_enabled: false,
+                collection_enabled: true,
                 collection_interval_hours: 24,
                 collection_grace_days: 7,
             },
@@ -1750,10 +2249,39 @@ mod tests {
             | Role::Worker(_)
             | Role::Migrate(_)
             | Role::Bundle(_)
-            | Role::Login(_)) => {
+            | Role::Login(_)
+            | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn takes_an_empty_public_endpoint_of_the_object_store_as_none() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let unset = parse(&required);
+        let empty = parse(&[&required[..], &["--s3-public-endpoint="]].concat());
+        let given = parse(
+            &[
+                &required[..],
+                &["--s3-public-endpoint=https://objects.example"],
+            ]
+            .concat(),
+        );
+
+        assert_eq!(unset.public_objects.endpoint(), None);
+        assert_eq!(empty.public_objects.endpoint(), None);
+        assert_eq!(
+            given.public_objects.endpoint(),
+            Some("https://objects.example")
+        );
     }
 
     #[test]
@@ -1772,6 +2300,92 @@ mod tests {
 
         assert!(!default.authorisation.authzen_evaluations);
         assert!(on.authorisation.authzen_evaluations);
+    }
+
+    #[test]
+    fn collects_by_default_and_stops_where_given_false() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+
+        let default = parse(&required);
+        let off = parse(&[&required[..], &["--collection-enabled=false"]].concat());
+        let on = parse(&[&required[..], &["--collection-enabled", "true"]].concat());
+
+        assert!(default.collection.collection_enabled);
+        assert!(!off.collection.collection_enabled);
+        assert!(on.collection.collection_enabled);
+    }
+
+    #[test]
+    fn claims_the_bucket_with_the_database_and_the_object_stores_settings() {
+        let line = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(options),
+        }) = Cli::try_from_args(line).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert_eq!(options.deployment.objects.s3_bucket, "bucket");
+        assert_eq!(
+            options.deployment.database.postgres_url,
+            "postgres://db.example/codehub"
+        );
+        assert!(!options.take_over);
+        let taking = command_line(&[
+            "bucket",
+            "claim",
+            "--take-over",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ]);
+        let Role::Bucket(BucketOptions {
+            command: BucketCommand::Claim(taking),
+        }) = Cli::try_from_args(taking).unwrap().role
+        else {
+            panic!("not bucket claim");
+        };
+        assert!(taking.take_over);
+
+        // Without the object store's settings it is refused.
+        let missing = command_line(&[
+            "bucket",
+            "claim",
+            "--postgres-url=postgres://db.example/codehub",
+        ]);
+        assert!(Cli::try_from_args(missing).is_err());
+    }
+
+    #[test]
+    fn refuses_a_pool_of_one_connection_on_which_a_check_of_the_mark_cannot_run() {
+        let pool = |size: &str| {
+            command_line(&[
+                "migrate",
+                "--postgres-url=postgres://db.example/codehub",
+                &format!("--postgres-pool-size={size}"),
+            ])
+        };
+        assert!(Cli::try_from_args(pool("1")).is_err());
+        // The control: two connections are enough.
+        assert!(Cli::try_from_args(pool("2")).is_ok());
     }
 
     /// The command line of `words`, after the program's name.
@@ -1828,7 +2442,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 103, "{all:?}");
+        assert_eq!(all.len(), 122, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1854,20 +2468,33 @@ mod tests {
             "runner-claim-hold",
             "runner-heartbeat-interval",
             "runner-lease",
+            "runner-mtls-listen",
+            "runner-mtls-only",
+            "spiffe-trust-domain",
         ];
+        // The SVID: the runner API's mTLS listener presents it, and the purge to zot.
+        let svid = ["spiffe-certificate", "spiffe-key", "spiffe-bundle"];
         let directory_settings = ["directory-changes", "directory-garam-url"];
+        let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
         let registry_settings = [
             "registry-issuer",
             "registry-service",
+            "registry-signer",
             "registry-key-file",
             "registry-key-id",
+            "registry-transit-key",
         ];
-        let purge = ["abandoned-import-days", "registry-url"];
+        let purge = [
+            "abandoned-import-days",
+            "registry-url",
+            "registry-spiffe-id",
+        ];
         let npm = ["public-url", "npm-publish-limit", "npm-publish-concurrency"];
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
+        let public_objects = ["s3-public-endpoint"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
         let overload_settings = [
@@ -1909,6 +2536,15 @@ mod tests {
             "login-request-timeout-seconds",
             "login-max-in-flight",
         ];
+        let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
+        let job_tokens = [
+            "job-token-issuer",
+            "job-token-audience",
+            "job-token-lifetime-seconds",
+            "job-token-signer",
+            "job-token-key-file",
+            "job-token-transit-key",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -1916,6 +2552,7 @@ mod tests {
             "api",
             &concat(&[
                 &runner_settings,
+                &svid,
                 &backlog,
                 &migration,
                 &owed_checks,
@@ -1929,6 +2566,7 @@ mod tests {
             "runner-api",
             &concat(&[
                 &directory_settings,
+                &runner_registration,
                 &creation_wait,
                 &registry_settings,
                 &purge,
@@ -1941,6 +2579,7 @@ mod tests {
                 &backup,
                 &collection,
                 &login,
+                &public_objects,
             ]),
         );
         without(
@@ -1949,12 +2588,16 @@ mod tests {
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
+                &runner_registration,
                 &creation_wait,
                 &overload_settings,
                 &replica,
                 &migration,
                 &login,
+                &secrets,
+                &job_tokens,
                 &npm,
+                &public_objects,
             ]),
         );
         assert_eq!(
@@ -1977,6 +2620,39 @@ mod tests {
             .collect();
         login_role.sort_unstable();
         assert_eq!(options_of("login"), login_role);
+    }
+
+    #[test]
+    fn takes_zots_spiffe_id_only_beside_the_registry_url_and_the_svids_files() {
+        let worker = |id: &str, extra: &[&str]| {
+            let id = format!("--registry-spiffe-id={id}");
+            let mut words = vec![
+                "worker",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+                &id,
+            ];
+            words.extend(extra);
+            Cli::try_from_args(command_line(&words)).is_ok()
+        };
+        let zot = "spiffe://example.org/zot";
+        let url = "--registry-url=https://zot.example";
+        let all = [
+            url,
+            "--spiffe-certificate=/svid.pem",
+            "--spiffe-key=/key.pem",
+            "--spiffe-bundle=/bundle.pem",
+        ];
+        assert!(!worker(zot, &all[1..]));
+        assert!(!worker(zot, &all[..1]));
+        assert!(!worker(zot, &all[..2]));
+        assert!(!worker("https://zot.example", &all));
+        // The control: all of them, with a SPIFFE ID.
+        assert!(worker(zot, &all));
     }
 
     #[test]
@@ -2029,6 +2705,14 @@ mod tests {
             Some(clap::error::ErrorKind::UnknownArgument)
         );
         assert!(controls("api", "--directory-changes=none"));
+        assert_eq!(
+            refused("runner-api", "--s3-public-endpoint=https://objects.example"),
+            Some(clap::error::ErrorKind::UnknownArgument)
+        );
+        assert!(controls(
+            "api",
+            "--s3-public-endpoint=https://objects.example"
+        ));
     }
 
     #[test]
@@ -2088,7 +2772,8 @@ mod tests {
                 | Role::Migrate(_)
                 | Role::All(_)
                 | Role::Bundle(_)
-                | Role::Login(_)) => {
+                | Role::Login(_)
+                | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
             }
@@ -2110,6 +2795,84 @@ mod tests {
         assert!(message.contains("--directory-garam-url"), "{message}");
     }
 
+    /// The words of an `api` command line that parses, followed by `extra`.
+    fn api_line(extra: &[&str]) -> Vec<OsString> {
+        let words = [
+            "api",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+            "--oidc-issuer=http://issuer.example",
+            "--oidc-audience=audience",
+        ];
+        command_line(&[&words[..], extra].concat())
+    }
+
+    /// The message refusing `line` in an environment where only `set` is set, empty where it
+    /// parses.
+    fn refused_in(line: Vec<OsString>, set: Option<&str>) -> String {
+        Cli::try_from_args_in(line, |variable| Some(variable) == set)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn refuses_the_removed_authzen_client_secret_by_name_as_an_option_or_a_variable() {
+        let named = "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET) is no longer a \
+                     setting";
+        for (case, extra, set) in [
+            (
+                "the option",
+                &["--authzen-client-secret", "s3cr3t"][..],
+                None,
+            ),
+            (
+                "the option with =",
+                &["--authzen-client-secret=s3cr3t"][..],
+                None,
+            ),
+            (
+                "the variable",
+                &[][..],
+                Some("CODEHUB_AUTHZEN_CLIENT_SECRET"),
+            ),
+        ] {
+            let message = refused_in(api_line(extra), set);
+            assert!(message.contains(named), "{case}: {message}");
+            assert!(!message.contains("s3cr3t"), "{case}: the value is repeated");
+        }
+        // The control: the same command line parses beside another variable of the client.
+        assert_eq!(
+            refused_in(api_line(&[]), Some("CODEHUB_AUTHZEN_CLIENT_ID")),
+            ""
+        );
+    }
+
+    #[test]
+    fn refuses_the_removed_client_secret_authentication_by_name() {
+        let message = refused_in(
+            api_line(&["--authzen-client-authentication", "client-secret"]),
+            None,
+        );
+        assert!(message.contains("'client-secret'"), "{message}");
+        assert!(
+            message.contains("--authzen-client-authentication"),
+            "{message}"
+        );
+        // The control: the one way left is taken.
+        assert_eq!(
+            refused_in(
+                api_line(&["--authzen-client-authentication", "private-key-jwt"]),
+                None
+            ),
+            ""
+        );
+    }
+
     #[test]
     fn debug_output_hides_the_secrets_and_keeps_the_rest() {
         let shown = format!(
@@ -2119,7 +2882,6 @@ mod tests {
         assert!(!shown.contains("s3-secret-value"), "{shown}");
         assert!(!shown.contains("pg-secret-value"), "{shown}");
         assert!(!shown.contains("introspection-secret-value"), "{shown}");
-        assert!(!shown.contains("authzen-secret-value"), "{shown}");
         assert!(!shown.contains("replica-secret-value"), "{shown}");
         assert!(!shown.contains("migrate-secret-value"), "{shown}");
         assert!(!shown.contains("bundle-secret-value"), "{shown}");
@@ -2204,10 +2966,9 @@ mod tests {
             .map(|error| error.to_string())
     }
 
-    /// Settings of the `grn` profile with `private-key-jwt`, delivering to garam.
+    /// Settings of the `grn` profile, delivering to garam.
     fn grn(config: &mut AllOptions) {
         config.authzen.authzen_profile = AuthzenProfile::Grn;
-        config.authzen.authzen_client_authentication = AuthzenClientAuthentication::PrivateKeyJwt;
         config.authzen.authzen_key_file = Some(key_file());
         config.directory.directory_changes = DirectoryChangesMode::Garam;
     }
@@ -2260,9 +3021,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_transit_signer_beside_a_key_file_or_a_client_secret() {
+    fn refuses_a_transit_signer_beside_a_key_file() {
         assert_eq!(refusal(transit), None);
-        let cases: [(&str, Change, &str); 3] = [
+        let cases: [(&str, Change, &str); 2] = [
             (
                 "a key file",
                 |config| {
@@ -2279,18 +3040,6 @@ mod tests {
                 },
                 "CODEHUB_AUTHZEN_KEY_ID names a key file; \
                  CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
-            ),
-            (
-                "a client secret",
-                |config| {
-                    transit(config);
-                    config.authzen.authzen_profile = AuthzenProfile::Plain;
-                    config.directory.directory_changes = DirectoryChangesMode::None;
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
-                },
-                "CODEHUB_AUTHZEN_SIGNER=transit needs \
-                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
             ),
         ];
         for (case, change, expected) in cases {
@@ -2385,9 +3134,9 @@ mod tests {
                 "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)",
             ),
             (
-                "authzen client secret",
-                |config| config.authzen.authzen_client_secret = None,
-                "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
+                "authzen key file under the plain profile",
+                |config| config.authzen.authzen_key_file = None,
+                "--authzen-key-file (CODEHUB_AUTHZEN_KEY_FILE)",
             ),
             (
                 "authzen key file",
@@ -2426,7 +3175,7 @@ mod tests {
             refusal(|config| {
                 config.authorisation.authorisation = Authorisation::Postgres;
                 config.authorisation.authzen_url = None;
-                config.authzen.authzen_client_secret = None;
+                config.authzen.authzen_key_file = None;
             }),
             None
         );
@@ -2442,7 +3191,7 @@ mod tests {
     #[test]
     fn refuses_settings_that_cannot_go_together_and_accepts_the_grn_profile_beside_them() {
         assert_eq!(refusal(grn), None);
-        let cases: [(&str, Change, &str); 4] = [
+        let cases: [(&str, Change, &str); 3] = [
             (
                 "grn with built-in authorisation",
                 |config| {
@@ -2452,22 +3201,10 @@ mod tests {
                 "CODEHUB_AUTHZEN_PROFILE=grn needs CODEHUB_AUTHORISATION=authzen",
             ),
             (
-                "grn with a client secret",
-                |config| {
-                    grn(config);
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
-                },
-                "CODEHUB_AUTHZEN_PROFILE=grn needs \
-                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-            ),
-            (
                 "garam under the plain profile",
                 |config| {
                     grn(config);
                     config.authzen.authzen_profile = AuthzenProfile::Plain;
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
                 },
                 "CODEHUB_DIRECTORY_CHANGES=garam needs CODEHUB_AUTHZEN_PROFILE=grn",
             ),
@@ -2482,6 +3219,265 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn selects_job_tokens_only_where_an_issuer_is_given() {
+        let key = std::env::temp_dir().join(format!("codehub-job-key-{}", std::process::id()));
+        std::fs::write(&key, b"job key").unwrap();
+        let tokens = |change: &dyn Fn(&mut JobTokenOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.job_tokens);
+            config
+                .serving()
+                .select()
+                .map(|selection| selection.job_tokens)
+        };
+        let on = |tokens: &mut JobTokenOptions| {
+            tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            tokens.job_token_audience = Some("sts.example".to_owned());
+            tokens.job_token_key_file = Some(key.clone());
+        };
+
+        assert!(matches!(tokens(&|_| {}), Ok(None)));
+        assert!(matches!(
+            tokens(&on),
+            Ok(Some(JobTokenMode { ref issuer, ref audience, lifetime: 300, signer: SignerMode::File { ref pem, kid: None } }))
+                if issuer == "https://codehub.example" && audience == "sts.example" && pem == b"job key"
+        ));
+        assert!(matches!(
+            tokens(&|tokens| {
+                on(tokens);
+                tokens.job_token_key_file = None;
+                tokens.job_token_signer = SignerKind::Transit;
+            }),
+            Ok(Some(JobTokenMode { signer: SignerMode::Transit { ref key, .. }, .. })) if key == "codehub-job"
+        ));
+        std::fs::remove_file(&key).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_job_token_issuer_the_server_accepts_tokens_of() {
+        let refusal = |issuer: &str| {
+            let mut config = config("postgres://db.example/codehub");
+            config.job_tokens.job_token_issuer = Some(issuer.to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_signer = SignerKind::Transit;
+            config
+                .serving()
+                .select()
+                .err()
+                .map(|error| error.to_string())
+        };
+        let accepted = "CODEHUB_JOB_TOKEN_ISSUER may not be the issuer of the tokens the server \
+                        accepts (CODEHUB_OIDC_ISSUER or CODEHUB_INTROSPECTION_ISSUER), such as the \
+                        login module's";
+        // The fixture's server accepts the tokens of http://issuer.example.
+        assert_eq!(refusal("http://issuer.example").as_deref(), Some(accepted));
+        // The control: another issuer is taken.
+        assert_eq!(refusal("http://codehub.example"), None);
+        let bare = "CODEHUB_JOB_TOKEN_ISSUER is an http or https URL with a host and nothing \
+                    after it, not even a slash";
+        for issuer in [
+            "http://issuer.example/",
+            "https://codehub.example/jobs",
+            "https://codehub.example?x",
+            "codehub.example",
+            "https://",
+        ] {
+            assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_job_token_key_that_is_the_authzen_clients_or_the_registrys() {
+        let dir =
+            std::env::temp_dir().join(format!("codehub-shared-job-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = |name: &str, body: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let job = key("job.pem", b"job key");
+        let copy = key("copy.pem", b"job key");
+        let other = key("other.pem", b"another key");
+        let selected = |change: &dyn Fn(&mut AllOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_key_file = Some(job.clone());
+            change(&mut config);
+            config
+                .serving()
+                .select()
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let shared = Err(
+            "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold the \
+             key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE"
+                .to_owned(),
+        );
+
+        assert_eq!(
+            selected(&|config| config.authzen.authzen_key_file = Some(job.clone())),
+            shared,
+            "the AuthZEN client's file"
+        );
+        assert_eq!(
+            selected(&|config| config.registry.registry_key_file = Some(copy.clone())),
+            shared,
+            "a copy of the job key as the registry's file"
+        );
+        // The controls: keys of their own are taken.
+        assert_eq!(
+            selected(&|config| {
+                config.authzen.authzen_key_file = Some(other.clone());
+                config.registry.registry_key_file = Some(other.clone());
+            }),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_one_transit_key_for_two_signers_and_takes_three_of_their_own() {
+        let named = |authzen: &str, registry: &str, job: &str| {
+            let (authzen, registry, job) =
+                (authzen.to_owned(), registry.to_owned(), job.to_owned());
+            refusal(move |config| {
+                transit(config);
+                config.authzen.authzen_transit_key = Some(authzen);
+                config.registry.registry_signer = SignerKind::Transit;
+                config.registry.registry_transit_key = registry;
+                config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+                config.job_tokens.job_token_signer = SignerKind::Transit;
+                config.job_tokens.job_token_transit_key = job;
+            })
+        };
+        // The control: three keys of their own start.
+        assert_eq!(
+            named("codehub-authzen", "codehub-registry", "codehub-job"),
+            None
+        );
+        for (authzen, registry, job, first, second) in [
+            (
+                "shared",
+                "shared",
+                "codehub-job",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+            ),
+            (
+                "shared",
+                "codehub-registry",
+                "shared",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+            (
+                "codehub-authzen",
+                "shared",
+                "shared",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+        ] {
+            assert_eq!(
+                named(authzen, registry, job),
+                Some(format!(
+                    "{first} and {second} name the same Transit key; each signer has a key of its \
+                     own"
+                )),
+                "{first} and {second}"
+            );
+        }
+        // A Transit key's name counts only where its signer is `transit`: the registry signs
+        // with a file here, so its unused name is not compared.
+        assert_eq!(
+            refusal(|config| {
+                transit(config);
+                config.registry.registry_transit_key = "codehub-authzen".to_owned();
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn refuses_job_token_settings_without_an_issuer_or_without_their_key() {
+        for (case, change) in [
+            (
+                "an audience alone",
+                (|tokens: &mut JobTokenOptions| {
+                    tokens.job_token_audience = Some("sts.example".to_owned());
+                }) as fn(&mut JobTokenOptions),
+            ),
+            ("a key file alone", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_key_file = Some(PathBuf::from("/keys/job.pem"));
+            }),
+            (
+                "an issuer without an audience",
+                |tokens: &mut JobTokenOptions| {
+                    tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                    tokens.job_token_signer = SignerKind::Transit;
+                },
+            ),
+            ("file without a key file", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                tokens.job_token_audience = Some("sts.example".to_owned());
+            }),
+            ("a key file with transit", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                tokens.job_token_audience = Some("sts.example".to_owned());
+                tokens.job_token_signer = SignerKind::Transit;
+                tokens.job_token_key_file = Some(PathBuf::from("/keys/job.pem"));
+            }),
+        ] {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.job_tokens);
+            assert!(config.serving().select().is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn selects_the_job_secrets_sealer_and_refuses_a_key_file_it_does_not_use() {
+        let sealer = |change: fn(&mut SecretsOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.secrets);
+            config.serving().select().map(|selection| selection.sealer)
+        };
+        assert!(matches!(sealer(|_| {}), Ok(SealerMode::None)));
+        assert!(matches!(
+            sealer(|secrets| {
+                secrets.secrets_sealer = SealerKind::File;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            Ok(SealerMode::File(path)) if path.as_path() == std::path::Path::new("/keys/secrets.key")
+        ));
+        assert!(matches!(
+            sealer(|secrets| secrets.secrets_sealer = SealerKind::Transit),
+            Ok(SealerMode::Transit { ref key, ref settings, .. })
+                if key == "codehub-secrets" && settings.role == "codehub-transit"
+        ));
+        for (case, change) in [
+            (
+                "file without a key file",
+                (|secrets: &mut SecretsOptions| {
+                    secrets.secrets_sealer = SealerKind::File;
+                }) as fn(&mut SecretsOptions),
+            ),
+            ("a key file with none", |secrets: &mut SecretsOptions| {
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+            ("a key file with transit", |secrets: &mut SecretsOptions| {
+                secrets.secrets_sealer = SealerKind::Transit;
+                secrets.secrets_key_file = Some(PathBuf::from("/keys/secrets.key"));
+            }),
+        ] {
+            assert!(sealer(change).is_err(), "{case}");
         }
     }
 
@@ -2509,7 +3505,7 @@ mod tests {
             assert!(
                 matches!(
                     mode.authentication,
-                    ClientAuthentication::Assertion { ref client_id_template, .. }
+                    ClientAuthentication { ref client_id_template, .. }
                         if client_id_template == expected
                 ),
                 "{set:?}"
@@ -2530,7 +3526,7 @@ mod tests {
         };
         assert!(matches!(
             mode.authentication,
-            ClientAuthentication::Assertion {
+            ClientAuthentication {
                 signer: SignerMode::File { ref pem, .. },
                 ..
             } if pem == b"key-bytes"

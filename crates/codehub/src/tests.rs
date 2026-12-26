@@ -142,15 +142,16 @@ async fn answers_not_ready_once_stop_is_signalled_while_it_goes_on_serving() {
     served.abort();
 }
 
-/// A token client authenticating by a client secret, which asks nothing until it is used.
+/// A token client authenticating by an assertion, which asks nothing until it is used.
 fn idle_tokens() -> Arc<TokenClient> {
     Arc::new(
         TokenClient::new(
             "http://127.0.0.1:9/token",
             None,
-            Authentication::ClientSecret {
-                client_id: "codehub".to_owned(),
-                client_secret: "secret".to_owned(),
+            Authentication::PrivateKeyJwt {
+                client_id_template: "codehub-{organisation}".to_owned(),
+                signer: test_support::signer(&test_support::signing_key()),
+                issuer: "http://127.0.0.1:9".to_owned(),
             },
             None,
             PATIENCE,

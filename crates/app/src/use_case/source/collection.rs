@@ -13,11 +13,12 @@
 //! own, and answers a claimed one as missing; so an object referenced after a sweep read the live
 //! set is never deleted, since the claim and the removal of the mark cannot both succeed.
 //!
-//! What is live is what any changeset the log holds references, on a ref or not, what the open
-//! workspaces stage, what the cache refs hold, and what the jobs and runs left; trees in the object
-//! store are followed to their files, and chunked files to their chunks (ADR 0082). The roots are
-//! read from the most fleeting to the most lasting, so that a reference moving from one to another
-//! meanwhile, as a workspace's files do when it lands, is read in one of them.
+//! What is live is what any changeset the log holds references, on a ref or not, what a draft or a
+//! job holds by an accepted upload (ADR 0113), what the open workspaces stage, what the cache refs
+//! hold, and what the jobs and runs left; trees in the object store are followed to their files,
+//! and chunked files to their chunks (ADR 0082). The roots are read from the most fleeting to the
+//! most lasting, so that a reference moving from one to another meanwhile, as an accepted upload
+//! does when it is recorded and a workspace's files do when it lands, is read in one of them.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -40,11 +41,13 @@ use crate::port::driven::source::collection_marks::CollectionMarks;
 use crate::port::driven::source::collection_schedule::{
     CollectionClaim, CollectionSchedule, Standing,
 };
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::tenancy::backups::{Renewal, seconds};
 use crate::use_case::tenancy::bundle_writing::Progress;
+use crate::use_case::tenancy::ownership::Ownership;
 
 /// How long after a sweep of a repository the next is due, by default.
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,13 +103,16 @@ pub enum CollectError {
     /// A port failed, or an object a root reaches could not be read; carries a description.
     /// Nothing the sweep could not account for is deleted.
     Failed(String),
+    /// The object store is not known to be this installation's, so nothing was read or deleted;
+    /// carries why.
+    Refused(String),
 }
 
 impl fmt::Display for CollectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Stopped => write!(f, "the sweep lost its claim on the repository"),
-            Self::Failed(error) => write!(f, "{error}"),
+            Self::Failed(error) | Self::Refused(error) => write!(f, "{error}"),
         }
     }
 }
@@ -124,6 +130,8 @@ pub struct CollectionPorts {
     pub objects: Arc<dyn ObjectStore>,
     /// The marks.
     pub marks: Arc<dyn CollectionMarks>,
+    /// What drafts and jobs hold by their accepted uploads.
+    pub holds: Arc<dyn ContentHolds>,
     /// The changesets.
     pub log: Arc<dyn ChangesetLog>,
     /// The open workspaces.
@@ -213,6 +221,9 @@ impl Collect<'_> {
     async fn live(&self, repository: RepositoryId) -> Result<BTreeSet<Address>, CollectError> {
         let ports = self.ports;
         let mut reached = Reached::default();
+        reached
+            .objects
+            .extend(ports.holds.holds(repository).await.map_err(failed)?);
         for file in ports.drafts.staged(repository).await.map_err(failed)? {
             reached.file(file);
         }
@@ -414,6 +425,8 @@ pub struct Collections<E> {
     pub ports: CollectionPorts,
     /// What the sweeps keep to.
     pub settings: CollectionSettings,
+    /// Whether the object store is this installation's own, asked before each sweep.
+    pub ownership: Arc<Ownership>,
     /// The time, a way to wait, and the log.
     pub environment: Arc<E>,
 }
@@ -449,6 +462,7 @@ where
             Ok(None) => "skipped",
             Err(CollectError::Stopped) => "stopped",
             Err(CollectError::Failed(_)) => "failed",
+            Err(CollectError::Refused(_)) => "refused",
         };
         metrics::counter!(COLLECTION_SWEEPS, "outcome" => label).increment(1);
         if let Ok(Some(collected)) = &outcome {
@@ -488,6 +502,10 @@ where
     async fn sweep(&self, claim: &CollectionClaim) -> Result<Option<Collected>, CollectError> {
         match claim.standing {
             Standing::Live => {
+                self.ownership
+                    .check()
+                    .await
+                    .map_err(|refused| CollectError::Refused(refused.to_string()))?;
                 let renewal =
                     Renewal::new(self.schedule.as_ref(), *claim, self.environment.as_ref());
                 let collect = Collect {

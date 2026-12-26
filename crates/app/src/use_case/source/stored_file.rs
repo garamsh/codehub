@@ -6,14 +6,14 @@
 //! marks are removed, and an object whose mark a sweep has claimed is answered as missing.
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
-use link_target::{MAX_TARGET, TargetError};
+use layout_rule::link::{MAX_TARGET, TargetError};
 
 use crate::domain::source::address::Address;
 use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::collection_marks::{CollectionMarks, CollectionMarksError};
-use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driving::source::chunk_download::ChunkDownload;
 use crate::port::driving::source::file_refusal::FileRefusal;
 
@@ -160,7 +160,7 @@ async fn symlink_defect(
     }
     let target = objects.get(repository, file.content).await?;
     let depth = path.components().len().saturating_sub(1);
-    Ok(link_target::check(&target, depth)
+    Ok(layout_rule::link::check(&target, depth)
         .err()
         .map(FileRefusal::SymlinkTarget))
 }
@@ -196,17 +196,19 @@ pub(crate) async fn chunk_addresses(
         .collect())
 }
 
-/// A grant for each chunk of `file`, in list order; none for a file stored whole.
+/// A grant for each chunk of `file`, in list order, for `holder` to send; none for a file stored
+/// whole.
 pub(crate) async fn chunk_downloads(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
     file: File,
+    holder: Holder,
 ) -> Result<Vec<ChunkDownload>, ObjectStoreError> {
     let mut downloads = Vec::new();
     for address in chunk_addresses(objects, repository, file).await? {
         downloads.push(ChunkDownload {
             address,
-            download: objects.download_grant(repository, address).await?,
+            download: objects.download_grant(repository, address, holder).await?,
         });
     }
     Ok(downloads)

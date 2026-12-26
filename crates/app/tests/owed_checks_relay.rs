@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::owed_checks::OwedCheck;
 use app::port::driving::source::source_control::{Landing, SourceControl};
 use app::use_case::checks::owed_checks_relay::{OwedChecksRelay, Pass};
@@ -89,7 +89,11 @@ async fn the_relay_queues_what_a_landing_left_unqueued_once_the_grace_has_passed
     assert_eq!(relay(&harness, 120).pass().await, Pass::Queued);
     assert_eq!(relay(&harness, 600).pass().await, Pass::Idle);
 
-    let queued = harness.queue.of_changeset(repo.id, landed).await.unwrap();
+    let queued = harness
+        .planning
+        .of_changeset(repo.id, landed)
+        .await
+        .unwrap();
     assert_eq!(queued.len(), 1);
 }
 
@@ -109,10 +113,18 @@ async fn queuing_a_changesets_checks_twice_creates_no_further_job() {
     };
 
     checks.queue_owed(owed, 0).await.unwrap();
-    let first = harness.queue.of_changeset(repo.id, landed).await.unwrap();
+    let first = harness
+        .planning
+        .of_changeset(repo.id, landed)
+        .await
+        .unwrap();
     checks.queue_owed(owed, 1).await.unwrap();
 
-    let second = harness.queue.of_changeset(repo.id, landed).await.unwrap();
+    let second = harness
+        .planning
+        .of_changeset(repo.id, landed)
+        .await
+        .unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(second, first);
 }

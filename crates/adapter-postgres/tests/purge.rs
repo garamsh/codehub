@@ -48,10 +48,12 @@ async fn only_an_abandoned_import_is_claimed_and_the_claim_ends_it() {
     let fresh = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let abandoned = DueBefore {
         deletion: 0,
         import_progress: LATER,
+        looked: 0,
     };
 
     assert_eq!(purge.claim(fresh, NOW, LEASE).await.unwrap(), None);
@@ -63,6 +65,7 @@ async fn only_an_abandoned_import_is_claimed_and_the_claim_ends_it() {
             repository: id,
             organisation,
             name,
+            looked: false,
         })
     );
     assert!(harness.directory.record_import_progress(id).await.is_err());
@@ -77,6 +80,7 @@ async fn removing_a_claimed_import_frees_its_name() {
     let abandoned = DueBefore {
         deletion: 0,
         import_progress: LATER,
+        looked: 0,
     };
     let claimed = purge.claim(abandoned, NOW, LEASE).await.unwrap();
     let token = claimed.unwrap().token;
@@ -84,6 +88,51 @@ async fn removing_a_claimed_import_frees_its_name() {
     while purge.remove_rows(id, token).await.unwrap() > 0 {}
     purge.remove_repository(id, token).await.unwrap();
 
+    let again = harness
+        .directory
+        .create_hidden_repository(&organisation, &name)
+        .await
+        .unwrap();
+    // The name's next repository is told apart from the purged one by its identifier, which a
+    // job identity token's `sub` carries (ADR 0122).
+    assert_ne!(again, id);
+}
+
+#[tokio::test]
+async fn a_repository_looked_at_once_is_claimed_again_only_once_its_second_look_is_due() {
+    let harness = Harness::new().await;
+    let (organisation, name, id) = hidden_import(&harness).await;
+    let purge = purge(&harness).await;
+    let due = |looked| DueBefore {
+        deletion: 0,
+        import_progress: LATER,
+        looked,
+    };
+    let first = purge.claim(due(0), NOW, LEASE).await.unwrap().unwrap();
+    assert!(matches!(
+        first.condemned,
+        Condemned::Repository { looked: false, .. }
+    ));
+
+    purge.record_look(id, first.token, NOW).await.unwrap();
+
+    // Its lease is given up, and still it waits for the look to be due.
+    assert_eq!(purge.claim(due(NOW - 1), NOW, LEASE).await.unwrap(), None);
+    let second = purge.claim(due(NOW), NOW, LEASE).await.unwrap().unwrap();
+    assert_eq!(
+        second.condemned,
+        Condemned::Repository {
+            repository: id,
+            organisation: organisation.clone(),
+            name: name.clone(),
+            looked: true,
+        }
+    );
+    assert_eq!(
+        purge.record_look(id, first.token, NOW).await,
+        Err(DirectoryPurgeError::Lost)
+    );
+    purge.remove_repository(id, second.token).await.unwrap();
     harness
         .directory
         .create_hidden_repository(&organisation, &name)
@@ -109,11 +158,13 @@ const ROWS: &str = "
         values ($r, $h, 'a', $h);
     insert into blames (repository, node, origins, lines) values ($r, $h, '{}', '{}');
     insert into owed_checks (repository, changeset, written_at) values ($r, $h, 0);
-    insert into cache_refs (repository, folder, cache_path, tree, changeset)
-        values ($r, '', 'c', $h, $h);
+    insert into cache_refs
+        (repository, folder, check_name, scope, scope_digest, cache_path, tree, changeset, declared)
+        values ($r, '', 'build', array[''::bytea], $h, 'c', $h, $h, $h);
     insert into workspace_cache_refs (repository, instance, cache_path, tree)
         values ($r, 1, 'c', $h);
     insert into public_repositories (repository) values ($r);
+    insert into job_secrets (repository, name, sealed, size) values ($r, 'TOKEN', decode('00', 'hex'), 8);
     insert into team_grants (organisation, team, repository, prefix, access)
         values ('acme', 'crew', $r, '', 'propose');
     insert into grants (organisation, principal, repository, prefix, access)
@@ -141,6 +192,9 @@ const ROWS: &str = "
         values ($r, '@acme/kit-' || $r, '1.0.0', '{}', decode(repeat('cd', 64), 'hex'), 0);
     insert into npm_dist_tags (repository, package, tag, version)
         values ($r, '@acme/kit-' || $r, 'latest', '1.0.0');
+    insert into upload_grants (repository, id, principal, draft, address, size, expires_at)
+        select $r, decode(repeat('01', 16), 'hex'), principal, 'd', $h, 1, 0 from members;
+    insert into content_holds (repository, job, address, accepted_at) values ($r, 7, $h, 0);
 ";
 
 /// The tables that name a repository, each with how many rows it holds for `repository`. A table
@@ -213,6 +267,7 @@ async fn removes_every_row_of_the_purged_repository_and_none_of_another() {
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let (before, others) = (
         rows_of(&mut connection, purged).await,
@@ -266,6 +321,7 @@ async fn an_organisation_goes_after_its_last_repository_and_leaves_its_principal
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
 
     for id in ids {
@@ -328,6 +384,7 @@ async fn pools_left(rules: &str) -> Vec<(String, i64)> {
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let claimed = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
     while purge.remove_rows(purged, claimed.token).await.unwrap() > 0 {}
@@ -367,7 +424,7 @@ async fn a_pool_that_admits_another_repository_outlives_the_one_it_was_made_for(
 #[cfg(test)]
 async fn assert_lost(purge: &PostgresDirectoryPurge, claim: &Claim) {
     let lost = Err(DirectoryPurgeError::Lost);
-    assert_eq!(purge.renew(claim, LATER).await, lost);
+    assert_eq!(purge.renew(claim, LEASE).await, lost);
     match &claim.condemned {
         Condemned::Repository { repository, .. } => {
             let rows = purge.remove_rows(*repository, claim.token).await;
@@ -390,12 +447,14 @@ async fn a_lapsed_claim_taken_again_is_the_later_holders_alone() {
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let rows = rows_of(&mut connection, purged).await;
     let earlier = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
-    // The control: until it is taken again the claim is its holder's.
-    purge.renew(&earlier, NOW + LEASE).await.unwrap();
-    let later = purge.claim(due, NOW + LEASE, LEASE).await.unwrap().unwrap();
+    // The control: until it is taken again the claim is its holder's. The renewal holds it for a
+    // lease from the database's clock, which a claim from far later still takes again.
+    purge.renew(&earlier, LEASE).await.unwrap();
+    let later = purge.claim(due, LATER, LEASE).await.unwrap().unwrap();
     assert_eq!(later.condemned, earlier.condemned);
 
     assert_lost(&purge, &earlier).await;
@@ -407,10 +466,51 @@ async fn a_lapsed_claim_taken_again_is_the_later_holders_alone() {
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(until, NOW + 2 * LEASE);
+    assert_eq!(until, LATER + LEASE);
     while purge.remove_rows(purged, later.token).await.unwrap() > 0 {}
     purge.remove_repository(purged, later.token).await.unwrap();
     assert_lost(&purge, &later).await;
+}
+
+#[tokio::test]
+async fn a_renewal_writes_the_expiry_by_the_databases_clock_and_not_the_workers() {
+    let harness = Harness::new().await;
+    let (mut connection, _) = two_full_repositories(&harness).await;
+    let purge = purge(&harness).await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+        looked: 0,
+    };
+    // A worker whose clock reads `NOW`, long before the database's.
+    let claim = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
+    let database_now = "select floor(extract(epoch from now()))::bigint";
+    let before: i64 = sqlx::query_scalar(database_now)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+
+    purge.renew(&claim, LEASE).await.unwrap();
+
+    let after: i64 = sqlx::query_scalar(database_now)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let until: i64 = sqlx::query_scalar(
+        "select purge_lease_expires_at from repositories where purge_claim is not null",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        (before + LEASE..=after + LEASE).contains(&until),
+        "{before} {until} {after}"
+    );
+    // Another worker whose clock reads a lease past the worker's own finds the claim still held.
+    assert_eq!(
+        purge.claim(due, NOW + 2 * LEASE, LEASE).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -422,6 +522,7 @@ async fn an_earlier_claim_on_an_organisation_does_not_reach_a_later_one_of_its_n
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let delete = "update organisations set deleted_at = 0";
     let directory = &harness.directory;
@@ -490,6 +591,7 @@ async fn the_previous_versions_undeletion_of_a_repository_is_refused_once_it_is_
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     // The control: without a claim the same statement restores it.
     let undelete = || sqlx::query(UNDELETE_REPOSITORY).bind("acme").bind("api");
@@ -515,6 +617,7 @@ async fn the_previous_versions_undeletion_of_an_organisation_is_refused_once_a_c
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let delete = "update organisations set deleted_at = 0; \
          update repositories set deleted_at = 0, deleted_with_organisation = true";
@@ -548,6 +651,7 @@ async fn the_previous_version_reveals_an_import_unless_it_is_claimed() {
     let abandoned = DueBefore {
         deletion: 0,
         import_progress: LATER,
+        looked: 0,
     };
     let reveal = |id: RepositoryId| sqlx::query(REVEAL).bind(i64::try_from(id.value()).unwrap());
     assert_eq!(refusal(reveal(id).execute(&mut connection).await), Ok(1));

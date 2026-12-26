@@ -109,6 +109,8 @@ pub trait Runs: Send + Sync {
     ///
     /// # Errors
     ///
+    /// [`RunsError::Access`] where the caller may not start a run in `repository`, as a bot
+    /// whose scope does not name `codehub:repo.run` may not (ADR 0102);
     /// [`RunsError::NotFound`] where there is no such run of the caller in `repository`;
     /// [`RunsError::Finished`] where it has ended.
     async fn cancel(
