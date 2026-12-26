@@ -420,6 +420,18 @@ pub struct CheckId {
     pub name: CheckName,
 }
 
+impl CheckId {
+    /// Whether every component of its folder's name is UTF-8, so that its text form names it and
+    /// no other check: a folder that is not shows with each byte that is not as U+FFFD.
+    #[must_use]
+    pub fn is_text(&self) -> bool {
+        self.folder
+            .components()
+            .iter()
+            .all(|component| std::str::from_utf8(component.as_bytes()).is_ok())
+    }
+}
+
 impl fmt::Display for CheckId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.folder.components().is_empty() {

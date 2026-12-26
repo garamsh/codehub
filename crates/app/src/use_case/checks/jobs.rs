@@ -25,6 +25,7 @@ use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::identity_token_issuance::{IdentityClaims, IdentityTokenIssuance};
 use crate::port::driven::checks::job_queue::{
     JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
 };
@@ -35,6 +36,7 @@ use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driving::access::AccessError;
 use crate::port::driving::checks::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::checks::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
@@ -72,6 +74,20 @@ pub struct JobsAdapters {
     pub principals: Arc<dyn PrincipalDirectory>,
 }
 
+/// How check jobs' identity tokens are issued (ADR 0094).
+#[derive(Clone)]
+pub struct IdentityTokens {
+    /// Signs them.
+    pub issuance: Arc<dyn IdentityTokenIssuance>,
+    /// Who they are for, the `aud` of every token.
+    pub audience: String,
+    /// How long each is valid from its issue, in seconds.
+    pub lifetime: u32,
+}
+
+/// The ref every check's job runs on: its changeset has landed on `main` (ADR 0035).
+const CHECKED_REF: &str = "main";
+
 /// Jobs served to registered runners, each claim holding its job for `lease` seconds. A blocking
 /// job that ends in failure or in a timeout has its changeset reverted. The jobs of runs are
 /// served as ADR 0051 says.
@@ -88,6 +104,8 @@ pub struct JobsService {
     lease: i64,
     max_file_size: u64,
     secrets: Option<JobSecretVault>,
+    directory: Arc<dyn RepositoryDirectory>,
+    identity_tokens: Option<IdentityTokens>,
 }
 
 impl JobsService {
@@ -142,7 +160,7 @@ impl JobsService {
             Arc::clone(&derived),
             drafts,
             authorisation,
-            directory,
+            Arc::clone(&directory),
             principals,
         );
         Self {
@@ -158,6 +176,8 @@ impl JobsService {
             lease,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             secrets: None,
+            directory,
+            identity_tokens: None,
         }
     }
 
@@ -167,6 +187,16 @@ impl JobsService {
     pub fn with_secrets(self, vault: JobSecretVault) -> Self {
         Self {
             secrets: Some(vault),
+            ..self
+        }
+    }
+
+    /// These jobs issuing a check's job its identity token as `tokens` says (ADR 0094). Until
+    /// this is called none is issued.
+    #[must_use]
+    pub fn with_identity_tokens(self, tokens: IdentityTokens) -> Self {
+        Self {
+            identity_tokens: Some(tokens),
             ..self
         }
     }
@@ -678,7 +708,7 @@ impl JobApi for JobsService {
         let claim = self.authorised(job, token, now).await?;
         let runners = [claim.runner];
         match claim.kind {
-            JobKind::Check => {
+            JobKind::Check { .. } => {
                 let job = self.queue.running(job, &runners).await?;
                 let files = self.files(&job).await?;
                 Ok(Description::Check {
@@ -707,7 +737,7 @@ impl JobApi for JobsService {
     ) -> Result<Vec<UploadGrant>, JobsError> {
         let claim = self.authorised(job, token, now).await?;
         let repository = match claim.kind {
-            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
             JobKind::Run => {
                 self.queue
                     .run(RunId::new(job.value()))
@@ -731,7 +761,7 @@ impl JobApi for JobsService {
         let reporter = Reporter::Job(claim.token);
         match (claim.kind, report) {
             (
-                JobKind::Check,
+                JobKind::Check { .. },
                 AgentReport::Check {
                     end,
                     output,
@@ -783,7 +813,7 @@ impl JobApi for JobsService {
                     .report_by_job(&runners, held, report, reporter, now, self.lease)
                     .await
             }
-            (JobKind::Check, AgentReport::Run { .. })
+            (JobKind::Check { .. }, AgentReport::Run { .. })
             | (JobKind::Run, AgentReport::Check { .. }) => Err(JobsError::WrongKind(job)),
         }
     }
@@ -798,7 +828,7 @@ impl JobApi for JobsService {
         // A check's job runs against a changeset landed on `main`, so it is trusted; a run's job
         // runs against a workspace, which has not landed (ADR 0095).
         let repository = match claim.kind {
-            JobKind::Check => self.queue.running(job, &[claim.runner]).await?.repository,
+            JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
             JobKind::Run => return Err(JobsError::Untrusted(job)),
         };
         let Some(vault) = &self.secrets else {
@@ -824,6 +854,58 @@ impl JobApi for JobsService {
             opened.push((name, value));
         }
         Ok(opened)
+    }
+
+    async fn identity_token(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<String, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let Some(tokens) = &self.identity_tokens else {
+            return Err(JobsError::NoIdentityTokens);
+        };
+        let attempt = match claim.kind {
+            JobKind::Check { attempt } => attempt,
+            JobKind::Run => return Err(JobsError::NotACheck(job)),
+        };
+        let held = self.queue.running(job, &[claim.runner]).await?;
+        let check = held.check.id();
+        // Its `check` and `sub` would be the same as those of a check in another folder whose
+        // name differs only in the bytes that are not UTF-8.
+        if !check.is_text() {
+            return Err(JobsError::FolderNotText(job));
+        }
+        let Some((organisation, repository)) = self
+            .directory
+            .names_of(held.repository)
+            .await
+            .map_err(AccessError::from)?
+        else {
+            return Err(AccessError::RepositoryNotFound(held.repository).into());
+        };
+        let claims = IdentityClaims {
+            audience: tokens.audience.clone(),
+            organisation,
+            repository,
+            repository_id: held.repository,
+            reference: CHECKED_REF.to_owned(),
+            check,
+            job,
+            // A job a runner claimed before claims were counted shows none; that claim was its
+            // first that counts.
+            attempt: attempt.max(1),
+            // A check's job runs a changeset landed on `main`, which is what makes a job trusted.
+            trusted: true,
+            issued_at: now,
+            expires_at: now.saturating_add(i64::from(tokens.lifetime)),
+        };
+        tokens
+            .issuance
+            .issue(&claims)
+            .await
+            .map_err(|error| JobsError::IdentityToken(error.to_string()))
     }
 }
 

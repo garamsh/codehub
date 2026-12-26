@@ -51,6 +51,7 @@ use jwt_signer::Signer;
 use crate::problem::Problem;
 
 pub use crate::extract::Workload;
+pub use crate::jwks::JobKeys;
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{Admission, InFlight, Limits};
 
@@ -264,6 +265,7 @@ routes! {
     "/v1/job/{id}/uploads" => post(job_api::uploads);
     "/v1/job/{id}/result" => post(job_api::report);
     "/v1/job/{id}/secrets" => get(secrets::job_secrets);
+    "/v1/job/{id}/identity-token" => get(job_api::identity_token);
 }
 
 routes! {
@@ -280,6 +282,12 @@ routes! {
 routes! {
     JWKS_ROUTES, jwks_routed, Arc<dyn Signer>;
     "/.well-known/jwks.json" => get(jwks::keys);
+}
+
+routes! {
+    JOB_KEYS_ROUTES, job_keys_routed, JobKeys;
+    "/.well-known/job-jwks.json" => get(jwks::job_keys);
+    "/.well-known/openid-configuration" => get(jwks::discovery);
 }
 
 /// Serves the codehub API's document from `api-spec` (ADR 0090); the job API's document is
@@ -433,4 +441,11 @@ pub fn metrics_router(scrape: Arc<dyn Scrape>) -> Router {
 /// (ADR 0068).
 pub fn jwks_router(signer: Arc<dyn Signer>) -> Router {
     jwks_routed().with_state(signer)
+}
+
+/// The router of the job identity token's keys and its OpenID discovery document over `keys`, to
+/// merge into the router of a role that publishes them: outside `/v1`, needing no token, and
+/// served only where a key signs job identity tokens (ADR 0122).
+pub fn job_keys_router(keys: JobKeys) -> Router {
+    job_keys_routed().with_state(keys)
 }

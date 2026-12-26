@@ -1,9 +1,11 @@
 //! The checks driven ports: check definitions, the job queue, the checks a landing owes,
-//! cache refs, runners, the backlog, and job secrets with their sealer.
+//! cache refs, runners, the backlog, job secrets with their sealer, and the issuance of job
+//! identity tokens.
 
 pub mod backlog;
 pub mod cache_refs;
 pub mod check_definitions;
+pub mod identity_token_issuance;
 pub mod job_queue;
 pub mod job_secrets;
 pub mod owed_checks;

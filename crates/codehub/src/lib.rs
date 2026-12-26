@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::response::IntoResponse;
 
-use adapter_http::{ApiState, NpmRegistry, Pause, Publishing, RunnerSettings};
+use adapter_http::{ApiState, JobKeys, NpmRegistry, Pause, Publishing, RunnerSettings};
+use adapter_jwt::JwtIdentityTokenIssuance;
 use adapter_toml::TomlCheckDefinitions;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
@@ -50,6 +51,7 @@ use app::port::driven::tenancy::directory_changes::DirectoryChanges;
 use app::port::driven::tenancy::ownership::OwnershipError;
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
+use app::use_case::checks::jobs::IdentityTokens;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::checks::secrets::JobSecretVault;
@@ -136,6 +138,9 @@ pub enum Error {
     Signer(String),
     /// The job secrets' sealer could not be built; carries a description that holds no key.
     Sealer(String),
+    /// The job identity tokens' key could not be read or their signer built; carries a
+    /// description that holds no key.
+    JobTokens(String),
     /// The check definitions reader could not be built.
     Definitions(PathError),
     /// The garam directory adapter could not be built; carries a description.
@@ -224,6 +229,11 @@ impl fmt::Display for Error {
             Self::Sealer(description) => write!(
                 f,
                 "the job secrets' sealer settings (CODEHUB_SECRETS_*, CODEHUB_TRANSIT_*) are \
+                 invalid: {description}"
+            ),
+            Self::JobTokens(description) => write!(
+                f,
+                "the job identity token settings (CODEHUB_JOB_TOKEN_*, CODEHUB_TRANSIT_*) are \
                  invalid: {description}"
             ),
             Self::Definitions(error) => {
@@ -1124,6 +1134,18 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let selection = serving.select()?;
     let administration = selection.administration;
     let sealer = sealer_of(selection.sealer, timing.authzen_timeout())?;
+    let job_tokens = selection
+        .job_tokens
+        .map(|mode| {
+            signer_of(mode.signer, timing.authzen_timeout())
+                .map_err(|error| Error::JobTokens(error.to_string()))
+                .map(|signer| JobKeys {
+                    issuer: mode.issuer,
+                    signer,
+                })
+                .map(|keys| (keys, mode.audience, mode.lifetime))
+        })
+        .transpose()?;
     let identity = verifier(
         selection.identity,
         Duration::from_secs(serving.identity.jwks_min_refetch_seconds),
@@ -1280,7 +1302,20 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
         jobs: Arc::new(assembly.jobs()),
-        job_api: Arc::new(assembly.jobs().with_secrets(vault.clone())),
+        job_api: Arc::new(match &job_tokens {
+            Some((keys, audience, lifetime)) => assembly
+                .jobs()
+                .with_secrets(vault.clone())
+                .with_identity_tokens(IdentityTokens {
+                    issuance: Arc::new(JwtIdentityTokenIssuance::new(
+                        Arc::clone(&keys.signer),
+                        keys.issuer.clone(),
+                    )),
+                    audience: audience.clone(),
+                    lifetime: *lifetime,
+                }),
+            None => assembly.jobs().with_secrets(vault.clone()),
+        }),
         checks: Arc::new(assembly.checks()),
         runs: Arc::new(assembly.runs()),
         secrets: Arc::new(assembly.secrets(vault)),
@@ -1349,6 +1384,14 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let router = match signer {
         Some(signer) if routes != Routes::RunnerApi => {
             router.merge(adapter_http::jwks_router(signer))
+        }
+        _ => router,
+    };
+    // They publish the job identity token's keys and discovery document too, where a key signs
+    // them (ADR 0122).
+    let router = match job_tokens {
+        Some((keys, _, _)) if routes != Routes::RunnerApi => {
+            router.merge(adapter_http::job_keys_router(keys))
         }
         _ => router,
     };
