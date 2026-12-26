@@ -1,5 +1,6 @@
-//! A load harness for codehub: many concurrent agents drive two `codehub` replicas over HTTP
-//! against the compose services, and the figures of each scenario are printed. It exits non-zero
+//! A load harness for codehub: many concurrent agents, or landings started at a set rate, drive two
+//! `codehub` replicas over HTTP against the compose services, and the figures of each scenario are
+//! printed. It exits non-zero
 //! where a replica dies or an operation answers a status the scenario does not expect.
 
 mod api;
@@ -67,6 +68,7 @@ enum Choice {
     SameFile,
     ReadHeavy,
     External,
+    LandingRate,
 }
 
 impl Choice {
@@ -77,6 +79,7 @@ impl Choice {
             Self::SameFile => vec![Scenario::SameFile],
             Self::ReadHeavy => vec![Scenario::ReadHeavy],
             Self::External => vec![Scenario::External],
+            Self::LandingRate => vec![Scenario::LandingRate],
         }
     }
 }
@@ -84,7 +87,7 @@ impl Choice {
 #[derive(Parser)]
 #[command(about = "Drives codehub with many concurrent agents and reports the figures")]
 struct Cli {
-    /// The scenario to run.
+    /// The scenario to run; `all` runs the four of agents, not `landing-rate`.
     #[arg(long, value_enum, default_value_t = Choice::All)]
     scenario: Choice,
     /// Concurrent agents, each with a draft of its own.
@@ -93,17 +96,42 @@ struct Cli {
     /// Seconds each scenario runs; 10 where neither this nor `--operations` is given.
     #[arg(long, conflicts_with = "operations", value_parser = clap::value_parser!(u64).range(1..))]
     duration: Option<u64>,
-    /// Operations each agent makes, instead of a duration.
+    /// Operations each agent makes, instead of a duration; in `landing-rate`, the landings started.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     operations: Option<u64>,
-    /// Files each landing of `external` stages.
+    /// Files each landing of `external` and `landing-rate` stages.
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
     paths_per_landing: u32,
+    /// Landings `landing-rate` starts a second, however long each takes.
+    #[arg(long, default_value_t = 3.5, value_parser = positive)]
+    rate: f64,
+    /// Files `landing-rate` seeds the repository with before it starts landing.
+    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
+    files: u64,
+    /// Milliseconds `landing-rate` adds to each round trip to the database, through its relay.
+    #[arg(long, default_value_t = 0.0, value_parser = not_negative)]
+    database_delay_ms: f64,
     /// Also write the figures, the commit and the machine to this file as JSON.
     #[arg(long)]
     json: Option<PathBuf>,
     #[command(flatten)]
     remote: remote::Options,
+}
+
+/// A number above 0.
+fn positive(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(value) if value.is_finite() && value > 0.0 => Ok(value),
+        _ => Err(format!("{text} is not a number above 0")),
+    }
+}
+
+/// A number of 0 or more.
+fn not_negative(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(value) if value.is_finite() && value >= 0.0 => Ok(value),
+        _ => Err(format!("{text} is not a number of 0 or more")),
+    }
 }
 
 #[derive(Serialize)]
@@ -113,6 +141,9 @@ struct Parameters {
     duration_seconds: Option<u64>,
     operations_per_agent: Option<u64>,
     paths_per_landing: u32,
+    landings_per_second: f64,
+    files: u64,
+    database_delay_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -152,6 +183,9 @@ async fn run(cli: &Cli) -> Result<bool, Failure> {
         agents: cli.agents as usize,
         limit,
         paths_per_landing: cli.paths_per_landing as usize,
+        rate: cli.rate,
+        files: cli.files,
+        database_delay: Duration::from_secs_f64(cli.database_delay_ms / 1000.0),
     };
     let host = Host::read();
     println!("{}", host.line());
@@ -170,6 +204,9 @@ async fn run(cli: &Cli) -> Result<bool, Failure> {
                 duration_seconds,
                 operations_per_agent,
                 paths_per_landing: cli.paths_per_landing,
+                landings_per_second: cli.rate,
+                files: cli.files,
+                database_delay_ms: cli.database_delay_ms,
             },
             scenarios: &reports,
         };
@@ -192,5 +229,50 @@ async fn main() -> ExitCode {
             eprintln!("loadtest: {failure}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_a_rate_above_0_and_a_delay_of_0_or_more() {
+        assert_eq!(positive("3.5"), Ok(3.5));
+        assert_eq!(not_negative("0"), Ok(0.0));
+        assert_eq!(not_negative("1"), Ok(1.0));
+        // The control: 0 is a delay but not a rate, and a negative or non-finite number is neither.
+        assert!(positive("0").is_err());
+        for text in ["-1", "inf", "NaN", "fast"] {
+            assert!(positive(text).is_err(), "{text}");
+            assert!(not_negative(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_the_landing_rate_command_the_issue_names() {
+        let cli = Cli::try_parse_from([
+            "loadtest",
+            "--scenario",
+            "landing-rate",
+            "--files",
+            "100000",
+            "--rate",
+            "35",
+            "--database-delay-ms",
+            "1",
+        ])
+        .unwrap();
+        assert!(matches!(cli.scenario, Choice::LandingRate));
+        assert_eq!(
+            (cli.files, cli.rate, cli.database_delay_ms),
+            (100_000, 35.0, 1.0)
+        );
+        // Unnamed, the rate is the target's peak and the delay none.
+        let defaults = Cli::try_parse_from(["loadtest", "--scenario", "landing-rate"]).unwrap();
+        assert_eq!(
+            (defaults.files, defaults.rate, defaults.database_delay_ms),
+            (10_000, 3.5, 0.0)
+        );
     }
 }
