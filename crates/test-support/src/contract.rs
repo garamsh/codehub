@@ -15,6 +15,7 @@ pub mod checks;
 pub mod collection;
 pub mod deletion;
 pub mod history;
+pub mod identity_tokens;
 pub mod job_api;
 pub mod landing;
 pub mod ledger;

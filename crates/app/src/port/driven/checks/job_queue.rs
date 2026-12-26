@@ -24,7 +24,10 @@ use crate::domain::tenancy::repository::RepositoryId;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
     /// A check's job.
-    Check,
+    Check {
+        /// How many times a runner has claimed it, this claim included (ADR 0094).
+        attempt: u32,
+    },
     /// A run's job.
     Run,
 }
