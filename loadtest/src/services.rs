@@ -61,13 +61,43 @@ impl Database {
         Ok(Self { server, name })
     }
 
-    /// The URL of the database: the server's with the database replaced.
-    fn url(&self) -> Result<String, Failure> {
-        let (base, _) = self
+    /// The URL of the database: the server's with the database replaced, and with the server's
+    /// address replaced by `through`, a `host:port`, where one is given.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the server's URL or `through` cannot be read as one.
+    pub fn url(&self, through: Option<&str>) -> Result<String, Failure> {
+        let unreadable = || Failure::new("CODEHUB_TEST_POSTGRES_URL is not a URL with a host");
+        let mut url: Url = self.server.parse().map_err(|_| unreadable())?;
+        url.set_path(&self.name);
+        if let Some(address) = through {
+            let (host, port) = address
+                .rsplit_once(':')
+                .and_then(|(host, port)| Some((host, port.parse().ok()?)))
+                .ok_or_else(|| Failure::new(format!("{address} is not a host and a port")))?;
+            url.set_host(Some(host)).map_err(|_| unreadable())?;
+            url.set_port(Some(port)).map_err(|()| unreadable())?;
+        }
+        Ok(url.into())
+    }
+
+    /// The server's `host:port`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the server's URL names no host and port.
+    pub fn address(&self) -> Result<String, Failure> {
+        let url: Url = self
             .server
-            .rsplit_once('/')
-            .ok_or_else(|| Failure::new("CODEHUB_TEST_POSTGRES_URL names no database"))?;
-        Ok(format!("{base}/{}", self.name))
+            .parse()
+            .map_err(|_| Failure::new("CODEHUB_TEST_POSTGRES_URL is not a URL"))?;
+        match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => Ok(format!("{host}:{port}")),
+            _ => Err(Failure::new(
+                "CODEHUB_TEST_POSTGRES_URL names no host and port",
+            )),
+        }
     }
 
     /// Drops the database, closing the connections still open to it.
@@ -171,7 +201,8 @@ pub struct Replica {
 }
 
 impl Replica {
-    /// Starts `binary`, the built `codehub`, on `127.0.0.1:0` against `database` and `bucket`,
+    /// Starts `binary`, the built `codehub`, on `127.0.0.1:0` against the database at
+    /// `database_url` and `bucket`,
     /// with `settings` set after the check environment's, and waits for the line that names its
     /// address.
     ///
@@ -181,13 +212,13 @@ impl Replica {
     /// one that names the address.
     pub async fn start(
         binary: &Path,
-        database: &Database,
+        database_url: &str,
         bucket: &Bucket,
         settings: &[(&str, String)],
     ) -> Result<Self, Failure> {
         let mut child = Command::new(binary)
             .env("CODEHUB_LISTEN", "127.0.0.1:0")
-            .env("CODEHUB_POSTGRES_URL", database.url()?)
+            .env("CODEHUB_POSTGRES_URL", database_url)
             .env("CODEHUB_S3_ENDPOINT", env("CODEHUB_TEST_S3_ENDPOINT")?)
             .env("CODEHUB_S3_REGION", env("CODEHUB_TEST_S3_REGION")?)
             .env("CODEHUB_S3_BUCKET", bucket.name())
@@ -306,4 +337,28 @@ pub async fn password_token(
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| Failure::new(format!("{url} gave {user} no access token: {answer}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_database_and_reaches_it_through_another_address_where_asked() {
+        let database = Database {
+            server: "postgres://codehub:codehub@127.0.0.1:15432/postgres".to_owned(),
+            name: "loadtest_1_2".to_owned(),
+        };
+        assert_eq!(database.address().unwrap(), "127.0.0.1:15432");
+        assert_eq!(
+            database.url(None).unwrap(),
+            "postgres://codehub:codehub@127.0.0.1:15432/loadtest_1_2"
+        );
+        assert_eq!(
+            database.url(Some("127.0.0.1:40001")).unwrap(),
+            "postgres://codehub:codehub@127.0.0.1:40001/loadtest_1_2"
+        );
+        // The control: an address with no port is refused, not taken as the host alone.
+        assert!(database.url(Some("127.0.0.1")).is_err());
+    }
 }

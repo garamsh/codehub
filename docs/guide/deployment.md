@@ -355,7 +355,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 
 ## What the server needs
 
-- **PostgreSQL** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
+- **PostgreSQL 18 or later** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015).
   Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
   Its image registry stores under `oci/` of the same bucket, so each deployment has its own registry too. Images are named `<org>/<repo>/<name>`, so where two deployments shared a registry the purge of `acme/app` in one would remove the images of `acme/app` in the other.
@@ -394,6 +394,8 @@ These are tested or reference implementations, not requirements; any service mee
 | garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
 
 ## PostgreSQL
+
+The server must be PostgreSQL 18 or later (ADR 0022). `migrate` and `all` read `server_version_num` before applying any migration and, on an older server, end with an error naming the version found and the one needed, the schema left unchanged.
 
 List every host of a cluster in `CODEHUB_POSTGRES_URL` with `target_session_attrs=read-write`, or front the cluster with a proxy and list one; after a failover `/readyz` is 503 until a primary answers, and requests wait up to about 20 seconds. Zero loss of an acknowledged landing needs synchronous replication (`synchronous_standby_names`) on the primary. Failover tooling must clear or reconfigure `synchronous_standby_names` on the promoted node before it takes writes: left as it was, with no standby to acknowledge, every commit waits for ever and every landing hangs. The role codehub connects as needs `pg_signal_backend` for the swap settle to stop a statement still running after a connection failure. The sum of pool sizes now includes the replica pool, the same size as the primary's and opened lazily, against the replica's own `max_connections`; each process also holds one connection for the supervisor.
 

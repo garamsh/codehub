@@ -29,7 +29,7 @@
 ## Crate layout
 
 The workspace holds five kinds of package, all under `crates/`. Its
-hexagonal unit takes these names:
+hexagonal units take these names:
 
 - `crates/app` — the application crate. Its domain ring is
   `src/domain/` and the modules under it. Its application ring is the
@@ -72,6 +72,14 @@ hexagonal unit takes these names:
   composition site builds each instance and hands it to every adapter
   that needs it, so adapters share it without one calling another.
   Code that only one adapter needs stays in that adapter.
+- `crates/login` and `crates/login-adapter-<technology>` — the login
+  module, a second hexagonal unit beside `app`. `crates/login` is its
+  application crate, laid out as `crates/app` is above, with its own
+  concerns. Its adapters follow the `adapter-<technology>` rules with
+  the `login-` prefix (`login-adapter-postgres`), and
+  `crates/login-adapter-memory` holds the in-process implementations
+  of its driven ports that its tests substitute. Its composition site
+  is the `login` role in the `codehub` package.
 - `crates/test-support` — a library named only under another package's
   `[dev-dependencies]`, `publish = false`, holding the helpers that the
   tests of more than one package share. A helper only one package's
@@ -85,7 +93,11 @@ hexagonal unit takes these names:
   `app`, the adapters it wires and the libraries it builds instances
   of, each from the change whose composition site first references it,
   so a binary package whose composition site references nothing from
-  `app` does not name it. Cargo rejects a cycle between packages
+  `app` does not name it. The login unit keeps the same rules with
+  `login` in place of `app`, and the two units name nothing of each
+  other: no login package names `app` or an `adapter-*` package, none
+  of those names a login package, and `test-support`, which names
+  `app`, is not a dev-dependency of a login package. Cargo rejects a cycle between packages
   (`cyclic package dependency`), so an `app` that listed an adapter
   which lists `app` does not resolve.
 
