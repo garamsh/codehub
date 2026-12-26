@@ -27,6 +27,11 @@ async fn an_abandoned_upload_is_deleted_a_grace_after_it_was_marked() {
 }
 
 #[tokio::test]
+async fn an_accepted_upload_outlives_the_grace_and_is_recorded_as_it_is() {
+    collection::an_accepted_upload_outlives_the_grace_and_is_recorded_as_it_is::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_reference_between_the_passes_keeps_the_object() {
     collection::a_reference_between_the_passes_keeps_the_object::<Harness>().await;
 }
@@ -115,6 +120,7 @@ fn collections(harness: &Harness, now: i64, ownership: Ownership) -> Collections
         ports: CollectionPorts {
             objects: harness.objects.clone(),
             marks: harness.marks.clone(),
+            holds: harness.holds.clone(),
             log: harness.log.clone(),
             drafts: harness.drafts.clone(),
             cache_refs: harness.cache_refs.clone(),

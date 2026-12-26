@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
-    MemoryCheckPlanning, MemoryCollectionMarks, MemoryDerivedData, MemoryDirectoryChanges,
-    MemoryDirectoryOutbox, MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue,
-    MemoryJobSecrets, MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex,
-    MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
-    MemoryRunnerRegistry,
+    MemoryCheckPlanning, MemoryCollectionMarks, MemoryContentHolds, MemoryDerivedData,
+    MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore, MemoryIdentityVerification,
+    MemoryJobQueue, MemoryJobSecrets, MemoryMembership, MemoryObjectStore, MemoryOwedChecks,
+    MemoryPackageIndex, MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs,
+    MemoryRepositoryDirectory, MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
@@ -125,6 +125,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub tarballs: Arc<MemoryPackageTarballs>,
     /// The collection marks.
     pub marks: Arc<MemoryCollectionMarks>,
+    /// The grants and holds of uploads.
+    pub holds: Arc<MemoryContentHolds>,
     /// The job secrets.
     pub job_secrets: Arc<MemoryJobSecrets>,
 }
@@ -150,6 +152,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             packages: Arc::default(),
             tarballs: Arc::default(),
             marks: Arc::default(),
+            holds: Arc::default(),
             job_secrets: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
             changes: Arc::default(),
@@ -184,6 +187,7 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Principals = MemoryPrincipalDirectory;
     type Packages = MemoryPackageIndex;
     type Marks = MemoryCollectionMarks;
+    type Holds = MemoryContentHolds;
     type Secrets = MemoryJobSecrets;
 
     async fn start() -> Self {
@@ -232,6 +236,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn marks(&self) -> &Arc<MemoryCollectionMarks> {
         &self.marks
+    }
+
+    fn holds(&self) -> &Arc<MemoryContentHolds> {
+        &self.holds
     }
 
     fn job_secrets(&self) -> &Arc<MemoryJobSecrets> {

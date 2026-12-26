@@ -85,11 +85,13 @@ impl Directory {
                         },
                         Some(_) | None => return None,
                     };
+                    let held = self.repository_leases.get(&repository);
+                    let looked = held.and_then(|held| held.looked);
+                    if looked.is_some_and(|at| at > due.looked) {
+                        return None;
+                    }
                     Some(Due {
-                        lease: self
-                            .repository_leases
-                            .get(&repository)
-                            .map(|held| held.until),
+                        lease: held.map(|held| held.until),
                         since,
                         repository,
                         organisation: organisation.clone(),
@@ -97,6 +99,7 @@ impl Directory {
                             repository,
                             organisation: organisation.clone(),
                             name: name.clone(),
+                            looked: looked.is_some(),
                         },
                         ends_undeletion,
                     })
@@ -111,6 +114,7 @@ impl Directory {
         let lease = PurgeLease {
             until,
             token: Some(token),
+            looked: None,
         };
         (token, lease)
     }
@@ -155,9 +159,14 @@ impl Directory {
                 .or_insert(PurgeLease {
                     until: now,
                     token: None,
+                    looked: None,
                 });
         }
-        let (token, lease) = self.lease(now.saturating_add(lease));
+        let (token, mut lease) = self.lease(now.saturating_add(lease));
+        lease.looked = self
+            .repository_leases
+            .get(&claimed.repository)
+            .and_then(|held| held.looked);
         self.repository_leases.insert(claimed.repository, lease);
         Some(Claim {
             condemned: claimed.condemned,
@@ -220,6 +229,21 @@ impl DirectoryPurge for MemoryDirectoryPurge {
     ) -> Result<u64, DirectoryPurgeError> {
         lock(&self.directory).holds_repository(repository, token)?;
         Ok(0)
+    }
+
+    async fn record_look(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+        now: i64,
+    ) -> Result<(), DirectoryPurgeError> {
+        let mut directory = lock(&self.directory);
+        directory.holds_repository(repository, token)?;
+        if let Some(held) = directory.repository_leases.get_mut(&repository) {
+            held.looked = Some(now);
+            held.until = now;
+        }
+        Ok(())
     }
 
     async fn remove_repository(
