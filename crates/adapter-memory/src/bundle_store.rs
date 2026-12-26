@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::bundle_store::{
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::bundle_store::{
     BundleDestination, BundleFile, BundleStore, BundleStoreError, StoredBlob,
 };
 

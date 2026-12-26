@@ -8,42 +8,42 @@ use crate::contract::runner_deployment::{
 use crate::contract::{draft, scoped_bot};
 use std::sync::Arc;
 
-use app::domain::access::principal::Caller;
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{
     CacheKey, CacheRef, End, Heartbeat, Job, JobId, JobResult, JobState, Outcome, Produced,
     ProducedFile, StopReason, empty_output_tree,
 };
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Path, Prefix};
-use app::domain::source::tree::Entry;
-use app::domain::source::upload::HeldBy;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::Action;
-use app::port::driven::access::membership::{Access, Role};
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Component, Path, Prefix};
+use app::domain::store::tree::Entry;
+use app::domain::store::upload::HeldBy;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_definitions::CheckFileError;
 use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::derived_data::DerivedData;
-use app::port::driven::source::object_store::{Holder, ObjectStore};
-use app::port::driving::access::members::Members;
+use app::port::driven::index::derived_data::DerivedData;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::authorisation_decision::Action;
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::object_store::{Holder, ObjectStore};
 use app::port::driving::checks::job_api::{AgentReport, JobApi};
 use app::port::driving::checks::jobs::{Claimed, Jobs, JobsError, Upload, UploadAnswer};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
-use app::port::driving::source::source_control::{LandError, Landing, SourceControl};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::port::driving::organisation::members::Members;
+use app::port::driving::workspaces::source_control::{LandError, Landing, SourceControl};
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
-use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::ledger::landing_attempts::LandingAttempts;
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
 fn passed() -> JobResult {
     JobResult {

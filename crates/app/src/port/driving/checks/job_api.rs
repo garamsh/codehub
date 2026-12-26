@@ -7,13 +7,13 @@ use crate::domain::checks::job::{End, Job, JobId, Produced};
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::run::{ObjectCounts, Run, RunStream};
 use crate::domain::checks::secret::{SecretName, SecretValue};
-use crate::domain::source::changeset::Change;
-use crate::domain::source::path::Path;
-use crate::domain::source::upload::{RegisteredFileId, UploadId};
-use crate::port::driven::source::content_holds::Registered;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::store::path::Path;
+use crate::domain::store::upload::{RegisteredFileId, UploadId};
+use crate::port::driven::store::content_holds::Registered;
 use crate::port::driving::checks::job_files::{ClaimedCache, ClaimedFile};
 use crate::port::driving::checks::jobs::JobsError;
-use crate::port::driving::source::upload::{Acceptance, Registering, Upload, UploadAnswer};
+use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 
 /// What a job's agent asks of the application. Each operation is refused with
 /// [`JobsError::TokenRefused`] unless `token` is the one the claim now holding `job` issued, and

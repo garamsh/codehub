@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use app::domain::access::actor::Act;
-use app::domain::access::credential::Presentation;
-use app::domain::access::principal::Caller;
-use app::domain::access::spiffe::SpiffeId;
-use app::port::driving::access::authentication::{Authentication, AuthenticationError};
+use app::domain::organisation::actor::Act;
+use app::domain::organisation::credential::Presentation;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::spiffe::SpiffeId;
+use app::port::driving::organisation::authentication::{Authentication, AuthenticationError};
 use async_trait::async_trait;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::header;

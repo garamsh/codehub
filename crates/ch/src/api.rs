@@ -1,6 +1,8 @@
 //! The client of the HTTP API (ADR 0024) and of the presigned URLs it hands out (ADR 0023).
 
 use std::fmt::Write;
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::time::Duration;
 
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -36,11 +38,11 @@ fn encode_path(path: &str) -> String {
     path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
-/// How many times an acceptance is asked where the server answers that it is busy.
-pub const ACCEPT_TRIES: u32 = 5;
+/// How many times a request is sent where the server or the object store answers that it is busy.
+pub const BUSY_TRIES: u32 = 5;
 
-/// The longest `Retry-After` an acceptance waits for, in seconds.
-const MAX_RETRY_AFTER: u64 = 30;
+/// The longest wait between two of those tries, in milliseconds.
+const MAX_BUSY_WAIT: u64 = 30_000;
 
 /// The API of one server, called with one token.
 pub struct Api<'a> {
@@ -302,7 +304,7 @@ impl<'a> Api<'a> {
     }
 
     /// Has the server accept `acceptance`'s uploads for its draft (ADR 0113). An answer of 429 or
-    /// 503 is asked again, after the `Retry-After` it names, up to [`ACCEPT_TRIES`] times.
+    /// 503 is asked again as [`send_when_free`] says.
     ///
     /// # Errors
     ///
@@ -352,37 +354,17 @@ impl<'a> Api<'a> {
             .await
     }
 
-    /// POSTs `body` to `path`; an answer of 429 or 503 is asked again, after the `Retry-After` it
-    /// names, up to [`ACCEPT_TRIES`] times.
+    /// POSTs `body` to `path`; an answer of 429 or 503 is asked again as [`send_when_free`] says.
     async fn post_when_free<B: Serialize + Sync, R: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
     ) -> Result<R, Failure> {
-        let mut tries = 1;
-        loop {
-            let response = self.build(Method::POST, path, Some(body)).send().await?;
-            let status = response.status();
-            let busy = matches!(
-                status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            );
-            if !busy || tries == ACCEPT_TRIES {
-                return Ok(Self::accept(response, Operation::Other)
-                    .await?
-                    .json()
-                    .await?);
-            }
-            let wait = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(1)
-                .min(MAX_RETRY_AFTER);
-            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-            tries += 1;
-        }
+        let (response, _) = send_when_free(|| self.build(Method::POST, path, Some(body))).await?;
+        Ok(Self::accept(response, Operation::Other)
+            .await?
+            .json()
+            .await?)
     }
 
     /// Stages `file` at `path` in `draft`.
@@ -943,12 +925,59 @@ fn draft_file(repository: &RepositoryRef, draft: &str, path: &str) -> String {
     )
 }
 
+/// Sends what `request` builds until the answer is neither 429 nor 503, or [`BUSY_TRIES`]
+/// answers have come, waiting before each new try as [`busy_wait`] says. Returns the last answer
+/// and how many tries it took.
+async fn send_when_free(request: impl Fn() -> RequestBuilder) -> Result<(Response, u32), Failure> {
+    let mut tries = 1;
+    loop {
+        let response = request().send().await?;
+        let busy = matches!(
+            response.status(),
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        );
+        if !busy || tries == BUSY_TRIES {
+            return Ok((response, tries));
+        }
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let wait = busy_wait(
+            tries,
+            retry_after,
+            RandomState::new().build_hasher().finish(),
+        );
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        tries += 1;
+    }
+}
+
+/// How many milliseconds to wait after the busy answer to try `tries`: the `Retry-After` it named,
+/// in seconds, and without one 1 second doubled with each try, plus up to a quarter of that taken
+/// from `jitter`; never more than [`MAX_BUSY_WAIT`].
+fn busy_wait(tries: u32, retry_after: Option<u64>, jitter: u64) -> u64 {
+    let wait = match retry_after {
+        Some(seconds) => seconds.saturating_mul(1000),
+        None => {
+            let base = 2_u64
+                .saturating_pow(tries.saturating_sub(1))
+                .saturating_mul(1000);
+            base.saturating_add(jitter % (base / 4 + 1))
+        }
+    };
+    wait.min(MAX_BUSY_WAIT)
+}
+
 /// Moves bytes the way `grant` says: its method, its URL and exactly its headers, with no token.
-/// `body` is what an upload sends; the answer's bytes are what a download returns.
+/// `body` is what an upload sends; the answer's bytes are what a download returns. An answer of
+/// 429 or 503 is asked again as [`send_when_free`] says.
 ///
 /// # Errors
 ///
-/// Fails where the transfer fails or the store answers with a failure status.
+/// Fails where the transfer fails or the store answers with a failure status; the message names
+/// the status and how many tries were made, and never the grant's URL.
 pub async fn transfer(
     http: &Client,
     grant: &TransferGrant,
@@ -958,17 +987,20 @@ pub async fn transfer(
         TransferMethod::Get => Method::GET,
         TransferMethod::Put => Method::PUT,
     };
-    let mut request = http.request(method, &grant.url);
-    for header in &grant.headers {
-        request = request.header(&header.name, &header.value);
-    }
-    if matches!(grant.method, TransferMethod::Put) {
-        request = request.body(body);
-    }
-    let response = request.send().await?;
+    let (response, tries) = send_when_free(|| {
+        let mut request = http.request(method.clone(), &grant.url);
+        for header in &grant.headers {
+            request = request.header(&header.name, &header.value);
+        }
+        match grant.method {
+            TransferMethod::Put => request.body(body.clone()),
+            TransferMethod::Get => request,
+        }
+    })
+    .await?;
     if !response.status().is_success() {
         return Err(Failure::Other(format!(
-            "the object store answered {}",
+            "the object store answered {} (tries: {tries})",
             response.status()
         )));
     }
@@ -977,7 +1009,146 @@ pub async fn transfer(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::{StatusCode as Status, header};
+    use axum::response::{IntoResponse, Response as Answer};
+    use axum::routing::get;
+
     use super::*;
+
+    /// An object store that answers `busy`'s status to its first `busy.0` requests and `status`
+    /// after them, with how many times it was asked and the last body put to it.
+    struct Store {
+        grant: TransferGrant,
+        asked: Arc<AtomicU32>,
+        put: Arc<Mutex<Vec<u8>>>,
+    }
+
+    async fn store(busy: (u32, Status), status: Status, method: TransferMethod) -> Store {
+        let asked = Arc::new(AtomicU32::new(0));
+        let put = Arc::new(Mutex::new(Vec::new()));
+        let answer = {
+            let asked = Arc::clone(&asked);
+            move |body: &'static str| -> Answer {
+                if asked.fetch_add(1, Ordering::SeqCst) < busy.0 {
+                    (busy.1, [(header::RETRY_AFTER, "0")]).into_response()
+                } else {
+                    (status, body).into_response()
+                }
+            }
+        };
+        let on_get = answer.clone();
+        let on_put = {
+            let put = Arc::clone(&put);
+            move |body: Bytes| {
+                *put.lock().unwrap() = body.to_vec();
+                std::future::ready(answer(""))
+            }
+        };
+        let router = Router::new().route(
+            "/object",
+            get(move || std::future::ready(on_get("content"))).put(on_put),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/object?X-Amz-Signature=signed",
+            listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Store {
+            grant: TransferGrant {
+                method,
+                url,
+                headers: Vec::new(),
+                expires_at: 0,
+            },
+            asked,
+            put,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_and_a_download_succeed_where_the_store_answers_503_or_429_twice_first() {
+        let http = Client::new();
+        let upload = store(
+            (2, Status::SERVICE_UNAVAILABLE),
+            Status::OK,
+            TransferMethod::Put,
+        )
+        .await;
+        transfer(&http, &upload.grant, b"uploaded".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(upload.asked.load(Ordering::SeqCst), 3);
+        assert_eq!(*upload.put.lock().unwrap(), b"uploaded");
+        let download = store(
+            (2, Status::SERVICE_UNAVAILABLE),
+            Status::OK,
+            TransferMethod::Get,
+        )
+        .await;
+        let bytes = transfer(&http, &download.grant, Vec::new()).await.unwrap();
+        assert_eq!(download.asked.load(Ordering::SeqCst), 3);
+        assert_eq!(bytes, b"content");
+        let limited = store(
+            (2, Status::TOO_MANY_REQUESTS),
+            Status::OK,
+            TransferMethod::Get,
+        )
+        .await;
+        let bytes = transfer(&http, &limited.grant, Vec::new()).await.unwrap();
+        assert_eq!(limited.asked.load(Ordering::SeqCst), 3);
+        assert_eq!(bytes, b"content");
+    }
+
+    #[tokio::test]
+    async fn a_store_that_stays_busy_fails_after_the_tries_and_a_403_fails_at_once() {
+        let http = Client::new();
+        let busy = store(
+            (u32::MAX, Status::SERVICE_UNAVAILABLE),
+            Status::OK,
+            TransferMethod::Get,
+        )
+        .await;
+        let failure = transfer(&http, &busy.grant, Vec::new()).await.unwrap_err();
+        assert_eq!(busy.asked.load(Ordering::SeqCst), BUSY_TRIES);
+        let message = failure.to_string();
+        assert!(
+            message.contains("503") && message.contains("tries: 5"),
+            "{message}"
+        );
+        assert!(!message.contains("signed"), "{message}");
+        let expired = store((0, Status::OK), Status::FORBIDDEN, TransferMethod::Put).await;
+        let failure = transfer(&http, &expired.grant, b"x".to_vec())
+            .await
+            .unwrap_err();
+        assert_eq!(expired.asked.load(Ordering::SeqCst), 1);
+        let message = failure.to_string();
+        assert!(
+            message.contains("403") && message.contains("tries: 1"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn waits_the_retry_after_named_and_otherwise_doubles_from_one_second_within_the_bound() {
+        assert_eq!(busy_wait(1, Some(3), u64::MAX), 3000);
+        assert_eq!(busy_wait(1, Some(0), u64::MAX), 0);
+        assert_eq!(busy_wait(1, Some(120), 0), MAX_BUSY_WAIT);
+        assert_eq!(busy_wait(1, None, 0), 1000);
+        assert_eq!(busy_wait(2, None, 0), 2000);
+        assert_eq!(busy_wait(4, None, 0), 8000);
+        assert_eq!(busy_wait(1, None, 250), 1250);
+        assert_eq!(busy_wait(1, None, 251), 1000);
+        assert_eq!(busy_wait(4, None, 2000), 10_000);
+        assert_eq!(busy_wait(9, None, 0), MAX_BUSY_WAIT);
+        assert_eq!(busy_wait(56, None, 0), MAX_BUSY_WAIT);
+        assert_eq!(busy_wait(70, None, 0), MAX_BUSY_WAIT);
+    }
 
     #[test]
     fn leaves_unreserved_characters_and_encodes_the_rest() {

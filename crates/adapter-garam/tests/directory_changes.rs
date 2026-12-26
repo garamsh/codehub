@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_garam::GaramDirectoryChanges;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::directory_changes::{
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
 };
 use aws_lc_rs::rand::SystemRandom;

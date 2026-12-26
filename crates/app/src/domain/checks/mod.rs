@@ -5,6 +5,7 @@ pub mod check;
 pub mod job;
 pub mod job_token;
 pub mod pool;
+pub mod revert;
 pub mod run;
 pub mod runner;
 pub mod secret;

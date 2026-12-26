@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use app::domain::checks::secret::{Sealed, SecretName, SecretValue};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::secret_sealer::{SealerError, SecretSealer};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use base64::Engine as _;

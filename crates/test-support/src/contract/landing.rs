@@ -11,23 +11,23 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft, scoped_bot};
-use app::domain::access::principal::Caller;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Changeset;
-use app::domain::source::merge::FileConflict;
-use app::domain::source::path::Path;
-use app::domain::source::proposal::ProposalName;
-use app::domain::tenancy::name::DraftName;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::ledger::changeset::Changeset;
+use app::domain::ledger::merge::FileConflict;
+use app::domain::ledger::proposal::ProposalName;
+use app::domain::organisation::name::DraftName;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::path::Path;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driving::access::AccessError;
-use app::port::driving::source::source_control::{LandError, Landing, PathConflict};
-use app::port::driving::source::source_control::{SourceControl, SourceControlError};
-use app::use_case::source::landing_attempts::LandingAttempts;
-use app::use_case::source::source_control::{
+use app::port::driving::organisation::AccessError;
+use app::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
+use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
+use app::use_case::ledger::landing_attempts::LandingAttempts;
+use app::use_case::workspaces::source_control::{
     AfterLanding, AfterLandingError, SourceControlAdapters, SourceControlService,
 };
 

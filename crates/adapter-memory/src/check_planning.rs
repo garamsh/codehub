@@ -2,9 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{Job, JobId, JobState, NewJob, Resolution};
-use app::domain::source::address::Address;
-use app::domain::source::revert::Revert;
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::checks::revert::Revert;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 
 use crate::job_queue::{Jobs, MemoryJobQueue};

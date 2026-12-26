@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use adapter_http::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 use adapter_s3::Timeouts;
-use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance};
-use app::use_case::tenancy::relay::LEASE;
+use app::port::driven::organisation::rate_allowance::{BucketShape, RateAllowance};
+use app::use_case::organisation::relay::LEASE;
 use clap::{Args, ValueEnum};
 
 /// The longest the decision point may take to answer, in seconds. One delivery of one entry to

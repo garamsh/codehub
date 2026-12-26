@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use adapter_http::{NotReady, Readiness};
 use adapter_postgres::{Database, DatabaseError};
-use app::domain::source::address::Address;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driven::store::object_store::ObjectStore;
 use tokio::time::timeout;
 
 /// How long each dependency has to answer.
@@ -91,10 +91,10 @@ impl Readiness for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app::domain::tenancy::deletion::Deletion;
-    use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-    use app::port::driven::source::object_store::{Grant, Holder, ObjectStoreError, Written};
-    use app::port::driven::tenancy::repository_directory::DirectoryError;
+    use app::domain::organisation::deletion::Deletion;
+    use app::domain::organisation::name::{OrganisationName, RepositoryName};
+    use app::port::driven::organisation::repository_directory::DirectoryError;
+    use app::port::driven::store::object_store::{Grant, Holder, ObjectStoreError, Written};
 
     /// How a stand-in answers.
     #[derive(Clone, Copy)]

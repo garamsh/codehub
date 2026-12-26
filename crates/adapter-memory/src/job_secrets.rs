@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use app::domain::checks::secret::{
     REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
 };
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::job_secrets::{JobSecrets, JobSecretsError};
 
 use crate::lock;

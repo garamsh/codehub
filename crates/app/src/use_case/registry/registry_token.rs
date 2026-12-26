@@ -3,18 +3,20 @@
 
 use std::sync::Arc;
 
-use crate::domain::access::principal::Caller;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::timestamp::rfc3339;
 use crate::domain::registry::image::{ImageAction, Scope};
-use crate::domain::tenancy::timestamp::rfc3339;
-use crate::port::driven::access::authorisation_decision::{
+use crate::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
+use crate::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory,
+};
 use crate::port::driven::registry::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
-use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use crate::port::driving::registry::registry_token::{
     MAX_SCOPES, RegistryToken, RegistryTokenError, RegistryTokenGrant, RegistryTokenRequest,
 };
-use crate::use_case::access::decide_all;
+use crate::use_case::organisation::decide_all;
 
 /// How long a token lasts, in seconds.
 const LIFETIME: i64 = 300;

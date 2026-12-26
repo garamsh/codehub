@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::access::actor::Act;
-use app::domain::access::credential::Credential;
-use app::domain::access::delegation::{Delegation, Scope};
-use app::domain::access::principal::Identity;
-use app::port::driven::access::authorisation_decision::Action;
-use app::port::driven::access::identity_verification::{
+use app::domain::organisation::actor::Act;
+use app::domain::organisation::credential::Credential;
+use app::domain::organisation::delegation::{Delegation, Scope};
+use app::domain::organisation::principal::Identity;
+use app::port::driven::organisation::authorisation_decision::Action;
+use app::port::driven::organisation::identity_verification::{
     IdentityError, IdentityVerification, Verified,
 };
 

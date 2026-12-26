@@ -3,8 +3,8 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::source::address::Address;
-use app::port::driven::access::membership::Access;
+use app::domain::store::address::Address;
+use app::port::driven::organisation::membership::Access;
 use common::{User, put, repository, serve, unique};
 use serde_json::{Value, json};
 

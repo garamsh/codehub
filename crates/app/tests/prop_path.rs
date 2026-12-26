@@ -3,9 +3,11 @@
 
 pub mod generators;
 
-use app::domain::source::address::Address;
-use app::domain::source::path::{Component, Path, PathError, Prefix};
-use app::domain::tenancy::name::{CheckName, DraftName, Label, OrganisationName, RepositoryName};
+use app::domain::organisation::name::{
+    CheckName, DraftName, Label, OrganisationName, RepositoryName,
+};
+use app::domain::store::address::Address;
+use app::domain::store::path::{Component, Path, PathError, Prefix};
 use proptest::prelude::*;
 
 use generators::{address, narrow_path, wide_component};

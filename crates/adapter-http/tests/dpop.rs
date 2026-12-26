@@ -6,9 +6,9 @@ pub mod common;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::delegation::{Binding, Delegation, Scope};
-use app::port::driven::access::identity_verification::Verified;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::delegation::{Binding, Delegation, Scope};
+use app::port::driven::organisation::identity_verification::Verified;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use axum::body::{Body, to_bytes};

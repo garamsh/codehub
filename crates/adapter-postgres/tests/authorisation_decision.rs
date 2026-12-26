@@ -4,15 +4,15 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::access::principal::Caller;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::path::{Path, Prefix};
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Grant, Membership, Role};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use app::port::driven::organisation::membership::{Access, Grant, Membership, Role};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 use test_support::contract::Deployment;

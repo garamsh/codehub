@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::tenancy::name::OrganisationName;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::directory_purge::{
+use app::domain::organisation::name::OrganisationName;
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
 

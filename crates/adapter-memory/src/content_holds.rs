@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use app::domain::source::address::Address;
-use app::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::content_holds::{
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::upload::{HeldBy, RegisteredFileId, UploadId};
+use app::port::driven::store::content_holds::{
     ClaimedRegistration, ContentHolds, ContentHoldsError, GrantedUpload, Registered, Registration,
     UploadGrant,
 };

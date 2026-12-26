@@ -3,14 +3,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::access::actor::Actor;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::draft::{Draft, DraftId, Edit, Instance};
-use app::domain::source::file::File;
-use app::domain::source::path::Path;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::actor::Actor;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::File;
+use app::domain::store::path::Path;
+use app::domain::workspaces::draft::{Draft, DraftId, Edit, Instance};
+use app::port::driven::workspaces::draft_store::{DraftStore, DraftStoreError, IdleDraft};
 
 use crate::lock;
 

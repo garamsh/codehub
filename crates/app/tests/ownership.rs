@@ -8,15 +8,15 @@ use std::time::Duration;
 use adapter_memory::{
     MemoryInstallation, MemoryObjectStore, MemoryRepositoryDirectory, MemoryStoreMarker,
 };
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::ownership::{
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::ownership::{
     Installation, InstallationCheck, MarkVersion, Marked, OwnershipError, Recorded, Stamp,
     StoreMark, StoreMarker,
 };
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driven::store::object_store::ObjectStore;
+use app::use_case::organisation::ownership::{Claimed, NotOwned, Ownership};
 use metrics_exporter_prometheus::PrometheusBuilder;
 
 /// One installation's directory over `objects`.

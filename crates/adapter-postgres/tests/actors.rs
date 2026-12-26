@@ -4,9 +4,9 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driving::tenancy::repositories::Repositories;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driving::organisation::repositories::Repositories;
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::{Deployment, actors};

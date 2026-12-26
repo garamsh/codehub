@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use app::domain::checks::check::{Pattern, Timeout};
-use app::domain::source::path::Path;
-use app::domain::tenancy::name::Label;
+use app::domain::organisation::name::Label;
+use app::domain::store::path::Path;
 use serde_norway::{Mapping, Value};
 
 use crate::Shared;

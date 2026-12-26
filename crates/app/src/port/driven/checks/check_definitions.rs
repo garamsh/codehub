@@ -5,8 +5,8 @@ use std::fmt;
 
 use crate::domain::checks::check::CheckDefinition;
 use crate::domain::checks::run::RunSettings;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::name::CheckName;
+use crate::domain::organisation::name::CheckName;
+use crate::domain::store::path::{Path, Prefix};
 
 /// Reads the check definitions a repository holds in the files of its tree. The format of the
 /// files is the adapter's.

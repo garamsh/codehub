@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::domain::checks::secret::{Sealed, SecretName, SecretValue};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
 
 /// Seals and opens job secrets.
 #[async_trait::async_trait]

@@ -7,9 +7,9 @@ use std::fmt;
 
 use crate::domain::checks::check::CheckKey;
 use crate::domain::checks::job::{Job, JobId, NewJob, Resolution};
-use crate::domain::source::address::Address;
-use crate::domain::source::revert::Revert;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::checks::revert::Revert;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
 
 /// Plans the checks of landed changesets.
 #[async_trait::async_trait]

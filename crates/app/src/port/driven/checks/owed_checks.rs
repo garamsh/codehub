@@ -8,8 +8,8 @@
 
 use std::fmt;
 
-use crate::domain::source::address::Address;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
 
 /// The checks of `changeset` in `repository`, which may not have been queued.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

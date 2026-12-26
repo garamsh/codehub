@@ -6,19 +6,19 @@ use adapter_memory::{
     MemoryRepositoryDirectory,
 };
 use adapter_oci_layout::OciBundleFormat;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::{Change, Changeset};
-use app::domain::source::file::{File, FileKind};
-use app::domain::tenancy::bundle::EntryKind;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::bundle_format::BundleFormat;
-use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
-use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
-use app::use_case::tenancy::export_bundle::Export;
-use app::use_case::tenancy::import_bundle::{Import, ImportError};
+use app::domain::ledger::changeset::{Change, Changeset};
+use app::domain::organisation::bundle::EntryKind;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::bundle_format::BundleFormat;
+use app::port::driven::organisation::bundle_store::{BundleFile, BundleStore};
+use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::store::object_store::ObjectStore;
+use app::use_case::organisation::export_bundle::Export;
+use app::use_case::organisation::import_bundle::{Import, ImportError};
 use chunking::ChunkList;
 
 /// The ports of one deployment.
@@ -282,9 +282,9 @@ async fn refuses_an_entry_that_does_not_match_its_name_and_leaves_the_repository
         .unwrap();
     object.bytes = b"tampered".to_vec();
     let tampered = format.layer(&entries).unwrap();
-    manifest.layers = vec![app::domain::tenancy::bundle::Blob::of(&tampered)];
+    manifest.layers = vec![app::domain::organisation::bundle::Blob::of(&tampered)];
     let rewritten = format.manifest(&manifest).unwrap();
-    let described = app::domain::tenancy::bundle::Blob::of(&rewritten);
+    let described = app::domain::organisation::bundle::Blob::of(&rewritten);
     for (digest, bytes) in [
         (Address::of(&tampered), tampered),
         (described.digest, rewritten),
@@ -295,7 +295,7 @@ async fn refuses_an_entry_that_does_not_match_its_name_and_leaves_the_repository
         .add(
             None,
             described,
-            app::domain::tenancy::bundle::BundleKind::Export,
+            app::domain::organisation::bundle::BundleKind::Export,
             0,
         )
         .unwrap();

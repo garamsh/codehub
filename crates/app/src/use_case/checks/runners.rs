@@ -4,25 +4,25 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::domain::access::principal::{Caller, PrincipalId};
-use crate::domain::access::spiffe::{SpiffeGrants, SpiffeId, is_trust_domain_issuer};
 use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
-use crate::domain::tenancy::name::{Label, OrganisationName};
-use crate::port::driven::access::authorisation_decision::{
-    Action, AuthorisationDecision, Resource,
-};
-use crate::port::driven::access::principal_directory::{
-    PrincipalDirectory, PrincipalDirectoryError,
-};
+use crate::domain::organisation::name::{Label, OrganisationName};
+use crate::domain::organisation::principal::{Caller, PrincipalId};
+use crate::domain::organisation::spiffe::{SpiffeGrants, SpiffeId, is_trust_domain_issuer};
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driven::organisation::authorisation_decision::{
+    Action, AuthorisationDecision, Resource,
+};
+use crate::port::driven::organisation::principal_directory::{
+    PrincipalDirectory, PrincipalDirectoryError,
+};
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::runners::{
     PoolRequest, PoolRunner, Runners, RunnersError, Scope,
 };
-use crate::use_case::access::authentication::new_principal_id;
-use crate::use_case::access::require;
+use crate::use_case::organisation::authentication::new_principal_id;
+use crate::use_case::organisation::require;
 
 /// The driven ports the runners are built over.
 pub struct RunnersAdapters {

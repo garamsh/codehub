@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{
     CacheKey, End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
@@ -15,16 +14,15 @@ use crate::domain::checks::pool::RunnerStatement;
 use crate::domain::checks::run::{RunId, RunOutcome, RunReport};
 use crate::domain::checks::runner::{Registration, RegistrationId};
 use crate::domain::checks::secret::{SecretName, SecretValue};
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::Change;
-use crate::domain::source::encoding::DecodeError;
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, PathError, Prefix};
-use crate::domain::source::tree::{Tree, derive};
-use crate::domain::source::upload::{HeldBy, RegisteredFileId, UploadId};
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
-use crate::port::driven::access::principal_directory::PrincipalDirectory;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::encoding::DecodeError;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, PathError, Prefix};
+use crate::domain::store::tree::{Tree, derive};
+use crate::domain::store::upload::{HeldBy, RegisteredFileId, UploadId};
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::identity_token_issuance::{IdentityClaims, IdentityTokenIssuance};
@@ -32,32 +30,34 @@ use crate::port::driven::checks::job_queue::{
     JobKind, JobQueue, JobQueueError, Reporter, TokenClaim,
 };
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
-use crate::port::driven::source::changeset_log::ChangesetLog;
-use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
-use crate::port::driven::source::content_holds::{ContentHolds, Registered};
-use crate::port::driven::source::derived_data::DerivedData;
-use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::incoming_uploads::IncomingUploads;
-use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::ledger::changeset_log::ChangesetLog;
+use crate::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use crate::port::driven::organisation::principal_directory::PrincipalDirectory;
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::store::content_holds::{ContentHolds, Registered};
+use crate::port::driven::store::incoming_uploads::IncomingUploads;
+use crate::port::driven::store::object_store::{Holder, ObjectStore, ObjectStoreError};
+use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::checks::jobs::{
     Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadAnswer,
 };
-use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use crate::port::driving::source::upload::{Acceptance, Registering};
+use crate::port::driving::organisation::AccessError;
+use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use crate::port::driving::store::upload::{Acceptance, Registering};
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
 use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
-use crate::use_case::source::kept_objects::KeptObjects;
-use crate::use_case::source::large_files::{register, registered};
-use crate::use_case::source::stored_file::{
+use crate::use_case::store::kept_objects::KeptObjects;
+use crate::use_case::store::large_files::{register, registered};
+use crate::use_case::store::stored_file::{
     self, Nameable, chunk_addresses, chunk_downloads, first_defect,
 };
-use crate::use_case::source::upload::{UploadPorts, accept, grant_uploads};
+use crate::use_case::store::upload::{UploadPorts, accept, grant_uploads};
 
 /// The driven ports the jobs are built over.
 pub struct JobsAdapters {

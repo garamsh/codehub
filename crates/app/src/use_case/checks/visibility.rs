@@ -4,18 +4,18 @@
 
 use std::collections::BTreeSet;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::check::{CheckDefinition, CheckId, CheckScope};
 use crate::domain::checks::job::Job;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::source::revert::Revert;
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
-use crate::port::driven::access::membership::Access;
-use crate::port::driving::access::AccessError;
+use crate::domain::checks::revert::Revert;
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::path::{Path, Prefix};
+use crate::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use crate::port::driven::organisation::membership::Access;
 use crate::port::driving::checks::{Plan, PlanOutcome, PlannedCheck, RunReason};
-use crate::use_case::access::allowed_paths;
+use crate::port::driving::organisation::AccessError;
+use crate::use_case::organisation::allowed_paths;
 
 /// The path of the file `file` in `folder`, which declares the checks of `folder`.
 pub(crate) fn declaring_file(folder: &Prefix, file: &Path) -> Path {

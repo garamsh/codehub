@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::environment::BackgroundEnvironment;
-use crate::use_case::source::landing_attempts::LandingAttempts;
-use crate::use_case::tenancy::relay::IDLE_WAIT;
+use crate::use_case::ledger::landing_attempts::LandingAttempts;
+use crate::use_case::organisation::relay::IDLE_WAIT;
 
 /// How long a claim on an entry lasts, and so how long a failed entry waits to be tried again.
 pub const LEASE: Duration = Duration::from_secs(60);

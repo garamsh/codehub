@@ -2,15 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use app::domain::access::principal::Caller;
 use app::domain::checks::check::{CheckDefinition, Command, Need, Pattern, Timeout};
 use app::domain::checks::run::RunSettings;
-use app::domain::source::address::Address;
-use app::domain::tenancy::name::{Label, OrganisationName};
+use app::domain::organisation::name::{Label, OrganisationName};
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runners::Scope;
-use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
 use app::use_case::assembly::ShippedSourceControl;
 use app::use_case::checks::ChecksService;
 use app::use_case::checks::jobs::JobsService;
@@ -279,7 +279,7 @@ pub async fn land<H: RunnerDeployment>(
 ) -> Result<Address, SourceControlError> {
     let draft = draft(name);
     repo.stage(caller, &draft, files).await;
-    let landing = app::port::driving::source::source_control::Landing {
+    let landing = app::port::driving::workspaces::source_control::Landing {
         message: name.to_owned(),
         timestamp: 0,
     };

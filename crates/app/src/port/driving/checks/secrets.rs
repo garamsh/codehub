@@ -3,12 +3,12 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::secret::{SecretName, SecretValue};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::checks::job_secrets::JobSecretsError;
 use crate::port::driven::checks::secret_sealer::SealerError;
-use crate::port::driving::access::AccessError;
+use crate::port::driving::organisation::AccessError;
 
 /// Administers job secrets. Each operation asks `read` on the repository, answering a repository
 /// the caller may not read as not found, and then `secrets` on it; a bot's token must name each in

@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::domain::checks::pool::PoolName;
-use crate::domain::tenancy::name::OrganisationName;
+use crate::domain::organisation::name::OrganisationName;
 
 /// What waits in one queue.
 #[derive(Clone, PartialEq, Debug)]

@@ -1,27 +1,27 @@
 //! Organisations, repositories, staging and object grants through the driving ports.
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, draft, scoped_bot};
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::draft::DraftId;
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::upload::UploadId;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::port::driven::access::authorisation_decision::Action;
-use app::port::driven::access::membership::Role;
-use app::port::driven::source::draft_store::DraftStoreError;
-use app::port::driven::source::object_store::{GrantMethod, Holder, ObjectStore};
-use app::port::driven::tenancy::repository_directory::DirectoryError;
-use app::port::driving::access::AccessError;
-use app::port::driving::access::members::Members;
-use app::port::driving::source::source_control::LandError;
-use app::port::driving::source::source_control::ReadFileError;
-use app::port::driving::source::source_control::WorkspaceError;
-use app::port::driving::source::source_control::{SourceControl, SourceControlError};
-use app::port::driving::source::upload::{Upload, UploadAnswer, UploadsError};
-use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::upload::UploadId;
+use app::domain::workspaces::draft::DraftId;
+use app::port::driven::organisation::authorisation_decision::Action;
+use app::port::driven::organisation::membership::Role;
+use app::port::driven::organisation::repository_directory::DirectoryError;
+use app::port::driven::store::object_store::{GrantMethod, Holder, ObjectStore};
+use app::port::driven::workspaces::draft_store::DraftStoreError;
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::members::Members;
+use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
+use app::port::driving::store::upload::{Upload, UploadAnswer, UploadsError};
+use app::port::driving::workspaces::source_control::LandError;
+use app::port::driving::workspaces::source_control::ReadFileError;
+use app::port::driving::workspaces::source_control::WorkspaceError;
+use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
 /// Two repositories keep independent main refs.
 pub async fn two_repositories_keep_independent_main_refs<H: Deployment>() {

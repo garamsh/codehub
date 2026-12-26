@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use app::domain::source::address::Address;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::collection_marks::{CollectionMarks, CollectionMarksError, Mark};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::store::collection_marks::{CollectionMarks, CollectionMarksError, Mark};
 
 use crate::lock;
 

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
-use app::domain::source::path::{Path, Prefix};
+use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 
 use crate::lock;
