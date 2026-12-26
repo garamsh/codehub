@@ -80,7 +80,9 @@ pub trait People: Send + Sync {
     async fn sign_out(&self, session: &str) -> Result<(), PeopleError>;
 
     /// Approves, or where `approve` is false denies, the device authorization of `user_code` on
-    /// behalf of the person signed in by `session`, whose tokens it then names.
+    /// behalf of the person signed in by `session`, whose tokens it then names. A recorded decision
+    /// is answered as made; where its attempt cannot then be withdrawn, it stays counted against
+    /// the person's limit until its window passes.
     ///
     /// # Errors
     ///

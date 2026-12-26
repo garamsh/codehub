@@ -344,6 +344,25 @@ async fn a_recovery_answers_its_session_where_a_withdrawal_would_fail() {
 }
 
 #[tokio::test]
+async fn a_device_decision_is_answered_as_made_where_a_withdrawal_would_fail() {
+    let harness = people_over(|store| Arc::new(FailingWithdrawals(store))).await;
+    let accounts = &harness.accounts;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let started = harness.provider.start("ch", None, NOW).await.unwrap();
+    let user_code = started.user_code.to_string();
+
+    assert_eq!(
+        accounts.decide_device(&admin, &user_code, true, NOW).await,
+        Ok(())
+    );
+    // The approval was recorded: the code is no longer pending.
+    assert_eq!(
+        accounts.decide_device(&admin, &user_code, true, NOW).await,
+        Err(PeopleError::UnknownCode)
+    );
+}
+
+#[tokio::test]
 async fn a_session_ends_when_it_expires_or_its_person_signs_out() {
     let harness = people().await;
     let accounts = &harness.accounts;

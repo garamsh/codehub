@@ -704,6 +704,76 @@ async fn two_concurrent_replacements_of_codes_leave_one_set() {
     assert_eq!(kept, 2);
 }
 
+/// The number of this test's connections waiting for a lock, as `watcher` sees them.
+#[cfg(test)]
+async fn waiting_for_locks(watcher: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from pg_stat_activity \
+         where datname = current_database() and wait_event_type = 'Lock'",
+    )
+    .fetch_one(watcher)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_redemption_beside_a_replacement_of_the_same_codes_waits_for_it_rather_than_deadlock() {
+    let (_, database) = store().await;
+    let pooled = LoginDatabase::connect(LoginDatabaseOptions {
+        url: &database.url(),
+        pool_size: 4,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Duration::from_secs(10),
+    })
+    .await
+    .unwrap();
+    let store = PostgresPeopleStore::new(&pooled);
+    store
+        .replace_recovery_codes(&admin(), &[SecretHash::of("code")])
+        .await
+        .unwrap();
+    // A transaction holds the admin's row, so the replacement waits for it first and the
+    // redemption after it, and both take the row in that order once it is let go.
+    let mut holder = PgConnection::connect(&database.url()).await.unwrap();
+    holder.execute("begin").await.unwrap();
+    holder
+        .execute(AssertSqlSafe(format!(
+            "select 1 from login.people where subject = '{ADMIN}' for no key update"
+        )))
+        .await
+        .unwrap();
+    let mut watcher = PgConnection::connect(&database.url()).await.unwrap();
+    let replacing = store.clone();
+    let replacement = tokio::spawn(async move {
+        replacing
+            .replace_recovery_codes(&admin(), &[SecretHash::of("new")])
+            .await
+    });
+    while waiting_for_locks(&mut watcher).await < 1 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let redeeming = store.clone();
+    let redemption = tokio::spawn(async move {
+        redeeming
+            .redeem_recovery_code(&SecretHash::of("code"), &session("taken"), &attempt(), NOW)
+            .await
+    });
+    while waiting_for_locks(&mut watcher).await < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holder.execute("commit").await.unwrap();
+
+    replacement.await.unwrap().unwrap();
+    // The replacement took the code first, so the redemption finds none.
+    assert_eq!(redemption.await.unwrap(), Ok(None));
+    assert_eq!(
+        store
+            .redeem_recovery_code(&SecretHash::of("new"), &session("new"), &attempt(), NOW)
+            .await,
+        Ok(Some(admin()))
+    );
+}
+
 #[tokio::test]
 async fn a_redemption_whose_withdrawal_fails_keeps_the_code_and_starts_no_session() {
     let (store, database) = store().await;

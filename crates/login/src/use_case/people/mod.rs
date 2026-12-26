@@ -258,11 +258,13 @@ impl People for Accounts {
             Decision::Deny
         };
         match self.devices.decide(user_code, decision, now).await {
-            Ok(()) => self
-                .store
-                .withdraw_attempt(&key, now)
-                .await
-                .map_err(PeopleError::Store),
+            Ok(()) => {
+                // The decision is recorded, so it is answered as made, as a recovery that used its
+                // code answers its session. A withdrawal that fails leaves the attempt counted
+                // until its window passes: the person's limit is one tighter, never looser.
+                drop(self.store.withdraw_attempt(&key, now).await);
+                Ok(())
+            }
             Err(DeviceDecisionError::UnknownCode) => Err(PeopleError::UnknownCode),
             Err(DeviceDecisionError::Store(error)) => Err(PeopleError::Store(
                 PeopleStoreError::Unavailable(error.to_string()),

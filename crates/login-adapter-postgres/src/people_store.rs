@@ -259,7 +259,24 @@ impl PeopleStore for PostgresPeopleStore {
         now: i64,
     ) -> Result<Option<Subject>, PeopleStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
-        // The delete locks the row, so of two redemptions of one code the second finds none.
+        let owner: Option<String> = sqlx::query_scalar(
+            "select subject::text from login.recovery_codes where code_hash = $1",
+        )
+        .bind(code.as_bytes().as_slice())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        // The person's row is locked before their code, in the order a replacement of their codes
+        // takes, so a redemption and a replacement wait for each other rather than deadlock. A
+        // suspended person's code is not deleted, so it is kept.
+        if !in_good_standing(&mut transaction, &owner).await? {
+            return Ok(None);
+        }
+        // The delete locks the code's row, so of two redemptions of one code the second finds
+        // none, and a code a replacement took while this waited is not found either.
         let subject: Option<String> = sqlx::query_scalar(
             "delete from login.recovery_codes where code_hash = $1 returning subject::text",
         )
@@ -270,10 +287,6 @@ impl PeopleStore for PostgresPeopleStore {
         let Some(subject) = subject else {
             return Ok(None);
         };
-        // Dropping the transaction rolls the delete back, so a suspended person's code is kept.
-        if !in_good_standing(&mut transaction, &subject).await? {
-            return Ok(None);
-        }
         let subject: Subject = parse(&subject, "subject")?;
         start_session(&mut transaction, &subject, session, now).await?;
         withdraw_attempt(&mut transaction, attempt, now).await?;

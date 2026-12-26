@@ -14,15 +14,17 @@ impl RecoverySource {
     /// The source of a request that came from `peer`, where `forwarded` are the addresses the
     /// proxies in front of the module reported, the nearest proxy's last, as `X-Forwarded-For`
     /// lists them. An address is taken from `forwarded` only while the hop that reported it is
-    /// `trusted`, so a client that writes the header itself names no source but its own.
+    /// `trusted`, so a client that writes the header itself names no source but its own. An IPv4
+    /// address written as IPv6, as a socket listening on `[::]` reports one, is asked of `trusted`
+    /// as IPv4.
     #[must_use]
     pub fn of(peer: IpAddr, forwarded: &[IpAddr], trusted: impl Fn(IpAddr) -> bool) -> Self {
-        let mut client = peer;
+        let mut client = peer.to_canonical();
         for hop in forwarded.iter().rev() {
             if !trusted(client) {
                 break;
             }
-            client = *hop;
+            client = hop.to_canonical();
         }
         Self::from(client)
     }
@@ -111,6 +113,16 @@ mod tests {
         assert_eq!(
             RecoverySource::of(ip("198.51.100.1"), &[client], trusted),
             RecoverySource::from(ip("198.51.100.1"))
+        );
+    }
+
+    #[test]
+    fn a_trusted_proxys_ipv4_address_written_as_ipv6_is_still_trusted() {
+        // A socket listening on `[::]` reports the IPv4 proxy 10.0.0.9 as `::ffff:10.0.0.9`.
+        let client = ip("203.0.113.7");
+        assert_eq!(
+            RecoverySource::of(ip("::ffff:10.0.0.9"), &[client], trusted),
+            RecoverySource::from(client)
         );
     }
 
