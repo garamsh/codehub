@@ -9,6 +9,7 @@ use std::fmt;
 use crate::domain::organisation::deletion::Deletion;
 use crate::domain::organisation::description::Description;
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::principal::ChangedBy;
 use crate::domain::organisation::repository::RepositoryId;
 
 /// Holds the organisations and their repositories.
@@ -222,6 +223,7 @@ pub trait RepositoryDirectory: Send + Sync {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        by: &ChangedBy,
     ) -> Result<RepositoryId, DirectoryError>;
 
     /// Deletes the organisation `name` and, in the same step, each of its repositories not
@@ -249,6 +251,7 @@ pub trait RepositoryDirectory: Send + Sync {
     async fn undelete_organisation(
         &self,
         name: &OrganisationName,
+        by: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError>;
 }
 

@@ -269,6 +269,25 @@ impl Caller {
     }
 }
 
+/// Who changed a permission: the principal, and the party that acted for it (ADR 0117).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangedBy {
+    /// The principal who answers for the change.
+    pub principal: PrincipalId,
+    /// The party that made it for that principal, a bot for a bot's token; `None` where the
+    /// principal made it itself (ADR 0101).
+    pub actor: Option<Actor>,
+}
+
+impl From<&Caller> for ChangedBy {
+    fn from(caller: &Caller) -> Self {
+        Self {
+            principal: caller.principal().id(),
+            actor: caller.actor().cloned(),
+        }
+    }
+}
+
 /// The caller a credential without `act` identifies as `principal`: no party acts for it.
 impl From<Principal> for Caller {
     fn from(principal: Principal) -> Self {

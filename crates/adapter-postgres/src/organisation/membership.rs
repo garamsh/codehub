@@ -1,11 +1,12 @@
 use app::domain::organisation::name::{OrganisationName, TeamName};
-use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::principal::{ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::organisation::membership::{Grant, Membership, MembershipError, Role};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::conversion;
 use crate::database::Database;
+use crate::organisation::permission_history::{self, Subject};
 use crate::statements::Statements;
 
 /// Membership in PostgreSQL.
@@ -40,35 +41,98 @@ fn violates(error: &sqlx::Error, constraint: &str) -> bool {
     })
 }
 
-impl PostgresMembership {
-    /// Whether `organisation` has the team `team`.
-    async fn team_exists(
-        &self,
-        organisation: &OrganisationName,
-        team: &TeamName,
-    ) -> Result<bool, MembershipError> {
-        self.statements
+/// The permissions of one organisation being changed, by one party: its transaction, which holds
+/// the locks of [`permission_history::begin`].
+struct Change<'a> {
+    transaction: Transaction<'static, Postgres>,
+    statements: Statements,
+    organisation: &'a OrganisationName,
+    by: &'a ChangedBy,
+}
+
+impl Change<'_> {
+    fn connection(&mut self) -> &mut PgConnection {
+        &mut self.transaction
+    }
+
+    /// Fails with [`MembershipError::NotAMember`] where the organisation has no member
+    /// `principal`.
+    async fn require_member(&mut self, principal: PrincipalId) -> Result<(), MembershipError> {
+        let member = self
+            .statements
+            .query_scalar::<bool>(
+                "select exists ( \
+                 select 1 from members where organisation = $1 and principal = $2::uuid)",
+            )
+            .bind(self.organisation.as_str())
+            .bind(conversion::principal_column(principal))
+            .fetch_one(self.connection())
+            .await
+            .map_err(backend)?;
+        if member {
+            Ok(())
+        } else {
+            Err(MembershipError::NotAMember(principal))
+        }
+    }
+
+    /// Fails with [`MembershipError::NoSuchTeam`] where the organisation has no team `team`.
+    async fn require_team(&mut self, team: &TeamName) -> Result<(), MembershipError> {
+        let exists = self
+            .statements
             .query_scalar::<bool>(
                 "select exists (select 1 from teams where organisation = $1 and name = $2)",
             )
-            .bind(organisation.as_str())
+            .bind(self.organisation.as_str())
             .bind(team.as_str())
-            .fetch_one(&self.pool)
+            .fetch_one(self.connection())
             .await
-            .map_err(backend)
-    }
-
-    /// Fails with [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
-    async fn require_team(
-        &self,
-        organisation: &OrganisationName,
-        team: &TeamName,
-    ) -> Result<(), MembershipError> {
-        if self.team_exists(organisation, team).await? {
+            .map_err(backend)?;
+        if exists {
             Ok(())
         } else {
             Err(MembershipError::NoSuchTeam(team.clone()))
         }
+    }
+
+    /// Commits the change, which wrote `rows` rows: one that wrote none changed nothing, and is
+    /// not recorded.
+    async fn commit(
+        mut self,
+        rows: u64,
+        subject: Subject<'_>,
+        given: bool,
+    ) -> Result<(), MembershipError> {
+        if rows > 0 {
+            permission_history::record(
+                self.statements,
+                &mut self.transaction,
+                self.organisation,
+                self.by,
+                subject,
+                given,
+            )
+            .await
+            .map_err(backend)?;
+        }
+        self.transaction.commit().await.map_err(backend)
+    }
+}
+
+impl PostgresMembership {
+    async fn change<'a>(
+        &self,
+        organisation: &'a OrganisationName,
+        by: &'a ChangedBy,
+    ) -> Result<Change<'a>, MembershipError> {
+        Ok(Change {
+            transaction: permission_history::begin(&self.pool, self.statements, organisation)
+                .await
+                .map_err(backend)?,
+            statements: self.statements,
+            organisation,
+            by,
+        })
     }
 }
 
@@ -79,39 +143,50 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         role: Role,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        self.statements
+        let mut change = self.change(organisation, by).await?;
+        let rows = self
+            .statements
             .query(
                 "insert into members (organisation, principal, role) values ($1, $2::uuid, $3) \
-             on conflict (organisation, principal) do update set role = excluded.role",
+             on conflict (organisation, principal) do update set role = excluded.role \
+             where members.role <> excluded.role",
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
             .bind(conversion::role_column(role))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change
+            .commit(rows, Subject::Member(principal, Some(role)), true)
+            .await
     }
 
     async fn revoke_role(
         &self,
         organisation: &OrganisationName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        let removed = self
+        let mut change = self.change(organisation, by).await?;
+        let rows = self
             .statements
             .query("delete from members where organisation = $1 and principal = $2::uuid")
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
             .map_err(backend)?
             .rows_affected();
-        if removed == 0 {
+        if rows == 0 {
             return Err(MembershipError::NotAMember(principal));
         }
-        Ok(())
+        change
+            .commit(rows, Subject::Member(principal, None), false)
+            .await
     }
 
     async fn add_grant(
@@ -119,26 +194,22 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        // The grant is written only for a member; the select reports whether there was one. A
-        // member removed meanwhile fails the foreign key to its row instead.
-        let member = self
+        let mut change = self.change(organisation, by).await?;
+        change.require_member(principal).await?;
+        let rows = self
             .statements
-            .query_scalar::<bool>(
-                "with member as ( \
-                 select 1 from members where organisation = $1 and principal = $2::uuid \
-             ), inserted as ( \
-                 insert into grants (organisation, principal, repository, prefix, access) \
-                 select $1, $2::uuid, $3, $4, $5 from member on conflict do nothing \
-             ) \
-             select exists (select 1 from member)",
+            .query(
+                "insert into grants (organisation, principal, repository, prefix, access) \
+             values ($1, $2::uuid, $3, $4, $5) on conflict do nothing",
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
             .bind(repository_column(&grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
-            .fetch_one(&self.pool)
+            .execute(change.connection())
             .await
             .map_err(|error| {
                 if violates(&error, "grants_member") {
@@ -146,11 +217,11 @@ impl Membership for PostgresMembership {
                 } else {
                     backend(error)
                 }
-            })?;
-        if !member {
-            return Err(MembershipError::NotAMember(principal));
-        }
-        Ok(())
+            })?
+            .rows_affected();
+        change
+            .commit(rows, Subject::Grant(principal, &grant), true)
+            .await
     }
 
     async fn remove_grant(
@@ -158,71 +229,73 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: &Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        // The delete runs whether or not the member exists; the select reports which.
-        let member = self
+        let mut change = self.change(organisation, by).await?;
+        change.require_member(principal).await?;
+        let rows = self
             .statements
-            .query_scalar::<bool>(
-                "with removed as ( \
-                 delete from grants \
-                 where organisation = $1 and principal = $2::uuid \
-                 and repository = $3 and prefix = $4 and access = $5 \
-             ) \
-             select exists ( \
-                 select 1 from members where organisation = $1 and principal = $2::uuid \
-             )",
+            .query(
+                "delete from grants where organisation = $1 and principal = $2::uuid \
+             and repository = $3 and prefix = $4 and access = $5",
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
             .bind(repository_column(grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
-            .fetch_one(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        if !member {
-            return Err(MembershipError::NotAMember(principal));
-        }
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change
+            .commit(rows, Subject::Grant(principal, grant), false)
+            .await
     }
 
     async fn create_team(
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        self.statements
+        let mut change = self.change(organisation, by).await?;
+        let rows = self
+            .statements
             .query(
                 "insert into teams (organisation, name) values ($1, $2) \
              on conflict (organisation, name) do nothing",
             )
             .bind(organisation.as_str())
             .bind(team.as_str())
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change.commit(rows, Subject::Team(team), true).await
     }
 
     async fn delete_team(
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
+        let mut change = self.change(organisation, by).await?;
         // Its members' places and its grants go with it, by their foreign keys.
-        let removed = self
+        let rows = self
             .statements
             .query("delete from teams where organisation = $1 and name = $2")
             .bind(organisation.as_str())
             .bind(team.as_str())
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
             .map_err(backend)?
             .rows_affected();
-        if removed == 0 {
+        if rows == 0 {
             return Err(MembershipError::NoSuchTeam(team.clone()));
         }
-        Ok(())
+        change.commit(rows, Subject::Team(team), false).await
     }
 
     async fn add_team_member(
@@ -230,9 +303,12 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
+        let mut change = self.change(organisation, by).await?;
         // The foreign keys tell a missing team from a principal that is no member.
-        self.statements
+        let rows = self
+            .statements
             .query(
                 "insert into team_members (organisation, team, principal) \
              values ($1, $2, $3::uuid) on conflict do nothing",
@@ -240,7 +316,7 @@ impl Membership for PostgresMembership {
             .bind(organisation.as_str())
             .bind(team.as_str())
             .bind(conversion::principal_column(principal))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
             .map_err(|error| {
                 if violates(&error, "team_members_team") {
@@ -250,8 +326,11 @@ impl Membership for PostgresMembership {
                 } else {
                     backend(error)
                 }
-            })?;
-        Ok(())
+            })?
+            .rows_affected();
+        change
+            .commit(rows, Subject::TeamMember(team, principal), true)
+            .await
     }
 
     async fn remove_team_member(
@@ -259,9 +338,12 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        self.require_team(organisation, team).await?;
-        self.statements
+        let mut change = self.change(organisation, by).await?;
+        change.require_team(team).await?;
+        let rows = self
+            .statements
             .query(
                 "delete from team_members \
              where organisation = $1 and team = $2 and principal = $3::uuid",
@@ -269,10 +351,13 @@ impl Membership for PostgresMembership {
             .bind(organisation.as_str())
             .bind(team.as_str())
             .bind(conversion::principal_column(principal))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change
+            .commit(rows, Subject::TeamMember(team, principal), false)
+            .await
     }
 
     async fn add_team_grant(
@@ -280,8 +365,11 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        self.statements
+        let mut change = self.change(organisation, by).await?;
+        let rows = self
+            .statements
             .query(
                 "insert into team_grants (organisation, team, repository, prefix, access) \
              values ($1, $2, $3, $4, $5) on conflict do nothing",
@@ -291,7 +379,7 @@ impl Membership for PostgresMembership {
             .bind(repository_column(&grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
             .map_err(|error| {
                 if violates(&error, "team_grants_team") {
@@ -299,8 +387,11 @@ impl Membership for PostgresMembership {
                 } else {
                     backend(error)
                 }
-            })?;
-        Ok(())
+            })?
+            .rows_affected();
+        change
+            .commit(rows, Subject::TeamGrant(team, &grant), true)
+            .await
     }
 
     async fn remove_team_grant(
@@ -308,9 +399,12 @@ impl Membership for PostgresMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: &Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
-        self.require_team(organisation, team).await?;
-        self.statements
+        let mut change = self.change(organisation, by).await?;
+        change.require_team(team).await?;
+        let rows = self
+            .statements
             .query(
                 "delete from team_grants where organisation = $1 and team = $2 \
              and repository = $3 and prefix = $4 and access = $5",
@@ -320,17 +414,23 @@ impl Membership for PostgresMembership {
             .bind(repository_column(grant)?)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change
+            .commit(rows, Subject::TeamGrant(team, grant), false)
+            .await
     }
 
     async fn set_public(
         &self,
+        organisation: &OrganisationName,
         repository: RepositoryId,
         public: bool,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError> {
+        let mut change = self.change(organisation, by).await?;
         let repository =
             conversion::repository_column(repository).map_err(MembershipError::Backend)?;
         let statement = if public {
@@ -338,13 +438,17 @@ impl Membership for PostgresMembership {
         } else {
             "delete from public_repositories where repository = $1"
         };
-        self.statements
+        let rows = self
+            .statements
             .query(statement)
             .bind(repository)
-            .execute(&self.pool)
+            .execute(change.connection())
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(backend)?
+            .rows_affected();
+        change
+            .commit(rows, Subject::Public(repository), public)
+            .await
     }
 
     async fn organisations_of(

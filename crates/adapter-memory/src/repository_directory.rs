@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use app::domain::organisation::deletion::Deletion;
 use app::domain::organisation::description::Description;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::ChangedBy;
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
 use app::port::driven::organisation::directory_purge::ClaimToken;
@@ -567,6 +568,7 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        _: &ChangedBy,
     ) -> Result<RepositoryId, DirectoryError> {
         let mut directory = lock(&self.directory);
         let id = directory.deleted(organisation, repository)?;
@@ -613,6 +615,7 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
     async fn undelete_organisation(
         &self,
         name: &OrganisationName,
+        _: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
         let mut directory = lock(&self.directory);
         if directory.organisation_leases.contains_key(name)

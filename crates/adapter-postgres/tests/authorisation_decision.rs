@@ -5,7 +5,7 @@
 pub mod common;
 
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
-use app::domain::organisation::principal::Caller;
+use app::domain::organisation::principal::{Caller, ChangedBy};
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::path::{Path, Prefix};
 use app::port::driven::organisation::authorisation_decision::{
@@ -49,12 +49,14 @@ async fn setup(harness: &Harness) -> RepositoryId {
         .create_repository(&acme(), &app())
         .await
         .unwrap();
+    let by = ChangedBy::from(&principal(harness, "ada").await);
     harness
         .membership
         .grant_role(
             &acme(),
             principal(harness, "ada").await.principal().id(),
             Role::Admin,
+            &by,
         )
         .await
         .unwrap();
@@ -64,6 +66,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
             &acme(),
             principal(harness, "bob").await.principal().id(),
             Role::Member,
+            &by,
         )
         .await
         .unwrap();
@@ -82,6 +85,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
                     prefix,
                     access,
                 },
+                &by,
             )
             .await
             .unwrap();

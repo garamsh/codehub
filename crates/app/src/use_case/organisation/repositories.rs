@@ -371,7 +371,7 @@ impl Repositories for RepositoriesService {
             .await;
         if self.administration == Administration::BuiltIn {
             self.membership
-                .grant_role(name, caller.principal().id(), Role::Admin)
+                .grant_role(name, caller.principal().id(), Role::Admin, &caller.into())
                 .await?;
         }
         Ok(())
@@ -539,7 +539,7 @@ impl Repositories for RepositoriesService {
             .await?;
         let id = self
             .directory
-            .undelete_repository(organisation, repository)
+            .undelete_repository(organisation, repository, &caller.into())
             .await?;
         self.delivery.deliver(id).await;
         Ok(id)
@@ -572,7 +572,10 @@ impl Repositories for RepositoriesService {
         name: &OrganisationName,
     ) -> Result<(), RepositoriesError> {
         self.require_delete_organisation(caller, name).await?;
-        let restored = self.directory.undelete_organisation(name).await?;
+        let restored = self
+            .directory
+            .undelete_organisation(name, &caller.into())
+            .await?;
         self.changes
             .organisation_changed(&OrganisationChange::Created(name.clone()))
             .await;

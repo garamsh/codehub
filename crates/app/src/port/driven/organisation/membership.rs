@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::domain::organisation::name::{OrganisationName, TeamName};
-use crate::domain::organisation::principal::PrincipalId;
+use crate::domain::organisation::principal::{ChangedBy, PrincipalId};
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::path::Prefix;
 
@@ -58,7 +58,8 @@ pub struct Grant {
 
 /// Holds the roles and grants of each organisation's members, its teams with their members and
 /// grants, and which of its repositories are public. A member holds its own grants and those of
-/// every team it is in.
+/// every team it is in. Each change is numbered, and kept with who made it and when, where the store
+/// keeps a history of permissions (ADR 0117).
 #[async_trait::async_trait]
 pub trait Membership: Send + Sync {
     /// Makes `principal` a member of `organisation` in `role`, replacing the role it held.
@@ -71,6 +72,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         principal: PrincipalId,
         role: Role,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Removes `principal` from `organisation`, with every grant it held there and its place in
@@ -83,6 +85,7 @@ pub trait Membership: Send + Sync {
         &self,
         organisation: &OrganisationName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Gives the member `principal` of `organisation` the grant `grant`.
@@ -95,6 +98,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Takes the grant `grant` from the member `principal` of `organisation`; a grant not held
@@ -108,6 +112,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: &Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Adds the team `team` to `organisation`, with no member and no grant; a team that exists
@@ -120,6 +125,7 @@ pub trait Membership: Send + Sync {
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Removes the team `team` from `organisation`, with its members' places in it and its
@@ -132,6 +138,7 @@ pub trait Membership: Send + Sync {
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Puts the member `principal` of `organisation` in its team `team`; a principal already in
@@ -146,6 +153,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Takes `principal` out of the team `team` of `organisation`; a principal not in it is not
@@ -159,6 +167,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Gives the team `team` of `organisation` the grant `grant`, which every member in it then
@@ -172,6 +181,7 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// Takes the grant `grant` from the team `team` of `organisation`; a grant not held is not
@@ -185,9 +195,10 @@ pub trait Membership: Send + Sync {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: &Grant,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
-    /// Makes `repository` public, which lets every principal read it, where `public`, and
+    /// Makes `repository` of `organisation` public, which lets every principal read it, where `public`, and
     /// private again otherwise (ADR 0105).
     ///
     /// # Errors
@@ -195,8 +206,10 @@ pub trait Membership: Send + Sync {
     /// The store's [`MembershipError`].
     async fn set_public(
         &self,
+        organisation: &OrganisationName,
         repository: RepositoryId,
         public: bool,
+        by: &ChangedBy,
     ) -> Result<(), MembershipError>;
 
     /// At most `count` organisations in which `principal` holds a role, in name order, starting

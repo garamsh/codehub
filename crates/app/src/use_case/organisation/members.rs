@@ -122,7 +122,7 @@ impl Members for MembersService {
         known_principal(&*self.principals, principal).await?;
         Ok(self
             .membership
-            .grant_role(organisation, principal, role)
+            .grant_role(organisation, principal, role, &caller.into())
             .await?)
     }
 
@@ -133,7 +133,10 @@ impl Members for MembersService {
         principal: PrincipalId,
     ) -> Result<(), MembersError> {
         self.require_admin(caller, organisation).await?;
-        Ok(self.membership.revoke_role(organisation, principal).await?)
+        Ok(self
+            .membership
+            .revoke_role(organisation, principal, &caller.into())
+            .await?)
     }
 
     async fn add_grant(
@@ -149,7 +152,7 @@ impl Members for MembersService {
         let grant = self.grant(organisation, repository, prefix, access).await?;
         Ok(self
             .membership
-            .add_grant(organisation, principal, grant)
+            .add_grant(organisation, principal, grant, &caller.into())
             .await?)
     }
 
@@ -166,7 +169,7 @@ impl Members for MembersService {
         let grant = self.grant(organisation, repository, prefix, access).await?;
         Ok(self
             .membership
-            .remove_grant(organisation, principal, &grant)
+            .remove_grant(organisation, principal, &grant, &caller.into())
             .await?)
     }
 
@@ -177,7 +180,10 @@ impl Members for MembersService {
         team: &TeamName,
     ) -> Result<(), MembersError> {
         self.require_admin(caller, organisation).await?;
-        Ok(self.membership.create_team(organisation, team).await?)
+        Ok(self
+            .membership
+            .create_team(organisation, team, &caller.into())
+            .await?)
     }
 
     async fn delete_team(
@@ -187,7 +193,10 @@ impl Members for MembersService {
         team: &TeamName,
     ) -> Result<(), MembersError> {
         self.require_admin(caller, organisation).await?;
-        Ok(self.membership.delete_team(organisation, team).await?)
+        Ok(self
+            .membership
+            .delete_team(organisation, team, &caller.into())
+            .await?)
     }
 
     async fn add_team_member(
@@ -200,7 +209,7 @@ impl Members for MembersService {
         self.require_admin(caller, organisation).await?;
         Ok(self
             .membership
-            .add_team_member(organisation, team, principal)
+            .add_team_member(organisation, team, principal, &caller.into())
             .await?)
     }
 
@@ -214,7 +223,7 @@ impl Members for MembersService {
         self.require_admin(caller, organisation).await?;
         Ok(self
             .membership
-            .remove_team_member(organisation, team, principal)
+            .remove_team_member(organisation, team, principal, &caller.into())
             .await?)
     }
 
@@ -231,7 +240,7 @@ impl Members for MembersService {
         let grant = self.grant(organisation, repository, prefix, access).await?;
         Ok(self
             .membership
-            .add_team_grant(organisation, team, grant)
+            .add_team_grant(organisation, team, grant, &caller.into())
             .await?)
     }
 
@@ -248,7 +257,7 @@ impl Members for MembersService {
         let grant = self.grant(organisation, repository, prefix, access).await?;
         Ok(self
             .membership
-            .remove_team_grant(organisation, team, &grant)
+            .remove_team_grant(organisation, team, &grant, &caller.into())
             .await?)
     }
 
@@ -264,6 +273,9 @@ impl Members for MembersService {
             .directory
             .find_repository(organisation, repository)
             .await?;
-        Ok(self.membership.set_public(repository, public).await?)
+        Ok(self
+            .membership
+            .set_public(organisation, repository, public, &caller.into())
+            .await?)
     }
 }

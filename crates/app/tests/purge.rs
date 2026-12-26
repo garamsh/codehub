@@ -120,7 +120,7 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
 
     assert!(
         directory
-            .undelete_repository(&organisation, &name)
+            .undelete_repository(&organisation, &name, &(&deletion).into())
             .await
             .is_err()
     );

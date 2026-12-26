@@ -1,7 +1,7 @@
 //! Deletion: what a tombstone records, and how long it is kept before the data is purged.
 
 use crate::domain::organisation::actor::Actor;
-use crate::domain::organisation::principal::PrincipalId;
+use crate::domain::organisation::principal::{ChangedBy, PrincipalId};
 
 /// When something was deleted, and by whom.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -13,6 +13,15 @@ pub struct Deletion {
     /// The party that deleted it for that principal, a bot for a bot's token; `None` where the
     /// principal deleted it itself (ADR 0101).
     pub actor: Option<Actor>,
+}
+
+impl From<&Deletion> for ChangedBy {
+    fn from(deletion: &Deletion) -> Self {
+        Self {
+            principal: deletion.by,
+            actor: deletion.actor.clone(),
+        }
+    }
 }
 
 /// How long a deleted repository or organisation can be undeleted before its purge is due.
