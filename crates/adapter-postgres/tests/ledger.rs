@@ -10,7 +10,7 @@ use ledger::domain::field::{Count, Id, Text, Time};
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::{Commit, Header, NewChange, NewMove, Recorded};
 use ledger::domain::who::Who;
-use ledger::port::driven::ledger::Ledger;
+use ledger::port::driven::ledger::{Ledger, LedgerError};
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::ledger::{self as contract, LedgerHarness};
@@ -189,6 +189,41 @@ async fn a_move_changed_in_the_database_breaks_its_digest_and_the_next_ones() {
         breaks(&rewritten),
         vec![Broken::Previous(Count::new(2).unwrap())]
     );
+}
+
+#[tokio::test]
+async fn a_record_of_a_form_this_build_does_not_write_is_refused_not_read_as_its_own() {
+    let harness = Postgres::start().await;
+    let ledger = harness.ledger();
+    let change = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: header(0),
+                owner: principal(),
+            },
+        )
+        .await
+        .unwrap()
+        .record
+        .change;
+    let mut connection = harness.connection().await;
+    let form: i64 = sqlx::query_scalar("select form from ledger.changes")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(form, 1);
+    // The control: the record of form 1 is read back.
+    assert!(ledger.change(Count::ONE, change).await.unwrap().is_some());
+
+    sqlx::query("update ledger.changes set form = 2")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ledger.change(Count::ONE, change).await,
+        Err(LedgerError::Backend(reason)) if reason.contains("form")
+    ));
 }
 
 #[tokio::test]

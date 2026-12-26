@@ -14,10 +14,10 @@ use ledger::domain::digest::{BodyDigest, EditsDigest, RecordDigest};
 use ledger::domain::field::{Bytes, Count, Id, Text, Time, Word};
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::{
-    About, ChangeGeneration, ChangeRecord, Commit, Content, EditsRead, Filled, Header, Kind, Made,
-    MoveRecord, NewChange, NewMove, NewRemoval, NewSession, NewStatement, NewTakeover, NewVersion,
-    Reason, Recorded, RefPosition, RemovalRecord, Request, SessionRecord, StatementRecord,
-    TakeoverRecord, VersionRecord, VersionRef, Vouched,
+    About, ChangeGeneration, ChangeRecord, Commit, Content, EditsRead, FORM, Filled, Header, Kind,
+    Made, MoveRecord, NewChange, NewMove, NewRemoval, NewSession, NewStatement, NewTakeover,
+    NewVersion, Reason, Recorded, RefPosition, RemovalRecord, Request, SessionRecord,
+    StatementRecord, TakeoverRecord, VersionRecord, VersionRef, Vouched,
 };
 use ledger::domain::who::{Actor, Proof, Who};
 use ledger::port::driven::ledger::{
@@ -195,7 +195,12 @@ fn digest_bytes(column: &str, bytes: Vec<u8>) -> Result<RecordDigest, LedgerErro
         .map_err(|_| unparsed(column, "it is not 32 bytes"))
 }
 
+/// The digest kept with the record of `row`, whose fields are read back in the form this build
+/// writes: a record of another form is refused rather than read as this one.
 fn record_digest(row: &PgRow) -> Result<RecordDigest, LedgerError> {
+    if count(row, "form")? != FORM {
+        return Err(unparsed("form", "it is not the form this build reads"));
+    }
     digest_bytes("record_digest", get(row, "record_digest")?)
 }
 
@@ -246,7 +251,8 @@ fn header(row: &PgRow) -> Result<Header, LedgerError> {
 /// The columns every record but a takeover selects.
 fn select(table: &str, own: &str) -> String {
     format!(
-        "select repository, term, ledger.micros(at) as at, {}, {own}, record_digest from ledger.{table}",
+        "select repository, term, ledger.micros(at) as at, {}, {own}, form, record_digest \
+         from ledger.{table}",
         who_select("who")
     )
 }
@@ -294,7 +300,7 @@ static MOVES: LazyLock<String> = LazyLock::new(|| {
 static REMOVALS: LazyLock<String> = LazyLock::new(|| select("removals", "of, reason"));
 static TAKEOVERS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "select term, before, cause, ledger.micros(at) as at, {}, record_digest \
+        "select term, before, cause, ledger.micros(at) as at, {}, form, record_digest \
          from ledger.takeovers",
         who_select("who")
     )
@@ -304,9 +310,10 @@ static TAKEOVERS: LazyLock<String> = LazyLock::new(|| {
 /// from `$15` on.
 fn insert(table: &str, own: &str, own_values: &str) -> String {
     format!(
-        "insert into ledger.{table} (repository, term, at, record_digest, {}, {own}) \
-         values ($1, $2, ledger.from_micros($3), $4, {}, {own_values})",
+        "insert into ledger.{table} (repository, term, at, record_digest, form, {}, {own}) \
+         values ($1, $2, ledger.from_micros($3), $4, {}, {}, {own_values})",
         who_columns("who"),
+        FORM.get(),
         who_values(5)
     )
 }
@@ -722,9 +729,10 @@ impl PostgresLedger {
             given,
         });
         let sql = format!(
-            "insert into ledger.takeovers (term, before, cause, at, record_digest, {}) \
-             values ($1, $2, $3, ledger.from_micros($4), $5, {})",
+            "insert into ledger.takeovers (term, before, cause, at, record_digest, form, {}) \
+             values ($1, $2, $3, ledger.from_micros($4), $5, {}, {})",
             who_columns("who"),
+            FORM.get(),
             who_values(6)
         );
         bind_who(

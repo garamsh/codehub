@@ -1,11 +1,12 @@
 -- The ledger's records (ADR 0115) in a schema of their own (ADR 0114). Nothing writes them yet.
 --
 -- Every field of a record has a column, empty where nothing fills it yet, and each record keeps
--- the digest its fields give (`record_digest`, the 32 bytes of `record-v1`). A text that may not
--- be UTF-8 (a ref, a path, an issuer) is `bytea`; a word, a name and a digest written with its
--- format are `text`; a list is an array in the order given, and a list of objects is one array
--- for each of its fields. `who_*` is the same in every table: the principal, the bot that acted,
--- the work session and how they were verified.
+-- the digest its fields give (`record_digest`, the 32 bytes of `record-v1`) and the form it was
+-- written in (`form`), which decides how its fields are read back into it. A text that may not
+-- be UTF-8 (a ref, a path, an issuer, each of a scope) is `bytea`; a word, a name and a digest
+-- written with its format are `text`; a list is an array in the order given, and a list of
+-- objects is one array for each of its fields. `who_*` is the same in every table: the
+-- principal, the bot that acted, the work session and how they were verified.
 --
 -- Expand-only: new tables in a new schema, which the previous version never reads.
 create schema ledger;
@@ -55,6 +56,7 @@ create table ledger.takeovers (
         and (who_proof_method is null) = (who_proof_for_this is null)),
     check (who_principal is not null or (who_actor_issuer is null
         and who_session is null and who_proof_method is null and who_scope is null)),
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32)
 );
 
@@ -81,6 +83,7 @@ create table ledger.changes (
     -- The counters this row keeps: the change's generation and how many versions it has.
     generation bigint not null default 0,
     versions bigint not null default 0,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, change)
 );
@@ -116,6 +119,7 @@ create table ledger.versions (
     made_tool_version bytea,
     from_change bigint,
     from_version bigint,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, change, version),
     unique (repository, change, generation),
@@ -169,6 +173,7 @@ create table ledger.statements (
     used text,
     signature bytea,
     timestamp bytea,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, id),
     unique (repository, change, generation),
@@ -214,6 +219,7 @@ create table ledger.sessions (
     sources_names text[],
     sources_digests text[],
     sources_vouched_by text,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, id)
 );
@@ -287,6 +293,7 @@ create table ledger.moves (
     refs_refs bytea[] not null default '{}',
     refs_positions bigint[] not null default '{}',
     used text,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, ref, position),
     check ((before_name is null) = (before_digest is null)),
@@ -341,6 +348,7 @@ create table ledger.removals (
         and (who_proof_method is null) = (who_proof_verified_at is null)
         and (who_proof_method is null) = (who_proof_for_this is null)),
     reason text not null,
+    form bigint not null default 1 check (form > 0),
     record_digest bytea not null unique check (length(record_digest) = 32),
     primary key (repository, of),
     foreign key (repository, of) references ledger.bodies (repository, digest)
