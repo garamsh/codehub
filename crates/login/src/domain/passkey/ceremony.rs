@@ -126,7 +126,7 @@ pub enum Refusal {
     Challenge,
     /// The client data's origin is not the relying party's.
     Origin,
-    /// The page that ran the ceremony was in a frame of another origin.
+    /// The page that ran the ceremony was in a frame of another origin, or names a `topOrigin`.
     CrossOrigin,
     /// The attestation object is not the CBOR map WebAuthn defines.
     AttestationObject(CborError),
@@ -181,7 +181,8 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// The client data of `json`, checked to be of `kind`, for `challenge` and from the relying
-/// party's origin in no frame of another.
+/// party's origin, written exactly so, in no frame of another origin (issue #470, lead decision
+/// of 2026-12-26).
 fn checked_client_data(
     json: &[u8],
     kind: &str,
@@ -198,7 +199,7 @@ fn checked_client_data(
     if client_data.origin != party.origin() {
         return Err(Refusal::Origin);
     }
-    if client_data.cross_origin {
+    if client_data.cross_origin || client_data.top_origin.is_some() {
         return Err(Refusal::CrossOrigin);
     }
     Ok(())

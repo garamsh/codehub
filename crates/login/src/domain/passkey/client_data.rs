@@ -23,6 +23,8 @@ pub struct ClientData {
     pub origin: String,
     /// `crossOrigin`: whether that page was in a frame of another origin; absent is false.
     pub cross_origin: bool,
+    /// `topOrigin`: the origin of the page that framed it, where it was framed.
+    pub top_origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,7 @@ struct Members {
     challenge: String,
     origin: String,
     cross_origin: Option<bool>,
+    top_origin: Option<String>,
 }
 
 /// Why client data is refused.
@@ -40,8 +43,8 @@ struct Members {
 pub enum ClientDataError {
     /// It is longer than [`MAX_CLIENT_DATA`].
     TooLarge,
-    /// It is not one JSON object holding a text `type`, `challenge` and `origin`, each once, and
-    /// a `crossOrigin` that is a boolean where given; carries why.
+    /// It is not one JSON object holding a text `type`, `challenge` and `origin`, each once, a
+    /// `crossOrigin` that is a boolean and a `topOrigin` that is a text where given; carries why.
     Form(String),
 }
 
@@ -71,6 +74,7 @@ impl TryFrom<&[u8]> for ClientData {
             challenge: URL_SAFE_NO_PAD.decode(members.challenge).ok(),
             origin: members.origin,
             cross_origin: members.cross_origin.unwrap_or(false),
+            top_origin: members.top_origin,
         })
     }
 }
@@ -89,6 +93,7 @@ mod tests {
                 challenge: Some(vec![1, 2, 3]),
                 origin: "https://login.example.com".to_owned(),
                 cross_origin: false,
+                top_origin: None,
             })
         );
         let without_cross_origin = br#"{"type":"webauthn.get","challenge":"AQID","origin":"o"}"#;

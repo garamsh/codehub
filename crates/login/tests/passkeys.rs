@@ -110,6 +110,7 @@ struct Ceremony {
     challenge: Vec<u8>,
     origin: String,
     cross_origin: bool,
+    top_origin: Option<&'static str>,
     rp_id: String,
     flags: u8,
     sign_count: u32,
@@ -128,6 +129,7 @@ impl Ceremony {
             challenge: challenge.as_bytes().to_vec(),
             origin: ORIGIN.to_owned(),
             cross_origin: false,
+            top_origin: None,
             rp_id: RP_ID.to_owned(),
             flags: UP | UV | AT,
             sign_count: 0,
@@ -152,8 +154,12 @@ impl Ceremony {
 
     #[cfg(test)]
     fn client_data(&self) -> Vec<u8> {
+        let top_origin = self
+            .top_origin
+            .map(|origin| format!(r#","topOrigin":"{origin}""#))
+            .unwrap_or_default();
         format!(
-            r#"{{"type":"{}","challenge":"{}","origin":"{}","crossOrigin":{}}}"#,
+            r#"{{"type":"{}","challenge":"{}","origin":"{}","crossOrigin":{}{top_origin}}}"#,
             self.kind,
             URL_SAFE_NO_PAD.encode(&self.challenge),
             self.origin,
@@ -586,6 +592,15 @@ async fn a_registration_in_a_frame_of_another_origin_is_refused() {
 }
 
 #[tokio::test]
+async fn a_registration_naming_a_top_origin_is_refused() {
+    registration_refuses(
+        |c| c.top_origin = Some("https://evil.example.com"),
+        Refusal::CrossOrigin,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_registration_for_another_rp_id_is_refused() {
     registration_refuses(|c| c.rp_id = "example.com".to_owned(), Refusal::RpId).await;
 }
@@ -747,6 +762,29 @@ async fn a_sign_in_from_another_origin_is_refused() {
 #[tokio::test]
 async fn a_sign_in_in_a_frame_of_another_origin_is_refused() {
     sign_in_refuses(|c| c.cross_origin = true, Refusal::CrossOrigin).await;
+}
+
+#[tokio::test]
+async fn a_sign_in_naming_a_top_origin_is_refused() {
+    sign_in_refuses(
+        |c| c.top_origin = Some("https://evil.example.com"),
+        Refusal::CrossOrigin,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_sign_in_whose_origin_is_written_otherwise_is_refused() {
+    sign_in_refuses(
+        |c| c.origin = "https://LOGIN.example.com".to_owned(),
+        Refusal::Origin,
+    )
+    .await;
+    sign_in_refuses(
+        |c| c.origin = "https://login.example.com/".to_owned(),
+        Refusal::Origin,
+    )
+    .await;
 }
 
 #[tokio::test]

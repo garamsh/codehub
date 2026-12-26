@@ -36,8 +36,9 @@ impl fmt::Display for InvalidRelyingParty {
 impl std::error::Error for InvalidRelyingParty {}
 
 impl RelyingParty {
-    /// The relying party of the login module's issuer: its origin is the issuer's scheme, host
-    /// and port, where its pages are served, and its RP ID the issuer's host, in lower case.
+    /// The relying party of the login module's issuer (issue #470, lead decision of 2026-12-26):
+    /// its origin is the issuer's scheme, host and port, where its pages are served, without the
+    /// default port and the issuer's path, and its RP ID the issuer's host, in lower case.
     ///
     /// # Errors
     ///
@@ -49,6 +50,9 @@ impl RelyingParty {
             .strip_prefix("https://")
             .unwrap_or(issuer.as_str());
         let authority = rest.split('/').next().unwrap_or(rest).to_ascii_lowercase();
+        let authority = authority
+            .strip_suffix(":443")
+            .map_or(authority.clone(), str::to_owned);
         let host = authority
             .rsplit_once(':')
             .map_or(authority.as_str(), |(host, _)| host);
@@ -111,6 +115,10 @@ mod tests {
         let with_port = of("https://login.example.com:8443").unwrap();
         assert_eq!(with_port.id(), "login.example.com");
         assert_eq!(with_port.origin(), "https://login.example.com:8443");
+
+        // An origin is serialised without its scheme's default port.
+        let default_port = of("https://login.example.com:443/oidc").unwrap();
+        assert_eq!(default_port.origin(), "https://login.example.com");
     }
 
     #[test]
