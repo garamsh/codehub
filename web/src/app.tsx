@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { Api } from "./api";
 import { organisations } from "./data";
-import { FolderScreen } from "./folder-screen";
+import { FilesScreen } from "./files-screen";
 import { HomeScreen } from "./home-screen";
 import { Problem } from "./problem";
 import { RepoScreen } from "./repo-screen";
@@ -256,8 +256,11 @@ function Screen({
 			);
 		case "files":
 			return (
-				<FolderScreen
+				<FilesScreen
 					api={api}
+					fetch={fetch}
+					blame={route.blame}
+					copy={place.copy}
 					org={route.org}
 					repo={route.repo}
 					path={route.path}
