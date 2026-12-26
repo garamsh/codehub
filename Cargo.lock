@@ -139,6 +139,7 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "ledger",
  "tokio",
 ]
 
@@ -193,6 +194,7 @@ dependencies = [
  "adapter-toml",
  "app",
  "async-trait",
+ "ledger",
  "log",
  "sqlx",
  "test-support",
@@ -1139,11 +1141,13 @@ version = "0.0.0"
 dependencies = [
  "adapter-distribution-token",
  "adapter-garam",
+ "adapter-postgres",
  "adapter-s3",
  "app",
  "aws-lc-rs",
  "base64 0.23.1",
  "jwt-signer",
+ "ledger",
  "oauth-client",
  "oci-client",
  "rcgen",
@@ -2039,6 +2043,19 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "ledger"
+version = "0.0.0"
+dependencies = [
+ "adapter-memory",
+ "async-trait",
+ "base64 0.23.1",
+ "proptest",
+ "sha2",
+ "test-support",
+ "tokio",
+]
 
 [[package]]
 name = "left-right"
@@ -3748,6 +3765,7 @@ dependencies = [
  "chunking",
  "clap",
  "futures-util",
+ "ledger",
  "rcgen",
  "reqwest",
  "serde_json",

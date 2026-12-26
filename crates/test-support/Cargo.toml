@@ -12,6 +12,7 @@ app = { path = "../app" }
 async-trait.workspace = true
 clap = { workspace = true, features = ["env", "std"] }
 futures-util.workspace = true
+ledger = { path = "../ledger" }
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["form", "json"] }
 serde_json.workspace = true
