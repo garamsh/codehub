@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::future::Future;
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use tracing::Instrument;
@@ -53,13 +54,70 @@ pub async fn land(
     landing: Landing,
     attempts: LandingAttempts,
 ) -> Result<Address, LandError> {
+    land_judged(
+        objects, log, derived, repository, author, staged, landing, attempts, &Unjudged,
+    )
+    .await
+}
+
+/// What a landing must meet to land, judged on each attempt against what that attempt would land.
+pub(crate) trait LandingJudge: Sync {
+    /// Whether `changes`, the delta rebased onto `main`, may land on `main`; the attempt swaps to
+    /// `main` alone, so what is judged is what lands.
+    ///
+    /// # Errors
+    ///
+    /// The [`LandError`] the landing is refused with.
+    fn judge(
+        &self,
+        main: Option<Address>,
+        changes: &BTreeMap<Path, Change>,
+    ) -> impl Future<Output = Result<(), LandError>> + Send;
+}
+
+/// The judge that lets every landing land.
+struct Unjudged;
+
+impl LandingJudge for Unjudged {
+    async fn judge(
+        &self,
+        _main: Option<Address>,
+        _changes: &BTreeMap<Path, Change>,
+    ) -> Result<(), LandError> {
+        Ok(())
+    }
+}
+
+/// [`land`], with each attempt's rebased delta judged by `judge` before anything is written
+/// for it.
+///
+/// # Errors
+///
+/// Those of [`land`], and the error `judge` refuses an attempt with.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "land's arguments and the judge; a parameter struct would be built for two calls"
+)]
+pub(crate) async fn land_judged(
+    objects: &dyn ObjectStore,
+    log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    author: &(impl Display + ?Sized),
+    staged: Draft,
+    landing: Landing,
+    attempts: LandingAttempts,
+    judge: &impl LandingJudge,
+) -> Result<Address, LandError> {
     let mut moved = LandError::MainMoved { current: None };
     let mut lost = 0;
     for tried in 1..=attempts.get() {
         let span = tracing::info_span!("landing.attempt", attempt = tried);
-        match attempt(objects, log, derived, repository, author, &staged, &landing)
-            .instrument(span)
-            .await
+        match attempt(
+            objects, log, derived, repository, author, &staged, &landing, judge,
+        )
+        .instrument(span)
+        .await
         {
             Err(error @ LandError::MainMoved { .. }) => {
                 lost += 1;
@@ -75,7 +133,11 @@ pub async fn land(
     Err(moved)
 }
 
-/// One try at landing `staged`: rebase onto `main` as read now, append, and swap.
+/// One try at landing `staged`: rebase onto `main` as read now, judge, append, and swap.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "land_judged's arguments, passed once per attempt"
+)]
 async fn attempt(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
@@ -84,6 +146,7 @@ async fn attempt(
     author: &(impl Display + ?Sized),
     staged: &Draft,
     landing: &Landing,
+    judge: &impl LandingJudge,
 ) -> Result<Address, LandError> {
     let main = log
         .read_ref(repository, Ref::Main)
@@ -100,6 +163,10 @@ async fn attempt(
     )
     .instrument(tracing::info_span!("landing.rebase"))
     .await?;
+    judge
+        .judge(main, &changes)
+        .instrument(tracing::info_span!("landing.judge"))
+        .await?;
     let changeset = Changeset {
         parents: main.into_iter().collect(),
         author: author.to_string(),
