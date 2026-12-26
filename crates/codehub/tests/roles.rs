@@ -272,6 +272,15 @@ async fn a_role_refuses_an_option_it_does_not_have() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--listen"));
 }
 
+/// The status `GET /metrics` answers at `base`, whose body is the Prometheus text and not JSON.
+#[cfg(test)]
+async fn scrape_status(base: &str) -> StatusCode {
+    reqwest::get(format!("{base}/metrics"))
+        .await
+        .unwrap()
+        .status()
+}
+
 #[tokio::test]
 async fn a_serving_role_given_a_metrics_address_serves_metrics_there_alone() {
     let database = TestDatabase::new().await;
@@ -280,7 +289,7 @@ async fn a_serving_role_given_a_metrics_address_serves_metrics_there_alone() {
         // The control: with no metrics address, the listening address serves the scrape.
         let together = Server::start_role(role, &database, &[]);
         assert_eq!(
-            status(&together, Method::GET, "/metrics").await,
+            scrape_status(&together.base).await,
             StatusCode::OK,
             "{role}"
         );
@@ -296,7 +305,7 @@ async fn a_serving_role_given_a_metrics_address_serves_metrics_there_alone() {
             .unwrap_or_else(|| panic!("{role}: {line}"));
         assert_ne!(format!("http://{metrics}"), apart.base, "{role}");
         assert_eq!(
-            status(&apart, Method::GET, "/metrics").await,
+            scrape_status(&apart.base).await,
             StatusCode::NOT_FOUND,
             "{role}"
         );
