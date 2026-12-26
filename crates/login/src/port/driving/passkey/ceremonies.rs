@@ -8,6 +8,7 @@ use crate::domain::passkey::ceremony::{
     AssertionResponse, Challenge, Refusal, RegistrationResponse,
 };
 use crate::domain::passkey::credential::{CredentialId, PasskeyName};
+use crate::domain::people::attempt::RequestSource;
 use crate::domain::people::person::PersonName;
 use crate::domain::provider::secret::Secret;
 use crate::port::driven::passkey::passkey_store::PasskeyStoreError;
@@ -49,12 +50,18 @@ pub trait Ceremonies: Send + Sync {
     ) -> Result<CredentialId, PasskeyError>;
 
     /// Starts signing in with a passkey: the ceremony's token, which the browser holds until it
-    /// finishes, and what the page passes to `navigator.credentials.get()`.
+    /// finishes, and what the page passes to `navigator.credentials.get()`. Nobody is signed in,
+    /// so each one kept is counted against `source`, where the request came from.
     ///
     /// # Errors
     ///
-    /// [`PasskeyError::Entropy`] or [`PasskeyError::Store`].
-    async fn begin_sign_in(&self, now: i64) -> Result<SignInStart, PasskeyError>;
+    /// [`PasskeyError::TooManyRequests`] where `source` started too many lately,
+    /// [`PasskeyError::Entropy`], [`PasskeyError::Store`] or [`PasskeyError::People`].
+    async fn begin_sign_in(
+        &self,
+        source: RequestSource,
+        now: i64,
+    ) -> Result<SignInStart, PasskeyError>;
 
     /// Finishes the sign-in of `ceremony` with the browser's `response`: the token of the session
     /// the passkey's person is now signed in by.
@@ -131,6 +138,12 @@ pub enum PasskeyError {
     CredentialTaken,
     /// The browser's response fails a check.
     Refused(Refusal),
+    /// Too many sign-ins were started from the source lately. It may start another once those
+    /// counted are older than `window` seconds.
+    TooManyRequests {
+        /// The limit's window, in seconds.
+        window: u32,
+    },
     /// The system's random number generator failed.
     Entropy,
     /// The passkey store failed.
@@ -149,6 +162,9 @@ impl fmt::Display for PasskeyError {
             Self::UnknownCredential => f.write_str("the passkey is unknown"),
             Self::CredentialTaken => f.write_str("the passkey is registered already"),
             Self::Refused(refusal) => write!(f, "the passkey is refused: {refusal}"),
+            Self::TooManyRequests { .. } => {
+                f.write_str("too many sign-ins were started from here lately; try again later")
+            }
             Self::Entropy => f.write_str("no random bytes could be drawn"),
             Self::Store(error) => write!(f, "{error}"),
             Self::People(error) => write!(f, "{error}"),

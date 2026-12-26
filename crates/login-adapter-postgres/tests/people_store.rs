@@ -6,14 +6,14 @@ pub mod common;
 use std::time::Duration;
 
 use common::TestDatabase;
-use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, StandingChange};
-use login::port::driven::provider::suspensions::Suspensions;
+use login::port::driven::provider::directory::Directory;
 use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
@@ -79,7 +79,7 @@ fn invitation(token: &str, name: &str) -> Invitation {
 /// Where `address` is not an IP address.
 #[cfg(test)]
 fn recovery(address: &str) -> AttemptKey {
-    AttemptKey::recovery(RecoverySource::from(
+    AttemptKey::recovery(RequestSource::from(
         address.parse::<std::net::IpAddr>().unwrap(),
     ))
 }
@@ -95,6 +95,7 @@ fn attempt() -> AttemptKey {
 fn session(token: &str) -> SessionStart {
     SessionStart {
         token: SecretHash::of(token),
+        authenticated_at: NOW - 3,
         expires_at: NOW + 50,
     }
 }
@@ -263,13 +264,12 @@ async fn a_session_reads_back_until_it_ends_or_is_ended() {
             .unwrap();
     }
 
-    assert!(
-        store
-            .session(&SecretHash::of("session-1"), NOW + 49)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    let (kept, _) = store
+        .session(&SecretHash::of("session-1"), NOW + 49)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.authenticated_at, Some(NOW - 3));
     assert_eq!(
         store.session(&SecretHash::of("session-1"), NOW + 50).await,
         Ok(None)

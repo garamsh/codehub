@@ -1,6 +1,6 @@
 //! The provider's state in a mutex, forgotten with the process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest, DeviceState};
@@ -23,6 +23,8 @@ struct State {
     grants: HashMap<GrantId, Grant>,
     refresh: HashMap<SecretHash, RefreshToken>,
     access: HashMap<SecretHash, AccessToken>,
+    /// Who is suspended.
+    suspended: HashSet<Subject>,
 }
 
 /// An authorization code as kept until it expires.
@@ -57,13 +59,21 @@ impl MemoryGrantStore {
         Self::default()
     }
 
-    /// Revokes every grant that names `subject`, as a suspension of that person does.
-    pub fn revoke_grants_of(&self, subject: &Subject) {
-        for grant in self.state().grants.values_mut() {
+    /// Suspends the person named `subject`: every grant that names them is revoked, and none is
+    /// kept or refreshed for them until [`MemoryGrantStore::unsuspend`].
+    pub fn suspend(&self, subject: &Subject) {
+        let mut state = self.state();
+        state.suspended.insert(*subject);
+        for grant in state.grants.values_mut() {
             if grant.subject == *subject {
                 grant.revoked = true;
             }
         }
+    }
+
+    /// Ends the suspension of the person named `subject`; their grants stay revoked.
+    pub fn unsuspend(&self, subject: &Subject) {
+        self.state().suspended.remove(subject);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -204,6 +214,9 @@ impl GrantStore for MemoryGrantStore {
         now: i64,
     ) -> Result<bool, GrantStoreError> {
         let mut state = self.state();
+        if state.suspended.contains(&grant.subject) {
+            return Ok(false);
+        }
         if let Some(code) = code {
             let Some(kept) = state.codes.iter_mut().find(|kept| {
                 kept.code.code == *code
@@ -249,6 +262,7 @@ impl GrantStore for MemoryGrantStore {
             grants,
             refresh,
             access: access_tokens,
+            suspended,
             ..
         } = &mut *state;
         let Some(token) = refresh.get_mut(used) else {
@@ -257,7 +271,11 @@ impl GrantStore for MemoryGrantStore {
         let Some(grant) = grants.get_mut(&token.grant_id) else {
             return Ok(false);
         };
-        if token.used || now >= token.expires_at || grant.revoked {
+        if token.used
+            || now >= token.expires_at
+            || grant.revoked
+            || suspended.contains(&grant.subject)
+        {
             return Ok(false);
         }
         token.used = true;

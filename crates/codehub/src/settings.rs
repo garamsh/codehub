@@ -26,7 +26,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;
 
-use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
+use crate::login_role::{
+    LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
+};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
@@ -350,6 +352,9 @@ pub enum Role {
     /// Serve the login module's OpenID Connect provider and pages on its own address and database
     /// connection (ADR 0108).
     Login(LoginRoleOptions),
+    /// Invite an admin to the login module, print the link that accepts the invitation once within
+    /// an hour, and exit.
+    LoginInviteAdmin(LoginInviteAdminOptions),
     /// Serve the web screens and sign people in, on its own address, as a guest of `/v1` with no
     /// database (ADR 0127).
     Web(WebRoleOptions),
@@ -2224,6 +2229,7 @@ mod tests {
                 login_request_timeout_seconds: 60,
                 login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
                 login_trusted_proxies: Vec::new(),
+                login_web_redirect_uris: Vec::new(),
             }),
             web: Box::new(WebOptions {
                 web_listen: "127.0.0.1:0".parse().unwrap(),
@@ -2385,6 +2391,7 @@ mod tests {
             | Role::Migrate(_)
             | Role::Bundle(_)
             | Role::Login(_)
+            | Role::LoginInviteAdmin(_)
             | Role::Web(_)
             | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
@@ -2639,7 +2646,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 143, "{all:?}");
+        assert_eq!(all.len(), 144, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2740,6 +2747,7 @@ mod tests {
             "login-request-timeout-seconds",
             "login-max-in-flight",
             "login-trusted-proxies",
+            "login-web-redirect-uris",
         ];
         let web = [
             "web-listen",
@@ -2844,6 +2852,16 @@ mod tests {
             .collect();
         login_role.sort_unstable();
         assert_eq!(options_of("login"), login_role);
+        assert_eq!(
+            options_of("login-invite-admin"),
+            [
+                "log-filter",
+                "log-format",
+                "login-issuer",
+                "login-postgres-url",
+                "name"
+            ]
+        );
         let transit = [
             "transit-addr",
             "transit-mount",
@@ -3012,6 +3030,7 @@ mod tests {
                 | Role::All(_)
                 | Role::Bundle(_)
                 | Role::Login(_)
+                | Role::LoginInviteAdmin(_)
                 | Role::Web(_)
                 | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")

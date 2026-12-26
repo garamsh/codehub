@@ -79,6 +79,14 @@ pub(crate) fn server_error(failure: &dyn std::fmt::Display) -> Response {
     )
 }
 
+/// `answer` telling the caller to come back once `seconds` passed.
+pub(crate) fn retry_after(mut answer: Response, seconds: u32) -> Response {
+    answer
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    answer
+}
+
 /// The parameters of `uri`'s query, read as a form's, or `None` where one is repeated.
 pub(crate) fn query(uri: &axum::http::Uri) -> Option<Form> {
     Form::parse(uri.query().unwrap_or_default().as_bytes())

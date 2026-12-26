@@ -15,7 +15,7 @@ use aws_lc_rs::signature::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{NOW, PasskeyHarness, passkeys_over};
+use common::{NOW, PasskeyHarness, here, passkeys_over};
 use login::domain::passkey::authenticator_data::AuthenticatorDataError;
 use login::domain::passkey::cbor::CborError;
 use login::domain::passkey::ceremony::{
@@ -299,7 +299,7 @@ async fn sign_in(
     sign_count: u32,
     change: impl FnOnce(&mut Ceremony),
 ) -> Result<String, PasskeyError> {
-    let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let mut ceremony = Ceremony::assertion(&start.options.challenge, subject, sign_count);
     change(&mut ceremony);
     harness
@@ -352,13 +352,13 @@ async fn a_signed_in_person_registers_a_passkey_and_signs_in_with_it() {
         let signed_in = sign_in(&harness, &authenticator, &subject, 1, |_| {})
             .await
             .unwrap();
-        let person = harness
+        let holder = harness
             .accounts
             .signed_in(&signed_in, NOW + 2)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(person.subject, subject);
+        assert_eq!(holder.person.subject, subject);
         assert_eq!(
             harness
                 .store
@@ -550,7 +550,7 @@ async fn a_ceremony_is_finished_once_whether_or_not_its_response_passes() {
         .await
         .unwrap();
 
-    let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let assertion =
         Ceremony::assertion(&start.options.challenge, &subject, 1).make_assertion(&authenticator);
     assert!(
@@ -581,7 +581,7 @@ async fn a_ceremony_expires_after_its_lifetime() {
         .unwrap();
 
     for (finished_at, sign_count) in [(NOW + 300, 1), (NOW + 299, 1)] {
-        let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+        let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
         let assertion = Ceremony::assertion(&start.options.challenge, &subject, sign_count)
             .make_assertion(&authenticator);
         let finished = harness
@@ -604,8 +604,8 @@ async fn a_sign_in_finishes_only_with_its_own_token_and_challenge() {
     register(&harness, &session, &authenticator, |_| {})
         .await
         .unwrap();
-    let first = harness.passkeys.begin_sign_in(NOW).await.unwrap();
-    let second = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let first = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
+    let second = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let for_first =
         Ceremony::assertion(&first.options.challenge, &subject, 1).make_assertion(&authenticator);
 
@@ -1089,6 +1089,33 @@ async fn of_two_assertions_read_against_one_counter_only_the_first_signs_in() {
     );
     assert!(
         sign_in(&harness, &authenticator, &subject, 2, |_| {})
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn one_source_starts_sixty_sign_ins_in_five_minutes_and_no_more() {
+    let harness = harness().await;
+    for _ in 0..60 {
+        assert!(harness.passkeys.begin_sign_in(here(), NOW).await.is_ok());
+    }
+
+    assert_eq!(
+        harness.passkeys.begin_sign_in(here(), NOW + 299).await,
+        Err(PasskeyError::TooManyRequests { window: 300 })
+    );
+    assert!(
+        harness
+            .passkeys
+            .begin_sign_in(common::source("192.0.2.8"), NOW + 299)
+            .await
+            .is_ok()
+    );
+    assert!(
+        harness
+            .passkeys
+            .begin_sign_in(here(), NOW + 300)
             .await
             .is_ok()
     );

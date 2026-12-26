@@ -1,5 +1,6 @@
 //! What a person approved for a client, and the codes and tokens issued under it.
 
+use crate::domain::people::person::PersonName;
 use crate::domain::provider::client::{ClientId, RedirectUri};
 use crate::domain::provider::code_challenge::CodeChallenge;
 use crate::domain::provider::id::{GrantId, Subject};
@@ -42,6 +43,10 @@ pub struct AuthorizationCode {
     pub scope: Scope,
     /// The subject the person signed in as.
     pub subject: Subject,
+    /// The request's `nonce`, where it carried one, which the ID token repeats.
+    pub nonce: Option<String>,
+    /// When the person signed in, in Unix seconds, where their session kept it.
+    pub authenticated_at: Option<i64>,
     /// When it expires, in Unix seconds.
     pub expires_at: i64,
 }
@@ -97,4 +102,26 @@ pub struct AccessTokenClaims {
     pub expires_at: i64,
     /// `jti`.
     pub token_id: String,
+}
+
+/// The claims of an ID token (OpenID Connect Core 1.0, section 2): `aud` is the client alone, so
+/// codehub, which takes its own audience, refuses one presented as an access token.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct IdTokenClaims {
+    /// `iss`.
+    pub issuer: Issuer,
+    /// `sub`.
+    pub subject: Subject,
+    /// `aud`.
+    pub client_id: ClientId,
+    /// `iat`, in Unix seconds.
+    pub issued_at: i64,
+    /// `exp`, in Unix seconds.
+    pub expires_at: i64,
+    /// `nonce`, where the authorization request carried one.
+    pub nonce: Option<String>,
+    /// `auth_time`, in Unix seconds, where it is known.
+    pub authenticated_at: Option<i64>,
+    /// `name`, where the scope holds `profile`.
+    pub name: Option<PersonName>,
 }
