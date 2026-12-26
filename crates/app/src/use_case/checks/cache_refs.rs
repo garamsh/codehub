@@ -1,16 +1,21 @@
 //! Moving a cache ref: forward along `main`, to the tree a passing run left in its cache path
 //! (ADR 0049); and the cache refs of a workspace instance: seeded from `main`'s, moved after a run
-//! and removed when the instance closes (ADR 0051).
+//! and removed when the instance closes (ADR 0051). A cache ref is kept under its check and the
+//! check's scope (ADR 0112).
 
-use crate::domain::checks::job::{CacheRef, empty_output_tree};
+use std::collections::BTreeMap;
+
+use crate::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::Instance;
 use crate::domain::source::path::{Path, Prefix};
+use crate::domain::tenancy::name::CheckName;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::cache_refs::{CacheRefs, CacheRefsError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::use_case::checks::first_parent::advance_forward;
+use crate::use_case::source::ancestry::first_parent_depth;
 
 /// The driven ports a cache ref advance is made over.
 pub(crate) struct AdvancePorts<'a> {
@@ -19,10 +24,11 @@ pub(crate) struct AdvancePorts<'a> {
     pub derived: &'a dyn DerivedData,
 }
 
-/// Points the cache ref of `path`, which is relative to `folder`, in `repository` at `tree`, as
-/// left by `changeset`, unless it records `changeset` or a descendant of it, following first
-/// parents. Where the ref moves between the read and the compare-and-swap, decides again over
-/// where it moved.
+/// Points the cache ref kept under `key` in `repository` at `tree`, as left by `changeset` of a
+/// check that declares `declared`, unless it records `changeset` or a descendant of it, following
+/// first parents, whatever it declares: a job of an older definition that ends late does not
+/// replace the ref of a newer one. Where the ref moves between the read and the compare-and-swap,
+/// decides again over where it moved.
 ///
 /// # Errors
 ///
@@ -30,10 +36,10 @@ pub(crate) struct AdvancePorts<'a> {
 pub(crate) async fn advance<E>(
     ports: AdvancePorts<'_>,
     repository: RepositoryId,
-    folder: &Prefix,
-    path: &Path,
+    key: &CacheKey,
     changeset: Address,
     tree: Address,
+    declared: Address,
 ) -> Result<(), E>
 where
     E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
@@ -45,17 +51,20 @@ where
         repository,
         changeset,
         || async {
-            let current = refs.cache_ref(repository, folder, path).await?;
+            let current = refs.cache_ref(repository, key).await?;
             Ok::<_, E>(current.map(|current| current.changeset))
         },
         |current| async move {
             Ok::<_, E>(
                 refs.advance_cache_ref(
                     repository,
-                    folder,
-                    path,
+                    key,
                     current,
-                    CacheRef { tree, changeset },
+                    CacheRef {
+                        tree,
+                        changeset,
+                        declared,
+                    },
                 )
                 .await?,
             )
@@ -64,28 +73,103 @@ where
     .await
 }
 
-/// The tree of the workspace cache ref of `path` of `instance` in `repository`, which a run
-/// starts from. Where the instance has no ref for `path`, creates it from the cache ref of `path`
-/// in the whole repository's folder, which is `main`'s, or empty where `main` has none. Where the
-/// ref is created between the read and the create, returns the tree that was created.
+/// The driven ports a workspace's cache ref is seeded over.
+pub struct SeedPorts<'a> {
+    /// Holds the cache refs.
+    pub refs: &'a dyn CacheRefs,
+    /// Holds the changesets, whose order on `main` picks the seed.
+    pub log: &'a dyn ChangesetLog,
+    /// Holds the first-parent entries of the changesets.
+    pub derived: &'a dyn DerivedData,
+}
+
+/// `main`'s cache ref of `path`, which a workspace run seeds its own from (ADR 0112): of the cache
+/// refs of `path` that checks of the whole repository's folder keep, under any scope, those that
+/// `declared` holds the check's digest of, the one whose changeset is latest on `main`, and of
+/// those the one with the smallest key, which leads with the check's name. `None` where no such
+/// check keeps one. `declared` is, for each check of the folder as `main` defines it, its
+/// [`CheckDefinition::declared_digest`], so that a ref an older definition left counts as absent.
+///
+/// [`CheckDefinition::declared_digest`]: crate::domain::checks::check::CheckDefinition::declared_digest
 ///
 /// # Errors
 ///
-/// The failure of the cache refs.
-pub async fn seed_workspace_cache_ref(
-    refs: &dyn CacheRefs,
+/// The failure of the cache refs, of the changeset log or of derived data.
+pub async fn main_cache_ref<E>(
+    ports: &SeedPorts<'_>,
+    repository: RepositoryId,
+    path: &Path,
+    declared: &BTreeMap<CheckName, Address>,
+) -> Result<Option<CacheRef>, E>
+where
+    E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
+{
+    let mut held = ports
+        .refs
+        .folder_cache_refs(repository, &Prefix::whole(), path)
+        .await?
+        .into_iter()
+        .filter(|(key, cache)| declared.get(&key.check.name) == Some(&cache.declared));
+    let Some((_, mut latest)) = held.next() else {
+        return Ok(None);
+    };
+    // The refs come in the order of their keys, so a later ref replaces the latest only where its
+    // changeset is later.
+    let mut depth = None;
+    for (_, candidate) in held {
+        if candidate.changeset == latest.changeset {
+            continue;
+        }
+        let latest_depth = match depth {
+            Some(known) => known,
+            None => {
+                first_parent_depth::<E>(ports.log, ports.derived, repository, latest.changeset)
+                    .await?
+            }
+        };
+        let candidate_depth =
+            first_parent_depth::<E>(ports.log, ports.derived, repository, candidate.changeset)
+                .await?;
+        if candidate_depth > latest_depth {
+            latest = candidate;
+            depth = Some(candidate_depth);
+        } else {
+            depth = Some(latest_depth);
+        }
+    }
+    Ok(Some(latest))
+}
+
+/// The tree of the workspace cache ref of `path` of `instance` in `repository`, which a run
+/// starts from. Where the instance has no ref for `path`, creates it from `main`'s
+/// ([`main_cache_ref`], of the checks `declared` holds), or empty where `main` has none. Where the ref is created between the read
+/// and the create, returns the tree that was created.
+///
+/// # Errors
+///
+/// The failure of the cache refs, of the changeset log or of derived data.
+pub async fn seed_workspace_cache_ref<E>(
+    ports: &SeedPorts<'_>,
     repository: RepositoryId,
     instance: Instance,
     path: &Path,
-) -> Result<Address, CacheRefsError> {
-    if let Some(held) = refs.workspace_cache_ref(repository, instance, path).await? {
+    declared: &BTreeMap<CheckName, Address>,
+) -> Result<Address, E>
+where
+    E: From<CacheRefsError> + From<ChangesetLogError> + From<DerivedDataError>,
+{
+    if let Some(held) = ports
+        .refs
+        .workspace_cache_ref(repository, instance, path)
+        .await?
+    {
         return Ok(held);
     }
-    let seed = match refs.cache_ref(repository, &Prefix::whole(), path).await? {
+    let seed = match main_cache_ref::<E>(ports, repository, path, declared).await? {
         Some(main) => main.tree,
         None => empty_output_tree(),
     };
-    create_workspace_cache_ref(refs, repository, instance, path, seed).await
+    Ok(create_workspace_cache_ref(ports.refs, repository, instance, path, seed).await?)
 }
 
 /// Creates the workspace cache ref of `path` of `instance` in `repository` at `seed`, for a

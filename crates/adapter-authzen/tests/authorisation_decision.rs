@@ -1248,6 +1248,40 @@ async fn denies_the_path_the_policy_denies_among_many_against_the_test_decision_
     );
 }
 
+/// The whole contents of `acme/app`.
+#[cfg(test)]
+fn contents() -> Resource {
+    Resource::Contents {
+        organisation: organisation("acme"),
+        name: RepositoryName::from_str("app").unwrap(),
+        repository: RepositoryId::new(7),
+    }
+}
+
+#[tokio::test]
+async fn denies_a_repositorys_whole_contents_without_asking() {
+    let stub = stub_with(3600, decision_reply(true)).await;
+    let adapter = stub.adapter();
+
+    assert_eq!(
+        adapter.decide(&user(), Action::Read, &contents()).await,
+        Ok(Decision::Deny)
+    );
+    // Not even a token was asked for.
+    assert!(stub.requests.lock().unwrap().is_empty());
+
+    // Control: beside it, a path is asked and allowed.
+    let decisions = adapter
+        .decide_all(
+            &user(),
+            Action::Read,
+            &[contents(), path("acme", "app", "docs/a")],
+        )
+        .await;
+    assert_eq!(decisions, Ok(vec![Decision::Deny, Decision::Allow]));
+    assert_eq!(stub.requests_to("/access/v1/evaluation").len(), 1);
+}
+
 /// A path whose second component is not valid UTF-8.
 #[cfg(test)]
 fn non_utf8_path(organisation: &str) -> Resource {

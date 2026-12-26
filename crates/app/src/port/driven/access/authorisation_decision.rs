@@ -19,7 +19,8 @@ pub enum Action {
     AdministerMembers,
     /// Register, list and remove runners, and cancel jobs; asked of an [`Resource::Organisation`].
     AdministerRunners,
-    /// Read; asked of a [`Resource::Repository`] or a [`Resource::Path`].
+    /// Read; asked of a [`Resource::Repository`], a [`Resource::Path`] or a
+    /// [`Resource::Contents`].
     Read,
     /// Write; asked of a [`Resource::Repository`] or a [`Resource::Path`].
     Write,
@@ -118,6 +119,16 @@ pub enum Resource {
         repository: RepositoryId,
         /// The path in it.
         path: Path,
+    },
+    /// Every path of a repository, whether or not a file is there now: what the empty prefix
+    /// covers. Only `read` is asked of it (ADR 0123).
+    Contents {
+        /// The organisation holding the repository.
+        organisation: OrganisationName,
+        /// The repository's name in the organisation, by which an outside decision point knows it.
+        name: RepositoryName,
+        /// The repository.
+        repository: RepositoryId,
     },
 }
 

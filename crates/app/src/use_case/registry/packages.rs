@@ -145,7 +145,9 @@ impl PackagesService {
                     Resource::Repository {
                         organisation, name, ..
                     } => Some((organisation, name)),
-                    Resource::Organisation(_) | Resource::Path { .. } => None,
+                    Resource::Organisation(_)
+                    | Resource::Path { .. }
+                    | Resource::Contents { .. } => None,
                 },
                 Ok(false) => None,
                 Err(error) => return error,

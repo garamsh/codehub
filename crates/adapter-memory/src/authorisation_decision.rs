@@ -14,7 +14,8 @@ use crate::membership::Members;
 /// may take every action in its organisation; a member's grants, its own and those of the teams it
 /// is in, allow `read` and `write` on the paths they cover, and a member holding any grant on a
 /// repository may take on it as a whole what that grant allows; `run`, the image actions,
-/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Every
+/// `release` and `propose` are asked of a repository only (ADR 0051, 0053, 0074, 0105). Its whole
+/// contents are read by an admin and under a grant on the empty prefix alone (ADR 0123). Every
 /// principal may read a public repository (ADR 0105).
 /// [`MemoryAuthorisationDecision::answer`] fixes the decision for an
 /// action ahead of that policy, as an outside decision point that keeps its own entities would.
@@ -89,6 +90,7 @@ fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -
             )
         }
         (Role::Admin, Resource::Path { .. }) => matches!(action, Action::Read | Action::Write),
+        (Role::Admin, Resource::Contents { .. }) => action == Action::Read,
         (Role::Member, Resource::Organisation(_)) => false,
         (Role::Member, Resource::Repository { repository, .. }) => grants
             .iter()
@@ -113,6 +115,14 @@ fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -
                     && grant.prefix.covers(path)
             })
         }
+        (Role::Member, Resource::Contents { repository, .. }) => {
+            action == Action::Read
+                && grants.iter().any(|grant| {
+                    grant.repository == *repository
+                        && covers(grant.access, action)
+                        && grant.prefix.components().is_empty()
+                })
+        }
     }
 }
 
@@ -120,7 +130,9 @@ fn permits(role: Role, grants: &[&Grant], action: Action, resource: &Resource) -
 fn reads_public(members: &Members, action: Action, resource: &Resource) -> bool {
     let repository = match resource {
         Resource::Organisation(_) => return false,
-        Resource::Repository { repository, .. } | Resource::Path { repository, .. } => repository,
+        Resource::Repository { repository, .. }
+        | Resource::Path { repository, .. }
+        | Resource::Contents { repository, .. } => repository,
     };
     action == Action::Read && members.public.contains(repository)
 }
@@ -171,13 +183,16 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
         if action == Action::CreateOrganisation {
             return Ok(match resource {
                 Resource::Organisation(_) => Decision::Allow,
-                Resource::Repository { .. } | Resource::Path { .. } => Decision::Deny,
+                Resource::Repository { .. } | Resource::Path { .. } | Resource::Contents { .. } => {
+                    Decision::Deny
+                }
             });
         }
         let organisation = match resource {
             Resource::Organisation(organisation)
             | Resource::Repository { organisation, .. }
-            | Resource::Path { organisation, .. } => organisation,
+            | Resource::Path { organisation, .. }
+            | Resource::Contents { organisation, .. } => organisation,
         };
         let allowed = allows(
             &lock(&self.state),

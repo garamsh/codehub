@@ -144,6 +144,50 @@ pub struct SecretsOptions {
     pub secrets_transit_key: String,
 }
 
+/// The longest a job identity token may be valid, in seconds: one hour.
+const MAX_JOB_TOKEN_LIFETIME: u32 = 3_600;
+
+/// How check jobs' identity tokens are signed and what they say (ADR 0094, ADR 0122), for the
+/// roles that serve the user API or the job API. Off unless `CODEHUB_JOB_TOKEN_ISSUER` is given.
+#[derive(Args, Debug)]
+pub struct JobTokenOptions {
+    /// The `iss` of check jobs' identity tokens: the server's URL as an outside party reaches it,
+    /// `http` or `https` with a host and nothing after it. Given, the job API issues them and the
+    /// user API publishes their keys and discovery document; absent, both answer 404 and no
+    /// other `CODEHUB_JOB_TOKEN_*` setting may be given. It may not be the issuer of the tokens
+    /// the server accepts.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_ISSUER")]
+    pub job_token_issuer: Option<String>,
+    /// The `aud` of every identity token; required with `--job-token-issuer`.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_AUDIENCE")]
+    pub job_token_audience: Option<String>,
+    /// How long an identity token is valid from its issue, in seconds.
+    #[arg(
+        long,
+        env = "CODEHUB_JOB_TOKEN_LIFETIME_SECONDS",
+        default_value_t = 300,
+        value_parser = clap::value_parser!(u32).range(60..=i64::from(MAX_JOB_TOKEN_LIFETIME))
+    )]
+    pub job_token_lifetime_seconds: u32,
+    /// Where the key that signs identity tokens is held: a file (`file`) or OpenBao Transit
+    /// (`transit`). It is a key of its own, not the AuthZEN client's or the registry's.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
+    pub job_token_signer: SignerKind,
+    /// The path of the PEM PKCS#8 private key, RSA or P-256, that signs identity tokens; required
+    /// with `--job-token-signer file`. The key is read from the file, never from a setting's
+    /// value.
+    #[arg(long, env = "CODEHUB_JOB_TOKEN_KEY_FILE")]
+    pub job_token_key_file: Option<PathBuf>,
+    /// The name of the Transit key that signs identity tokens, with the Transit settings every
+    /// key shares.
+    #[arg(
+        long,
+        env = "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+        default_value = "codehub-job"
+    )]
+    pub job_token_transit_key: String,
+}
+
 /// The ServiceAccount token a pod's Kubernetes mounts by default.
 const SERVICE_ACCOUNT_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
@@ -273,6 +317,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) secrets: SecretsOptions,
     #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
+    #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
     pub(crate) retention: RetentionOptions,
@@ -315,6 +361,8 @@ pub struct RunnerApiOptions {
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
@@ -408,6 +456,8 @@ pub struct AllOptions {
     pub(crate) authzen: AuthzenClientOptions,
     #[command(flatten)]
     pub(crate) secrets: SecretsOptions,
+    #[command(flatten)]
+    pub(crate) job_tokens: JobTokenOptions,
     #[command(flatten)]
     pub(crate) landing: LandingOptions,
     #[command(flatten)]
@@ -1249,6 +1299,20 @@ pub(crate) struct Selection<'a> {
     pub(crate) administration: Administration,
     /// What seals job secrets.
     pub(crate) sealer: SealerMode,
+    /// How check jobs' identity tokens are issued; none where they are off.
+    pub(crate) job_tokens: Option<JobTokenMode>,
+}
+
+/// How check jobs' identity tokens are issued, with the key that signs them (ADR 0122).
+pub(crate) struct JobTokenMode {
+    /// Their `iss`, the server's URL.
+    pub(crate) issuer: String,
+    /// Their `aud`.
+    pub(crate) audience: String,
+    /// How long each is valid, in seconds.
+    pub(crate) lifetime: u32,
+    /// The key that signs them, already read where it is a file.
+    pub(crate) signer: SignerMode,
 }
 
 /// What seals job secrets, with the settings it needs (ADR 0111).
@@ -1352,6 +1416,10 @@ pub(crate) struct Serving<'a> {
     pub(crate) client: &'a AuthzenClientOptions,
     /// How job secrets are sealed.
     pub(crate) secrets: &'a SecretsOptions,
+    /// How check jobs' identity tokens are issued.
+    pub(crate) job_tokens: &'a JobTokenOptions,
+    /// The registry's token endpoint, none for a role that serves none.
+    pub(crate) registry: Option<&'a RegistryOptions>,
     /// Where changes are delivered, none for a role that delivers none.
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
@@ -1379,6 +1447,7 @@ impl<'a> Serving<'a> {
         if let Some(runner) = self.runner {
             check_runner_lease(runner)?;
         }
+        self.refuse_a_shared_transit_key()?;
         let identity = select_identity(self.identity)?;
         let (authorisation, administration) = match self.authorisation.authorisation {
             Authorisation::Postgres => {
@@ -1404,7 +1473,131 @@ impl<'a> Serving<'a> {
             authorisation,
             administration,
             sealer: self.select_sealer()?,
+            job_tokens: self.select_job_tokens()?,
         })
+    }
+
+    /// How check jobs' identity tokens are issued, none where no issuer is given. The issuer
+    /// may not be one whose tokens the server accepts: its discovery document would be the
+    /// server's own, and the server would accept the jobs' tokens as callers (ADR 0122).
+    fn select_job_tokens(&self) -> Result<Option<JobTokenMode>, Error> {
+        let tokens = self.job_tokens;
+        let Some(issuer) = tokens.job_token_issuer.as_deref() else {
+            if tokens.job_token_audience.is_some() || tokens.job_token_key_file.is_some() {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_JOB_TOKEN_AUDIENCE and CODEHUB_JOB_TOKEN_KEY_FILE go with \
+                     CODEHUB_JOB_TOKEN_ISSUER",
+                ));
+            }
+            return Ok(None);
+        };
+        if !is_bare_origin(issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER is an http or https URL with a host and nothing after \
+                 it, not even a slash",
+            ));
+        }
+        let accepted = match self.identity.identity {
+            Identity::Oidc => self.identity.oidc_issuer.as_deref(),
+            Identity::Introspection => self.identity.introspection_issuer.as_deref(),
+        };
+        if accepted.is_some_and(|accepted| accepted.trim_end_matches('/') == issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER may not be the issuer of the tokens the server \
+                 accepts (CODEHUB_OIDC_ISSUER or CODEHUB_INTROSPECTION_ISSUER), such as the \
+                 login module's",
+            ));
+        }
+        let audience = require(
+            &tokens.job_token_audience,
+            "--job-token-audience (CODEHUB_JOB_TOKEN_AUDIENCE)",
+        )?;
+        let signer = match tokens.job_token_signer {
+            SignerKind::File => {
+                let key_file = tokens
+                    .job_token_key_file
+                    .as_ref()
+                    .ok_or(Error::MissingSetting(
+                        "--job-token-key-file (CODEHUB_JOB_TOKEN_KEY_FILE)",
+                    ))?;
+                let pem = std::fs::read(key_file).map_err(|error| {
+                    Error::JobTokens(format!("reading {}: {error}", key_file.display()))
+                })?;
+                SignerMode::File { pem, kid: None }
+            }
+            SignerKind::Transit => {
+                if tokens.job_token_key_file.is_some() {
+                    return Err(Error::IncompatibleSettings(
+                        "CODEHUB_JOB_TOKEN_KEY_FILE goes with CODEHUB_JOB_TOKEN_SIGNER=file, \
+                         not transit",
+                    ));
+                }
+                select_transit(&self.client.transit, &tokens.job_token_transit_key)?
+            }
+        };
+        self.refuse_a_shared_job_key(&signer)?;
+        Ok(Some(JobTokenMode {
+            issuer: issuer.to_owned(),
+            audience: audience.to_owned(),
+            lifetime: tokens.job_token_lifetime_seconds,
+            signer,
+        }))
+    }
+
+    /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
+    /// of one key would then mint both (ADR 0122). A Transit key is refused in
+    /// [`Self::refuse_a_shared_transit_key`].
+    fn refuse_a_shared_job_key(&self, signer: &SignerMode) -> Result<(), Error> {
+        let SignerMode::File { pem, .. } = signer else {
+            return Ok(());
+        };
+        let shared = [
+            self.client.authzen_key_file.as_ref(),
+            self.registry
+                .and_then(|registry| registry.registry_key_file.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        // A file that cannot be read signs nothing; its own setting says so.
+        .any(|other| std::fs::read(other).is_ok_and(|other| other == *pem));
+        if shared {
+            return Err(Error::IncompatibleSettings(
+                "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold \
+                 the key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses one Transit key signing for two of the AuthZEN client, the registry's tokens and
+    /// the job identity tokens: they share the Transit mount, so one name is one key, and a leak
+    /// of it would mint the tokens of both (ADR 0068, ADR 0122). A key counts where its signer is
+    /// `transit` and the role signs with it.
+    fn refuse_a_shared_transit_key(&self) -> Result<(), Error> {
+        let authzen = (self.client.authzen_signer == SignerKind::Transit)
+            .then_some(self.client.authzen_transit_key.as_deref())
+            .flatten();
+        let registry = self
+            .registry
+            .filter(|registry| registry.registry_signer == SignerKind::Transit)
+            .map(|registry| registry.registry_transit_key.as_str());
+        let job = (self.job_tokens.job_token_issuer.is_some()
+            && self.job_tokens.job_token_signer == SignerKind::Transit)
+            .then_some(self.job_tokens.job_token_transit_key.as_str());
+        let same = |one: Option<&str>, other: Option<&str>| one.is_some() && one == other;
+        let shared = if same(authzen, registry) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_REGISTRY_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(authzen, job) {
+            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else if same(registry, job) {
+            "CODEHUB_REGISTRY_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
+             key; each signer has a key of its own"
+        } else {
+            return Ok(());
+        };
+        Err(Error::IncompatibleSettings(shared))
     }
 
     /// What seals job secrets: a key file or a Transit key with the Transit settings every key
@@ -1644,7 +1837,7 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 }
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
-fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+pub(crate) fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
     let (settings, ca) = transit_session(transit)?;
     Ok(SignerMode::Transit {
         settings,
@@ -1712,6 +1905,8 @@ impl AllOptions {
             authorisation: &self.authorisation,
             client: &self.authzen,
             secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
@@ -1727,6 +1922,8 @@ impl ApiOptions {
             authorisation: &self.authorisation,
             client: &self.authzen,
             secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: None,
             runner_mtls: None,
@@ -1742,6 +1939,8 @@ impl RunnerApiOptions {
             authorisation: &self.authorisation,
             client: &self.authzen,
             secrets: &self.secrets,
+            job_tokens: &self.job_tokens,
+            registry: None,
             directory: None,
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
@@ -1805,6 +2004,20 @@ fn redact_userinfo(userinfo: &str) -> String {
         Some((user, _)) => format!("{user}:{REDACTED}"),
         None => userinfo.to_owned(),
     }
+}
+
+/// Whether `url` is `http://` or `https://` followed by a host, and a port where given, alone.
+fn is_bare_origin(url: &str) -> bool {
+    let authority = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    authority.is_some_and(|authority| {
+        !authority.is_empty()
+            && !authority.contains(['/', '?', '#', '@'])
+            && !authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+    })
 }
 
 /// The value of an optional setting a mode needs, or [`Error::MissingSetting`] naming `setting`.
@@ -1927,6 +2140,14 @@ mod tests {
                 secrets_sealer: SealerKind::None,
                 secrets_key_file: None,
                 secrets_transit_key: "codehub-secrets".to_owned(),
+            },
+            job_tokens: JobTokenOptions {
+                job_token_issuer: None,
+                job_token_audience: None,
+                job_token_lifetime_seconds: 300,
+                job_token_signer: SignerKind::File,
+                job_token_key_file: None,
+                job_token_transit_key: "codehub-job".to_owned(),
             },
             directory: DirectoryOptions {
                 directory_changes: DirectoryChangesMode::None,
@@ -2180,7 +2401,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 103, "{all:?}");
+        assert_eq!(all.len(), 111, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2218,8 +2439,10 @@ mod tests {
         let registry_settings = [
             "registry-issuer",
             "registry-service",
+            "registry-signer",
             "registry-key-file",
             "registry-key-id",
+            "registry-transit-key",
         ];
         let purge = [
             "abandoned-import-days",
@@ -2259,6 +2482,14 @@ mod tests {
             "collection-grace-days",
         ];
         let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
+        let job_tokens = [
+            "job-token-issuer",
+            "job-token-audience",
+            "job-token-lifetime-seconds",
+            "job-token-signer",
+            "job-token-key-file",
+            "job-token-transit-key",
+        ];
         let concat = |parts: &[&[&'static str]]| -> Vec<&'static str> {
             parts.iter().flat_map(|part| part.iter().copied()).collect()
         };
@@ -2306,6 +2537,7 @@ mod tests {
                 &replica,
                 &migration,
                 &secrets,
+                &job_tokens,
                 &npm,
                 &public_objects,
             ]),
@@ -2867,6 +3099,226 @@ mod tests {
         ];
         for (case, change, expected) in cases {
             assert_eq!(refusal(change).as_deref(), Some(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn selects_job_tokens_only_where_an_issuer_is_given() {
+        let key = std::env::temp_dir().join(format!("codehub-job-key-{}", std::process::id()));
+        std::fs::write(&key, b"job key").unwrap();
+        let tokens = |change: &dyn Fn(&mut JobTokenOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.job_tokens);
+            config
+                .serving()
+                .select()
+                .map(|selection| selection.job_tokens)
+        };
+        let on = |tokens: &mut JobTokenOptions| {
+            tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            tokens.job_token_audience = Some("sts.example".to_owned());
+            tokens.job_token_key_file = Some(key.clone());
+        };
+
+        assert!(matches!(tokens(&|_| {}), Ok(None)));
+        assert!(matches!(
+            tokens(&on),
+            Ok(Some(JobTokenMode { ref issuer, ref audience, lifetime: 300, signer: SignerMode::File { ref pem, kid: None } }))
+                if issuer == "https://codehub.example" && audience == "sts.example" && pem == b"job key"
+        ));
+        assert!(matches!(
+            tokens(&|tokens| {
+                on(tokens);
+                tokens.job_token_key_file = None;
+                tokens.job_token_signer = SignerKind::Transit;
+            }),
+            Ok(Some(JobTokenMode { signer: SignerMode::Transit { ref key, .. }, .. })) if key == "codehub-job"
+        ));
+        std::fs::remove_file(&key).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_job_token_issuer_the_server_accepts_tokens_of() {
+        let refusal = |issuer: &str| {
+            let mut config = config("postgres://db.example/codehub");
+            config.job_tokens.job_token_issuer = Some(issuer.to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_signer = SignerKind::Transit;
+            config
+                .serving()
+                .select()
+                .err()
+                .map(|error| error.to_string())
+        };
+        let accepted = "CODEHUB_JOB_TOKEN_ISSUER may not be the issuer of the tokens the server \
+                        accepts (CODEHUB_OIDC_ISSUER or CODEHUB_INTROSPECTION_ISSUER), such as the \
+                        login module's";
+        // The fixture's server accepts the tokens of http://issuer.example.
+        assert_eq!(refusal("http://issuer.example").as_deref(), Some(accepted));
+        // The control: another issuer is taken.
+        assert_eq!(refusal("http://codehub.example"), None);
+        let bare = "CODEHUB_JOB_TOKEN_ISSUER is an http or https URL with a host and nothing \
+                    after it, not even a slash";
+        for issuer in [
+            "http://issuer.example/",
+            "https://codehub.example/jobs",
+            "https://codehub.example?x",
+            "codehub.example",
+            "https://",
+        ] {
+            assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_job_token_key_that_is_the_authzen_clients_or_the_registrys() {
+        let dir =
+            std::env::temp_dir().join(format!("codehub-shared-job-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = |name: &str, body: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let job = key("job.pem", b"job key");
+        let copy = key("copy.pem", b"job key");
+        let other = key("other.pem", b"another key");
+        let selected = |change: &dyn Fn(&mut AllOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_key_file = Some(job.clone());
+            change(&mut config);
+            config
+                .serving()
+                .select()
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let shared = Err(
+            "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold the \
+             key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE"
+                .to_owned(),
+        );
+
+        assert_eq!(
+            selected(&|config| config.authzen.authzen_key_file = Some(job.clone())),
+            shared,
+            "the AuthZEN client's file"
+        );
+        assert_eq!(
+            selected(&|config| config.registry.registry_key_file = Some(copy.clone())),
+            shared,
+            "a copy of the job key as the registry's file"
+        );
+        // The controls: keys of their own are taken.
+        assert_eq!(
+            selected(&|config| {
+                config.authzen.authzen_key_file = Some(other.clone());
+                config.registry.registry_key_file = Some(other.clone());
+            }),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_one_transit_key_for_two_signers_and_takes_three_of_their_own() {
+        let named = |authzen: &str, registry: &str, job: &str| {
+            let (authzen, registry, job) =
+                (authzen.to_owned(), registry.to_owned(), job.to_owned());
+            refusal(move |config| {
+                transit(config);
+                config.authzen.authzen_transit_key = Some(authzen);
+                config.registry.registry_signer = SignerKind::Transit;
+                config.registry.registry_transit_key = registry;
+                config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+                config.job_tokens.job_token_signer = SignerKind::Transit;
+                config.job_tokens.job_token_transit_key = job;
+            })
+        };
+        // The control: three keys of their own start.
+        assert_eq!(
+            named("codehub-authzen", "codehub-registry", "codehub-job"),
+            None
+        );
+        for (authzen, registry, job, first, second) in [
+            (
+                "shared",
+                "shared",
+                "codehub-job",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+            ),
+            (
+                "shared",
+                "codehub-registry",
+                "shared",
+                "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+            (
+                "codehub-authzen",
+                "shared",
+                "shared",
+                "CODEHUB_REGISTRY_TRANSIT_KEY",
+                "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+            ),
+        ] {
+            assert_eq!(
+                named(authzen, registry, job),
+                Some(format!(
+                    "{first} and {second} name the same Transit key; each signer has a key of its \
+                     own"
+                )),
+                "{first} and {second}"
+            );
+        }
+        // A Transit key's name counts only where its signer is `transit`: the registry signs
+        // with a file here, so its unused name is not compared.
+        assert_eq!(
+            refusal(|config| {
+                transit(config);
+                config.registry.registry_transit_key = "codehub-authzen".to_owned();
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn refuses_job_token_settings_without_an_issuer_or_without_their_key() {
+        for (case, change) in [
+            (
+                "an audience alone",
+                (|tokens: &mut JobTokenOptions| {
+                    tokens.job_token_audience = Some("sts.example".to_owned());
+                }) as fn(&mut JobTokenOptions),
+            ),
+            ("a key file alone", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_key_file = Some(PathBuf::from("/keys/job.pem"));
+            }),
+            (
+                "an issuer without an audience",
+                |tokens: &mut JobTokenOptions| {
+                    tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                    tokens.job_token_signer = SignerKind::Transit;
+                },
+            ),
+            ("file without a key file", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                tokens.job_token_audience = Some("sts.example".to_owned());
+            }),
+            ("a key file with transit", |tokens: &mut JobTokenOptions| {
+                tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+                tokens.job_token_audience = Some("sts.example".to_owned());
+                tokens.job_token_signer = SignerKind::Transit;
+                tokens.job_token_key_file = Some(PathBuf::from("/keys/job.pem"));
+            }),
+        ] {
+            let mut config = config("postgres://db.example/codehub");
+            change(&mut config.job_tokens);
+            assert!(config.serving().select().is_err(), "{case}");
         }
     }
 
