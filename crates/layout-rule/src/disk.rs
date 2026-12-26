@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 /// The two questions [`taken`] asks of a filesystem, so that a caller can ask them of another one,
 /// as a test asks them of one that folds names.
 pub trait Names {
-    /// Whether `path` resolves to an entry, a link at its end not followed.
+    /// Whether `path` resolves to an entry, a link at its end not followed. A path with a file in
+    /// a folder's place above it resolves to none.
     ///
     /// # Errors
     ///
@@ -34,7 +35,14 @@ impl Names for Disk {
     fn resolves(&self, path: &Path) -> io::Result<bool> {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
@@ -175,6 +183,15 @@ mod tests {
         fs::create_dir_all(root.join("a")).unwrap();
         fs::write(root.join("a/b"), "x").unwrap();
         assert!(!taken(&root, Path::new("a/b"), |_| false).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn on_disk_a_path_under_a_file_in_a_folders_place_resolves_to_nothing_and_is_not_taken() {
+        let root = scratch();
+        fs::write(root.join(".git"), "").unwrap();
+        assert!(!Disk.resolves(&root.join(".git/config")).unwrap());
+        assert!(!taken(&root, Path::new(".git/config"), |_| false).unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 }

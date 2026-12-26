@@ -401,11 +401,12 @@ pub(super) async fn restore(context: &Context, path: &str) -> Result<(), Failure
 }
 
 /// Puts `path` of `view` back as the server now holds it, the base's entry and file `base`: lays
-/// the base's file out, or removes the view's where the base lacks it. A place the layout rules
-/// hold back (ADR 0112) is judged before anything is recorded or written, and is left as it is
-/// and recorded as nothing: what the disk holds there is another file under a folded name, a
-/// file under a link, or a file no snapshot looks at. Where the base's link is held back for its
-/// target, the view's file there is the user's edit, which is removed.
+/// the base's file out, or removes the view's where the base lacks it. Nothing is recorded at
+/// `path` until the base's file is written there, so a write that fails leaves what the disk holds
+/// for the next snapshot to send as it stands. A place the layout rules hold back (ADR 0112) is
+/// left as it is and recorded as nothing: what the disk holds there is another file under a
+/// folded name, a file under a link, or a file no snapshot looks at. Where the base's link is held
+/// back for its target, the view's file there is the user's edit, which is removed.
 async fn put_back(
     http: &Client,
     cache: &Cache,
@@ -415,17 +416,14 @@ async fn put_back(
 ) -> Result<(), Failure> {
     let target = file_path(&view.root, path)?;
     let kind = base.as_ref().map_or(Kind::Regular, |(entry, _)| entry.kind);
-    if let Some(why) = view.held_back(path, kind)? {
-        view.recorded.remove(path);
-        view.save()?;
+    let held_back = view.held_back(path, kind)?;
+    view.recorded.remove(path);
+    view.save()?;
+    if let Some(why) = held_back {
         tell_held_back(path, &why);
         return Ok(());
     }
-    // The state is saved before the view's file changes, so a failed write leaves the edit for
-    // the next snapshot to send again.
     let Some((entry, file)) = base else {
-        view.recorded.remove(path);
-        view.save()?;
         return view.remove_file(&target);
     };
     let remote = Remote {
@@ -434,17 +432,17 @@ async fn put_back(
         chunked: file.chunked,
         chunks: &file.chunks,
     };
-    view.recorded.insert(path.to_owned(), entry.clone());
-    view.save()?;
-    let laid = lay_out(http, cache, view, path, entry.kind, remote).await?;
-    if let Laid::HeldBack(why) = laid {
-        // Not laid out, so not recorded: no snapshot sends it as removed.
-        view.recorded.remove(path);
-        view.save()?;
-        view.remove_file(&target)?;
-        tell_held_back(path, &why);
+    match lay_out(http, cache, view, path, entry.kind, remote).await? {
+        Laid::Written(written) => {
+            view.recorded.insert(path.to_owned(), written);
+            view.save()
+        }
+        Laid::HeldBack(why) => {
+            view.remove_file(&target)?;
+            tell_held_back(path, &why);
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// Lands the workspace of `view`, with `message` or else its description, and closes the view.
@@ -822,6 +820,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(view.root.join("README")).unwrap(), b"one");
+        assert_eq!(changes(&view), []);
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restoring_a_removed_file_whose_download_fails_sends_no_deletion_of_it() {
+        let work =
+            std::env::temp_dir().join(format!("ch-failed-restore-test-{}", std::process::id()));
+        let (cache, mut view, _) = cached_view(&work);
+        let http = Client::new();
+        let readme = || listed(&cache, "README", Kind::Regular, b"one");
+        lay_out_base(&http, &cache, &mut view, readme(), false)
+            .await
+            .unwrap();
+        std::fs::remove_file(view.root.join("README")).unwrap();
+        // The server now holds `README` at content the cache lacks, which nothing answers for.
+        let restored = ListedFile {
+            content: address(b"two"),
+            ..readme()
+        };
+
+        let put = put_back(
+            &http,
+            &cache,
+            &mut view,
+            "README",
+            Some((entry_of(&restored), restored)),
+        )
+        .await;
+        assert!(put.is_err(), "{put:?}");
+        assert!(std::fs::symlink_metadata(view.root.join("README")).is_err());
         assert_eq!(changes(&view), []);
         std::fs::remove_dir_all(&work).unwrap();
     }

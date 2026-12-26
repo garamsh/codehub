@@ -11,7 +11,8 @@ values and the subcommand the container runs.
 {{- if $values.enabled }}
 {{- $name := printf "%s-%s" (include "codehub.fullname" $) (kebabcase $role.component) }}
 {{- $selector := dict "root" $ "component" $role.component }}
-{{- $transit := eq (include "codehub.transit" $) "true" }}
+{{- $transit := eq (include "codehub.transit" (dict "root" $ "command" $role.command)) "true" }}
+{{- $jobTokenKey := eq (include "codehub.jobTokenKey" (dict "root" $ "command" $role.command)) "true" }}
 {{- $mtls := false }}
 {{- if eq $role.command "runner-api" }}
 {{- $mtls = $values.mtls.enabled }}
@@ -63,6 +64,11 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        {{- if $jobTokenKey }}
+        # The job identity token's key is mode 0400; the kubelet gives fsGroup read on it, so the
+        # server's user reads it and no other user does.
+        fsGroup: 10001
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       {{- include "codehub.antiAffinity" (merge (dict "mode" $values.antiAffinity) $selector) | nindent 6 }}
@@ -146,6 +152,11 @@ spec:
               mountPath: /etc/codehub/authzen
               readOnly: true
             {{- end }}
+            {{- if $jobTokenKey }}
+            - name: job-token-key
+              mountPath: /etc/codehub/job-token
+              readOnly: true
+            {{- end }}
             {{- if and $transit $.Values.transit.caSecret.name }}
             - name: transit-ca
               mountPath: /etc/codehub/transit-ca
@@ -200,6 +211,16 @@ spec:
               - key: {{ required "authzen.keySecret names no key" .key }}
                 path: key.pem
         {{- end }}
+        {{- end }}
+        {{- if $jobTokenKey }}
+        - name: job-token-key
+          secret:
+            secretName: {{ $.Values.jobToken.keySecret.name }}
+            items:
+              - key: {{ required "jobToken.keySecret names no key" $.Values.jobToken.keySecret.key }}
+                path: key.pem
+                # 0400, written in decimal so that no YAML reader takes it for 400.
+                mode: 256
         {{- end }}
         {{- if and $transit $.Values.transit.caSecret.name }}
         - name: transit-ca

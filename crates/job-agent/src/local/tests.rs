@@ -378,6 +378,26 @@ async fn a_run_reports_no_deletion_of_a_file_held_back() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+#[tokio::test]
+async fn a_run_that_makes_a_file_where_a_folder_held_back_would_stand_reports_no_change_of_it() {
+    let work = scratch();
+    let (config, data) = (serve(b"hooks").await, serve(b"data").await);
+    let job = run_of(
+        "touch .git && rm data.txt",
+        vec![
+            file(".git/config", b"hooks", &config, false),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    let outcome = outcome(&execution);
+    // The control: the file the command removed is still a deletion.
+    assert!(deleted(outcome, "data.txt"));
+    assert_eq!(outcome.changes.len(), 1, "{:?}", outcome.changes);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 /// A filesystem that folds names, over the one the test runs on, where a hard link stands at
 /// `.0` for a name it takes for another: the path resolves and reads as the file it is taken for,
 /// and its folder does not list it.
@@ -459,6 +479,34 @@ async fn a_cache_lays_out_its_git_checkouts_and_holds_back_a_link_out_of_the_job
     assert!(
         stderr.contains("codehub: target/dep/out was not laid out: a link's target climbs above"),
         "{stderr}"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
+async fn a_checks_files_under_a_cache_path_lay_out_its_git_checkouts_and_no_other_git() {
+    let work = scratch();
+    let (head, config) = (serve(b"ref").await, serve(b"hooks").await);
+    // The control: the check's own `.git` is held back.
+    let mut job = job("test ! -e .git && test \"$(cat target/dep/.git/HEAD)\" = ref");
+    job.caches = vec!["target".parse().unwrap()];
+    job.files = vec![
+        file(".git/config", b"hooks", &config, false),
+        file("target/dep/.git/HEAD", b"ref", &head, false),
+    ];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(
+        execution
+            .output
+            .starts_with("codehub: .git/config was not laid out: a part of its path is `.git`"),
+        "{}",
+        execution.output
+    );
+    assert!(
+        !execution.output.contains("target/dep/.git/HEAD"),
+        "{}",
+        execution.output
     );
     std::fs::remove_dir_all(&work).unwrap();
 }
