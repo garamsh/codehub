@@ -1,4 +1,5 @@
-//! Introspection: an access token is active while it has not expired and its grant stands.
+//! Introspection: an access token is active while it has not expired, its grant stands and the
+//! person it names is not suspended.
 
 use crate::domain::provider::grant::AccessTokenClaims;
 use crate::domain::provider::secret::SecretHash;
@@ -32,6 +33,14 @@ impl Introspection for Provider {
             return Ok(Introspected::Inactive);
         };
         if grant.revoked || now >= access.expires_at {
+            return Ok(Introspected::Inactive);
+        }
+        if self
+            .suspensions
+            .suspended(&grant.subject)
+            .await
+            .map_err(IntrospectionError::Suspensions)?
+        {
             return Ok(Introspected::Inactive);
         }
         Ok(Introspected::Active(AccessTokenClaims {

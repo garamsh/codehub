@@ -84,7 +84,9 @@ pub(crate) async fn introspect(
             json(StatusCode::OK, &Value::Object(answer))
         }
         Err(IntrospectionError::Unauthenticated) => unauthenticated(),
-        Err(error @ IntrospectionError::Store(_)) => server_error(&error),
+        Err(error @ (IntrospectionError::Store(_) | IntrospectionError::Suspensions(_))) => {
+            server_error(&error)
+        }
     }
 }
 

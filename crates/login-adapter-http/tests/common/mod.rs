@@ -14,7 +14,7 @@ use jwt_signer::{JwkSet, Signer, SigningError};
 use login::domain::provider::client::{Client, Clients};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
 use login_adapter_http::{Bounds, LoginRoutes, NotReady, Readiness, router};
-use login_adapter_memory::{MemoryGrantStore, RecordingAccessTokenSigning};
+use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -116,9 +116,11 @@ pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
         verification_uri: format!("{ISSUER}/device"),
         lifetimes: Lifetimes::default(),
     };
+    let grants = Arc::new(MemoryGrantStore::new());
     let provider = Arc::new(Provider::new(
-        Arc::new(MemoryGrantStore::new()),
+        grants.clone(),
         Arc::new(RecordingAccessTokenSigning::new()),
+        Arc::new(MemoryPeopleStore::new(grants)),
         settings,
     ));
     let readiness = Arc::new(Settable::default());
