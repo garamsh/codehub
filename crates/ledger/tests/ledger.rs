@@ -67,6 +67,11 @@ async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
 }
 
 #[tokio::test]
+async fn of_moves_that_make_a_ref_at_once_one_makes_it() {
+    contract::of_moves_that_make_a_ref_at_once_one_makes_it::<Memory>().await;
+}
+
+#[tokio::test]
 async fn an_attempt_that_did_nothing_is_judged_afresh() {
     contract::an_attempt_that_did_nothing_is_judged_afresh::<Memory>().await;
 }

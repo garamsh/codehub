@@ -538,6 +538,40 @@ pub async fn a_scope_that_is_not_utf8_is_kept_as_it_came<H: LedgerHarness>() {
     assert_eq!(history.change.digest, recorded.digest);
 }
 
+/// Of moves that make the same ref at once, one makes it and every other is told where it now
+/// points.
+pub async fn of_moves_that_make_a_ref_at_once_one_makes_it<H: LedgerHarness>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    // A first write, which takes the term, and reads at once, which open a store's connections,
+    // so that the moves below overlap rather than wait for either one by one.
+    open(&*ledger).await;
+    for read in join_all((0..8).map(|_| ledger.takeovers())).await {
+        read.unwrap();
+    }
+    let answers = join_all((1..=8).map(|after| {
+        let ledger = Arc::clone(&ledger);
+        async move {
+            ledger
+                .record_move(None, movement(None, Some(after)), Vec::new())
+                .await
+        }
+    }))
+    .await;
+    let made: Vec<_> = answers
+        .iter()
+        .filter_map(|answer| answer.as_ref().ok())
+        .collect();
+    assert_eq!(made.len(), 1, "{answers:?}");
+    let current = made[0].record.given.after;
+    assert_eq!(made[0].record.position, Count::ONE);
+    for answer in &answers {
+        if answer.is_err() {
+            assert_eq!(answer, &Err(LedgerError::Moved { current }));
+        }
+    }
+}
+
 /// An attempt that did nothing is not remembered, so the same id is judged afresh.
 pub async fn an_attempt_that_did_nothing_is_judged_afresh<H: LedgerHarness>() {
     let harness = H::start().await;

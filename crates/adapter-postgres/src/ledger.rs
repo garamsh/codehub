@@ -1458,6 +1458,46 @@ impl Ledger for PostgresLedger {
         let given = &record.record.given;
         let (before_name, before_digest) = commit_columns(given.before.as_ref());
         let (after_name, after_digest) = commit_columns(given.after.as_ref());
+        let pointed = if made {
+            self.statements.query(
+                "insert into ledger.refs (repository, ref, position, name, digest, last_move) \
+                 values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+            )
+        } else {
+            self.statements.query(
+                "update ledger.refs set position = $3, name = $4, digest = $5, last_move = $6 \
+                 where repository = $1 and ref = $2",
+            )
+        }
+        .bind(repository)
+        .bind(reference.clone())
+        .bind(i64::from(position))
+        .bind(after_name.clone())
+        .bind(after_digest.clone())
+        .bind(record.digest.bytes().to_vec())
+        .execute(&mut *transaction)
+        .await
+        .map_err(backend)?
+        .rows_affected();
+        if pointed != 1 {
+            // Another made the ref meanwhile: the insert waited for it, so no move of this one
+            // reaches the position that one took.
+            transaction.rollback().await.map_err(backend)?;
+            let current: Option<(Option<String>, Option<String>)> = self
+                .statements
+                .query_as("select name, digest from ledger.refs where repository = $1 and ref = $2")
+                .bind(repository)
+                .bind(reference)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(backend)?;
+            return Err(LedgerError::Moved {
+                current: match current {
+                    Some((name, digest)) => parse_commit(name, digest)?,
+                    None => None,
+                },
+            });
+        }
         let sql = insert(
             "moves",
             &format!(
@@ -1490,8 +1530,8 @@ impl Ledger for PostgresLedger {
         .bind(i64::from(position))
         .bind(before_name)
         .bind(before_digest)
-        .bind(after_name.clone())
-        .bind(after_digest.clone())
+        .bind(after_name)
+        .bind(after_digest)
         .bind(previous.map(|previous| previous.bytes().to_vec()))
         .bind(changes(&given.arrived))
         .bind(versions(&given.arrived))
@@ -1580,45 +1620,6 @@ impl Ledger for PostgresLedger {
                 .execute(&mut *transaction)
                 .await
                 .map_err(backend)?;
-        }
-        let pointed = if made {
-            self.statements.query(
-                "insert into ledger.refs (repository, ref, position, name, digest, last_move) \
-                 values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
-            )
-        } else {
-            self.statements.query(
-                "update ledger.refs set position = $3, name = $4, digest = $5, last_move = $6 \
-                 where repository = $1 and ref = $2",
-            )
-        }
-        .bind(repository)
-        .bind(reference.clone())
-        .bind(i64::from(position))
-        .bind(after_name)
-        .bind(after_digest)
-        .bind(record.digest.bytes().to_vec())
-        .execute(&mut *transaction)
-        .await
-        .map_err(backend)?
-        .rows_affected();
-        if pointed != 1 {
-            // Another made the ref meanwhile.
-            transaction.rollback().await.map_err(backend)?;
-            let current: Option<(Option<String>, Option<String>)> = self
-                .statements
-                .query_as("select name, digest from ledger.refs where repository = $1 and ref = $2")
-                .bind(repository)
-                .bind(reference)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(backend)?;
-            return Err(LedgerError::Moved {
-                current: match current {
-                    Some((name, digest)) => parse_commit(name, digest)?,
-                    None => None,
-                },
-            });
         }
         self.keep_bodies(
             &mut transaction,
