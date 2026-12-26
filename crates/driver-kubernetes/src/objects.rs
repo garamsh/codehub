@@ -152,6 +152,46 @@ impl FromStr for Tolerations {
     }
 }
 
+/// Which nodes each environment's Pod is drawn to and which Pods it is placed near or kept apart
+/// from, its `affinity`, read from a JSON object holding only Kubernetes' three kinds of it. The
+/// API server checks what each holds when it takes the Sandbox.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Affinity {
+    /// The Pod's `nodeAffinity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_affinity: Option<Value>,
+    /// The Pod's `podAffinity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_affinity: Option<Value>,
+    /// The Pod's `podAntiAffinity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_anti_affinity: Option<Value>,
+}
+
+impl Affinity {
+    /// Whether it holds none of the three, so that the Pod is given no `affinity`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.node_affinity.is_none()
+            && self.pod_affinity.is_none()
+            && self.pod_anti_affinity.is_none()
+    }
+}
+
+impl FromStr for Affinity {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let explain = |error: serde_json::Error| {
+            format!("not a JSON object of nodeAffinity, podAffinity and podAntiAffinity: {error}")
+        };
+        // Read as an object first: a struct would also take a JSON array, field by field.
+        let object: serde_json::Map<String, Value> = serde_json::from_str(text).map_err(explain)?;
+        serde_json::from_value(Value::Object(object)).map_err(explain)
+    }
+}
+
 /// Where each environment's Pod is scheduled and at what priority. What is empty is left out of
 /// the Pod, so that the cluster's defaults hold.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -162,6 +202,8 @@ pub struct Placement {
     pub tolerations: Tolerations,
     /// The PriorityClass it is scheduled and preempted by.
     pub priority_class_name: Option<String>,
+    /// The nodes it is drawn to and the Pods it is placed near or kept apart from.
+    pub affinity: Affinity,
 }
 
 /// The most each of an environment's two empty directories holds, as quantities. Where one is
@@ -372,6 +414,9 @@ pub fn sandbox(
         }
         if let Some(class) = &placement.priority_class_name {
             spec.insert("priorityClassName".to_owned(), json!(class));
+        }
+        if !placement.affinity.is_empty() {
+            spec.insert("affinity".to_owned(), json!(placement.affinity));
         }
         // The cluster ends a Pod past its deadline, whether or not a runner still watches it.
         if let Some(deadline) = environment.deadline {

@@ -307,6 +307,7 @@ async fn kubernetes(settings: &Kubernetes) -> Result<KubernetesDriver, Error> {
                     .unwrap_or_default(),
                 tolerations: settings.kubernetes_tolerations.clone().unwrap_or_default(),
                 priority_class_name: settings.kubernetes_priority_class_name.clone(),
+                affinity: settings.kubernetes_affinity.clone().unwrap_or_default(),
             },
         },
     )

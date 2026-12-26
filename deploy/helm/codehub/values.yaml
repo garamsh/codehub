@@ -451,10 +451,13 @@ runner:
     # with the kubelet's reason as an executor's end.
     volumes: {work: "", cache: ""}
     # Where each job's Pod runs and at what priority, set on the Pod as written; nothing where
-    # empty. runner.nodeSelector and runner.tolerations above place the runner's own pod.
+    # empty. runner.nodeSelector and runner.tolerations above place the runner's own pod. affinity
+    # holds nodeAffinity, podAffinity and podAntiAffinity alone, or the runner refuses to start; a
+    # podAntiAffinity on the label codehub.garam.sh/pool keeps the pool's jobs on separate nodes.
     nodeSelector: {}
     tolerations: []
     priorityClassName: ""
+    affinity: {}
     # The most the namespace's Pods take together.
     quota: {pods: 10, cpu: "10", memory: 20Gi, ephemeralStorage: 100Gi}
     # The cluster's DNS, which every job reaches on port 53.

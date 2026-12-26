@@ -132,6 +132,10 @@ spec:
             - name: CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME
               value: {{ . | quote }}
             {{- end }}
+            {{- with $k.affinity }}
+            - name: CODEHUB_RUNNER_KUBERNETES_AFFINITY
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- end }}
             {{- with $r.extraEnv }}
             {{- toYaml . | nindent 12 }}
