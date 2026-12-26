@@ -18,6 +18,12 @@ pub fn uploads_path(job: u64) -> String {
     format!("/v1/job/{job}/uploads")
 }
 
+/// The path that accepts a job's uploads.
+#[must_use]
+pub fn accept_path(job: u64) -> String {
+    format!("/v1/job/{job}/uploads/accept")
+}
+
 /// The path that takes a job's report.
 #[must_use]
 pub fn result_path(job: u64) -> String {
@@ -158,20 +164,41 @@ pub struct JobUploads {
     pub files: Vec<Upload>,
 }
 
-/// `JobUploadGrants`: a grant for each asked object the store lacks.
+/// `UploadGrants`: what the job holds or was sent of the asked objects, and a grant of an upload
+/// of its own for each other (ADR 0113).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct JobUploadGrants {
+pub struct UploadGrants {
     /// The grants.
     pub grants: Vec<UploadGrant>,
+    /// The addresses of the asked objects the job holds or was sent, which need no upload.
+    pub held: Vec<String>,
 }
 
-/// One grant of [`JobUploadGrants`].
+/// One grant of [`UploadGrants`].
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct UploadGrant {
     /// The object's address.
     pub address: String,
+    /// The upload's own id, which its acceptance names.
+    pub upload: String,
     /// How to upload it.
     pub grant: TransferGrant,
+}
+
+/// `JobAcceptance`: the uploads a job asks the server to accept, at most 1,000 at once.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct JobAcceptance {
+    /// The uploads' ids.
+    pub uploads: Vec<String>,
+}
+
+/// `UploadAcceptance`: each upload asked about, accepted or missing.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct UploadAcceptance {
+    /// The uploads accepted, whose objects the job now holds.
+    pub accepted: Vec<String>,
+    /// The uploads not accepted: no bytes arrived, or they do not match the grant.
+    pub missing: Vec<String>,
 }
 
 /// `End`: how the command ended.
@@ -192,7 +219,7 @@ pub enum End {
     NotStarted,
 }
 
-/// `ProducedFile`: a file the command left, already uploaded.
+/// `ProducedFile`: a file the command left, uploaded and accepted, or sent.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ProducedFile {
     /// Where the file is in the repository, from the root.
@@ -206,7 +233,7 @@ pub struct ProducedFile {
     pub chunked: bool,
 }
 
-/// `RunStream`: one of a run's output streams, already uploaded.
+/// `RunStream`: one of a run's output streams, uploaded and accepted, or sent.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct RunStream {
     /// Its address.
@@ -257,10 +284,10 @@ pub struct AgentCheckReport {
     pub end: End,
     /// The end of the command's output.
     pub output_tail: String,
-    /// The files it left under the outputs, already uploaded.
+    /// The files it left under the outputs, uploaded and accepted, or sent.
     #[serde(default)]
     pub outputs: Vec<ProducedFile>,
-    /// The files it left under the caches, already uploaded.
+    /// The files it left under the caches, uploaded and accepted, or sent.
     #[serde(default)]
     pub caches: Vec<ProducedFile>,
 }
@@ -421,8 +448,27 @@ mod tests {
                 serde_json::to_value(JobUploads { files: Vec::new() }).unwrap(),
             ),
             (
-                "JobUploadGrants",
-                serde_json::to_value(JobUploadGrants { grants: Vec::new() }).unwrap(),
+                "UploadGrants",
+                serde_json::to_value(UploadGrants {
+                    grants: Vec::new(),
+                    held: Vec::new(),
+                })
+                .unwrap(),
+            ),
+            (
+                "JobAcceptance",
+                serde_json::to_value(JobAcceptance {
+                    uploads: Vec::new(),
+                })
+                .unwrap(),
+            ),
+            (
+                "UploadAcceptance",
+                serde_json::to_value(UploadAcceptance {
+                    accepted: Vec::new(),
+                    missing: Vec::new(),
+                })
+                .unwrap(),
             ),
             ("ProducedFile", serde_json::to_value(&produced).unwrap()),
             ("RunStream", serde_json::to_value(&stream).unwrap()),
@@ -498,10 +544,11 @@ mod tests {
             format!("{identity:?}"),
             r#"JobIdentityToken { token: "redacted" }"#
         );
-        let (named, _) = properties(&schema("JobUploadGrants")["properties"]["grants"]["items"]);
+        let (named, _) = properties(&schema("UploadGrants")["properties"]["grants"]["items"]);
         let sent = fields(
             &serde_json::to_value(UploadGrant {
                 address: "sha256:0".to_owned(),
+                upload: "0".repeat(32),
                 grant: grant(),
             })
             .unwrap(),
@@ -569,6 +616,7 @@ mod tests {
         for path in [
             "/v1/job/{id}",
             "/v1/job/{id}/uploads",
+            "/v1/job/{id}/uploads/accept",
             "/v1/job/{id}/result",
             "/v1/job/{id}/identity-token",
         ] {
@@ -576,6 +624,7 @@ mod tests {
         }
         assert_eq!(describe_path(7), "/v1/job/7");
         assert_eq!(uploads_path(7), "/v1/job/7/uploads");
+        assert_eq!(accept_path(7), "/v1/job/7/uploads/accept");
         assert_eq!(result_path(7), "/v1/job/7/result");
         assert_eq!(identity_token_path(7), "/v1/job/7/identity-token");
     }

@@ -131,6 +131,29 @@ impl Retry {
             }
         }
     }
+
+    /// Makes `attempt` again, after the pause, while it fails with an error `transient` accepts,
+    /// up to `tries` attempts in all however long each took.
+    async fn tries<T, E, F>(
+        self,
+        tries: u32,
+        transient: impl Fn(&E) -> bool,
+        mut attempt: impl FnMut() -> F,
+    ) -> Result<T, E>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let mut made = 1;
+        loop {
+            match attempt().await {
+                Err(error) if transient(&error) && made < tries => {
+                    tokio::time::sleep(self.pause).await;
+                    made += 1;
+                }
+                result => return result,
+            }
+        }
+    }
 }
 
 /// Runs the job `settings` names, and stops it where the agent is sent `SIGTERM`. Returns the

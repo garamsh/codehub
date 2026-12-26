@@ -249,25 +249,40 @@ impl Client {
     ) -> String {
         for (path, content) in files {
             let address = Address::of(content.as_bytes()).to_string();
-            let (status, grant) = self
+            let (status, answer) = self
                 .send(
                     Method::POST,
                     &format!("/v1/orgs/{org}/repos/{repo}/uploads"),
-                    Some(json!({"address": address, "size": content.len()})),
+                    Some(json!({
+                        "draft": draft,
+                        "contents": [{"address": address, "size": content.len()}],
+                    })),
                 )
                 .await;
-            assert_eq!(status, StatusCode::OK);
-            let mut upload = self
-                .http
-                .put(grant["url"].as_str().unwrap())
-                .body((*content).to_owned());
-            for header in grant["headers"].as_array().unwrap() {
-                upload = upload.header(
-                    header["name"].as_str().unwrap(),
-                    header["value"].as_str().unwrap(),
-                );
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            if let Some(granted) = answer["grants"].as_array().unwrap().first() {
+                let grant = &granted["grant"];
+                let mut upload = self
+                    .http
+                    .put(grant["url"].as_str().unwrap())
+                    .body((*content).to_owned());
+                for header in grant["headers"].as_array().unwrap() {
+                    upload = upload.header(
+                        header["name"].as_str().unwrap(),
+                        header["value"].as_str().unwrap(),
+                    );
+                }
+                assert!(upload.send().await.unwrap().status().is_success());
+                let (status, accepted) = self
+                    .send(
+                        Method::POST,
+                        &format!("/v1/orgs/{org}/repos/{repo}/uploads/accept"),
+                        Some(json!({"draft": draft, "uploads": [granted["upload"]]})),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{accepted}");
+                assert_eq!(accepted["accepted"], json!([granted["upload"]]));
             }
-            assert!(upload.send().await.unwrap().status().is_success());
             let (status, _) = self
                 .send(
                     Method::PUT,

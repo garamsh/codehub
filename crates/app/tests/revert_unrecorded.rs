@@ -209,6 +209,8 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
             planning,
             cache_refs: harness.cache_refs.clone(),
             objects: harness.objects.clone(),
+            incoming: harness.objects.clone(),
+            holds: harness.holds.clone(),
             derived: harness.derived.clone(),
             log,
             drafts: harness.drafts.clone(),

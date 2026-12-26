@@ -1349,6 +1349,8 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     });
     let assembly = Assembly {
         objects: objects.clone(),
+        incoming: Arc::clone(&incoming),
+        holds: Arc::new(PostgresContentHolds::new(&database)),
         log: Arc::new(PostgresChangesetLog::new(&database)),
         owed: Arc::new(PostgresOwedChecks::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),

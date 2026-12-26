@@ -7,11 +7,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adapter_http::{AcceptRate, Limits};
 use adapter_memory::MemoryIdentityTokenIssuance;
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::PrincipalId;
 use app::domain::source::address::Address;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::identity_verification::Verified;
@@ -19,8 +21,9 @@ use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
 use app::use_case::access::administration::Administration;
 use axum::http::{Method, StatusCode};
-use common::{Api, HOLD, Reply, router, router_ready, router_with, send};
+use common::{Api, HOLD, Reply, router, router_limited, router_ready, router_with, send, state};
 use serde_json::{Value, json};
+use std::num::NonZeroU32;
 
 const PROBLEM: &str = "application/problem+json";
 
@@ -308,7 +311,7 @@ async fn names_the_path_a_caller_may_not_stage() {
     add_member(&api, &ada, "acme", "bob", "member").await;
     grant(&api, Method::PUT, &ada, "bob", "src").await;
 
-    let content = api.upload(&bob, "acme", "x\n").await;
+    let content = api.upload(&bob, "acme", "work", "x\n").await;
     let stage = |path: &'static str| {
         let (api, bob, content) = (&api, &bob, &content);
         async move {
@@ -358,10 +361,131 @@ async fn answers_404_alike_to_a_non_member_and_for_a_missing_repository() {
         .post(
             "/v1/orgs/acme/repos/app/uploads",
             &carol,
-            json!({"address": address("x"), "size": 1}),
+            json!({"draft": "work", "contents": [{"address": address("x"), "size": 1}]}),
         )
         .await;
     assert_eq!(uploads.status, StatusCode::NOT_FOUND);
+    let accepted = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads/accept",
+            &carol,
+            json!({"draft": "work", "uploads": ["00000000000000000000000000000000"]}),
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::NOT_FOUND);
+}
+
+/// A client older than this server asks for an upload without a draft, and would put its bytes at
+/// the content's own key: it is refused with 400 and told to upgrade (issue #502).
+#[tokio::test]
+async fn tells_a_client_older_than_the_server_to_upgrade() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+
+    let earlier = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads",
+            &ada,
+            json!({"address": Address::of(b"x\n").to_string(), "size": 2}),
+        )
+        .await;
+    assert_eq!(earlier.status, StatusCode::BAD_REQUEST, "{}", earlier.body);
+    assert!(
+        earlier.body["detail"].as_str().unwrap().contains("upgrade"),
+        "{}",
+        earlier.body
+    );
+    // Its staging names content no acceptance holds for the draft, and is told the same.
+    let staged = api
+        .put(
+            "/v1/orgs/acme/repos/app/drafts/work/files/a",
+            &ada,
+            json!({"kind": "regular", "content": Address::of(b"x\n").to_string()}),
+        )
+        .await;
+    assert_eq!(staged.status, StatusCode::BAD_REQUEST, "{}", staged.body);
+    assert!(
+        staged.body["detail"].as_str().unwrap().contains("upgrade"),
+        "{}",
+        staged.body
+    );
+
+    // The control: the current body is granted.
+    let current = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads",
+            &ada,
+            json!({"draft": "work", "contents": [{"address": Address::of(b"x\n").to_string(), "size": 2}]}),
+        )
+        .await;
+    assert_eq!(current.status, StatusCode::OK, "{}", current.body);
+}
+
+/// An upload granted to one principal's draft is answered missing when another principal names it
+/// with a draft of the same name, as an upload never granted is; and staging its content in that
+/// draft is refused as content never uploaded (ADR 0113).
+#[tokio::test]
+async fn answers_another_principals_upload_as_one_never_granted() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant(&api, Method::PUT, &ada, "bob", "").await;
+    let address = Address::of(b"ada's\n").to_string();
+    let granted = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads",
+            &ada,
+            json!({"draft": "work", "contents": [{"address": address, "size": 6}]}),
+        )
+        .await;
+    let upload: UploadId = granted.body["grants"][0]["upload"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let repository = api.repository_id("acme").await;
+    api.stores
+        .objects
+        .arrive(repository, upload, b"ada's\n".to_vec());
+
+    let accept = |token: &str, uploads: Value| {
+        let (api, token) = (&api, token.to_owned());
+        async move {
+            api.post(
+                "/v1/orgs/acme/repos/app/uploads/accept",
+                &token,
+                json!({"draft": "work", "uploads": uploads}),
+            )
+            .await
+        }
+    };
+    let never = "0".repeat(32);
+    let others = accept(&bob, json!([upload.to_string()])).await;
+    let unknown = accept(&bob, json!([never])).await;
+    assert_eq!(others.status, StatusCode::OK);
+    assert_eq!(
+        others.body,
+        json!({"accepted": [], "missing": [upload.to_string()]})
+    );
+    assert_eq!(unknown.body, json!({"accepted": [], "missing": [never]}));
+    let staged = api
+        .put(
+            "/v1/orgs/acme/repos/app/drafts/work/files/a",
+            &bob,
+            json!({"kind": "regular", "content": address}),
+        )
+        .await;
+    assert_eq!(staged.status, StatusCode::BAD_REQUEST, "{}", staged.body);
+
+    // The control: the upload is ada's, and accepted for her draft.
+    let own = accept(&ada, json!([upload.to_string()])).await;
+    assert_eq!(
+        own.body,
+        json!({"accepted": [upload.to_string()], "missing": []})
+    );
 }
 
 #[tokio::test]
@@ -369,7 +493,7 @@ async fn rejects_a_malformed_name_path_address_or_body() {
     let api = Api::new();
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
-    let content = api.upload(&ada, "acme", "x\n").await;
+    let content = api.upload(&ada, "acme", "d", "x\n").await;
     let staged = json!({"kind": "regular", "content": content});
 
     let org = api
@@ -1716,7 +1840,7 @@ async fn snapshots_a_symlink_that_keeps_inside_and_refuses_one_that_climbs_out()
     let opened = api.send(Method::PUT, WORK, Some(&ada), None).await;
     assert_eq!(opened.status, StatusCode::OK);
 
-    let out = api.upload(&ada, "acme", "../../etc").await;
+    let out = api.upload(&ada, "acme", "work", "../../etc").await;
     let refused = api
         .post(
             &format!("{WORK}/snapshot"),
@@ -1737,7 +1861,7 @@ async fn snapshots_a_symlink_that_keeps_inside_and_refuses_one_that_climbs_out()
     );
 
     // The control: a target one level up from `lib/` is recorded, and read back as a link.
-    let inside = api.upload(&ada, "acme", "../b").await;
+    let inside = api.upload(&ada, "acme", "work", "../b").await;
     let taken = api
         .post(
             &format!("{WORK}/snapshot"),
@@ -1780,8 +1904,8 @@ async fn opens_snapshots_diffs_restores_and_lands_a_workspace() {
         .await;
     assert_eq!(described.status, StatusCode::NO_CONTENT);
 
-    let edited = api.upload(&ada, "acme", "one\n2\n").await;
-    let added = api.upload(&ada, "acme", "c\n").await;
+    let edited = api.upload(&ada, "acme", "work", "one\n2\n").await;
+    let added = api.upload(&ada, "acme", "work", "c\n").await;
     let snapshot = api
         .post(
             &format!("{WORK}/snapshot"),
@@ -1889,7 +2013,7 @@ async fn answers_a_missing_workspace_with_404_and_a_bad_snapshot_with_its_reason
         api.send(Method::PUT, WORK, Some(&bob), None).await.status,
         StatusCode::OK
     );
-    let content = api.upload(&bob, "acme", "x\n").await;
+    let content = api.upload(&bob, "acme", "work", "x\n").await;
     let file =
         |path: &str| json!({"path": path, "action": "file", "kind": "regular", "content": content});
     let snapshot = |changes: Value| {
@@ -1937,9 +2061,9 @@ async fn stages_and_snapshots_only_where_their_preconditions_hold() {
     api.stage(&ada, "acme", "base", "a.txt", "one\n").await;
     assert_eq!(api.land(&ada, "acme", "base").await.status, StatusCode::OK);
 
-    let one = api.upload(&ada, "acme", "one\n").await;
-    let two = api.upload(&ada, "acme", "two\n").await;
-    let three = api.upload(&ada, "acme", "three\n").await;
+    let one = api.upload(&ada, "acme", "work", "one\n").await;
+    let two = api.upload(&ada, "acme", "work", "two\n").await;
+    let three = api.upload(&ada, "acme", "work", "three\n").await;
     let holds = |path: &str, content: &str| json!({"type": "path", "path": path, "entry": {"kind": "regular", "content": content}});
     let stage_uri = format!("{WORK}/files/a.txt");
     let stage = |content: &str, preconditions: Value| {
@@ -2008,7 +2132,7 @@ async fn stages_and_snapshots_only_where_their_preconditions_hold() {
 
     // bob may write src and not read docs: a precondition on docs is refused as reading it.
     let bob_uri = "/v1/orgs/acme/repos/app/drafts/mine/files/src/a";
-    let x = api.upload(&bob, "acme", "x\n").await;
+    let x = api.upload(&bob, "acme", "mine", "x\n").await;
     let hidden = api
         .put(
             bob_uri,
@@ -2275,8 +2399,10 @@ async fn hands_a_run_to_a_host_runner_which_reports_it_and_the_changes_are_writt
     assert_eq!(claimed.body["files"][0]["path"], "src/a.txt");
     assert!(claimed.body["files"][0]["download"]["url"].is_string());
 
-    let address = api.upload(&ada, "acme", "b\n").await;
-    let out = api.upload(&ada, "acme", "made\n").await;
+    // The job agent uploads what the run left, over the job API.
+    let token = claimed.body["token"].as_str().unwrap();
+    let address = api.upload_for_job(token, "acme", id, "b\n").await;
+    let out = api.upload_for_job(token, "acme", id, "made\n").await;
     let mut report = run_report(json!([
         {"path": "src/a.txt", "kind": "regular", "address": address},
         {"path": "src/gone", "kind": "deleted", "address": null},
@@ -2351,9 +2477,9 @@ async fn takes_the_object_counts_in_a_checks_result_and_refuses_a_report_of_the_
 }
 
 /// Starts a run of a workspace of `acme` holding `src/a.txt`, and has `runner` claim it; returns its
-/// identifier.
+/// identifier and job token.
 #[cfg(test)]
-async fn claimed_run(api: &Api, ada: &str, runner: &str) -> u64 {
+async fn claimed_run(api: &Api, ada: &str, runner: &str) -> (u64, String) {
     api.stage(ada, "acme", "work", "src/a.txt", "a\n").await;
     let started = api
         .post(
@@ -2367,7 +2493,10 @@ async fn claimed_run(api: &Api, ada: &str, runner: &str) -> u64 {
         .post("/v1/runner/jobs/claim", runner, json!({"executor": "host"}))
         .await;
     assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
-    started.body["id"].as_u64().unwrap()
+    (
+        started.body["id"].as_u64().unwrap(),
+        claimed.body["token"].as_str().unwrap().to_owned(),
+    )
 }
 
 #[tokio::test]
@@ -2376,8 +2505,8 @@ async fn refuses_a_run_report_that_changes_a_path_the_run_could_not_change_and_s
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
     let runner = register_runner(&api, &ada, "bot", &[]).await;
-    let id = claimed_run(&api, &ada, &runner).await;
-    let address = api.upload(&ada, "acme", "b\n").await;
+    let (id, token) = claimed_run(&api, &ada, &runner).await;
+    let address = api.upload_for_job(&token, "acme", id, "b\n").await;
     let result = format!("/v1/runner/jobs/{id}/result");
 
     // A path the run was not sent and may not add.
@@ -2405,13 +2534,197 @@ async fn refuses_a_run_report_that_changes_a_path_the_run_could_not_change_and_s
     assert_eq!(taken.status, StatusCode::NO_CONTENT, "{}", taken.body);
 }
 
+/// A job's acceptances of uploads past its burst are answered 429 with `Retry-After`, in a bucket
+/// of the job's own (issue #502).
+#[tokio::test]
+async fn answers_too_many_requests_past_the_accept_burst_of_a_job() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_checks(&api, &ada, &[("one", &["linux"]), ("two", &["linux"])]).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let (other, other_token) = claim_with_token(&api, &runner).await;
+    let limits = Limits {
+        accepts: AcceptRate::new(NonZeroU32::MIN, NonZeroU32::MIN),
+        ..common::limits()
+    };
+    let limited = router_limited(
+        &api.stores,
+        state(&api.stores, Administration::BuiltIn).authentication,
+        limits,
+    );
+    let accept = |job: u64, token: &str| {
+        let (limited, token) = (limited.clone(), token.to_owned());
+        async move {
+            send(
+                limited,
+                Method::POST,
+                &format!("/v1/job/{job}/uploads/accept"),
+                Some(&token),
+                Some(json!({"uploads": []})),
+            )
+            .await
+        }
+    };
+
+    // A token that is not the job's is refused before the bucket is counted.
+    for _ in 0..3 {
+        let foreign = accept(id, &other_token).await;
+        assert_eq!(foreign.status, StatusCode::UNAUTHORIZED, "{}", foreign.body);
+    }
+    assert_eq!(accept(id, &token).await.status, StatusCode::OK);
+    let refused = accept(id, &token).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.retry_after, "1");
+    // The control: another job has a bucket of its own.
+    assert_eq!(accept(other, &other_token).await.status, StatusCode::OK);
+}
+
+/// Both requests for upload grants, the user API's and the job API's, take at most 1,000 contents,
+/// as an acceptance takes at most 1,000 uploads (issue #502).
+#[tokio::test]
+async fn refuses_more_than_a_thousand_contents_in_one_request_for_grants() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "bot", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let contents = |count: usize| {
+        (0..count)
+            .map(|index| json!({"address": Address::of(index.to_string().as_bytes()).to_string(), "size": 1}))
+            .collect::<Vec<Value>>()
+    };
+    let draft = |count: usize| {
+        let (api, ada) = (&api, &ada);
+        async move {
+            api.post(
+                "/v1/orgs/acme/repos/app/uploads",
+                ada,
+                json!({"draft": "work", "contents": contents(count)}),
+            )
+            .await
+        }
+    };
+    let job = |count: usize| {
+        let (api, token) = (&api, &token);
+        async move {
+            api.post(
+                &format!("/v1/job/{id}/uploads"),
+                token,
+                json!({"files": contents(count)}),
+            )
+            .await
+        }
+    };
+
+    for refused in [draft(1001).await, job(1001).await] {
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            refused.body["detail"]
+        );
+        assert!(
+            refused.body["detail"].as_str().unwrap().contains("1000"),
+            "{}",
+            refused.body["detail"]
+        );
+    }
+    // The control: a thousand are granted.
+    for granted in [draft(1000).await, job(1000).await] {
+        assert_eq!(granted.status, StatusCode::OK, "{}", granted.body["detail"]);
+        assert_eq!(granted.body["grants"].as_array().unwrap().len(), 1000);
+    }
+}
+
+/// A runner's report of a check's job that names files the job left is refused, so that the
+/// runner learns they would be lost: only the job agent uploads and reports them, over the job
+/// API; and the runner API grants no uploads (issue #502).
+#[tokio::test]
+async fn refuses_a_runners_report_of_a_check_that_names_files_and_grants_a_runner_no_upload() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "bot", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let made = api.upload_for_job(&token, "acme", id, "made\n").await;
+    let result = format!("/v1/runner/jobs/{id}/result");
+    let passed = |field: &str| {
+        let mut body = json!({"status": "passed", "exit_code": 0, "output_tail": ""});
+        if !field.is_empty() {
+            body[field] = json!([{"path": "out", "address": made, "executable": false}]);
+        }
+        body
+    };
+
+    for field in ["outputs", "caches"] {
+        let refused = api.post(&result, &runner, passed(field)).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{field}: {}",
+            refused.body
+        );
+        assert!(
+            refused.body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("job agent"),
+            "{}",
+            refused.body
+        );
+    }
+    let uploads = api
+        .post(
+            &format!("/v1/runner/jobs/{id}/uploads"),
+            &runner,
+            json!({"files": [{"address": made, "size": 5}]}),
+        )
+        .await;
+    assert_eq!(uploads.status, StatusCode::NOT_FOUND, "{}", uploads.body);
+
+    // Control: a report that names none is taken.
+    let taken = api.post(&result, &runner, passed("")).await;
+    assert_eq!(taken.status, StatusCode::NO_CONTENT, "{}", taken.body);
+}
+
+/// A runner's report of a run that names files the run left is refused, as a check's is.
+#[tokio::test]
+async fn refuses_a_runners_report_of_a_run_that_names_files() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let runner = register_runner(&api, &ada, "bot", &[]).await;
+    let (id, token) = claimed_run(&api, &ada, &runner).await;
+    let made = api.upload_for_job(&token, "acme", id, "made\n").await;
+    let result = format!("/v1/runner/jobs/{id}/result");
+
+    for field in ["outputs", "caches"] {
+        let mut report = run_report(json!([]));
+        report[field] = json!([{"path": "out/a", "address": made, "executable": false}]);
+        let refused = api.post(&result, &runner, report).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{field}: {}",
+            refused.body
+        );
+    }
+    let held = api.get(&format!("{RUNS}/runs/{id}"), &ada).await;
+    assert_eq!(held.body["state"], "running", "{}", held.body);
+
+    // Control: a report that names none is taken.
+    let taken = api.post(&result, &runner, run_report(json!([]))).await;
+    assert_eq!(taken.status, StatusCode::NO_CONTENT, "{}", taken.body);
+}
+
 #[tokio::test]
 async fn refuses_an_exit_code_that_does_not_fit_the_outcome() {
     let api = Api::new();
     let ada = api.token("ada");
     api.repository(&ada, "acme").await;
     let runner = register_runner(&api, &ada, "bot", &[]).await;
-    let id = claimed_run(&api, &ada, &runner).await;
+    let (id, _) = claimed_run(&api, &ada, &runner).await;
     let result = format!("/v1/runner/jobs/{id}/result");
 
     let mut exited = run_report(json!([]));

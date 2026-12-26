@@ -93,13 +93,10 @@ impl World {
     /// Runs `ch run` with `arguments` in the view while the runner reports `report` after
     /// `during` has run.
     async fn run_with(&self, arguments: &[&str], report: Report, during: impl FnOnce()) -> Run {
-        let owner = self.server.token("ada");
         let runner = async {
             let claimed = self.server.claim_run(&self.runner).await;
             during();
-            self.server
-                .report_run(&claimed, &owner, &self.org, &report)
-                .await;
+            self.server.report_run(&claimed, &report).await;
         };
         let (run, ()) = tokio::join!(at(&self.ada, self.view.path(), arguments), runner);
         run
@@ -205,14 +202,10 @@ async fn exits_123_and_leaves_the_view_when_the_workspace_moved_during_the_run()
     let ada = &world.ada;
     let source = common::file(b"elsewhere\n");
     let run = {
-        let owner = world.server.token("ada");
         let runner = async {
             let claimed = world.server.claim_run(&world.runner).await;
             ada.ok(&["put", "moved.txt", &source]).await;
-            world
-                .server
-                .report_run(&claimed, &owner, &world.org, &report)
-                .await;
+            world.server.report_run(&claimed, &report).await;
         };
         let (run, ()) = tokio::join!(at(ada, world.view.path(), &["run", "--", "make"]), runner);
         run

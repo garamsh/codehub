@@ -8,10 +8,12 @@ use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::Precondition;
 use app::domain::source::file::{File, FileKind};
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::object_store::{Grant, GrantMethod};
 use app::port::driving::source::chunk_download::ChunkDownload;
 use app::port::driving::source::source_control::{FileBlame, Landing, Walk};
+use app::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -19,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
 use crate::extract::{Authenticated, Body, Params, Queried, find, parse};
-use crate::problem::Problem;
+use crate::overload::Accepter;
+use crate::problem::{Problem, UPGRADE};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,6 +106,106 @@ pub(crate) fn chunk_bodies(chunks: Vec<ChunkDownload>) -> Vec<ChunkBody> {
 pub struct UploadBody {
     address: String,
     size: u64,
+}
+
+impl UploadBody {
+    pub(crate) fn upload(&self) -> Result<Upload, Problem> {
+        Ok(Upload {
+            address: parse("address", &self.address)?,
+            size: self.size,
+        })
+    }
+}
+
+/// An upload request: the draft the contents are for and the contents, or, from a client older
+/// than ADR 0113, one object, which is refused with what to do.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum UploadsRequestBody {
+    Current {
+        draft: String,
+        contents: Vec<UploadBody>,
+    },
+    Earlier {
+        #[expect(dead_code, reason = "only its presence tells an earlier request")]
+        address: String,
+    },
+}
+
+/// What a holder is told of the contents it asked to upload: a grant for each it holds not, and
+/// those it holds.
+#[derive(Serialize)]
+pub struct UploadGrantsBody {
+    grants: Vec<UploadGrantBody>,
+    held: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct UploadGrantBody {
+    address: String,
+    upload: String,
+    grant: GrantBody,
+}
+
+impl From<Vec<UploadAnswer>> for UploadGrantsBody {
+    fn from(answers: Vec<UploadAnswer>) -> Self {
+        let mut body = Self {
+            grants: Vec::new(),
+            held: Vec::new(),
+        };
+        for answer in answers {
+            match answer {
+                UploadAnswer::Held(address) => body.held.push(address.to_string()),
+                UploadAnswer::Granted {
+                    address,
+                    upload,
+                    grant,
+                } => body.grants.push(UploadGrantBody {
+                    address: address.to_string(),
+                    upload: upload.to_string(),
+                    grant: grant.into(),
+                }),
+            }
+        }
+        body
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AcceptBody {
+    draft: String,
+    uploads: Vec<String>,
+}
+
+/// The uploads to accept.
+pub(crate) fn upload_ids(uploads: &[String]) -> Result<Vec<UploadId>, Problem> {
+    uploads
+        .iter()
+        .map(|upload| parse("upload", upload))
+        .collect()
+}
+
+/// How each upload of an acceptance was answered.
+#[derive(Serialize)]
+pub struct AcceptedBody {
+    accepted: Vec<String>,
+    missing: Vec<String>,
+}
+
+impl From<Vec<(UploadId, Acceptance)>> for AcceptedBody {
+    fn from(answers: Vec<(UploadId, Acceptance)>) -> Self {
+        let mut body = Self {
+            accepted: Vec::new(),
+            missing: Vec::new(),
+        };
+        for (upload, acceptance) in answers {
+            match acceptance {
+                Acceptance::Accepted(_) => body.accepted.push(upload.to_string()),
+                Acceptance::Missing => body.missing.push(upload.to_string()),
+            }
+        }
+        body
+    }
 }
 
 #[derive(Deserialize)]
@@ -243,19 +346,52 @@ pub fn now() -> i64 {
         })
 }
 
-pub async fn request_upload(
+pub async fn request_uploads(
     State(ports): State<Arc<ApiState>>,
     Authenticated(caller): Authenticated,
     Params((organisation, repository)): Params<(String, String)>,
-    Body(upload): Body<UploadBody>,
-) -> Result<Json<GrantBody>, Problem> {
+    Body(request): Body<UploadsRequestBody>,
+) -> Result<Json<UploadGrantsBody>, Problem> {
+    let UploadsRequestBody::Current { draft, contents } = request else {
+        return Err(Problem::bad_request(UPGRADE));
+    };
     let repository = find(&ports, &caller, &organisation, &repository).await?;
-    let address = parse("address", &upload.address)?;
-    let grant = ports
+    let contents = contents
+        .iter()
+        .map(UploadBody::upload)
+        .collect::<Result<_, _>>()?;
+    let answers = ports
         .source_control
-        .request_upload(&caller, repository, address, upload.size)
+        .request_uploads(
+            &caller,
+            repository,
+            &parse("draft name", &draft)?,
+            contents,
+            now(),
+        )
         .await?;
-    Ok(Json(grant.into()))
+    Ok(Json(answers.into()))
+}
+
+pub async fn accept_uploads(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+    Body(request): Body<AcceptBody>,
+) -> Result<Json<AcceptedBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let draft = parse("draft name", &request.draft)?;
+    let uploads = upload_ids(&request.uploads)?;
+    ports
+        .limits
+        .accepts
+        .admit(&Accepter::Draft(caller.principal().id(), repository))
+        .map_err(Problem::rate_limited)?;
+    let answers = ports
+        .source_control
+        .accept_uploads(&caller, repository, &draft, uploads, now())
+        .await?;
+    Ok(Json(answers.into()))
 }
 
 pub async fn stage_file(

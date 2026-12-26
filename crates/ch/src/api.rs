@@ -12,8 +12,9 @@ use crate::wire::{
     Access, Blame, Checks, Created, Deleted, Description, Diff, File, Files, Grant, History,
     Landed, Landing, ListedRef, Member, NewName, NewPool, NewRunner, Plan, Pool, PoolRules, Pools,
     Principal, PutReleaseRef, Ref, RefList, Repository, Run, RunFiles, Runner, Runners, Snapshot,
-    StagedFile, StartRun, TransferGrant, TransferMethod, Upload, Workspace,
+    StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants, Workspace,
 };
+use crate::wire::{DraftAcceptance, DraftUploads};
 
 /// Percent-encodes `text` for use as a URL path segment or a form value.
 #[must_use]
@@ -34,6 +35,12 @@ pub fn encode(text: &str) -> String {
 fn encode_path(path: &str) -> String {
     path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
+
+/// How many times an acceptance is asked where the server answers that it is busy.
+pub const ACCEPT_TRIES: u32 = 5;
+
+/// The longest `Retry-After` an acceptance waits for, in seconds.
+const MAX_RETRY_AFTER: u64 = 30;
 
 /// The API of one server, called with one token.
 pub struct Api<'a> {
@@ -279,19 +286,60 @@ impl<'a> Api<'a> {
         }
     }
 
-    /// Asks for a grant to upload an object.
+    /// Asks for grants to upload `uploads` for its draft (ADR 0113).
     ///
     /// # Errors
     ///
     /// Fails where the request or the server's answer fails.
-    pub async fn request_upload(
+    pub async fn request_uploads(
         &self,
         repository: &RepositoryRef,
-        upload: &Upload,
-    ) -> Result<TransferGrant, Failure> {
+        uploads: &DraftUploads,
+    ) -> Result<UploadGrants, Failure> {
         let path = format!("{}/uploads", repo_path(repository));
-        self.call(Method::POST, &path, Some(upload), Operation::Other)
+        self.call(Method::POST, &path, Some(uploads), Operation::Other)
             .await
+    }
+
+    /// Has the server accept `acceptance`'s uploads for its draft (ADR 0113). An answer of 429 or
+    /// 503 is asked again, after the `Retry-After` it names, up to [`ACCEPT_TRIES`] times.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn accept_uploads(
+        &self,
+        repository: &RepositoryRef,
+        acceptance: &DraftAcceptance,
+    ) -> Result<UploadAcceptance, Failure> {
+        let path = format!("{}/uploads/accept", repo_path(repository));
+        let mut tries = 1;
+        loop {
+            let response = self
+                .build(Method::POST, &path, Some(acceptance))
+                .send()
+                .await?;
+            let status = response.status();
+            let busy = matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            if !busy || tries == ACCEPT_TRIES {
+                return Ok(Self::accept(response, Operation::Other)
+                    .await?
+                    .json()
+                    .await?);
+            }
+            let wait = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(1)
+                .min(MAX_RETRY_AFTER);
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            tries += 1;
+        }
     }
 
     /// Stages `file` at `path` in `draft`.

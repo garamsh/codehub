@@ -19,8 +19,10 @@ use crate::port::driven::checks::runner_registry::RunnerRegistry;
 use crate::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::source::changeset_log::ChangesetLog;
 use crate::port::driven::source::collection_marks::CollectionMarks;
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
+use crate::port::driven::source::incoming_uploads::IncomingUploads;
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::source::release_refs::ReleaseRefs;
 use crate::port::driven::tenancy::directory_changes::DirectoryChanges;
@@ -47,6 +49,10 @@ use crate::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesS
 pub struct Assembly {
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// The store's `incoming/`, where uploads go until they are accepted (ADR 0113).
+    pub incoming: Arc<dyn IncomingUploads>,
+    /// Who holds what each accepted upload brought.
+    pub holds: Arc<dyn ContentHolds>,
     /// Holds the collection marks, which every reference to an object and every object the
     /// services write is kept from collection by (ADR 0083).
     pub marks: Arc<dyn CollectionMarks>,
@@ -172,6 +178,8 @@ impl Assembly {
         SourceControlService::new(
             SourceControlAdapters {
                 objects: Arc::clone(&self.objects),
+                incoming: Arc::clone(&self.incoming),
+                holds: Arc::clone(&self.holds),
                 log: Arc::clone(&self.log),
                 derived: Arc::clone(&self.derived),
                 drafts: Arc::clone(&self.drafts),
@@ -235,6 +243,8 @@ impl Assembly {
                 planning: Arc::clone(&self.planning),
                 cache_refs: Arc::clone(&self.cache_refs),
                 objects: Arc::clone(&self.objects),
+                incoming: Arc::clone(&self.incoming),
+                holds: Arc::clone(&self.holds),
                 derived: Arc::clone(&self.derived),
                 log: Arc::clone(&self.log),
                 drafts: Arc::clone(&self.drafts),

@@ -1,7 +1,7 @@
 //! The jobs driving port, served by the runner registry, the job queue, the check planning, the
 //! cache refs, the object store, derived data and the changeset log it is given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::domain::access::principal::Caller;
@@ -21,6 +21,7 @@ use crate::domain::source::encoding::DecodeError;
 use crate::domain::source::file::File;
 use crate::domain::source::path::{Path, PathError, Prefix};
 use crate::domain::source::tree::{Tree, derive};
+use crate::domain::source::upload::{HeldBy, UploadId};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
@@ -33,23 +34,29 @@ use crate::port::driven::checks::job_queue::{
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
 use crate::port::driven::source::changeset_log::ChangesetLog;
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
+use crate::port::driven::source::incoming_uploads::IncomingUploads;
 use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::access::AccessError;
 use crate::port::driving::checks::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::checks::jobs::{
-    Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadGrant,
+    Claimed, ClaimedFile, ClaimedRun, Jobs, JobsError, Upload, UploadAnswer,
 };
 use crate::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use crate::port::driving::source::upload::Acceptance;
 use crate::use_case::checks::cache_refs::{AdvancePorts, advance};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::run_jobs::RunJobs;
 use crate::use_case::checks::secrets::JobSecretVault;
 use crate::use_case::checks::tree_checks::{Files, Resolved, resolve, walk_files};
 use crate::use_case::source::kept_objects::KeptObjects;
-use crate::use_case::source::stored_file::{self, chunk_downloads, first_defect};
+use crate::use_case::source::stored_file::{
+    self, Nameable, chunk_addresses, chunk_downloads, first_defect,
+};
+use crate::use_case::source::upload::{UploadPorts, accept, grant_uploads};
 
 /// The driven ports the jobs are built over.
 pub struct JobsAdapters {
@@ -63,6 +70,10 @@ pub struct JobsAdapters {
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// The store's `incoming/`, where uploads go until they are accepted.
+    pub incoming: Arc<dyn IncomingUploads>,
+    /// Who holds what each accepted upload brought.
+    pub holds: Arc<dyn ContentHolds>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
     /// Stores changesets and `last-green`.
@@ -100,6 +111,8 @@ pub struct JobsService {
     planning: Arc<dyn CheckPlanning>,
     cache_refs: Arc<dyn CacheRefs>,
     objects: Arc<dyn ObjectStore>,
+    incoming: Arc<dyn IncomingUploads>,
+    holds: Arc<dyn ContentHolds>,
     derived: Arc<dyn DerivedData>,
     log: Arc<dyn ChangesetLog>,
     checks: Arc<PostLandChecks>,
@@ -151,6 +164,8 @@ impl JobsService {
             planning,
             cache_refs,
             objects,
+            incoming,
+            holds,
             derived,
             log,
             drafts,
@@ -167,6 +182,7 @@ impl JobsService {
             authorisation,
             Arc::clone(&directory),
             principals,
+            Arc::clone(&holds),
         );
         Self {
             registry,
@@ -174,6 +190,8 @@ impl JobsService {
             planning,
             cache_refs,
             objects,
+            incoming,
+            holds,
             derived,
             log,
             checks,
@@ -314,6 +332,21 @@ pub(crate) async fn store_tree(
     Ok(derived.root)
 }
 
+/// The contents of `files` and each of their chunks: what a job sent them may name without holding
+/// it (ADR 0113). Only the chunk lists are read; nothing is asked of any other object.
+pub(crate) async fn sent(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    files: impl IntoIterator<Item = File>,
+) -> Result<BTreeSet<Address>, ObjectStoreError> {
+    let mut sent = BTreeSet::new();
+    for file in files {
+        sent.insert(file.content);
+        sent.extend(chunk_addresses(objects, repository, file).await?);
+    }
+    Ok(sent)
+}
+
 /// `file` at `path`, with its size and grants to download it.
 pub(crate) async fn claimed_file(
     objects: &dyn ObjectStore,
@@ -335,25 +368,46 @@ pub(crate) async fn claimed_file(
 }
 
 impl JobsService {
-    /// Grants uploads of those of `files` that `repository`'s store lacks.
+    /// The ports uploads are granted and accepted through.
+    fn uploads(&self) -> UploadPorts {
+        UploadPorts {
+            incoming: Arc::clone(&self.incoming),
+            objects: Arc::clone(&self.objects),
+            marks: Arc::clone(&self.marks),
+            holds: Arc::clone(&self.holds),
+        }
+    }
+
+    /// What `job` of `repository` is told of each of `files`, in their order and once each:
+    /// what it was sent, `sent`, or holds is not granted again, and is held from now, so that it
+    /// may be reported after a cache ref moves away from it; every other is granted an upload of
+    /// its own for a job to send (ADR 0113).
     async fn grants(
         &self,
         repository: RepositoryId,
+        job: JobId,
+        sent: &BTreeSet<Address>,
         files: Vec<Upload>,
-    ) -> Result<Vec<UploadGrant>, JobsError> {
-        let mut grants = Vec::new();
-        for file in files {
-            if !self.objects.exists(repository, file.address).await? {
-                grants.push(UploadGrant {
-                    address: file.address,
-                    grant: self
-                        .objects
-                        .upload_grant(repository, file.address, file.size, Holder::Job)
-                        .await?,
-                });
-            }
-        }
-        Ok(grants)
+        now: i64,
+    ) -> Result<Vec<UploadAnswer>, JobsError> {
+        Ok(grant_uploads(
+            &self.uploads(),
+            repository,
+            &HeldBy::Job(job),
+            sent,
+            Holder::Job,
+            &files,
+            self.max_file_size,
+            now,
+        )
+        .await?)
+    }
+
+    /// What `held`, a running check's job, was sent: the files it is granted, and each chunk of
+    /// them.
+    async fn sent(&self, held: &Job) -> Result<BTreeSet<Address>, JobsError> {
+        let granted = self.granted(held).await?;
+        Ok(sent(&*self.objects, held.repository, granted.into_values()).await?)
     }
 
     /// Ends `held`, a running check's job, with `result` and the files it left.
@@ -460,23 +514,30 @@ impl JobsService {
         Ok(files)
     }
 
-    /// Whether every file of `produced` may enter a tree, its content in the object store.
-    async fn stored(
-        &self,
-        repository: RepositoryId,
-        produced: &Produced,
-    ) -> Result<bool, JobsError> {
+    /// Whether every file of `produced` may enter a tree, its content in the object store and
+    /// one that `held` holds by an accepted upload or was sent (ADR 0113).
+    async fn stored(&self, held: &Job, produced: &Produced) -> Result<bool, JobsError> {
+        // A runner's report names no file, and is answered without reading what the job was sent.
+        if produced.outputs.is_empty() && produced.caches.is_empty() {
+            return Ok(true);
+        }
         let files = produced
             .outputs
             .iter()
             .chain(&produced.caches)
             .map(|file| (&file.path, file.file));
+        let nameable = Nameable {
+            holds: &*self.holds,
+            held_by: HeldBy::Job(held.id),
+            readable: self.sent(held).await?,
+        };
         Ok(first_defect(
             &*self.objects,
             &*self.marks,
-            repository,
+            held.repository,
             files,
             self.max_file_size,
+            &nameable,
         )
         .await?
         .is_none())
@@ -607,24 +668,6 @@ impl Jobs for JobsService {
         }
     }
 
-    async fn upload_grants(
-        &self,
-        caller: &Caller,
-        job: JobId,
-        files: Vec<Upload>,
-        now: i64,
-    ) -> Result<Vec<UploadGrant>, JobsError> {
-        let registrations = self.registrations(caller).await?;
-        self.expire(now).await?;
-        let runners = ids(&registrations);
-        let repository = match self.queue.held_run(RunId::new(job.value()), &runners).await {
-            Ok(run) => run.request.repository,
-            Err(JobQueueError::NotFound(_)) => self.queue.running(job, &runners).await?.repository,
-            Err(error) => return Err(error.into()),
-        };
-        self.grants(repository, files).await
-    }
-
     async fn report(
         &self,
         caller: &Caller,
@@ -649,7 +692,7 @@ impl Jobs for JobsService {
             held => held?,
         };
         let mut result = result;
-        if result.outcome == Outcome::Passed && !self.stored(held.repository, &produced).await? {
+        if result.outcome == Outcome::Passed && !self.stored(&held, &produced).await? {
             result.outcome = Outcome::Failed;
             result.output.extend_from_slice(
                 b"\ncodehub: a file the check left was not uploaded, so the check failed\n",
@@ -740,7 +783,32 @@ impl JobApi for JobsService {
         token: &JobToken,
         files: Vec<Upload>,
         now: i64,
-    ) -> Result<Vec<UploadGrant>, JobsError> {
+    ) -> Result<Vec<UploadAnswer>, JobsError> {
+        let claim = self.authorised(job, token, now).await?;
+        let (repository, sent) = match claim.kind {
+            JobKind::Check { .. } => {
+                let held = self.queue.running(job, &[claim.runner]).await?;
+                (held.repository, self.sent(&held).await?)
+            }
+            JobKind::Run => {
+                let run = self.queue.run(RunId::new(job.value())).await?;
+                (run.request.repository, self.runs.sent(&run).await?)
+            }
+        };
+        self.grants(repository, job, &sent, files, now).await
+    }
+
+    async fn authorise(&self, job: JobId, token: &JobToken, now: i64) -> Result<(), JobsError> {
+        self.authorised(job, token, now).await.map(|_| ())
+    }
+
+    async fn accept_uploads(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        uploads: Vec<UploadId>,
+        now: i64,
+    ) -> Result<Vec<(UploadId, Acceptance)>, JobsError> {
         let claim = self.authorised(job, token, now).await?;
         let repository = match claim.kind {
             JobKind::Check { .. } => self.queue.running(job, &[claim.runner]).await?.repository,
@@ -752,7 +820,14 @@ impl JobApi for JobsService {
                     .repository
             }
         };
-        self.grants(repository, files).await
+        Ok(accept(
+            &self.uploads(),
+            repository,
+            &HeldBy::Job(job),
+            &uploads,
+            now,
+        )
+        .await?)
     }
 
     async fn report_job(
@@ -775,7 +850,7 @@ impl JobApi for JobsService {
                 },
             ) => {
                 let held = self.queue.running(job, &runners).await?;
-                if !self.stored(held.repository, &produced).await? {
+                if !self.stored(&held, &produced).await? {
                     return Err(JobsError::Unstored);
                 }
                 let result = check_result(end, output);

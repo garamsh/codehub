@@ -46,3 +46,13 @@ async fn a_hold_accepted_again_keeps_the_later_time() {
 async fn a_repositorys_grants_and_holds_are_its_own() {
     uploads::a_repositorys_grants_and_holds_are_its_own::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_held_answer_takes_the_hold_anew_so_the_sweep_leaves_it() {
+    uploads::a_held_answer_takes_the_hold_anew_so_the_sweep_leaves_it::<Harness>().await;
+}
+
+#[tokio::test]
+async fn content_larger_than_one_acceptance_takes_is_refused_at_its_grant() {
+    uploads::content_larger_than_one_acceptance_takes_is_refused_at_its_grant::<Harness>().await;
+}

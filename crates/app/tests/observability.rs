@@ -115,15 +115,6 @@ impl ObjectStore for FailingStore {
     async fn exists(&self, _: RepositoryId, _: Address) -> Result<bool, ObjectStoreError> {
         Err(self.0.clone())
     }
-    async fn upload_grant(
-        &self,
-        _: RepositoryId,
-        _: Address,
-        _: u64,
-        _: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        Err(self.0.clone())
-    }
     async fn download_grant(
         &self,
         _: RepositoryId,
@@ -165,7 +156,7 @@ async fn an_object_store_backend_failure_counts_and_a_missing_object_does_not() 
     // A grant is signed here and sent nowhere: it is not a call to the store.
     assert!(
         failing
-            .upload_grant(repository, address, 1, Holder::Client)
+            .download_grant(repository, address, Holder::Client)
             .await
             .is_err()
     );
