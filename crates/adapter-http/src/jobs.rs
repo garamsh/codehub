@@ -12,9 +12,7 @@ use app::domain::checks::run::{NewRun, ObjectCounts, RunId, RunOutcome, RunRepor
 use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Path, Prefix};
-use app::port::driving::checks::jobs::{
-    Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload, UploadGrant,
-};
+use app::port::driving::checks::jobs::{Claimed, ClaimedCache, ClaimedFile, ClaimedRun, Upload};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -24,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{AuthenticatedRunner, Body, Params, Raw, parse};
 use crate::problem::Problem;
-use crate::source_control::{ChunkBody, GrantBody, chunk_bodies, now};
+use crate::source_control::{ChunkBody, GrantBody, UploadBody, chunk_bodies, now};
 
 #[derive(Serialize)]
 pub struct CheckBody {
@@ -268,10 +266,10 @@ pub struct ResultBody {
     /// The object counts, which a check's result is accepted with and does not keep.
     #[serde(default, rename = "objects")]
     _objects: Option<ObjectCountsBody>,
-    /// The files the command left under its outputs; absent where it left none.
+    /// Refused unless empty: the job agent reports the files a job left.
     #[serde(default)]
     outputs: Vec<ProducedBody>,
-    /// The files the command left under its caches; absent where it left none.
+    /// Refused unless empty, as `outputs` is.
     #[serde(default)]
     caches: Vec<ProducedBody>,
 }
@@ -341,7 +339,11 @@ pub struct RunReportBody {
     stdout: Option<StreamIn>,
     stderr: Option<StreamIn>,
     objects: ObjectCountsBody,
+    /// Refused unless empty: the job agent reports the files a run left.
+    #[serde(default)]
     outputs: Vec<ProducedBody>,
+    /// Refused unless empty, as `outputs` is.
+    #[serde(default)]
     caches: Vec<ProducedBody>,
     changes: Vec<ChangeIn>,
     refused: Vec<String>,
@@ -414,16 +416,8 @@ impl RunReportBody {
             stdout: self.stdout.map(StreamIn::stream).transpose()?,
             stderr: self.stderr.map(StreamIn::stream).transpose()?,
             objects: self.objects.counts(),
-            outputs: self
-                .outputs
-                .into_iter()
-                .map(ProducedBody::file)
-                .collect::<Result<_, _>>()?,
-            caches: self
-                .caches
-                .into_iter()
-                .map(ProducedBody::file)
-                .collect::<Result<_, _>>()?,
+            outputs: Vec::new(),
+            caches: Vec::new(),
             changes: self
                 .changes
                 .into_iter()
@@ -446,23 +440,6 @@ pub enum ReportBody {
 #[derive(Deserialize)]
 pub struct UploadsBody {
     files: Vec<UploadBody>,
-}
-
-#[derive(Deserialize)]
-pub struct UploadBody {
-    address: String,
-    size: u64,
-}
-
-#[derive(Serialize)]
-pub struct UploadGrantBody {
-    address: String,
-    grant: GrantBody,
-}
-
-#[derive(Serialize)]
-pub struct UploadGrantsBody {
-    grants: Vec<UploadGrantBody>,
 }
 
 pub async fn claim(
@@ -555,6 +532,19 @@ pub async fn held(
     }))
 }
 
+/// Refuses a runner's report that names files the job left: only the job agent uploads and
+/// reports those, over the job API, so that a runner is told they would be lost (issue #502).
+fn unproduced(outputs: &[ProducedBody], caches: &[ProducedBody]) -> Result<(), Problem> {
+    if outputs.is_empty() && caches.is_empty() {
+        Ok(())
+    } else {
+        Err(Problem::bad_request(
+            "a runner's report names no outputs or caches: the job agent uploads and reports \
+             the files a job left, over the job API",
+        ))
+    }
+}
+
 pub async fn report(
     State(ports): State<Arc<ApiState>>,
     AuthenticatedRunner(caller): AuthenticatedRunner,
@@ -564,6 +554,7 @@ pub async fn report(
     let result = match result {
         ReportBody::Check(result) => result,
         ReportBody::Run(report) => {
+            unproduced(&report.outputs, &report.caches)?;
             ports
                 .jobs
                 .report_run(&caller, RunId::new(job), report.report()?, now())
@@ -571,23 +562,12 @@ pub async fn report(
             return Ok(StatusCode::NO_CONTENT);
         }
     };
+    unproduced(&result.outputs, &result.caches)?;
     let outcome = match result.status {
         StatusBody::Passed => Outcome::Passed,
         StatusBody::Failed => Outcome::Failed,
         StatusBody::TimedOut => Outcome::TimedOut,
         StatusBody::Cancelled => Outcome::Cancelled,
-    };
-    let produced = Produced {
-        outputs: result
-            .outputs
-            .into_iter()
-            .map(ProducedBody::file)
-            .collect::<Result<_, _>>()?,
-        caches: result
-            .caches
-            .into_iter()
-            .map(ProducedBody::file)
-            .collect::<Result<_, _>>()?,
     };
     let result = JobResult {
         outcome,
@@ -596,49 +576,14 @@ pub async fn report(
     };
     ports
         .jobs
-        .report(&caller, JobId::new(job), result, produced, now())
+        .report(&caller, JobId::new(job), result, Produced::default(), now())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 impl UploadsBody {
     /// The files asked about.
-    pub(crate) fn files(self) -> Result<Vec<Upload>, Problem> {
-        self.files
-            .into_iter()
-            .map(|file| {
-                Ok(Upload {
-                    address: parse("address", &file.address)?,
-                    size: file.size,
-                })
-            })
-            .collect()
+    pub(crate) fn files(&self) -> Result<Vec<Upload>, Problem> {
+        self.files.iter().map(UploadBody::upload).collect()
     }
-}
-
-impl From<Vec<UploadGrant>> for UploadGrantsBody {
-    fn from(grants: Vec<UploadGrant>) -> Self {
-        Self {
-            grants: grants
-                .into_iter()
-                .map(|grant| UploadGrantBody {
-                    address: grant.address.to_string(),
-                    grant: grant.grant.into(),
-                })
-                .collect(),
-        }
-    }
-}
-
-pub async fn uploads(
-    State(ports): State<Arc<ApiState>>,
-    AuthenticatedRunner(caller): AuthenticatedRunner,
-    Params(job): Params<u64>,
-    Body(request): Body<UploadsBody>,
-) -> Result<Json<UploadGrantsBody>, Problem> {
-    let grants = ports
-        .jobs
-        .upload_grants(&caller, JobId::new(job), request.files()?, now())
-        .await?;
-    Ok(Json(grants.into()))
 }

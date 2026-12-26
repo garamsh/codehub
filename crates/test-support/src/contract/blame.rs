@@ -95,6 +95,8 @@ pub async fn a_second_blame_query_computes_nothing_new<H: Deployment>() {
     let source_control = SourceControlService::new(
         SourceControlAdapters {
             objects: assembly.objects,
+            incoming: assembly.incoming,
+            holds: assembly.holds,
             log: assembly.log,
             derived: recorded.clone(),
             drafts: assembly.drafts,

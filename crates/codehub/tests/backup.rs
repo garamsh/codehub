@@ -806,21 +806,6 @@ impl ObjectStore for SlowObjects {
         self.inner.exists(repository, address).await
     }
 
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: app::port::driven::source::object_store::Holder,
-    ) -> Result<
-        app::port::driven::source::object_store::Grant,
-        app::port::driven::source::object_store::ObjectStoreError,
-    > {
-        self.inner
-            .upload_grant(repository, address, size, holder)
-            .await
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,

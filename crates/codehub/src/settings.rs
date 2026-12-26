@@ -336,7 +336,7 @@ where
 pub enum Role {
     /// Serve the `/v1` user and agent API, except `/v1/runner/` and `/v1/job/`.
     Api(ApiOptions),
-    /// Serve `/v1/runner/` (claim, heartbeat, result and uploads) and the job API, `/v1/job/`.
+    /// Serve `/v1/runner/` (claim, heartbeat, result and release) and the job API, `/v1/job/`.
     RunnerApi(RunnerApiOptions),
     /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),
@@ -742,6 +742,10 @@ pub struct ListenOptions {
     /// The address to listen on; port 0 takes any free port.
     #[arg(long, env = "CODEHUB_LISTEN", default_value = "127.0.0.1:8080")]
     pub listen: SocketAddr,
+    /// The address `/metrics` is served on, alone; the listening address then answers it 404.
+    /// Where absent, the listening address serves it.
+    #[arg(long, env = "CODEHUB_METRICS_LISTEN")]
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 /// The database every role reaches.
@@ -1473,6 +1477,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) runner: Option<&'a RunnerOptions>,
     /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
     pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
+    /// The login module's settings, none for a role that runs no login module.
+    pub(crate) login: Option<&'a LoginOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1555,6 +1561,7 @@ impl<'a> Serving<'a> {
                  login module's",
             ));
         }
+        self.refuse_the_login_issuer(issuer)?;
         let audience = require(
             &tokens.job_token_audience,
             "--job-token-audience (CODEHUB_JOB_TOKEN_AUDIENCE)",
@@ -1589,6 +1596,20 @@ impl<'a> Serving<'a> {
             lifetime: tokens.job_token_lifetime_seconds,
             signer,
         }))
+    }
+
+    /// Refuses a job token issuer that is the login module's issuer, where this role runs the
+    /// module: the two would publish their discovery documents at one URL (ADR 0122). The login
+    /// issuer is compared without a trailing slash, as the job token issuer has none.
+    fn refuse_the_login_issuer(&self, issuer: &str) -> Result<(), Error> {
+        let login = self.login.and_then(|login| login.login_issuer.as_deref());
+        if login.is_some_and(|login| login.trim_end_matches('/') == issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer publishes \
+                 a discovery document of its own",
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
@@ -1935,6 +1956,7 @@ impl AllOptions {
             directory: Some(&self.directory),
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: Some(self.login.as_ref()),
         }
     }
 }
@@ -1952,6 +1974,7 @@ impl ApiOptions {
             directory: Some(&self.directory),
             runner: None,
             runner_mtls: None,
+            login: None,
         }
     }
 }
@@ -1969,6 +1992,7 @@ impl RunnerApiOptions {
             directory: None,
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: None,
         }
     }
 }
@@ -2072,6 +2096,7 @@ mod tests {
             },
             listen: ListenOptions {
                 listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+                metrics_listen: None,
             },
             database: DatabaseOptions {
                 postgres_url: postgres_url.to_owned(),
@@ -2223,6 +2248,8 @@ mod tests {
                 rate_limit_per_second: NonZeroU32::MIN,
                 rate_limit_burst: NonZeroU32::MIN,
                 rate_limit_scope: RateScope::Process,
+                accept_rate_per_second: NonZeroU32::MIN,
+                accept_rate_burst: NonZeroU32::MIN,
                 max_body_size: NonZeroUsize::MIN,
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
@@ -2442,7 +2469,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 122, "{all:?}");
+        assert_eq!(all.len(), 125, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2500,6 +2527,8 @@ mod tests {
         let overload_settings = [
             "rate-limit-per-second",
             "rate-limit-burst",
+            "accept-rate-per-second",
+            "accept-rate-burst",
             "rate-limit-scope",
             "max-body-size",
             "request-timeout-seconds",
@@ -3288,6 +3317,28 @@ mod tests {
         ] {
             assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
         }
+    }
+
+    #[test]
+    fn refuses_a_job_token_issuer_that_is_the_login_issuer() {
+        let refusal = |login: &str| {
+            let mut config = config("postgres://db.example/codehub");
+            config.login.login_issuer = Some(login.to_owned());
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_signer = SignerKind::Transit;
+            config
+                .serving()
+                .select()
+                .err()
+                .map(|error| error.to_string())
+        };
+        let same = "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer \
+                    publishes a discovery document of its own";
+        assert_eq!(refusal("https://codehub.example").as_deref(), Some(same));
+        assert_eq!(refusal("https://codehub.example/").as_deref(), Some(same));
+        // The control: a login module of another issuer starts.
+        assert_eq!(refusal("https://login.codehub.example"), None);
     }
 
     #[test]

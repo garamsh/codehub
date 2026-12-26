@@ -1,5 +1,7 @@
 //! Overload protection (ADR 0055): a token bucket per principal, a cap on the requests in flight,
-//! and the bound on how long a request may take.
+//! and the bound on how long a request may take; and a token bucket per principal and repository,
+//! or per job, for the acceptance of uploads, which each make the server read and put content
+//! (issue #502).
 
 use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -8,6 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use app::domain::access::principal::PrincipalId;
+use app::domain::checks::job::JobId;
+use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance, Share};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
@@ -36,6 +40,8 @@ const OWN_BOUND: &[&str] = &[
 pub struct Limits {
     /// Admits the requests of each principal of the user API.
     pub rate: Admission,
+    /// Admits the acceptances of uploads.
+    pub accepts: AcceptRate,
     /// Counts the requests in flight.
     pub in_flight: InFlight,
     /// How long a request may take, `OWN_BOUND` routes aside.
@@ -44,15 +50,15 @@ pub struct Limits {
     pub body_bytes: usize,
 }
 
-/// A token bucket per principal, kept in this process only.
-struct RateLimiter {
+/// A token bucket per key, a principal by default, kept in this process only.
+struct RateLimiter<K = PrincipalId> {
     per_second: f64,
     burst: f64,
-    state: Mutex<Buckets>,
+    state: Mutex<Buckets<K>>,
 }
 
-struct Buckets {
-    by_principal: HashMap<PrincipalId, Bucket>,
+struct Buckets<K> {
+    by_key: HashMap<K, Bucket>,
     swept: Instant,
 }
 
@@ -70,37 +76,37 @@ impl Bucket {
     }
 }
 
-impl RateLimiter {
-    /// A limiter that refills each principal's bucket by `per_second` tokens a second up to
-    /// `burst`, which a principal that has not called starts with.
+impl<K: Eq + std::hash::Hash + Clone> RateLimiter<K> {
+    /// A limiter that refills each key's bucket by `per_second` tokens a second up to `burst`,
+    /// which a key that has not called starts with.
     fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
         Self {
             per_second: f64::from(per_second.get()),
             burst: f64::from(burst.get()),
             state: Mutex::new(Buckets {
-                by_principal: HashMap::new(),
+                by_key: HashMap::new(),
                 swept: Instant::now(),
             }),
         }
     }
 
-    /// Takes one token of `principal`'s bucket, or answers the whole seconds until there is one.
-    fn admit(&self, principal: &PrincipalId) -> Result<(), u64> {
-        self.admit_at(principal, Instant::now())
+    /// Takes one token of `key`'s bucket, or answers the whole seconds until there is one.
+    fn admit(&self, key: &K) -> Result<(), u64> {
+        self.admit_at(key, Instant::now())
     }
 
-    fn admit_at(&self, principal: &PrincipalId, now: Instant) -> Result<(), u64> {
+    fn admit_at(&self, key: &K, now: Instant) -> Result<(), u64> {
         let mut buckets = lock(&self.state);
         let full_after = Duration::from_secs_f64(self.burst / self.per_second);
         if now.saturating_duration_since(buckets.swept) >= full_after {
             // A bucket idle for a whole refill is full again, which is what an absent one is.
             let (per_second, burst) = (self.per_second, self.burst);
             buckets
-                .by_principal
+                .by_key
                 .retain(|_, bucket| bucket.at(now, per_second, burst) < burst);
             buckets.swept = now;
         }
-        let bucket = buckets.by_principal.entry(*principal).or_insert(Bucket {
+        let bucket = buckets.by_key.entry(key.clone()).or_insert(Bucket {
             tokens: self.burst,
             refilled: now,
         });
@@ -119,6 +125,37 @@ impl RateLimiter {
             let wait = ((1.0 - tokens) / self.per_second).ceil();
             Err((wait as u64).max(RETRY_AFTER_SECONDS))
         }
+    }
+}
+
+/// Who accepts uploads, whose acceptances one bucket counts.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Accepter {
+    /// A principal of the user API, in one repository.
+    Draft(PrincipalId, RepositoryId),
+    /// A job's agent, whose job is of one repository.
+    Job(JobId),
+}
+
+/// A token bucket per principal and repository, and per job, for the acceptances of uploads, kept in
+/// this process only: with several server processes a caller is admitted that many times as
+/// often.
+pub struct AcceptRate {
+    limiter: RateLimiter<Accepter>,
+}
+
+impl AcceptRate {
+    /// Acceptances at `per_second` a second for each, after `burst` at once.
+    #[must_use]
+    pub fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
+        Self {
+            limiter: RateLimiter::new(per_second, burst),
+        }
+    }
+
+    /// Takes one acceptance of `accepter`'s, or answers the whole seconds until there is one.
+    pub(crate) fn admit(&self, accepter: &Accepter) -> Result<(), u64> {
+        self.limiter.admit(accepter)
     }
 }
 
@@ -369,7 +406,7 @@ mod tests {
             per_second,
             burst,
             state: Mutex::new(Buckets {
-                by_principal: HashMap::new(),
+                by_key: HashMap::new(),
                 swept: Instant::now(),
             }),
         }
@@ -434,8 +471,8 @@ mod tests {
         let _ = limiter.admit_at(&principal(2), start + Duration::from_secs(10));
 
         let buckets = lock(&limiter.state);
-        assert_eq!(buckets.by_principal.len(), 1);
-        assert!(buckets.by_principal.contains_key(&principal(2)));
+        assert_eq!(buckets.by_key.len(), 1);
+        assert!(buckets.by_key.contains_key(&principal(2)));
     }
 
     #[test]

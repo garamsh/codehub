@@ -2,11 +2,11 @@
 //! chunks and the list that names them above that (ADR 0082). A chunked file is held in memory one
 //! chunk at a time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use layout_rule::entry::HeldBack;
@@ -18,7 +18,7 @@ use crate::cache::Cache;
 use crate::command::{Context, address, digest_address};
 use crate::failure::Failure;
 use crate::state::RepositoryRef;
-use crate::wire::{FileChunk, TransferGrant, Upload};
+use crate::wire::{DraftAcceptance, DraftUploads, FileChunk, TransferGrant, Upload, UploadGrant};
 
 /// What names a file's content.
 #[derive(Debug)]
@@ -63,102 +63,290 @@ pub(crate) fn identify_file(path: &Path) -> Result<Identity, Failure> {
         .map_err(|error| failure(path, &error))
 }
 
-/// Where uploads go.
+/// How many uploads one acceptance names at most, as the server takes.
+const ACCEPT_LIMIT: usize = 1000;
+
+/// How many bytes one batch sends at most: its grants last 15 minutes, which a slow link sends
+/// this much in, where the 256 MiB the server takes would outlast them.
+const BATCH_BYTES: u64 = 64 << 20;
+
+/// Where an object's bytes are read from when it is sent.
+enum Source {
+    /// Bytes held in memory.
+    Bytes(Vec<u8>),
+    /// `length` bytes of the file at `path`, from `offset`.
+    File {
+        path: PathBuf,
+        offset: u64,
+        length: u64,
+    },
+}
+
+/// An object to send, by its address.
+struct Pending {
+    address: String,
+    size: u64,
+    source: Source,
+}
+
+impl Pending {
+    /// The object's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the file no longer holds them.
+    fn read(&self) -> Result<Vec<u8>, Failure> {
+        let bytes = match &self.source {
+            Source::Bytes(bytes) => bytes.clone(),
+            Source::File {
+                path,
+                offset,
+                length,
+            } => {
+                let changed = || {
+                    Failure::Other(format!(
+                        "{} changed while it was being read; run the command again",
+                        path.display()
+                    ))
+                };
+                let mut file = File::open(path).map_err(|error| failure(path, &error))?;
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut bytes = vec![0; usize::try_from(*length).map_err(|_| changed())?];
+                match file.read_exact(&mut bytes) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                        return Err(changed());
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                if address(&bytes) != self.address {
+                    return Err(changed());
+                }
+                bytes
+            }
+        };
+        Ok(bytes)
+    }
+}
+
+/// Where uploads go: the objects of the files added are sent by [`Store::send`], for the draft
+/// `draft`, and each upload is accepted before it is recorded (ADR 0113).
 pub(crate) struct Store<'a> {
     pub(crate) context: &'a Context,
     pub(crate) api: &'a Api<'a>,
     pub(crate) repository: &'a RepositoryRef,
+    pub(crate) draft: &'a str,
+    pending: Vec<Pending>,
 }
 
-impl Store<'_> {
-    async fn put(&self, bytes: Vec<u8>) -> Result<(), Failure> {
-        self.context.cache.keep(Address::of(&bytes), &bytes);
-        let upload = Upload {
-            address: address(&bytes),
-            size: bytes.len() as u64,
-        };
-        let grant = self.api.request_upload(self.repository, &upload).await?;
-        transfer(&self.context.http, &grant, bytes).await?;
-        Ok(())
+impl<'a> Store<'a> {
+    pub(crate) const fn new(
+        context: &'a Context,
+        api: &'a Api<'a>,
+        repository: &'a RepositoryRef,
+        draft: &'a str,
+    ) -> Self {
+        Self {
+            context,
+            api,
+            repository,
+            draft,
+            pending: Vec::new(),
+        }
     }
 
-    /// Uploads the file at `path`, which `identity` named, leaving out the chunks in `held`: the
-    /// ones the server already keeps.
+    /// Adds the file at `path`, which `identity` named, leaving out the chunks in `held`: the
+    /// ones the draft may record already, as those of the file it holds at that path. Its bytes are
+    /// read again when they are sent, and checked against `identity`.
     ///
     /// # Errors
     ///
-    /// Fails where the file no longer holds what `identity` named, or an upload fails.
-    pub(crate) async fn upload_file(
-        &self,
+    /// Fails where the file cannot be read.
+    pub(crate) fn add_file(
+        &mut self,
         path: &Path,
         identity: &Identity,
-        held: BTreeSet<[u8; 32]>,
-    ) -> Result<(), Failure> {
-        let file = File::open(path).map_err(|error| failure(path, &error))?;
-        self.upload(file, identity, held).await?.ok_or_else(|| {
-            Failure::Other(format!(
-                "{} changed while it was being read; run the command again",
-                path.display()
-            ))
-        })
-    }
-
-    /// Uploads `bytes` and says what names them, leaving out the chunks in `held`.
-    ///
-    /// # Errors
-    ///
-    /// Fails where an upload fails.
-    pub(crate) async fn upload_bytes(
-        &self,
-        bytes: &[u8],
-        held: BTreeSet<[u8; 32]>,
-    ) -> Result<Identity, Failure> {
-        let identity = identify(bytes, bytes.len() as u64)
-            .map_err(|error| Failure::Other(format!("cannot chunk the content: {error}")))?;
-        self.upload(Cursor::new(bytes), &identity, held)
-            .await?
-            .ok_or_else(|| {
-                Failure::Other("the content changed while it was uploaded".to_owned())
-            })?;
-        Ok(identity)
-    }
-
-    /// `None` where `source` no longer holds what `identity` named.
-    async fn upload(
-        &self,
-        mut source: impl Read + Seek,
-        identity: &Identity,
         mut held: BTreeSet<[u8; 32]>,
-    ) -> Result<Option<()>, Failure> {
+    ) -> Result<(), Failure> {
         let Some(list) = &identity.list else {
-            let mut bytes = Vec::new();
-            source.read_to_end(&mut bytes)?;
-            if address(&bytes) != identity.content {
-                return Ok(None);
-            }
-            self.put(bytes).await?;
-            return Ok(Some(()));
+            let length = fs::metadata(path)
+                .map_err(|error| failure(path, &error))?
+                .len();
+            self.pending.push(Pending {
+                address: identity.content.clone(),
+                size: length,
+                source: Source::File {
+                    path: path.to_owned(),
+                    offset: 0,
+                    length,
+                },
+            });
+            return Ok(());
         };
         for (offset, chunk) in list.placed() {
             if !held.insert(chunk.digest) {
                 continue;
             }
-            let mut bytes = vec![0; chunk.length as usize];
-            source.seek(SeekFrom::Start(offset))?;
-            match source.read_exact(&mut bytes) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-                Err(error) => return Err(error.into()),
-            }
-            if address(&bytes) != digest_address(chunk.digest) {
-                return Ok(None);
-            }
-            self.put(bytes).await?;
+            self.pending.push(Pending {
+                address: digest_address(chunk.digest),
+                size: u64::from(chunk.length),
+                source: Source::File {
+                    path: path.to_owned(),
+                    offset,
+                    length: u64::from(chunk.length),
+                },
+            });
         }
-        // The list goes last: the server refuses one that names a chunk it lacks.
-        self.put(list.encode()).await?;
-        Ok(Some(()))
+        self.add_list(list);
+        Ok(())
     }
+
+    /// Adds `bytes` and says what names them, leaving out the chunks in `held`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the bytes cannot be chunked.
+    pub(crate) fn add_bytes(
+        &mut self,
+        bytes: &[u8],
+        mut held: BTreeSet<[u8; 32]>,
+    ) -> Result<Identity, Failure> {
+        let identity = identify(bytes, bytes.len() as u64)
+            .map_err(|error| Failure::Other(format!("cannot chunk the content: {error}")))?;
+        let Some(list) = &identity.list else {
+            self.pending.push(Pending {
+                address: identity.content.clone(),
+                size: bytes.len() as u64,
+                source: Source::Bytes(bytes.to_vec()),
+            });
+            return Ok(identity);
+        };
+        for (offset, chunk) in list.placed() {
+            if !held.insert(chunk.digest) {
+                continue;
+            }
+            let start = usize::try_from(offset).ok();
+            let end = start.and_then(|start| start.checked_add(chunk.length as usize));
+            let Some(part) = start
+                .zip(end)
+                .and_then(|(start, end)| bytes.get(start..end))
+            else {
+                return Err(Failure::Other(
+                    "the content changed while it was uploaded".to_owned(),
+                ));
+            };
+            self.pending.push(Pending {
+                address: digest_address(chunk.digest),
+                size: u64::from(chunk.length),
+                source: Source::Bytes(part.to_vec()),
+            });
+        }
+        self.add_list(list);
+        Ok(identity)
+    }
+
+    fn add_list(&mut self, list: &ChunkList) {
+        let encoded = list.encode();
+        self.pending.push(Pending {
+            address: address(&encoded),
+            size: encoded.len() as u64,
+            source: Source::Bytes(encoded),
+        });
+    }
+
+    /// Sends what was added and is not held: asks for grants, uploads under them and has the
+    /// server accept the uploads, a batch at a time ([`batches`]), so that a snapshot of many files
+    /// makes few acceptances. Each object is kept in the cache.
+    ///
+    /// # Errors
+    ///
+    /// Fails where a file no longer holds what was added, a call or an upload fails, or the server
+    /// does not accept an upload.
+    pub(crate) async fn send(&mut self) -> Result<(), Failure> {
+        for batch in batches(std::mem::take(&mut self.pending)) {
+            self.send_batch(batch).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, batch: Vec<Pending>) -> Result<(), Failure> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let request = DraftUploads {
+            draft: self.draft.to_owned(),
+            contents: batch
+                .iter()
+                .map(|object| Upload {
+                    address: object.address.clone(),
+                    size: object.size,
+                })
+                .collect(),
+        };
+        let answer = self.api.request_uploads(self.repository, &request).await?;
+        let mut grants: BTreeMap<String, UploadGrant> = answer
+            .grants
+            .into_iter()
+            .map(|grant| (grant.address.clone(), grant))
+            .collect();
+        let mut uploads = Vec::new();
+        for object in &batch {
+            let bytes = object.read()?;
+            self.context.cache.keep(Address::of(&bytes), &bytes);
+            if let Some(grant) = grants.remove(&object.address) {
+                transfer(&self.context.http, &grant.grant, bytes).await?;
+                uploads.push((grant.upload, grant.address));
+            }
+        }
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        let acceptance = DraftAcceptance {
+            draft: self.draft.to_owned(),
+            uploads: uploads.iter().map(|(upload, _)| upload.clone()).collect(),
+        };
+        let accepted = self
+            .api
+            .accept_uploads(self.repository, &acceptance)
+            .await?;
+        let accepted: BTreeSet<String> = accepted.accepted.into_iter().collect();
+        match uploads
+            .into_iter()
+            .find(|(upload, _)| !accepted.contains(upload))
+        {
+            Some((_, address)) => Err(Failure::Other(format!(
+                "the server did not accept the upload of {address}; run the command again"
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `pending` once each by address, in batches of at most [`ACCEPT_LIMIT`] objects and
+/// [`BATCH_BYTES`]; an object larger than that is a batch of its own.
+fn batches(pending: Vec<Pending>) -> Vec<Vec<Pending>> {
+    let mut seen = BTreeSet::new();
+    let mut batches: Vec<Vec<Pending>> = Vec::new();
+    let mut bytes = 0_u64;
+    for object in pending {
+        if !seen.insert(object.address.clone()) {
+            continue;
+        }
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < ACCEPT_LIMIT
+                    && bytes.saturating_add(object.size) <= BATCH_BYTES =>
+            {
+                bytes = bytes.saturating_add(object.size);
+                batch.push(object);
+            }
+            Some(_) | None => {
+                bytes = object.size;
+                batches.push(vec![object]);
+            }
+        }
+    }
+    batches
 }
 
 /// Where a file's content can be downloaded.
@@ -319,4 +507,55 @@ pub(crate) async fn receive_link(
 
 fn failure(path: &Path, error: &io::Error) -> Failure {
     Failure::Other(format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(name: &str, size: u64) -> Pending {
+        Pending {
+            address: name.to_owned(),
+            size,
+            source: Source::Bytes(Vec::new()),
+        }
+    }
+
+    fn sizes(batches: &[Vec<Pending>]) -> Vec<Vec<u64>> {
+        batches
+            .iter()
+            .map(|batch| batch.iter().map(|object| object.size).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_holds_at_most_64_mib_once_each() {
+        let mib = 1 << 20;
+        let objects = vec![
+            pending("a", 40 * mib),
+            pending("b", 20 * mib),
+            pending("a", 40 * mib),
+            pending("c", 10 * mib),
+            pending("d", 100 * mib),
+            pending("e", mib),
+        ];
+        assert_eq!(
+            sizes(&batches(objects)),
+            [
+                vec![40 * mib, 20 * mib],
+                vec![10 * mib],
+                vec![100 * mib],
+                vec![mib]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_batch_names_at_most_a_thousand_objects() {
+        let objects = (0..1001)
+            .map(|index| pending(&index.to_string(), 1))
+            .collect();
+        let lengths: Vec<usize> = batches(objects).iter().map(Vec::len).collect();
+        assert_eq!(lengths, [1000, 1]);
+    }
 }

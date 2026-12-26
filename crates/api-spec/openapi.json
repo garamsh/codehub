@@ -1934,7 +1934,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/uploads": {
       "post": {
-        "summary": "Get a grant to upload an object's bytes to the object store.",
+        "summary": "Get grants to upload content for a draft, each to a key of the upload's own (ADR 0113).",
         "parameters": [
           {
             "name": "org",
@@ -1960,24 +1960,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Upload"
+                "$ref": "#/components/schemas/DraftUploads"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The grant.",
+            "description": "What the draft holds already, and a grant for each other content.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransferGrant"
+                  "$ref": "#/components/schemas/UploadGrants"
                 }
               }
             }
           },
           "400": {
-            "description": "A name, path, address or body is malformed.",
+            "description": "A name, address or body is malformed, or more than 1,000 contents are asked for at once. A body of a client older than this server, which uploads without having the upload accepted, is refused with a detail that says to upgrade the client.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2017,7 +2017,7 @@
             }
           },
           "413": {
-            "description": "The object is larger than the server accepts.",
+            "description": "A content is larger than the server accepts, or than one acceptance takes (256 MiB).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2028,6 +2028,128 @@
           },
           "500": {
             "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/repos/{repo}/uploads/accept": {
+      "post": {
+        "summary": "Accept uploads granted to a draft: their bytes are checked, put at the content's own key, and held by the draft (ADR 0113).",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftAcceptance"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Each upload, accepted or missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadAcceptance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, address, id or body is malformed, or more than 1,000 uploads or 256 MiB are asked to be accepted at once.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not write to the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller may not read the repository, or it does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller asked to accept uploads in this repository more often than the server takes; `Retry-After` says when to ask again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A sweep was removing the content of an upload just then; `Retry-After` says when to ask again.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2462,7 +2584,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/snapshot": {
       "post": {
-        "summary": "Apply changes to the caller's workspace all or none: each file's content must already be uploaded, the caller must be able to write every path, and where the body carries `if`, every precondition must hold (ADR 0103).",
+        "summary": "Apply changes to the caller's workspace all or none: each file's content must have been uploaded and accepted for the draft, or be readable to the caller at that path in the draft or its base (ADR 0113), the caller must be able to write every path, and where the body carries `if`, every precondition must hold (ADR 0103).",
         "parameters": [
           {
             "name": "org",
@@ -3418,7 +3540,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/files/{path}": {
       "put": {
-        "summary": "Stage a file, whose content is already uploaded, in the caller's draft; the draft is created on `main` as it stands if it does not exist. Where the body carries `if`, the file is staged only where every precondition holds (ADR 0103).",
+        "summary": "Stage a file, whose content was uploaded and accepted for the draft or is readable to the caller at that path in the draft or its base (ADR 0113), in the caller's draft; the draft is created on `main` as it stands if it does not exist. Where the body carries `if`, the file is staged only where every precondition holds (ADR 0103).",
         "parameters": [
           {
             "name": "org",
@@ -4589,100 +4711,6 @@
         "responses": {
           "204": {
             "description": "The result is recorded."
-          },
-          "400": {
-            "description": "A name, path, address, id or body is malformed.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid bearer token was presented, or a bearer token was presented where the server takes runners over SPIFFE mTLS only. Over the SPIFFE mTLS listener, the runner's X.509-SVID names no registered runner.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The caller is not a registered runner.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The job is not held by the caller.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The server failed; the body names no internals.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/v1/runner/jobs/{id}/uploads": {
-      "post": {
-        "summary": "Get grants to upload the files a held job left, before reporting its result.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "description": "The job's identifier.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JobUploads"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The grants.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobUploadGrants"
-                }
-              }
-            }
           },
           "400": {
             "description": "A name, path, address, id or body is malformed.",
@@ -8443,17 +8471,13 @@
           },
           "outputs": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the check's outputs, already uploaded; read only where the status is `passed`."
+            "maxItems": 0,
+            "description": "Empty: a report that names files the job left is refused with 400, since only the job agent uploads and reports those, over the job API (issue #502). Absent is the same."
           },
           "caches": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the check's caches, already uploaded; read only where the status is `passed`."
+            "maxItems": 0,
+            "description": "Empty: a report that names files the job left is refused with 400, since only the job agent uploads and reports those, over the job API (issue #502). Absent is the same."
           },
           "objects": {
             "$ref": "#/components/schemas/ObjectCounts",
@@ -9216,12 +9240,10 @@
           "stdout",
           "stderr",
           "objects",
-          "outputs",
-          "caches",
           "changes",
           "refused"
         ],
-        "description": "A runner's report of how a run's job ended, posted to the result route of a job that is a run. The server builds the output tree and each cache path's tree from `outputs` and `caches`.",
+        "description": "A runner's report of how a run's job ended, posted to the result route of a job that is a run.",
         "properties": {
           "outcome": {
             "type": "string",
@@ -9249,7 +9271,7 @@
                 "$ref": "#/components/schemas/RunStream"
               }
             ],
-            "description": "The command's standard output, already uploaded; null where the command never started."
+            "description": "The command's standard output, uploaded and accepted for the job, or sent to it; null where the command never started."
           },
           "stderr": {
             "oneOf": [
@@ -9260,24 +9282,20 @@
                 "$ref": "#/components/schemas/RunStream"
               }
             ],
-            "description": "The command's standard error, already uploaded; null where the command never started."
+            "description": "The command's standard error, uploaded and accepted for the job, or sent to it; null where the command never started."
           },
           "objects": {
             "$ref": "#/components/schemas/ObjectCounts"
           },
           "outputs": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the run's outputs, already uploaded."
+            "maxItems": 0,
+            "description": "Empty: a report that names files the job left is refused with 400, since only the job agent uploads and reports those, over the job API (issue #502). Absent is the same."
           },
           "caches": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProducedFile"
-            },
-            "description": "The files the command left under the run's cache paths, already uploaded."
+            "maxItems": 0,
+            "description": "Empty: a report that names files the job left is refused with 400, since only the job agent uploads and reports those, over the job API (issue #502). Absent is the same."
           },
           "changes": {
             "type": "array",
@@ -9292,47 +9310,6 @@
               "type": "string"
             },
             "description": "Sent or `add` paths that hold anything other than a regular file, as `RunResult.refused` says."
-          }
-        }
-      },
-      "JobUploads": {
-        "type": "object",
-        "required": [
-          "files"
-        ],
-        "properties": {
-          "files": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Upload"
-            }
-          }
-        }
-      },
-      "JobUploadGrants": {
-        "type": "object",
-        "required": [
-          "grants"
-        ],
-        "properties": {
-          "grants": {
-            "type": "array",
-            "description": "One grant for each requested file the object store lacks; a file it holds has none.",
-            "items": {
-              "type": "object",
-              "required": [
-                "address",
-                "grant"
-              ],
-              "properties": {
-                "address": {
-                  "$ref": "#/components/schemas/Address"
-                },
-                "grant": {
-                  "$ref": "#/components/schemas/TransferGrant"
-                }
-              }
-            }
           }
         }
       },
@@ -10334,6 +10311,113 @@
               "type": "string"
             },
             "description": "The claims a job identity token carries (ADR 0094)."
+          }
+        }
+      },
+      "UploadId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "An upload's own id, 32 lowercase hexadecimal digits, drawn at random by the server (ADR 0113)."
+      },
+      "UploadGrants": {
+        "type": "object",
+        "required": [
+          "grants",
+          "held"
+        ],
+        "properties": {
+          "grants": {
+            "type": "array",
+            "description": "A grant of an upload of its own for each asked content the holder does not hold, whether or not the store holds it; its bytes are sent to a key of the upload's own and taken only once the upload is accepted.",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "upload",
+                "grant"
+              ],
+              "properties": {
+                "address": {
+                  "$ref": "#/components/schemas/Address"
+                },
+                "upload": {
+                  "$ref": "#/components/schemas/UploadId"
+                },
+                "grant": {
+                  "$ref": "#/components/schemas/TransferGrant"
+                }
+              }
+            }
+          },
+          "held": {
+            "type": "array",
+            "description": "The asked content the holder holds already, which it may record without uploading.",
+            "items": {
+              "$ref": "#/components/schemas/Address"
+            }
+          }
+        }
+      },
+      "UploadAcceptance": {
+        "type": "object",
+        "required": [
+          "accepted",
+          "missing"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "array",
+            "description": "The uploads accepted: their bytes arrived and match their grant, and the holder now holds their content.",
+            "items": {
+              "$ref": "#/components/schemas/UploadId"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "description": "The uploads not accepted: no bytes arrived, they do not match the grant, or no such upload was granted to this holder. Another holder's upload and an unknown one are answered alike.",
+            "items": {
+              "$ref": "#/components/schemas/UploadId"
+            }
+          }
+        }
+      },
+      "DraftUploads": {
+        "type": "object",
+        "required": [
+          "draft",
+          "contents"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "description": "The name of the caller's draft that holds what is accepted; it need not be open yet."
+          },
+          "contents": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/Upload"
+            }
+          }
+        }
+      },
+      "DraftAcceptance": {
+        "type": "object",
+        "required": [
+          "draft",
+          "uploads"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "description": "The name of the caller's draft the uploads were granted to; another principal's draft of that name is answered as a draft with no uploads."
+          },
+          "uploads": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/UploadId"
+            }
           }
         }
       }

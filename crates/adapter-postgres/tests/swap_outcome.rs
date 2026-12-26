@@ -169,6 +169,8 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
     let service = SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log,
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),

@@ -163,10 +163,13 @@ async fn signs_the_user_apis_grants_for_the_public_endpoint_of_the_object_store(
         .send(
             Method::POST,
             "/v1/orgs/acme/repos/app/uploads",
-            Some(json!({"address": format!("sha256:{}", "0".repeat(64)), "size": 1})),
+            Some(json!({
+                "draft": "work",
+                "contents": [{"address": format!("sha256:{}", "0".repeat(64)), "size": 1}],
+            })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    let url = grant["url"].as_str().unwrap();
+    let url = grant["grants"][0]["grant"]["url"].as_str().unwrap();
     assert!(url.starts_with(&public), "{url}");
 }
