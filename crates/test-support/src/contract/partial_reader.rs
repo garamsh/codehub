@@ -1,0 +1,363 @@
+//! What a caller who may read part of a repository learns of it (ADR 0112): the checks, their
+//! output, a plan and a revert, as one who may read only some of its folders is shown them. Each
+//! later part of the storage change that ADR brings adds its own scenarios here.
+
+use crate::contract::draft;
+use crate::contract::runner_deployment::{
+    RunnerDeployment, check, land, land_checks_in, organisation, runner,
+};
+
+use app::domain::access::principal::Caller;
+use app::domain::checks::job::{Job, JobResult, Outcome, Produced};
+use app::domain::source::address::Address;
+use app::domain::source::path::{Path, Prefix};
+use app::domain::source::revert::Revert;
+use app::port::driven::access::membership::{Access, Role};
+use app::port::driving::access::AccessError;
+use app::port::driving::access::members::Members;
+use app::port::driving::checks::jobs::Jobs;
+use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
+use app::port::driving::source::source_control::{LandError, SourceControlError};
+use app::use_case::access::administration::Administration;
+use app::use_case::access::members::{MembersAdapters, MembersService};
+
+fn result(outcome: Outcome, output: &[u8]) -> JobResult {
+    JobResult {
+        outcome,
+        exit_code: Some(i32::from(outcome != Outcome::Passed)),
+        output: output.to_vec(),
+    }
+}
+
+/// Makes `name` a member of `acme` holding `access` on each of `prefixes` of its repository
+/// `app`, as `admin` grants it, and returns its caller.
+async fn member<H: RunnerDeployment>(
+    harness: &H,
+    admin: &Caller,
+    name: &str,
+    grants: &[(&str, Access)],
+) -> Caller {
+    let caller = harness.caller(name).await;
+    let members = MembersService::new(
+        MembersAdapters {
+            directory: harness.directory().clone(),
+            authorisation: harness.authorisation().clone(),
+            membership: harness.membership().clone(),
+            principals: harness.principals().clone(),
+        },
+        Administration::BuiltIn,
+    );
+    let acme = organisation("acme");
+    members
+        .add_member(admin, &acme, caller.principal().id(), Role::Member)
+        .await
+        .unwrap();
+    for (prefix, access) in grants {
+        let prefix = if prefix.is_empty() {
+            Prefix::whole()
+        } else {
+            Prefix::from(prefix.parse::<Path>().unwrap())
+        };
+        members
+            .add_grant(
+                admin,
+                &acme,
+                caller.principal().id(),
+                &"app".parse().unwrap(),
+                prefix,
+                *access,
+            )
+            .await
+            .unwrap();
+    }
+    caller
+}
+
+/// Claims and reports every job as `bot`, each passing with the output `ok`, until none is left.
+async fn pass_all<H: RunnerDeployment>(harness: &H, bot: &Caller) {
+    while let Some(claimed) = harness.jobs().claim(bot, 0).await.unwrap() {
+        harness
+            .jobs()
+            .report(
+                bot,
+                claimed.job.id,
+                result(Outcome::Passed, b"ok"),
+                Produced::default(),
+                0,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The jobs of `changeset` as `caller` is shown them, by check, with their output tail.
+async fn shown<H: RunnerDeployment>(
+    harness: &H,
+    caller: &Caller,
+    repository: app::domain::tenancy::repository::RepositoryId,
+    changeset: Address,
+) -> Vec<(String, String)> {
+    let mut shown: Vec<(String, String)> = harness
+        .checks()
+        .jobs_of(caller, repository, changeset, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|job: Job| {
+            (
+                job.check.id().to_string(),
+                String::from_utf8(job.output).unwrap(),
+            )
+        })
+        .collect();
+    shown.sort();
+    shown
+}
+
+/// A reader of folder `a` is shown the checks `a` declares and none of `b`'s, and the output of a
+/// check only where it may read the check's whole scope: not where an input reaches into `b`,
+/// nor where a pattern's fixed part is the root (`//secret-*/x`), nor where a needed check in
+/// `b` widens it. Who may read everything is shown it all.
+pub async fn a_partial_reader_sees_the_checks_it_may_read_and_their_output_within_their_scope<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = land_checks_in(
+        &repo,
+        &ada,
+        "checks",
+        &[
+            (
+                "a",
+                &[
+                    check("unit"),
+                    check("wide").reading(&["src/**", "//b/**"]),
+                    check("glob").reading(&["//secret-*/x"]),
+                    check("needy").needing(&["//b:secret"]),
+                ],
+            ),
+            ("b", &[check("secret")]),
+        ],
+    )
+    .await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    pass_all(&harness, &bot).await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+
+    let ok = |name: &str| (name.to_owned(), "ok".to_owned());
+    let hidden = |name: &str| (name.to_owned(), String::new());
+    assert_eq!(
+        shown(&harness, &rae, repo.id, landed).await,
+        [
+            hidden("a:glob"),
+            hidden("a:needy"),
+            ok("a:unit"),
+            hidden("a:wide")
+        ]
+    );
+    // The control: who may read the whole repository is shown every check and its output.
+    assert_eq!(
+        shown(&harness, &ada, repo.id, landed).await,
+        [
+            ok("a:glob"),
+            ok("a:needy"),
+            ok("a:unit"),
+            ok("a:wide"),
+            ok("b:secret")
+        ]
+    );
+}
+
+/// A reader of folder `a` making a plan is shown only the checks `a` declares, and of their
+/// inputs only those whose fixed part it may read; the owner of the same plan sees them all.
+pub async fn a_partial_readers_plan_names_only_what_it_may_read<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks_in(
+        &repo,
+        &ada,
+        "checks",
+        &[
+            ("a", &[check("wide").reading(&["src/**", "//b/**"])]),
+            ("b", &[check("secret")]),
+        ],
+    )
+    .await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let work = draft("work");
+    repo.stage(&rae, &work, &[("a/src/x", "x\n")]).await;
+    repo.stage(&ada, &work, &[("a/src/x", "x\n")]).await;
+    let planned = |checks: &[PlannedCheck]| -> Vec<(String, Vec<String>)> {
+        checks
+            .iter()
+            .map(|planned| {
+                (
+                    planned.check.to_string(),
+                    planned.inputs.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect()
+    };
+
+    let raes = harness.checks().plan(&rae, repo.id, &work).await.unwrap();
+    let adas = harness.checks().plan(&ada, repo.id, &work).await.unwrap();
+
+    assert_eq!(
+        planned(&raes.checks),
+        [("a:wide".to_owned(), vec!["src/**".to_owned()])]
+    );
+    assert!(
+        raes.checks
+            .iter()
+            .all(|check| matches!(check.outcome, PlanOutcome::Run(_)))
+    );
+    // The control: the same plan made by who may read everything.
+    assert_eq!(
+        planned(&adas.checks),
+        [
+            (
+                "a:wide".to_owned(),
+                vec!["src/**".to_owned(), "//b/**".to_owned()]
+            ),
+            ("b:secret".to_owned(), vec!["**".to_owned()]),
+        ]
+    );
+}
+
+/// The paths of a revert that conflicted are shown only where the caller may read them, and the
+/// revert's message names the reverted changeset and not the check.
+pub async fn a_partial_reader_is_shown_only_the_conflicting_paths_it_may_read<
+    H: RunnerDeployment,
+>() {
+    const BASE: &str = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    land(&repo, &ada, "base", &[("a/f", BASE), ("b/f", BASE)])
+        .await
+        .unwrap();
+    let file = harness.definitions().file().to_string();
+    let specs = [check("unit")];
+    let body = crate::contract::runner_deployment::text(&specs);
+    harness.teach(
+        &body,
+        Ok(crate::contract::runner_deployment::definitions(&specs)),
+    );
+    let bad = land(
+        &repo,
+        &ada,
+        "bad",
+        &[
+            (file.as_str(), body.as_str()),
+            ("a/f", "x\n2\n3\n4\n5\n6\n7\n8\n"),
+            ("b/f", "x\n2\n3\n4\n5\n6\n7\n8\n"),
+        ],
+    )
+    .await
+    .unwrap();
+    let later = draft("later");
+    repo.stage(
+        &ada,
+        &later,
+        &[
+            ("a/f", "y\n2\n3\n4\n5\n6\n7\n8\n"),
+            ("b/f", "y\n2\n3\n4\n5\n6\n7\n8\n"),
+        ],
+    )
+    .await;
+    repo.land(&ada, &later, "later").await.unwrap();
+    let claimed = harness.jobs().claim(&bot, 1).await.unwrap().unwrap().job;
+    harness
+        .jobs()
+        .report(
+            &bot,
+            claimed.id,
+            result(Outcome::Failed, b"broken"),
+            Produced::default(),
+            1,
+        )
+        .await
+        .unwrap();
+    let rae = member(
+        &harness,
+        &ada,
+        "rae",
+        &[(".codehub", Access::Read), ("a", Access::Read)],
+    )
+    .await;
+    let revert_of = |jobs: Vec<Job>| jobs.into_iter().find_map(|job| job.revert);
+
+    let raes = revert_of(
+        harness
+            .checks()
+            .jobs_of(&rae, repo.id, bad, 1)
+            .await
+            .unwrap(),
+    );
+    let adas = revert_of(
+        harness
+            .checks()
+            .jobs_of(&ada, repo.id, bad, 1)
+            .await
+            .unwrap(),
+    );
+
+    assert_eq!(
+        raes,
+        Some(Revert::Conflicted(["a/f".parse().unwrap()].into()))
+    );
+    // The control: who may read both folders is shown both paths.
+    assert_eq!(
+        adas,
+        Some(Revert::Conflicted(
+            ["a/f".parse().unwrap(), "b/f".parse().unwrap()].into()
+        ))
+    );
+}
+
+/// A landing that adds a check whose scope reaches where its author may not read is refused,
+/// naming the unreadable prefix; the same check reading only its own folder lands.
+pub async fn a_landing_that_adds_a_check_reading_beyond_its_author_is_refused<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("b/secret", "s\n")])
+        .await
+        .unwrap();
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+    let file = format!("a/{}", harness.definitions().file());
+    let teach = |specs: &[crate::contract::runner_deployment::Spec]| {
+        let body = crate::contract::runner_deployment::text(specs);
+        harness.teach(
+            &body,
+            Ok(crate::contract::runner_deployment::definitions(specs)),
+        );
+        body
+    };
+    let prying = teach(&[check("pry").reading(&["//b/**"])]);
+    let own = teach(&[check("unit").reading(&["src/**"])]);
+
+    let refused = land(&repo, &rae, "pry", &[(file.as_str(), prying.as_str())]).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SourceControlError::Land(LandError::Access(AccessError::PathsDenied {
+                access: Access::Read,
+                paths,
+            }))) if *paths == ["b".parse().unwrap()].into()
+        ),
+        "{refused:?}"
+    );
+    // The control: a check reading only what its author may read lands.
+    assert!(
+        land(&repo, &rae, "own", &[(file.as_str(), own.as_str())])
+            .await
+            .is_ok()
+    );
+}

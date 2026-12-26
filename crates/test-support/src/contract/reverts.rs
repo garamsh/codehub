@@ -317,7 +317,7 @@ pub async fn a_failing_blocking_check_reverts_its_changeset_as_a_new_changeset<
     let landed = changeset(&repo, reverted).await;
     assert_eq!(landed.parents, [bad]);
     assert_eq!(landed.author, "codehub");
-    assert_eq!(landed.message, format!("Revert {bad}: check unit failed"));
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(landed.timestamp, 7);
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
@@ -361,10 +361,7 @@ pub async fn a_timed_out_blocking_check_reverts_its_changeset<H: RunnerDeploymen
     let reverted = repo.main().await.unwrap();
     assert_ne!(reverted, bad);
     let landed = changeset(&repo, reverted).await;
-    assert_eq!(
-        landed.message,
-        format!("Revert {bad}: check slow timed out")
-    );
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(landed.timestamp, 150);
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(seen[0].id, claimed.id);
@@ -400,7 +397,7 @@ pub async fn a_blocking_check_timed_out_by_a_heartbeat_reverts_its_changeset<
     assert_ne!(reverted, bad);
     assert_eq!(
         changeset(&repo, reverted).await.message,
-        format!("Revert {bad}: check slow timed out")
+        format!("Revert {bad}")
     );
     let job = job_of(&repo, &ada, bad, "slow").await;
     assert_eq!(job.state, JobState::TimedOut);
@@ -636,10 +633,7 @@ pub async fn a_landing_with_unreadable_definitions_is_reverted<H: RunnerDeployme
     let landed = changeset(&repo, reverted).await;
     assert_eq!(landed.parents, [bad]);
     assert_eq!(landed.author, "codehub");
-    assert_eq!(
-        landed.message,
-        format!("Revert {bad}: check checks-file failed")
-    );
+    assert_eq!(landed.message, format!("Revert {bad}"));
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));
     assert_eq!(repo.read(&file).await, None);
     let job = job_of(&repo, &ada, bad, "checks-file").await;
@@ -677,7 +671,7 @@ pub async fn a_runner_reported_timeout_reverts_its_changeset<H: RunnerDeployment
     assert_ne!(reverted, bad);
     assert_eq!(
         changeset(&repo, reverted).await.message,
-        format!("Revert {bad}: check unit timed out")
+        format!("Revert {bad}")
     );
     assert_eq!(ended.revert, Some(Revert::Landed(reverted)));
     assert_eq!(repo.read("a").await.as_deref(), Some(BASE));

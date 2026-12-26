@@ -236,7 +236,7 @@ The ports below follow from the decisions, named for the conversation and in the
 
 ## Decided, not built
 
-- **Source as Git objects** (ADR 0112, ADR 0113): the names, the digests and a repository's format, the commits codehub makes, the store's schema and the ledger after it, naming what is uploaded and who holds it, the rules for receiving, recording and laying out, checks that follow the moves of `main` in place of the owed-checks entry, the refs `branch/` and `tag/`, who sees a check's output, and the word commit in the API and `ch`. Until then the code stores the encoding of §Object encoding and says changeset.
+- **Source as Git objects** (ADR 0112, ADR 0113): the names, the digests and a repository's format, the commits codehub makes, the store's schema and the ledger after it, naming what is uploaded and who holds it, the rules for receiving, recording and laying out, checks that follow the moves of `main` in place of the owed-checks entry, the refs `branch/` and `tag/`, and the word commit in the API and `ch`. Until then the code stores the encoding of §Object encoding and says changeset.
 - **The removal of a lost swap's commit and folders** by collection (ADR 0083, ADR 0113).
 - **Git import from GitHub and the read-only export** over smart HTTP (ADR 0098, ADR 0112).
 - **The ledger**: changes, versions, statements, work sessions, moves with evidence, attempt ids and the answers (ADR 0115). The code keeps `main`'s commits and refs alone, and authorises a landing once.

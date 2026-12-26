@@ -691,6 +691,7 @@ impl From<ChecksError> for Problem {
             ChecksError::Log(error) => error.into(),
             ChecksError::Revert(_) => Self::internal(),
             ChecksError::Plan(error) => error.into(),
+            ChecksError::Derived(error) => error.into(),
         }
     }
 }
@@ -708,6 +709,9 @@ impl From<PlanError> for Problem {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("{file}: {reason}"),
             ),
+            hidden @ PlanError::HiddenDefinitions => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, hidden.to_string())
+            }
         }
     }
 }

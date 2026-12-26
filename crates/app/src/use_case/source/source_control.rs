@@ -2,7 +2,7 @@
 //! history use cases over the driven ports it is given. Each operation first checks, through the
 //! authorisation decision, that the caller may do what it asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::access::principal::Caller;
+use crate::domain::checks::check::{CheckDefinition, CheckId, CheckScope};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::draft::{Draft, DraftId, Edit, Precondition};
@@ -25,6 +26,7 @@ use crate::port::driven::access::authorisation_decision::{
 };
 use crate::port::driven::access::membership::Access;
 use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
@@ -45,6 +47,8 @@ use crate::use_case::access::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
 };
+use crate::use_case::checks::tree_checks::{DefinitionsError, read_definitions, tree_files};
+use crate::use_case::checks::visibility::Reader;
 use crate::use_case::source::blame::file_blame;
 use crate::use_case::source::close::{CloseError, close};
 use crate::use_case::source::history::history;
@@ -82,6 +86,9 @@ pub struct SourceControlAdapters {
     pub directory: Arc<dyn RepositoryDirectory>,
     /// Says what callers may do.
     pub authorisation: Arc<dyn AuthorisationDecision>,
+    /// Reads the check definitions, whose scope a landing that changes them asks to read
+    /// (ADR 0112).
+    pub definitions: Arc<dyn CheckDefinitions>,
 }
 
 /// Why the post-land checks of a landing failed after it landed.
@@ -166,6 +173,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     releases: Arc<dyn ReleaseRefs>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
+    definitions: Arc<dyn CheckDefinitions>,
     /// The collection marks a snapshot's files are kept from collection by (ADR 0083).
     marks: Arc<dyn CollectionMarks>,
     max_upload_size: u64,
@@ -196,6 +204,7 @@ impl SourceControlService {
             releases,
             directory,
             authorisation,
+            definitions,
         } = adapters;
         Self {
             objects,
@@ -207,6 +216,7 @@ impl SourceControlService {
             releases,
             directory,
             authorisation,
+            definitions,
             marks: Arc::new(Unmarked),
             max_upload_size,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
@@ -286,6 +296,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            definitions,
             marks,
             max_upload_size,
             max_file_size,
@@ -305,6 +316,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            definitions,
             marks,
             max_upload_size,
             max_file_size,
@@ -331,6 +343,96 @@ impl<P> SourceControlService<P> {
             repository,
         )
         .await
+    }
+
+    /// Requires that `caller` may read the scope of each check that landing `staged` would add
+    /// or change, so that no check is defined to print what its author may not read (ADR 0112).
+    /// Nothing is asked of a landing that changes no check file. A check file the landing would
+    /// leave unreadable defines no check that runs, and asks nothing.
+    async fn require_changed_check_scopes(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        organisation: &OrganisationName,
+        name: &RepositoryName,
+        staged: &Draft,
+    ) -> Result<(), LandError> {
+        let file = self.definitions.file();
+        if !staged
+            .changes
+            .keys()
+            .any(|path| path.components().ends_with(file.components()))
+        {
+            return Ok(());
+        }
+        let before = match self.log.read_ref(repository, Ref::Main).await? {
+            Some(main) => {
+                let root = self.derived.root(repository, main).await?;
+                tree_files(&*self.derived, repository, root).await?
+            }
+            None => BTreeMap::new(),
+        };
+        let mut after = before.clone();
+        for (path, change) in &staged.changes {
+            match change {
+                Change::File(staged_file) => after.insert(path.clone(), *staged_file),
+                Change::Deletion => after.remove(path),
+            };
+        }
+        let new =
+            match read_definitions(&*self.objects, &*self.definitions, repository, &after).await {
+                Ok(new) => new,
+                Err(DefinitionsError::Unreadable(_)) => return Ok(()),
+                Err(DefinitionsError::Objects(error)) => return Err(error.into()),
+            };
+        let old =
+            match read_definitions(&*self.objects, &*self.definitions, repository, &before).await {
+                Ok(old) => old,
+                Err(DefinitionsError::Unreadable(_)) => Vec::new(),
+                Err(DefinitionsError::Objects(error)) => return Err(error.into()),
+            };
+        let old_by_id: BTreeMap<CheckId, (&CheckDefinition, CheckScope)> = old
+            .iter()
+            .map(|check| (check.id(), (check, CheckScope::of(check, &old))))
+            .collect();
+        let mut prefixes = BTreeSet::new();
+        for check in &new {
+            let scope = CheckScope::of(check, &new);
+            let unchanged = old_by_id
+                .get(&check.id())
+                .is_some_and(|(was, was_scope)| *was == check && *was_scope == scope);
+            if !unchanged {
+                prefixes.extend(scope.prefixes().cloned());
+            }
+        }
+        if prefixes.is_empty() {
+            return Ok(());
+        }
+        let reader = Reader::new(&*self.authorisation, caller, organisation, name, repository);
+        let everything: BTreeSet<Path> = after.keys().cloned().collect();
+        let readable = reader
+            .read([], prefixes.iter().cloned(), Some(&everything))
+            .await?;
+        if prefixes
+            .iter()
+            .any(|prefix| prefix.components().is_empty() && !readable.prefix(prefix))
+        {
+            return Err(AccessError::Denied(Action::Read).into());
+        }
+        let denied: BTreeSet<Path> = prefixes
+            .iter()
+            .filter(|prefix| !readable.prefix(prefix))
+            .filter_map(|prefix| Path::new(prefix.components().to_vec()).ok())
+            .collect();
+        if denied.is_empty() {
+            Ok(())
+        } else {
+            Err(AccessError::PathsDenied {
+                access: Access::Read,
+                paths: denied,
+            }
+            .into())
+        }
     }
 
     /// Requires `access` for `caller` on `path` in `repository`.
@@ -860,6 +962,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         )
         .await
         .map_err(LandError::from)?;
+        self.require_changed_check_scopes(caller, repository, &organisation, &name, &staged)
+            .await?;
         let landing = if landing.message.is_empty() {
             Landing {
                 message: staged.description.clone(),

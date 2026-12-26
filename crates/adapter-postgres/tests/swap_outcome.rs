@@ -177,6 +177,7 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
