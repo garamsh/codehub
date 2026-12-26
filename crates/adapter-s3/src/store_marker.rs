@@ -21,6 +21,8 @@ pub const MARK: &str = "installation/mark.json";
 struct Stored {
     installation: String,
     highest_repository: u64,
+    /// 32 lowercase hexadecimal digits.
+    stamp: String,
 }
 
 /// The mark of an installation in an S3-compatible bucket, at [`MARK`] (issue #468).
@@ -98,6 +100,7 @@ impl S3StoreMarker {
         let body = serde_json::to_vec(&Stored {
             installation: mark.installation.clone(),
             highest_repository: mark.highest_repository,
+            stamp: mark.stamp.to_string(),
         })
         .map_err(failed)?;
         let url = self
@@ -148,11 +151,21 @@ impl StoreMarker for S3StoreMarker {
                     ));
                 };
                 let bytes = response.bytes().await.map_err(transport)?;
-                Ok(match serde_json::from_slice::<Stored>(&bytes) {
-                    Ok(stored) => Marked::Present(
+                let stored = match serde_json::from_slice::<Stored>(&bytes) {
+                    Ok(stored) => stored,
+                    Err(error) => {
+                        return Ok(Marked::Unreadable(format!(
+                            "{} is not a mark: {error}",
+                            self.key
+                        )));
+                    }
+                };
+                Ok(match stored.stamp.parse() {
+                    Ok(stamp) => Marked::Present(
                         StoreMark {
                             installation: stored.installation,
                             highest_repository: stored.highest_repository,
+                            stamp,
                         },
                         MarkVersion(tag),
                     ),

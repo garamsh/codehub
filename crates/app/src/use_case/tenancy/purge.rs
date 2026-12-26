@@ -6,9 +6,9 @@
 //! repository. Each step is safe to repeat, so a purge that fails or is stopped is claimed again
 //! once its lease lapses.
 //!
-//! A repository's images and objects are removed only once the object store is known to be this
-//! installation's own ([`Ownership`]); a store that is not leaves the repository claimed until its
-//! lease lapses, with nothing removed.
+//! Each pass first asks whether the object store is this installation's own ([`Ownership`]), whether
+//! or not anything is due, so that the mark's stamp moves on soon after the database is backed up;
+//! a store that is not leaves everything as it is, unclaimed.
 //!
 //! The images are the one step that goes by name in a store that knows no claim. So the holder also
 //! keeps its own deadline, counted from its last successful renewal, and removes no image past it;
@@ -55,8 +55,8 @@ pub enum Purged {
     Removed,
     /// A step failed; what was claimed waits for its lease to lapse.
     Failed,
-    /// The object store is not known to be this installation's, so nothing was removed; what was
-    /// claimed waits for its lease to lapse.
+    /// The object store is not known to be this installation's, so nothing was claimed or
+    /// removed.
     Refused,
 }
 
@@ -138,8 +138,13 @@ where
         monotonic.min(Duration::from_secs(u64::try_from(wall).unwrap_or(0)))
     }
 
-    /// Claims one due deletion and removes it.
+    /// Asks whether the store is this installation's, then claims one due deletion and removes it.
     pub async fn pass(&self) -> Purged {
+        if let Err(refused) = self.ownership.check().await {
+            self.environment
+                .log(&format!("nothing is purged: {refused}"));
+            return Purged::Refused;
+        }
         let deadline = self.deadline();
         let now = self.environment.now();
         let due = DueBefore {
@@ -160,15 +165,6 @@ where
             deadline: Mutex::new(deadline),
         };
         let token = held.claim.token;
-        if let Condemned::Repository { .. } = &held.claim.condemned
-            && let Err(refused) = self.ownership.check().await
-        {
-            self.environment.log(&format!(
-                "{} was not purged: {refused}",
-                held.claim.condemned
-            ));
-            return Purged::Refused;
-        }
         let removed = match &held.claim.condemned {
             Condemned::Repository {
                 repository,

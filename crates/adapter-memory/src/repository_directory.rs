@@ -7,7 +7,7 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::tenancy::directory_changes::{ChangeKind, RepositoryChange};
 use app::port::driven::tenancy::directory_purge::ClaimToken;
-use app::port::driven::tenancy::ownership::OwnershipError;
+use app::port::driven::tenancy::ownership::{InstallationCheck, OwnershipError, Recorded, Stamp};
 use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 
 use crate::backup_schedule::{Kept, MemoryBackupSchedule};
@@ -53,14 +53,26 @@ pub(crate) struct Directory {
     pub(crate) installation: Installation,
 }
 
-/// The value an installation keeps for itself; each directory made gets its own.
-pub(crate) struct Installation(pub(crate) String);
+/// What an installation keeps for itself: its value, which each directory made gets its own,
+/// and the stamps of its store's mark.
+pub(crate) struct Installation {
+    pub(crate) id: String,
+    stamp: Option<Stamp>,
+    next: Option<Stamp>,
+    /// Holds off a check of the installation while another runs.
+    checks: Arc<tokio::sync::Mutex<()>>,
+}
 
 impl Default for Installation {
     fn default() -> Self {
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(format!("memory-{made}"))
+        Self {
+            id: format!("memory-{made}"),
+            stamp: None,
+            next: None,
+            checks: Arc::default(),
+        }
     }
 }
 
@@ -527,19 +539,91 @@ impl RepositoryDirectory for MemoryRepositoryDirectory {
     }
 }
 
-/// The installation a [`MemoryRepositoryDirectory`] records: its own value, and the highest id it
-/// has numbered a repository with.
+/// The installation a [`MemoryRepositoryDirectory`] records: its own value, the highest id it
+/// has numbered a repository with, and the stamps of its store's mark.
 pub struct MemoryInstallation {
     directory: Arc<Mutex<Directory>>,
 }
 
-#[async_trait::async_trait]
-impl app::port::driven::tenancy::ownership::Installation for MemoryInstallation {
-    async fn id(&self) -> Result<String, OwnershipError> {
-        Ok(lock(&self.directory).installation.0.clone())
+/// What a [`MemoryInstallation`] recorded at one point, to restore its directory to, or to give
+/// another directory as a copy of the database would.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MemoryInstallationRecord {
+    recorded: Recorded,
+}
+
+impl MemoryInstallation {
+    /// What the installation records now.
+    #[must_use]
+    pub fn snapshot(&self) -> MemoryInstallationRecord {
+        MemoryInstallationRecord {
+            recorded: lock(&self.directory).recorded(),
+        }
     }
 
-    async fn highest_repository(&self) -> Result<u64, OwnershipError> {
-        Ok(lock(&self.directory).repositories)
+    /// Records the value and the stamps `record` holds in place of the installation's own, as a
+    /// database restored to that point, or a copy of the one `record` was taken from, would. The
+    /// repositories are left, and their numbering is raised to `record`'s where it is below.
+    pub fn restore(&self, record: &MemoryInstallationRecord) {
+        let mut directory = lock(&self.directory);
+        let recorded = &record.recorded;
+        directory.installation.id.clone_from(&recorded.id);
+        directory.installation.stamp = recorded.stamp;
+        directory.installation.next = recorded.next;
+        directory.repositories = directory.repositories.max(recorded.highest_repository);
+    }
+}
+
+impl Directory {
+    fn recorded(&self) -> Recorded {
+        Recorded {
+            id: self.installation.id.clone(),
+            highest_repository: self.repositories,
+            stamp: self.installation.stamp,
+            next: self.installation.next,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl app::port::driven::tenancy::ownership::Installation for MemoryInstallation {
+    async fn begin(&self) -> Result<Box<dyn InstallationCheck>, OwnershipError> {
+        let checks = Arc::clone(&lock(&self.directory).installation.checks);
+        Ok(Box::new(MemoryCheck {
+            directory: Arc::clone(&self.directory),
+            _held: checks.lock_owned().await,
+        }))
+    }
+}
+
+/// One check of a [`MemoryInstallation`], holding off the others.
+struct MemoryCheck {
+    directory: Arc<Mutex<Directory>>,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[async_trait::async_trait]
+impl InstallationCheck for MemoryCheck {
+    async fn recorded(&mut self) -> Result<Recorded, OwnershipError> {
+        Ok(lock(&self.directory).recorded())
+    }
+
+    async fn propose(&mut self, next: Stamp) -> Result<(), OwnershipError> {
+        lock(&self.directory).installation.next = Some(next);
+        Ok(())
+    }
+
+    async fn settle(&mut self, stamp: Stamp) -> Result<(), OwnershipError> {
+        let mut directory = lock(&self.directory);
+        if directory.installation.next == Some(stamp) {
+            directory.installation.stamp = Some(stamp);
+        }
+        Ok(())
+    }
+
+    async fn skip_repositories(&mut self, highest: u64) -> Result<(), OwnershipError> {
+        let mut directory = lock(&self.directory);
+        directory.repositories = directory.repositories.max(highest);
+        Ok(())
     }
 }

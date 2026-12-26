@@ -710,15 +710,24 @@ fn object_store(
     .map_err(Error::ObjectStore)
 }
 
-/// Marks the bucket as this installation's, and says on the standard output how it ended.
+/// Marks the bucket as this installation's, or takes it over, and says on the standard output how
+/// it ended.
 async fn claim_bucket(options: &BucketClaimOptions) -> Result<(), Error> {
     let deployment = &options.deployment;
     let database = connect(&deployment.database).await?;
     let ownership = ownership(&database, &deployment.objects, &deployment.timeouts)?;
-    let claimed = ownership.claim().await.map_err(Error::NotOwned)?;
+    let claimed = if options.take_over {
+        ownership.take_over().await
+    } else {
+        ownership.claim().await
+    }
+    .map_err(Error::NotOwned)?;
     let said = match claimed {
         Claimed::Marked => "the bucket is marked as this installation's",
         Claimed::Already => "the bucket was already marked as this installation's",
+        Claimed::TakenOver => {
+            "the bucket is taken over: the next repositories are numbered past its mark's"
+        }
     };
     println!("{said}");
     Ok(())
@@ -831,6 +840,34 @@ fn backing_up(backups: Backups<ServerEnvironment>) -> Background {
 }
 
 /// The collection of the objects nothing references (ADR 0083), as a background task.
+/// How long the mark made as the installation starts waits before asking a store that did not
+/// answer again.
+const MARK_RETRY: Duration = Duration::from_secs(30);
+
+/// Marks the bucket where it holds nothing at all, as the installation starts, so that the objects
+/// written before the purge's or the collection's first check are in a store already marked
+/// (issue #468). A store that does not answer is asked again, without holding the start back.
+fn marking(ownership: Arc<Ownership>) -> Background {
+    Box::pin(async move {
+        loop {
+            match ownership.mark_if_empty().await {
+                Ok(true) => {
+                    tracing::info!("the bucket held nothing, and is marked as this installation's");
+                    return;
+                }
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "the bucket could not be marked as this installation starts; asking again"
+                    );
+                    tokio::time::sleep(MARK_RETRY).await;
+                }
+            }
+        }
+    })
+}
+
 fn collecting(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
@@ -934,6 +971,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         .map(backing_up),
     );
     let ownership = ownership(&database, &options.objects, &options.object_timeouts)?;
+    background.push(marking(Arc::clone(&ownership)));
     if options.collection.collection_enabled {
         background.push(collecting(
             &database,
@@ -1090,6 +1128,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         None => None,
     }
     .map(backing_up);
+    let marked = marking(Arc::clone(&ownership));
     let collection = collection
         .filter(|options| options.collection_enabled)
         .map(|options| collecting(&database, objects.clone(), ownership, options));
@@ -1175,10 +1214,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
     };
     let (router, background) = match routes {
-        Routes::Api => (adapter_http::api_router(state), Vec::new()),
+        Routes::Api => (adapter_http::api_router(state), vec![marked]),
         Routes::RunnerApi => (adapter_http::runner_router(state), Vec::new()),
         Routes::All => {
-            let mut background = vec![delivering(relay)];
+            let mut background = vec![marked, delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);

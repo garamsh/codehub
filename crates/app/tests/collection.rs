@@ -183,3 +183,22 @@ async fn a_sweep_of_a_store_another_installation_marked_marks_and_deletes_nothin
     );
     assert_eq!(harness.marks.marks(repo.id).await.unwrap().len(), 1);
 }
+
+/// An installation that starts with an empty database and an empty store marks the store as it
+/// starts, so the objects its first repository writes at once do not leave the store unmarked:
+/// the first sweep is done.
+#[tokio::test]
+async fn the_first_sweep_of_a_store_marked_as_the_installation_started_is_done() {
+    let harness = Harness::start().await;
+    assert_eq!(ownership(&harness).mark_if_empty().await, Ok(true));
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.upload("abandoned").await;
+    let now = RealTime.now() + i64::try_from(GRACE.as_secs()).unwrap() + 60;
+
+    assert_eq!(
+        collections(&harness, now, ownership(&harness)).pass().await,
+        Swept::Done
+    );
+    assert_eq!(harness.marks.marks(repo.id).await.unwrap().len(), 1);
+}

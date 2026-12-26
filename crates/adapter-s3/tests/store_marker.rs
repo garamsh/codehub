@@ -7,7 +7,7 @@ use std::hash::BuildHasher;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3StoreMarker, Timeouts};
-use app::port::driven::tenancy::ownership::{Marked, StoreMark, StoreMarker};
+use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 #[cfg(test)]
@@ -79,10 +79,12 @@ async fn writes_the_mark_once_and_replaces_only_the_version_read() {
     let first = StoreMark {
         installation: "one".to_owned(),
         highest_repository: 3,
+        stamp: Stamp(1),
     };
     let other = StoreMark {
         installation: "other".to_owned(),
         highest_repository: 9,
+        stamp: Stamp(2),
     };
 
     assert_eq!(marker.read().await.unwrap(), Marked::Absent);
@@ -95,6 +97,7 @@ async fn writes_the_mark_once_and_replaces_only_the_version_read() {
 
     let raised = StoreMark {
         highest_repository: 7,
+        stamp: Stamp(u128::MAX - 1),
         ..first.clone()
     };
     assert!(marker.replace(&raised, &version).await.unwrap());
@@ -114,25 +117,26 @@ async fn writes_the_mark_once_and_replaces_only_the_version_read() {
 async fn reads_what_is_not_a_mark_as_unreadable() {
     let key = fresh_key();
     let marker = marker(&key);
-    assert!(
-        send(reqwest::Method::PUT, &key, b"{\"installation\": 1}")
-            .await
-            .is_success()
-    );
+    let unstamped = br#"{"installation": "one", "highest_repository": 3}"#;
+    let misstamped = br#"{"installation": "one", "highest_repository": 3, "stamp": "ABC"}"#;
+    for body in [&b"{\"installation\": 1}"[..], unstamped, misstamped] {
+        assert!(send(reqwest::Method::PUT, &key, body).await.is_success());
 
-    assert!(matches!(
-        marker.read().await.unwrap(),
-        Marked::Unreadable(_)
-    ));
-    assert!(
-        !marker
-            .create(&StoreMark {
-                installation: "one".to_owned(),
-                highest_repository: 0,
-            })
-            .await
-            .unwrap()
-    );
+        assert!(matches!(
+            marker.read().await.unwrap(),
+            Marked::Unreadable(_)
+        ));
+        assert!(
+            !marker
+                .create(&StoreMark {
+                    installation: "one".to_owned(),
+                    highest_repository: 0,
+                    stamp: Stamp(1),
+                })
+                .await
+                .unwrap()
+        );
+    }
 
     assert!(send(reqwest::Method::DELETE, &key, b"").await.is_success());
 }

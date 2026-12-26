@@ -24,7 +24,7 @@ use app::port::driven::source::object_store::ObjectStore;
 use app::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
-use app::port::driven::tenancy::ownership::{Marked, StoreMark, StoreMarker};
+use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::tenancy::ownership::{Claimed, Ownership};
@@ -415,7 +415,7 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
 }
 
 /// The repository's objects and images are left where the store is not this installation's, and
-/// the purge is tried again once the claim's lease lapses.
+/// nothing is claimed.
 #[cfg(test)]
 async fn a_purge_that_removes_nothing(deployment: &Deployment) {
     let purged = deployment.repository;
@@ -476,12 +476,65 @@ async fn a_purge_in_a_store_holding_objects_and_no_mark_removes_nothing_until_it
 
     a_purge_that_removes_nothing(&deployment).await;
 
-    // The operator's claim; the claim of the refused purge lapses, and it is tried again.
+    // The operator's claim; the refused pass claimed nothing, so the next purges at once.
     assert_eq!(deployment.ownership().claim().await, Ok(Claimed::Marked));
     let worker = deployment.worker(Answer::Removes);
-    assert_eq!(worker.purger.pass().await, Purged::Idle);
-    tokio::time::advance(Duration::from_secs(300)).await;
     assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert!(deployment.images().is_empty());
+}
+
+/// The stamp the store's mark holds now.
+#[cfg(test)]
+async fn stamp(deployment: &Deployment) -> Stamp {
+    match deployment.objects.marker().read().await.unwrap() {
+        Marked::Present(mark, _) => mark.stamp,
+        other @ (Marked::Absent | Marked::Unreadable(_)) => panic!("not marked: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_with_nothing_due_still_writes_the_mark_again() {
+    let deployment = Deployment::new().await;
+    let worker = deployment.worker(Answer::Removes);
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+
+    let before = stamp(&deployment).await;
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
+    assert_ne!(stamp(&deployment).await, before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_database_restored_to_an_earlier_point_purges_nothing_until_it_takes_the_store_over() {
+    let deployment = Deployment::new().await;
+    // Backed up, then checked again by the worker before the database is restored.
+    let installation = deployment.directory.installation();
+    let backup = installation.snapshot();
+    deployment.ownership().check().await.unwrap();
+    installation.restore(&backup);
+
+    a_purge_that_removes_nothing(&deployment).await;
+    // Neither new repositories nor a lapsed lease let it through.
+    let (organisation, _) = names();
+    deployment
+        .directory
+        .create_repository(&organisation, &"web".parse().unwrap())
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Refused
+    );
+    assert_eq!(deployment.images(), ["old"]);
+
+    assert_eq!(
+        deployment.ownership().take_over().await,
+        Ok(Claimed::TakenOver)
+    );
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Removed
+    );
     assert!(deployment.images().is_empty());
 }
 
