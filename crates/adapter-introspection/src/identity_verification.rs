@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
@@ -40,8 +40,9 @@ struct Response {
     /// (ADR 0100); recorded where it is a string. Unparsed for the same reason as `act`.
     #[serde(default)]
     client_id: Option<Box<RawValue>>,
-    /// The workspace or run the token was obtained for, recorded where it is a string.
-    #[serde(default)]
+    /// The workspace or run the token was obtained for, recorded where it is a string. Read
+    /// whatever its shape, since a response that carries it without `act` is refused.
+    #[serde(default, deserialize_with = "present")]
     bot_run: Option<Box<RawValue>>,
     /// When the token was issued, read where it is a whole number of seconds. Unparsed for the
     /// same reason as `act`, as are the members below.
@@ -209,6 +210,9 @@ impl IdentityVerification for IntrospectionIdentityVerification {
         let issuer = response.iss.as_deref().unwrap_or(&self.issuer);
         let identity = Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)?;
         let act = match &response.act {
+            // A `bot_run` names a bot's run, so a token carrying one without `act` would be taken
+            // for its owner's own call, with the owner's whole authority (ADR 0102).
+            None if response.bot_run.is_some() => return Err(IdentityError::Rejected),
             None => None,
             Some(act) => {
                 let act: Value =
@@ -222,7 +226,7 @@ impl IdentityVerification for IntrospectionIdentityVerification {
                 .map_err(|_| IdentityError::Rejected)?
                 .map(|act| {
                     terms
-                        .delegation()
+                        .delegation(unix_now())
                         .map(|delegation| act.delegated(delegation))
                         .map_err(|_| IdentityError::Rejected)
                 })
@@ -235,6 +239,13 @@ impl IdentityVerification for IntrospectionIdentityVerification {
             binding: terms.binding,
         })
     }
+}
+
+/// Now, in seconds since the Unix epoch; a clock set before 1970 reads the epoch.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 fn backend(error: reqwest::Error) -> IdentityError {

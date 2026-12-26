@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
-use app::domain::access::delegation::{Binding, Scope, TokenTerms};
+use app::domain::access::delegation::{Binding, CLOCK_SKEW, Scope, TokenTerms};
 use app::domain::access::principal::Identity;
 use app::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
@@ -20,7 +20,7 @@ use serde_json::Value;
 const ALGORITHMS: [Algorithm; 3] = [Algorithm::RS256, Algorithm::PS256, Algorithm::ES256];
 
 /// Seconds a token is still accepted after its `exp` (and before its `nbf`), for clock skew.
-const LEEWAY_SECONDS: u64 = 60;
+const LEEWAY_SECONDS: u64 = CLOCK_SKEW;
 
 /// Identity verification of OIDC access tokens. Discovery and the key set are fetched on first
 /// use, cached, and fetched again when a token names a key id the cache lacks. One fetch runs at a
@@ -68,8 +68,9 @@ struct Claims {
     /// The device the token was obtained for (RFC 8693 §4.3), recorded where it is a string.
     #[serde(default)]
     client_id: Option<Value>,
-    /// The workspace or run the token was obtained for, recorded where it is a string.
-    #[serde(default)]
+    /// The workspace or run the token was obtained for, recorded where it is a string. Read
+    /// whatever its shape, since a token that carries it without `act` is refused.
+    #[serde(default, deserialize_with = "present")]
     bot_run: Option<Value>,
     /// The audiences, read to tell codehub's one audience from several (ADR 0102); `Validation`
     /// has checked that codehub's is among them.
@@ -295,6 +296,9 @@ impl IdentityVerification for OidcIdentityVerification {
             Identity::new(&claims.iss, &claims.sub).map_err(|_| IdentityError::Rejected)?;
         let token_terms = terms(&claims, &self.audience)?;
         let act = match &claims.act {
+            // A `bot_run` names a bot's run, so a token carrying one without `act` would be taken
+            // for its owner's own call, with the owner's whole authority (ADR 0102).
+            None if claims.bot_run.is_some() => return Err(IdentityError::Rejected),
             None => None,
             Some(act) => Act::from_entries(
                 &claims.iss,
@@ -305,7 +309,7 @@ impl IdentityVerification for OidcIdentityVerification {
             .map_err(|_| IdentityError::Rejected)?
             .map(|act| {
                 token_terms
-                    .delegation()
+                    .delegation(unix_now())
                     .map(|delegation| act.delegated(delegation))
                     .map_err(|_| IdentityError::Rejected)
             })
@@ -317,6 +321,13 @@ impl IdentityVerification for OidcIdentityVerification {
             binding: token_terms.binding,
         })
     }
+}
+
+/// Now, in seconds since the Unix epoch; a clock set before 1970 reads the epoch.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 fn backend(error: reqwest::Error) -> IdentityError {

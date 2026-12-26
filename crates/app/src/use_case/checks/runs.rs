@@ -207,6 +207,17 @@ impl RunsService {
             repository,
         )
         .await?;
+        self.started_by(caller, repository, run).await
+    }
+
+    /// The run `run` where `caller` started it in `repository`, whose readability the caller has
+    /// checked.
+    async fn started_by(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        run: RunId,
+    ) -> Result<Run, RunsError> {
         let found = self
             .adapters
             .queue
@@ -376,7 +387,26 @@ impl Runs for RunsService {
         repository: RepositoryId,
         run: RunId,
     ) -> Result<Run, RunsError> {
-        self.own(caller, repository, run).await?;
+        let (organisation, name) = readable_repository(
+            &*self.adapters.directory,
+            &*self.adapters.authorisation,
+            caller,
+            repository,
+        )
+        .await?;
+        // Another principal's run is not found whatever the caller may do, as `own` answers it.
+        self.started_by(caller, repository, run).await?;
+        require(
+            &*self.adapters.authorisation,
+            caller,
+            Action::Run,
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await?;
         self.adapters
             .queue
             .cancel_run(run)

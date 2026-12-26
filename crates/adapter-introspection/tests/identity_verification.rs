@@ -2,8 +2,8 @@
 //! endpoint for the responses Keycloak cannot be made to produce.
 
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use adapter_introspection::IntrospectionIdentityVerification;
 use app::domain::access::credential::Credential;
@@ -428,8 +428,15 @@ async fn names_the_configured_issuer_where_the_response_has_none() {
     assert_eq!(named.identity.issuer(), "https://from.response");
 }
 
-/// When the bot tokens of the answers below were issued.
-const IAT: u64 = 1_800_000_000;
+/// When the bot tokens of the answers below were issued: when the tests started, since a token
+/// with `act` issued ahead of now is refused.
+#[cfg(test)]
+static IAT: LazyLock<u64> = LazyLock::new(|| {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+});
 
 /// The thumbprint of the key a bot's token is bound to; the verifier reads it and proves nothing.
 const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
@@ -442,8 +449,8 @@ fn bot_answer() -> Value {
         "active": true,
         "aud": "codehub",
         "sub": "owner",
-        "iat": IAT,
-        "exp": IAT + 600,
+        "iat": *IAT,
+        "exp": *IAT + 600,
         "scope": "codehub:repo.read codehub:repo.write",
         "cnf": {"jkt": JKT},
         "act": {"sub": "grn:acme/iam/bot/b"},
@@ -463,7 +470,7 @@ async fn verifies_a_bot_token_to_its_owner_with_its_actor_scope_and_key() {
     let delegation = act.delegation().unwrap();
     assert!(delegation.scope().names("codehub:repo.write"));
     assert!(!delegation.scope().names("codehub:repo.release"));
-    assert_eq!(delegation.expires_at(), IAT + 600);
+    assert_eq!(delegation.expires_at(), *IAT + 600);
 }
 
 #[tokio::test]
@@ -479,8 +486,9 @@ async fn refuses_a_bot_token_breaking_each_rule_of_adr_0102_and_verifies_it_keep
             json!(["codehub", "other"]),
         ),
         ("codehub's audience in an array", "aud", json!(["codehub"])),
-        ("601 seconds", "exp", json!(IAT + 601)),
+        ("601 seconds", "exp", json!(*IAT + 601)),
         ("no iat", "iat", Value::Null),
+        ("issued ten minutes ahead", "iat", json!(*IAT + 600)),
         ("no exp", "exp", Value::Null),
         ("no scope", "scope", Value::Null),
         ("no cnf", "cnf", Value::Null),
@@ -513,8 +521,8 @@ async fn refuses_the_old_service_token_with_act_and_no_scope_or_cnf_for_an_hour(
         "aud": "codehub",
         "sub": "grn:acme/iam/bot/declaration-1",
         "act": {"sub": "grn:acme/iam/project/site"},
-        "iat": IAT,
-        "exp": IAT + 3600,
+        "iat": *IAT,
+        "exp": *IAT + 3600,
     });
     let mut without_act = service.clone();
     without_act.as_object_mut().unwrap().remove("act");
@@ -529,6 +537,33 @@ async fn refuses_the_old_service_token_with_act_and_no_scope_or_cnf_for_an_hour(
     let verified = bearer.verifier().verify(&credential("t")).await.unwrap();
     assert_eq!(verified.act, None);
     assert_eq!(verified.binding, None);
+}
+
+#[tokio::test]
+async fn refuses_a_token_naming_a_bots_run_without_act_and_verifies_it_naming_none() {
+    let run = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "bot_run": "run-7",
+    }))
+    .await;
+    let null_run = Stub::answering(json!({
+        "active": true, "aud": "codehub", "sub": "u1", "bot_run": null,
+    }))
+    .await;
+    // The control: the same answer naming no run is the principal's own call.
+    let own = Stub::answering(json!({"active": true, "aud": "codehub", "sub": "u1"})).await;
+
+    assert_eq!(
+        run.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    assert_eq!(
+        null_run.verifier().verify(&credential("t")).await,
+        Err(IdentityError::Rejected)
+    );
+    assert_eq!(
+        own.verifier().verify(&credential("t")).await.unwrap().act,
+        None
+    );
 }
 
 #[tokio::test]
@@ -657,8 +692,9 @@ fn nested(member: &str, depth: usize) -> String {
         r#""d1""#.to_owned()
     };
     format!(
-        r#"{{"active":true,"aud":"codehub","sub":"owner","iat":{IAT},"exp":{exp},"scope":"codehub:repo.read","cnf":{{"jkt":"{JKT}"}},"act":{act},"client_id":{client_id}}}"#,
-        exp = IAT + 600
+        r#"{{"active":true,"aud":"codehub","sub":"owner","iat":{iat},"exp":{exp},"scope":"codehub:repo.read","cnf":{{"jkt":"{JKT}"}},"act":{act},"client_id":{client_id}}}"#,
+        iat = *IAT,
+        exp = *IAT + 600
     )
 }
 
