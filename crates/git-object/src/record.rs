@@ -52,7 +52,10 @@ pub enum RecordError {
     /// (`gitmodulesUpdate`).
     GitmodulesUpdate,
     /// `.gitmodules` is not a config file Git reads (`gitmodulesParse`).
-    GitmodulesParse,
+    GitmodulesParse {
+        /// The line, counted from 1, where reading failed.
+        line: usize,
+    },
     /// `.gitattributes` would be a folder.
     GitattributesFolder,
     /// A line of `.gitattributes` is [`MAX_ATTRIBUTES_LINE`] bytes or longer.
@@ -88,7 +91,12 @@ impl fmt::Display for RecordError {
             Self::GitmodulesUpdate => {
                 f.write_str("`.gitmodules` gives a submodule an update command")
             }
-            Self::GitmodulesParse => f.write_str("`.gitmodules` is not a config file Git reads"),
+            Self::GitmodulesParse { line } => {
+                write!(
+                    f,
+                    "`.gitmodules` is not a config file Git reads: line {line}"
+                )
+            }
             Self::GitattributesFolder => f.write_str("`.gitattributes` would be a folder"),
             Self::GitattributesLine => write!(
                 f,
