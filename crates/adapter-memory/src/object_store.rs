@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::source::object_store::{
-    Grant, GrantMethod, ObjectStore, ObjectStoreError, Written,
+    Grant, GrantMethod, Holder, ObjectStore, ObjectStoreError, Written,
 };
 
 use crate::lock;
@@ -13,8 +13,9 @@ use crate::lock;
 /// How long a grant lasts, in seconds.
 const GRANT_LIFETIME: i64 = 900;
 
-/// An object store in memory. Its grants are `memory://` URLs no client can reach: a test that
-/// stands in for the client puts the bytes with [`ObjectStore::put`].
+/// An object store in memory. Its grants are `memory://` URLs no client can reach, whose host
+/// names the holder they were given to, `client` or `job`, as a store's two addresses would: a test
+/// that stands in for the client puts the bytes with [`ObjectStore::put`].
 #[derive(Default)]
 pub struct MemoryObjectStore {
     objects: Mutex<BTreeMap<(RepositoryId, Address), Held>>,
@@ -50,9 +51,14 @@ fn grant(
     address: Address,
     method: GrantMethod,
     headers: Vec<(String, String)>,
+    holder: Holder,
 ) -> Grant {
+    let host = match holder {
+        Holder::Client => "client",
+        Holder::Job => "job",
+    };
     Grant {
-        url: format!("memory://{repository}/{address}"),
+        url: format!("memory://{host}/{repository}/{address}"),
         method,
         headers,
         expires_at: now().saturating_add(GRANT_LIFETIME),
@@ -112,12 +118,14 @@ impl ObjectStore for MemoryObjectStore {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
         Ok(grant(
             repository,
             address,
             GrantMethod::Put,
             vec![("content-length".to_owned(), size.to_string())],
+            holder,
         ))
     }
 
@@ -125,8 +133,15 @@ impl ObjectStore for MemoryObjectStore {
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        Ok(grant(repository, address, GrantMethod::Get, Vec::new()))
+        Ok(grant(
+            repository,
+            address,
+            GrantMethod::Get,
+            Vec::new(),
+            holder,
+        ))
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
