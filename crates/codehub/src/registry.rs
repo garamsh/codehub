@@ -23,9 +23,9 @@ use crate::settings::{
 /// The Transit key that signs the tokens where none is named.
 const TRANSIT_KEY: &str = "codehub-registry";
 
-/// The settings of the token endpoint. It is on where its issuer, its service, or the key file
-/// or key id of the `file` signer is given, and answers 404 where none is; a signer's setting
-/// missing is a mistake and stops the server.
+/// The settings of the token endpoint. It is on where its issuer, its service, the key file or
+/// key id of the `file` signer, or the `transit` signer is given, and answers 404 where none is;
+/// a signer's setting missing is a mistake and stops the server.
 #[derive(Args, Clone, Debug)]
 pub struct RegistryOptions {
     /// The `iss` of the tokens, which the registry's `auth.token.issuer` names.
@@ -265,7 +265,9 @@ pub(crate) struct Signing<'a> {
 }
 
 impl RegistryOptions {
-    /// The token endpoint, or `None` where none of the settings is given.
+    /// The token endpoint, or `None` where none of the settings is given. The `transit` signer
+    /// counts as given, since only a token endpoint reads it: alone, it names the setting missing
+    /// rather than leave the endpoint off in silence.
     ///
     /// # Errors
     ///
@@ -287,6 +289,7 @@ impl RegistryOptions {
             && registry_service.is_none()
             && registry_key_file.is_none()
             && registry_key_id.is_none()
+            && *registry_signer == SignerKind::File
         {
             return Ok(None);
         }
@@ -605,6 +608,26 @@ mod tests {
                 && error.to_string().contains("CODEHUB_TRANSIT_ADDR"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn refuses_the_transit_signer_without_the_issuer_or_the_service_and_names_it() {
+        for (refused, setting) in [
+            (options(None, None, None, None), "CODEHUB_REGISTRY_ISSUER"),
+            (
+                options(Some("i"), None, None, None),
+                "CODEHUB_REGISTRY_SERVICE",
+            ),
+        ] {
+            let error = configure(&in_transit(refused)).err().unwrap();
+            assert!(
+                matches!(error, RegistryError::Missing(missing) if missing == setting)
+                    && error
+                        .to_string()
+                        .ends_with(&format!("{setting} is missing")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
