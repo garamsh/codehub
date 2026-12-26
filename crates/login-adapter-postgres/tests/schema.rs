@@ -41,7 +41,7 @@ async fn a_schema_short_of_the_latest_migration_is_not_current() {
 
     database
         .run(
-            "update login._sqlx_migrations set version = version - 1 \
+            "delete from login._sqlx_migrations \
              where version = (select max(version) from login._sqlx_migrations)",
         )
         .await;

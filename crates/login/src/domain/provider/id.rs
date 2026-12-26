@@ -117,6 +117,12 @@ impl Subject {
     pub fn new_v7(unix_millis: u64, random: [u8; ID_RANDOM_BYTES]) -> Self {
         Self(Uuid7::new(unix_millis, random))
     }
+
+    /// The subject's 16 bytes, which a person's passkeys hold as their user handle.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 16] {
+        self.0.0
+    }
 }
 
 impl fmt::Display for Subject {

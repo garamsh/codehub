@@ -2178,6 +2178,8 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "login-adapter-memory",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
