@@ -22,6 +22,8 @@ struct Stub {
     describe_refused: Option<StatusCode>,
     /// How many reports are answered with 503 before one is taken.
     failing_reports: usize,
+    /// How many acceptances are answered with 503 before one is taken.
+    failing_accepts: usize,
     /// The bytes served as the one file.
     file: Vec<u8>,
     /// The job's secrets, as the job API answers them; none answers 404, as an older server does.
@@ -99,6 +101,10 @@ async fn answer(
         ("POST", "/v1/job/7/uploads/accept") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let uploads = request["uploads"].clone();
+            if stub.failing_accepts > 0 {
+                stub.failing_accepts -= 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+            }
             let answer = if stub.unaccepting {
                 json!({"accepted": [], "missing": uploads})
             } else {
@@ -408,8 +414,45 @@ async fn a_job_that_leaves_more_objects_than_one_request_takes_uploads_them_in_b
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// A retry window shorter than one acceptance or report takes, as the server's request limit is
+/// longer than the agent's window.
+const SHORT: Retry = Retry {
+    window: Duration::from_millis(100),
+    pause: Duration::from_millis(10),
+};
+
+/// An acceptance the server answers 503 to after longer than the retry window is made again: one
+/// attempt alone may take most of the server's request limit (issue #502).
 #[tokio::test]
-async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
+async fn an_acceptance_answered_503_after_the_retry_window_is_made_again_and_the_job_reported() {
+    let (stub, settings, directory) = serve("slow-accept", "mkdir out; cp input out/copy").await;
+    {
+        let mut stub = stub.lock().unwrap();
+        stub.ending = Duration::from_millis(300);
+        stub.failing_accepts = 1;
+    }
+    assert_eq!(agent(&settings, SHORT).await, Ok(0));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/uploads/accept").len(), 2);
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 1);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A report the server answers 503 to after longer than the retry window is made again.
+#[tokio::test]
+async fn a_report_answered_503_after_the_retry_window_is_made_again() {
+    let (stub, settings, directory) = serve("slow-report", "exit 3").await;
+    {
+        let mut stub = stub.lock().unwrap();
+        stub.ending = Duration::from_millis(300);
+        stub.failing_reports = 1;
+    }
+    assert_eq!(agent(&settings, SHORT).await, Ok(3));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_report_the_server_did_not_take_is_made_again() {
     let (stub, settings, directory) = serve("retry", "exit 3").await;
     stub.lock().unwrap().failing_reports = 2;
     assert_eq!(agent(&settings, QUICK).await, Ok(3));
@@ -418,15 +461,12 @@ async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
 }
 
 #[tokio::test]
-async fn a_report_never_taken_within_the_window_is_a_failure() {
+async fn a_report_never_taken_in_its_tries_is_a_failure() {
     let (stub, settings, directory) = serve("gives-up", "true").await;
     stub.lock().unwrap().failing_reports = usize::MAX;
-    let short = Retry {
-        window: Duration::from_millis(100),
-        pause: Duration::from_millis(10),
-    };
-    let error = agent(&settings, short).await.unwrap_err();
+    let error = agent(&settings, SHORT).await.unwrap_err();
     assert!(error.contains("503"), "{error}");
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 5);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

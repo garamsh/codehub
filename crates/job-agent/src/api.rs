@@ -30,6 +30,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// answers first and has the call made again.
 const ENDING_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How many times an acceptance or a report is made where it fails in a way another attempt may
+/// not, however long each took: one attempt alone may outlast the retry window.
+const ENDING_TRIES: u32 = 5;
+
 /// How long one upload to the object store may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -45,7 +49,7 @@ const BATCH_BYTES: u64 = 32 << 20;
 enum Call {
     /// Within the retry window, each attempt taking at most [`CALL_TIMEOUT`].
     Brief,
-    /// An acceptance or a report: within the retry window, each attempt taking at most
+    /// An acceptance or a report: up to [`ENDING_TRIES`] times, each attempt taking at most
     /// [`ENDING_TIMEOUT`].
     Ending,
 }
@@ -151,7 +155,7 @@ impl JobApi {
         };
         match call {
             Call::Brief => self.retry.call(transient, attempt).await,
-            Call::Ending => self.retry.call(transient, attempt).await,
+            Call::Ending => self.retry.tries(ENDING_TRIES, transient, attempt).await,
         }
     }
 
