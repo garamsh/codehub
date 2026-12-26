@@ -12,7 +12,7 @@ use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::collection_marks::CollectionMarks;
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::source::object_store::{Holder, ObjectStore};
 use crate::port::driving::source::source_control::{
     ChangedPath, PathDiff, Workspace, WorkspaceError,
 };
@@ -94,8 +94,12 @@ pub(crate) async fn workspace(
         let (content, download, chunks) = match one.change {
             Change::File(file) => (
                 Some(file.content),
-                Some(objects.download_grant(repository, file.content).await?),
-                chunk_downloads(objects, repository, file).await?,
+                Some(
+                    objects
+                        .download_grant(repository, file.content, Holder::Client)
+                        .await?,
+                ),
+                chunk_downloads(objects, repository, file, Holder::Client).await?,
             ),
             Change::Deletion => (None, None, Vec::new()),
         };
