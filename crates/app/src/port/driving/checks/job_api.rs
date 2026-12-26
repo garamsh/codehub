@@ -79,8 +79,9 @@ pub trait JobApi: Send + Sync {
     /// # Errors
     ///
     /// [`JobsError::TokenRefused`] as the trait says; [`JobsError::NoIdentityTokens`] where none
-    /// is issued here; [`JobsError::NotACheck`] for a run's job; [`JobsError::IdentityToken`]
-    /// where it cannot be signed.
+    /// is issued here; [`JobsError::NotACheck`] for a run's job; [`JobsError::FolderNotText`]
+    /// for a check in a folder whose name is not UTF-8; [`JobsError::IdentityToken`] where it
+    /// cannot be signed.
     async fn identity_token(
         &self,
         job: JobId,

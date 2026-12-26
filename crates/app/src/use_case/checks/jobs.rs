@@ -846,6 +846,12 @@ impl JobApi for JobsService {
             JobKind::Run => return Err(JobsError::NotACheck(job)),
         };
         let held = self.queue.running(job, &[claim.runner]).await?;
+        let check = held.check.id();
+        // Its `check` and `sub` would be the same as those of a check in another folder whose
+        // name differs only in the bytes that are not UTF-8.
+        if !check.is_text() {
+            return Err(JobsError::FolderNotText(job));
+        }
         let Some((organisation, repository)) = self
             .directory
             .names_of(held.repository)
@@ -858,10 +864,13 @@ impl JobApi for JobsService {
             audience: tokens.audience.clone(),
             organisation,
             repository,
+            repository_id: held.repository,
             reference: CHECKED_REF.to_owned(),
-            check: held.check.id(),
+            check,
             job,
-            attempt,
+            // A job a runner claimed before claims were counted shows none; that claim was its
+            // first that counts.
+            attempt: attempt.max(1),
             // A check's job runs a changeset landed on `main`, which is what makes a job trusted.
             trusted: true,
             issued_at: now,

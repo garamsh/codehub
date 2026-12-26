@@ -378,7 +378,9 @@ impl Deployment {
     async fn reuse_the_name(&self) {
         let (organisation, name) = names();
         let created = self.directory.create_repository(&organisation, &name);
-        created.await.unwrap();
+        // The name's next repository is told apart from the purged one by its identifier, which
+        // a job identity token's `sub` carries (ADR 0122).
+        assert_ne!(created.await.unwrap(), self.repository);
         self.images.lock().unwrap().push("live");
     }
 

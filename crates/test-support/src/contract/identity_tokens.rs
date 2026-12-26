@@ -5,16 +5,20 @@ use std::sync::Arc;
 
 use crate::contract::draft;
 use crate::contract::runner_deployment::{
-    LEASE, RunnerDeployment, check, land_checks, organisation, runner,
+    LEASE, RunnerDeployment, check, definitions, land_checks, organisation, runner, text,
 };
 use adapter_memory::MemoryIdentityTokenIssuance;
 use app::domain::checks::check::Command;
 use app::domain::checks::job::JobId;
-use app::domain::source::path::Path;
+use app::domain::source::changeset::Change;
+use app::domain::source::file::{File, FileKind};
+use app::domain::source::path::{Component, Path};
+use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::identity_token_issuance::IdentityClaims;
 use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runs::{Runs, StartRun};
+use app::port::driving::source::source_control::{Landing, SourceControl};
 use app::use_case::checks::jobs::{IdentityTokens, JobsService};
 
 /// The audience the scenarios configure.
@@ -58,6 +62,7 @@ pub async fn a_check_job_is_issued_its_identity_token_and_a_run_is_refused<H: Ru
             audience: AUDIENCE.to_owned(),
             organisation: organisation("acme"),
             repository: "app".parse().unwrap(),
+            repository_id: repo.id,
             reference: "main".to_owned(),
             check: claimed.job.check.id(),
             job: claimed.job.id,
@@ -148,4 +153,50 @@ pub async fn no_identity_token_is_issued_where_none_is_configured<H: RunnerDeplo
         .await
         .unwrap();
     assert!(issuance.carried_by(&token).is_some());
+}
+
+/// A check in a folder whose name is not UTF-8 is refused a token: its `check` and `sub` would
+/// read as those of a check in another folder whose name differs only in those bytes.
+pub async fn a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let specs = [check("unit")];
+    let body = text(&specs);
+    harness.teach(&body, Ok(definitions(&specs)));
+    let folder = Component::new(b"app\xff".to_vec()).unwrap();
+    let file = harness.definitions().file().components().to_vec();
+    let path = Path::new([vec![folder], file].concat()).unwrap();
+    let work = draft("work");
+    let content = repo.upload(&body).await;
+    let staged = File {
+        chunked: false,
+        kind: FileKind::Regular,
+        content,
+    };
+    harness
+        .source_control()
+        .stage(&ada, repo.id, &work, path, Change::File(staged), Vec::new())
+        .await
+        .unwrap();
+    let landing = Landing {
+        message: "work".to_owned(),
+        timestamp: 0,
+    };
+    harness
+        .checked_source_control()
+        .land(&ada, repo.id, &work, landing)
+        .await
+        .unwrap();
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let issuance = Arc::new(MemoryIdentityTokenIssuance::default());
+    let jobs = issuing(&harness, &issuance);
+    let claimed = jobs.claim(&bot, 0).await.unwrap().unwrap();
+    assert!(!claimed.job.check.id().is_text());
+
+    assert_eq!(
+        jobs.identity_token(claimed.job.id, &claimed.token, 1).await,
+        Err(JobsError::FolderNotText(claimed.job.id))
+    );
+    assert_eq!(issuance.carried_by("memory-identity-token-0"), None);
 }

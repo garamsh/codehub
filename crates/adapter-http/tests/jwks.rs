@@ -158,8 +158,8 @@ async fn publishes_the_job_keys_and_a_discovery_document_that_names_them() {
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["ES256"],
             "claims_supported": [
-                "iss", "aud", "sub", "org", "repo", "ref", "check", "job_id", "attempt",
-                "trusted", "iat", "exp"
+                "iss", "aud", "sub", "org", "repo", "repository_id", "ref", "check", "job_id",
+                "attempt", "trusted", "iat", "exp"
             ],
         })
     );

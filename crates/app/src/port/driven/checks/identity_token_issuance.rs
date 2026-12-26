@@ -6,6 +6,7 @@ use std::fmt;
 use crate::domain::checks::check::CheckId;
 use crate::domain::checks::job::JobId;
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
+use crate::domain::tenancy::repository::RepositoryId;
 
 /// What a check's job's identity token says of it, in the application's terms.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -16,6 +17,9 @@ pub struct IdentityClaims {
     pub organisation: OrganisationName,
     /// The job's repository.
     pub repository: RepositoryName,
+    /// The job's repository's identifier, which no other repository is ever given, so that a
+    /// repository made again under a purged one's name is told apart from it (ADR 0122).
+    pub repository_id: RepositoryId,
     /// The ref the job's changeset is on.
     pub reference: String,
     /// The job's check.

@@ -34,9 +34,14 @@ impl JwtIdentityTokenIssuance {
 impl IdentityTokenIssuance for JwtIdentityTokenIssuance {
     async fn issue(&self, claims: &IdentityClaims) -> Result<String, IdentityTokenIssuanceError> {
         let check = claims.check.to_string();
+        // A name holds no `@`, and a repository's identifier is never another's, so a repository
+        // made again under a purged one's name has a `sub` of its own (ADR 0122).
         let subject = format!(
-            "repo:{}/{}:ref:{}:check:{check}",
-            claims.organisation, claims.repository, claims.reference
+            "repo:{}/{}@{}:ref:{}:check:{check}",
+            claims.organisation,
+            claims.repository,
+            claims.repository_id.value(),
+            claims.reference
         );
         let body = serde_json::json!({
             "iss": self.issuer,
@@ -44,6 +49,7 @@ impl IdentityTokenIssuance for JwtIdentityTokenIssuance {
             "sub": subject,
             "org": claims.organisation.as_str(),
             "repo": claims.repository.as_str(),
+            "repository_id": claims.repository_id.value(),
             "ref": claims.reference,
             "check": check,
             "job_id": claims.job.value(),
@@ -64,6 +70,7 @@ mod tests {
     use app::domain::checks::check::CheckId;
     use app::domain::checks::job::JobId;
     use app::domain::source::path::Path;
+    use app::domain::tenancy::repository::RepositoryId;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
     use base64::Engine as _;
     use jsonwebtoken::{DecodingKey, Validation};
@@ -83,6 +90,7 @@ mod tests {
             audience: "sts.example.com".to_owned(),
             organisation: "acme".parse().unwrap(),
             repository: "web".parse().unwrap(),
+            repository_id: RepositoryId::new(7),
             reference: "main".to_owned(),
             check: CheckId {
                 folder: "app".parse::<Path>().unwrap().into(),
@@ -129,9 +137,10 @@ mod tests {
             serde_json::json!({
                 "iss": "https://codehub.example.com",
                 "aud": "sts.example.com",
-                "sub": "repo:acme/web:ref:main:check:app:deploy",
+                "sub": "repo:acme/web@7:ref:main:check:app:deploy",
                 "org": "acme",
                 "repo": "web",
+                "repository_id": 7,
                 "ref": "main",
                 "check": "app:deploy",
                 "job_id": 42,
@@ -141,6 +150,37 @@ mod tests {
                 "exp": 1_300,
             })
         );
+    }
+
+    /// The claims of `token`, read without checking its signature.
+    fn claims_of(token: &str) -> serde_json::Value {
+        let body = token.split('.').nth(1).unwrap();
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(body)
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_repository_made_again_under_a_purged_ones_name_has_a_sub_of_its_own() {
+        let issuance =
+            JwtIdentityTokenIssuance::new(signer(), "https://codehub.example.com".to_owned());
+        let purged = claims();
+        let again = IdentityClaims {
+            repository_id: RepositoryId::new(8),
+            ..claims()
+        };
+
+        let purged = claims_of(&issuance.issue(&purged).await.unwrap());
+        let again = claims_of(&issuance.issue(&again).await.unwrap());
+
+        assert_eq!(
+            (&purged["org"], &purged["repo"]),
+            (&again["org"], &again["repo"])
+        );
+        assert_ne!(purged["sub"], again["sub"]);
+        assert_eq!(again["sub"], "repo:acme/web@8:ref:main:check:app:deploy");
+        assert_eq!(again["repository_id"], 8);
     }
 
     /// A signer whose key cannot be reached.

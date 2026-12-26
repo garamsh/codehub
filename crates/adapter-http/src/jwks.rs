@@ -16,8 +16,19 @@ use crate::problem::Problem;
 pub const JOB_JWKS_PATH: &str = "/.well-known/job-jwks.json";
 
 /// The claims a job identity token carries (ADR 0094).
-const JOB_CLAIMS: [&str; 12] = [
-    "iss", "aud", "sub", "org", "repo", "ref", "check", "job_id", "attempt", "trusted", "iat",
+const JOB_CLAIMS: [&str; 13] = [
+    "iss",
+    "aud",
+    "sub",
+    "org",
+    "repo",
+    "repository_id",
+    "ref",
+    "check",
+    "job_id",
+    "attempt",
+    "trusted",
+    "iat",
     "exp",
 ];
 

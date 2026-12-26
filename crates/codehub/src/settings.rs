@@ -1418,6 +1418,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) secrets: &'a SecretsOptions,
     /// How check jobs' identity tokens are issued.
     pub(crate) job_tokens: &'a JobTokenOptions,
+    /// The registry's token endpoint, none for a role that serves none.
+    pub(crate) registry: Option<&'a RegistryOptions>,
     /// Where changes are delivered, none for a role that delivers none.
     pub(crate) directory: Option<&'a DirectoryOptions>,
     /// The runner settings, none for a role that serves no runner.
@@ -1532,12 +1534,41 @@ impl<'a> Serving<'a> {
                 select_transit(&self.client.transit, &tokens.job_token_transit_key)?
             }
         };
+        self.refuse_a_shared_job_key(&signer)?;
         Ok(Some(JobTokenMode {
             issuer: issuer.to_owned(),
             audience: audience.to_owned(),
             lifetime: tokens.job_token_lifetime_seconds,
             signer,
         }))
+    }
+
+    /// Refuses a job token key that is the AuthZEN client's or the registry's: a file holding the
+    /// same key as either's file, or the AuthZEN client's Transit key, under the Transit mount
+    /// both share. A leak of one key would then mint both (ADR 0122).
+    fn refuse_a_shared_job_key(&self, signer: &SignerMode) -> Result<(), Error> {
+        let shared = match signer {
+            SignerMode::File { pem, .. } => [
+                self.client.authzen_key_file.as_ref(),
+                self.registry
+                    .and_then(|registry| registry.registry_key_file.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            // A file that cannot be read signs nothing; its own setting says so.
+            .any(|other| std::fs::read(other).is_ok_and(|other| other == *pem)),
+            SignerMode::Transit { key, .. } => {
+                self.client.authzen_transit_key.as_deref() == Some(key.as_str())
+            }
+        };
+        if shared {
+            return Err(Error::IncompatibleSettings(
+                "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may not hold \
+                 the key of CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_REGISTRY_KEY_FILE, nor \
+                 CODEHUB_JOB_TOKEN_TRANSIT_KEY name CODEHUB_AUTHZEN_TRANSIT_KEY",
+            ));
+        }
+        Ok(())
     }
 
     /// What seals job secrets: a key file or a Transit key with the Transit settings every key
@@ -1846,6 +1877,7 @@ impl AllOptions {
             client: &self.authzen,
             secrets: &self.secrets,
             job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
@@ -1862,6 +1894,7 @@ impl ApiOptions {
             client: &self.authzen,
             secrets: &self.secrets,
             job_tokens: &self.job_tokens,
+            registry: Some(&self.registry),
             directory: Some(&self.directory),
             runner: None,
             runner_mtls: None,
@@ -1878,6 +1911,7 @@ impl RunnerApiOptions {
             client: &self.authzen,
             secrets: &self.secrets,
             job_tokens: &self.job_tokens,
+            registry: None,
             directory: None,
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
@@ -1943,7 +1977,6 @@ fn redact_userinfo(userinfo: &str) -> String {
     }
 }
 
-/// The value of an optional setting a mode needs, or [`Error::MissingSetting`] naming `setting`.
 /// Whether `url` is `http://` or `https://` followed by a host, and a port where given, alone.
 fn is_bare_origin(url: &str) -> bool {
     let authority = url
@@ -1958,6 +1991,7 @@ fn is_bare_origin(url: &str) -> bool {
     })
 }
 
+/// The value of an optional setting a mode needs, or [`Error::MissingSetting`] naming `setting`.
 fn require<'a>(value: &'a Option<String>, setting: &'static str) -> Result<&'a str, Error> {
     value.as_deref().ok_or(Error::MissingSetting(setting))
 }
@@ -3103,6 +3137,77 @@ mod tests {
         ] {
             assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
         }
+    }
+
+    #[test]
+    fn refuses_a_job_token_key_that_is_the_authzen_clients_or_the_registrys() {
+        let dir =
+            std::env::temp_dir().join(format!("codehub-shared-job-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = |name: &str, body: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let job = key("job.pem", b"job key");
+        let copy = key("copy.pem", b"job key");
+        let other = key("other.pem", b"another key");
+        let selected = |change: &dyn Fn(&mut AllOptions)| {
+            let mut config = config("postgres://db.example/codehub");
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_key_file = Some(job.clone());
+            change(&mut config);
+            config
+                .serving()
+                .select()
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let shared = Err(
+            "the job token key is a key of its own: CODEHUB_JOB_TOKEN_KEY_FILE may \
+                          not hold the key of CODEHUB_AUTHZEN_KEY_FILE or \
+                          CODEHUB_REGISTRY_KEY_FILE, nor CODEHUB_JOB_TOKEN_TRANSIT_KEY name \
+                          CODEHUB_AUTHZEN_TRANSIT_KEY"
+                .to_owned(),
+        );
+
+        assert_eq!(
+            selected(&|config| config.authzen.authzen_key_file = Some(job.clone())),
+            shared,
+            "the AuthZEN client's file"
+        );
+        assert_eq!(
+            selected(&|config| config.registry.registry_key_file = Some(copy.clone())),
+            shared,
+            "a copy of the job key as the registry's file"
+        );
+        assert_eq!(
+            selected(&|config| {
+                config.job_tokens.job_token_key_file = None;
+                config.job_tokens.job_token_signer = SignerKind::Transit;
+                config.authzen.authzen_transit_key = Some("codehub-job".to_owned());
+            }),
+            shared,
+            "the AuthZEN client's Transit key"
+        );
+        // The controls: keys of their own are taken.
+        assert_eq!(
+            selected(&|config| {
+                config.authzen.authzen_key_file = Some(other.clone());
+                config.registry.registry_key_file = Some(other.clone());
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            selected(&|config| {
+                config.job_tokens.job_token_key_file = None;
+                config.job_tokens.job_token_signer = SignerKind::Transit;
+                config.authzen.authzen_transit_key = Some("codehub-authzen".to_owned());
+            }),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

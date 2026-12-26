@@ -734,7 +734,9 @@ impl From<JobsError> for Problem {
             JobsError::Untrusted(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::Secrets(_) => Self::unavailable("the job secrets cannot be read now"),
             JobsError::NoIdentityTokens => Self::not_found(error.to_string()),
-            JobsError::NotACheck(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
+            JobsError::NotACheck(_) | JobsError::FolderNotText(_) => {
+                Self::new(StatusCode::FORBIDDEN, error.to_string())
+            }
             // The reason names where the key is kept, which is no business of a job.
             JobsError::IdentityToken(_) => {
                 Self::unavailable("the identity token cannot be signed now").because(&error)

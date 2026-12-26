@@ -356,7 +356,7 @@
             }
           },
           "403": {
-            "description": "The job is a run's, and only a check's job is given an identity token.",
+            "description": "The job is a run's, and only a check's job is given an identity token; or its check is in a folder whose name is not UTF-8, which no token can name apart from another.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1034,7 +1034,7 @@
         "properties": {
           "token": {
             "type": "string",
-            "description": "The JWT, whose claims are `iss`, `aud`, `sub`, `org`, `repo`, `ref`, `check`, `job_id`, `attempt`, `trusted`, `iat` and `exp` (ADR 0094)."
+            "description": "The JWT, whose claims are `iss`, `aud`, `sub`, `org`, `repo`, `repository_id`, `ref`, `check`, `job_id`, `attempt`, `trusted`, `iat` and `exp` (ADR 0094, ADR 0122)."
           }
         }
       }

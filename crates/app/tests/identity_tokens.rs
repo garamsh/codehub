@@ -21,3 +21,9 @@ async fn a_job_claimed_again_is_issued_its_next_attempt() {
 async fn no_identity_token_is_issued_where_none_is_configured() {
     identity_tokens::no_identity_token_is_issued_where_none_is_configured::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token() {
+    identity_tokens::a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token::<Harness>()
+        .await;
+}
