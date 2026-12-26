@@ -1,7 +1,7 @@
 //! The Helm chart (`deploy/helm/codehub`) rendered by `helm template` for its `ci/garam.yaml`
 //! values, and what the render must hold: where each public path goes, which pods mount the
-//! AuthZEN key, how the registry runs, and what the chart refuses to render. `make helm-check` runs
-//! them.
+//! AuthZEN and job identity token keys, how the registry runs, and what the chart refuses to
+//! render. `make helm-check` runs them.
 
 use std::process::Command;
 
@@ -61,7 +61,7 @@ fn pod<'a>(objects: &'a [Value], kind: &str, name: &str) -> &'a Value {
 }
 
 /// The `(path, backend Service, port)` of each rule of the HTTPRoute `name`: a prefix, or an exact
-/// path where it is `/.well-known/jwks.json`, the one path routed exactly.
+/// path where it is one of `EXACT`.
 #[cfg(test)]
 fn backends(objects: &[Value], name: &str) -> Vec<(String, String, u64)> {
     let rules = object(objects, "HTTPRoute", name)["spec"]["rules"]
@@ -71,7 +71,7 @@ fn backends(objects: &[Value], name: &str) -> Vec<(String, String, u64)> {
         .iter()
         .map(|rule| {
             let path = &rule["matches"][0]["path"];
-            let kind = if path["value"] == JWKS {
+            let kind = if EXACT.iter().any(|exact| path["value"] == *exact) {
                 "Exact"
             } else {
                 "PathPrefix"
@@ -95,9 +95,22 @@ fn service_port(objects: &[Value], name: &str) -> u64 {
         .unwrap()
 }
 
-/// The public keys' path, the one public path outside `/v1/` and `/v2/` (ADR 0068).
+/// The public keys' path, outside `/v1/` and `/v2/` (ADR 0068).
 #[cfg(test)]
 const JWKS: &str = "/.well-known/jwks.json";
+
+/// The job identity token's keys, public where job identity tokens are on (ADR 0122).
+#[cfg(test)]
+const JOB_JWKS: &str = "/.well-known/job-jwks.json";
+
+/// The job identity token issuer's discovery document, public where job identity tokens are on
+/// (ADR 0122).
+#[cfg(test)]
+const DISCOVERY: &str = "/.well-known/openid-configuration";
+
+/// The paths routed exactly rather than as a prefix.
+#[cfg(test)]
+const EXACT: [&str; 3] = [JWKS, JOB_JWKS, DISCOVERY];
 
 #[test]
 fn routes_each_public_path_to_its_backend_on_the_port_of_its_service() {
@@ -195,12 +208,7 @@ fn routes_nothing_that_reaches_the_unauthenticated_paths_of_the_server() {
             routed.contains(&(false, JWKS.to_owned())),
             "{what}: {routed:?}"
         );
-        for path in [
-            "/metrics",
-            "/healthz",
-            "/readyz",
-            "/.well-known/openid-configuration",
-        ] {
+        for path in ["/metrics", "/healthz", "/readyz", JOB_JWKS, DISCOVERY] {
             // A prefix of a path covers it, `/` and `/m` included; an exact path covers itself.
             let covering: Vec<_> = routed
                 .iter()
@@ -538,6 +546,299 @@ fn refuses_a_transit_signer_beside_a_key_or_without_its_settings() {
         ),
     ] {
         let mut args = TRANSIT.to_vec();
+        args.extend(["--set", set]);
+        let refusal = helm(&args).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+/// The values that turn check jobs' identity tokens on, signed with a key file (ADR 0122).
+#[cfg(test)]
+const JOB_TOKENS: [&str; 8] = [
+    "--set",
+    "jobToken.issuer=https://codehub.garam.sh",
+    "--set",
+    "jobToken.audience=sts.example",
+    "--set",
+    "jobToken.lifetimeSeconds=600",
+    "--set",
+    "jobToken.keySecret.name=codehub-job-token-key",
+];
+
+/// The values that turn check jobs' identity tokens on, signed in OpenBao Transit.
+#[cfg(test)]
+const JOB_TOKENS_IN_TRANSIT: [&str; 12] = [
+    "--set",
+    "jobToken.issuer=https://codehub.garam.sh",
+    "--set",
+    "jobToken.audience=sts.example",
+    "--set",
+    "jobToken.signer=transit",
+    "--set",
+    "transit.addr=https://openbao.openbao:8200",
+    "--set",
+    "transit.role=codehub-transit",
+    "--set",
+    "transit.caSecret.name=openbao-ca",
+];
+
+/// The `(exact, backend Service)` of each rule of a render's `Ingress` and `HTTPRoute` objects
+/// that matches `path`, whether exactly or as a prefix.
+#[cfg(test)]
+fn routes_of(objects: &[Value], path: &str) -> Vec<(bool, String)> {
+    let mut routes = Vec::new();
+    for object in objects {
+        match object["kind"].as_str() {
+            Some("HTTPRoute") => {
+                for rule in object["spec"]["rules"].as_sequence().unwrap() {
+                    for m in rule["matches"].as_sequence().unwrap() {
+                        if m["path"]["value"] == path {
+                            routes.push((
+                                m["path"]["type"] == "Exact",
+                                rule["backendRefs"][0]["name"].as_str().unwrap().to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            Some("Ingress") => {
+                for rule in object["spec"]["rules"].as_sequence().unwrap() {
+                    for p in rule["http"]["paths"].as_sequence().unwrap() {
+                        if p["path"] == path {
+                            routes.push((
+                                p["pathType"] == "Exact",
+                                p["backend"]["service"]["name"].as_str().unwrap().to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    routes
+}
+
+#[test]
+fn routes_the_job_identity_paths_exactly_to_api_only_where_job_tokens_are_on() {
+    let ingress = [
+        "--set",
+        "ingress.enabled=true",
+        "--set",
+        "ingress.host=a.example",
+    ];
+    // The garam values enable the HTTPRoute, so the second render has both routes.
+    for (what, extra, routes) in [("httpRoute", &[][..], 1), ("ingress", &ingress[..], 2)] {
+        let mut on = JOB_TOKENS.to_vec();
+        on.extend(extra);
+        let on = render(&on);
+        let off = render(extra);
+        for path in [JOB_JWKS, DISCOVERY] {
+            assert_eq!(
+                routes_of(&on, path),
+                vec![(true, "codehub-api".to_owned()); routes],
+                "{what} {path}"
+            );
+            assert_eq!(routes_of(&off, path), [], "{what} {path}");
+        }
+        // Turning them on adds these two paths and changes no other route.
+        let mut added = routed_paths(&on);
+        for path in routed_paths(&off) {
+            let at = added.iter().position(|routed| *routed == path).unwrap();
+            added.remove(at);
+        }
+        added.sort();
+        let mut expected = [JOB_JWKS, DISCOVERY].repeat(routes);
+        expected.sort_unstable();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|path| (false, path.to_owned()))
+            .collect();
+        assert_eq!(added, expected, "{what}");
+    }
+}
+
+/// Whether `pod` has a volume named `name`.
+#[cfg(test)]
+fn has_volume(pod: &Value, name: &str) -> bool {
+    pod["volumes"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .any(|volume| volume["name"] == name)
+}
+
+#[test]
+fn mounts_the_job_token_key_owner_only_into_api_and_runner_api_alone() {
+    let objects = render(&JOB_TOKENS);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    for (setting, value) in [
+        ("CODEHUB_JOB_TOKEN_ISSUER", "https://codehub.garam.sh"),
+        ("CODEHUB_JOB_TOKEN_AUDIENCE", "sts.example"),
+        ("CODEHUB_JOB_TOKEN_LIFETIME_SECONDS", "600"),
+        ("CODEHUB_JOB_TOKEN_SIGNER", "file"),
+        (
+            "CODEHUB_JOB_TOKEN_KEY_FILE",
+            "/etc/codehub/job-token/key.pem",
+        ),
+    ] {
+        assert_eq!(config[setting], value, "{setting}: {config:?}");
+    }
+    assert!(
+        config.get("CODEHUB_JOB_TOKEN_TRANSIT_KEY").is_none(),
+        "{config:?}"
+    );
+
+    for role in ["api", "runner-api"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(
+            mounts(pod)
+                .into_iter()
+                .filter(|(name, _, _)| name == "job-token-key")
+                .collect::<Vec<_>>(),
+            [(
+                "job-token-key".to_owned(),
+                true,
+                "/etc/codehub/job-token".to_owned()
+            )],
+            "{role}"
+        );
+        let volume = pod["volumes"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|volume| volume["name"] == "job-token-key")
+            .unwrap_or_else(|| panic!("{role} has no job-token-key volume"));
+        assert_eq!(
+            volume["secret"]["secretName"], "codehub-job-token-key",
+            "{role}"
+        );
+        let items = volume["secret"]["items"].as_sequence().unwrap();
+        assert_eq!(items.len(), 1, "{role}: {items:?}");
+        assert_eq!(items[0]["key"], "key.pem", "{role}");
+        assert_eq!(items[0]["path"], "key.pem", "{role}");
+        assert_eq!(items[0]["mode"].as_u64(), Some(0o400), "{role}");
+        // The kubelet gives the pod's fsGroup read on the file, and the server runs as it.
+        assert_eq!(pod["securityContext"]["fsGroup"].as_u64(), Some(10001));
+        assert_eq!(pod["securityContext"]["runAsUser"].as_u64(), Some(10001));
+        assert_eq!(pod["automountServiceAccountToken"], false, "{role}");
+    }
+    let worker = pod(&objects, "Deployment", "codehub-worker");
+    let migrate = pod(&objects, "Job", "codehub-migrate");
+    for (what, pod) in [("worker", worker), ("migrate", migrate)] {
+        assert!(
+            mounts(pod)
+                .iter()
+                .all(|(name, _, _)| name != "job-token-key"),
+            "{what} mounts the key"
+        );
+        assert!(!has_volume(pod, "job-token-key"), "{what}");
+    }
+    assert!(worker["securityContext"].get("fsGroup").is_none());
+
+    let off = render(&[]);
+    let config = &object(&off, "ConfigMap", "codehub")["data"];
+    assert!(
+        config
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .all(|key| !key.as_str().unwrap().starts_with("CODEHUB_JOB_TOKEN_")),
+        "{config:?}"
+    );
+    for role in ["api", "runner-api", "worker"] {
+        let pod = pod(&off, "Deployment", &format!("codehub-{role}"));
+        assert!(!has_volume(pod, "job-token-key"), "{role}");
+        assert!(pod["securityContext"].get("fsGroup").is_none(), "{role}");
+    }
+}
+
+#[test]
+fn signs_job_tokens_in_transit_under_the_service_account_of_api_and_runner_api_alone() {
+    let objects = render(&JOB_TOKENS_IN_TRANSIT);
+    let config = &object(&objects, "ConfigMap", "codehub")["data"];
+    for (setting, value) in [
+        ("CODEHUB_JOB_TOKEN_SIGNER", "transit"),
+        ("CODEHUB_JOB_TOKEN_TRANSIT_KEY", "codehub-job"),
+        ("CODEHUB_TRANSIT_ADDR", "https://openbao.openbao:8200"),
+        ("CODEHUB_TRANSIT_MOUNT", "transit"),
+        ("CODEHUB_TRANSIT_AUTH_PATH", "kubernetes"),
+        ("CODEHUB_TRANSIT_ROLE", "codehub-transit"),
+        ("CODEHUB_TRANSIT_CA_FILE", "/etc/codehub/transit-ca/ca.crt"),
+    ] {
+        assert_eq!(config[setting], value, "{setting}: {config:?}");
+    }
+    // The AuthZEN client still signs with its key file.
+    assert!(config.get("CODEHUB_AUTHZEN_SIGNER").is_none(), "{config:?}");
+    assert!(
+        config.get("CODEHUB_JOB_TOKEN_KEY_FILE").is_none(),
+        "{config:?}"
+    );
+
+    for role in ["api", "runner-api"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(pod["automountServiceAccountToken"], true, "{role}");
+        let mounted: Vec<_> = mounts(pod).into_iter().map(|(name, _, _)| name).collect();
+        assert!(
+            mounted.contains(&"transit-ca".to_owned()),
+            "{role}: {mounted:?}"
+        );
+        assert!(!has_volume(pod, "job-token-key"), "{role}");
+    }
+    // The worker issues no identity token, so it holds no Kubernetes credential for one.
+    let worker = pod(&objects, "Deployment", "codehub-worker");
+    assert_eq!(worker["automountServiceAccountToken"], false);
+    assert!(!has_volume(worker, "transit-ca"));
+}
+
+#[test]
+fn refuses_the_job_token_values_the_server_refuses() {
+    // The controls: both signers' values render.
+    assert!(helm(&JOB_TOKENS).is_ok());
+    assert!(helm(&JOB_TOKENS_IN_TRANSIT).is_ok());
+    for (base, set, what) in [
+        (
+            &JOB_TOKENS[..],
+            "jobToken.audience=",
+            "jobToken.audience is required",
+        ),
+        (
+            &JOB_TOKENS[..],
+            "jobToken.keySecret.name=",
+            "jobToken.keySecret.name is required where jobToken.signer is file",
+        ),
+        (
+            &JOB_TOKENS[..],
+            "jobToken.signer=vault",
+            "jobToken.signer is file or transit, not vault",
+        ),
+        (
+            &JOB_TOKENS[..],
+            "jobToken.issuer=",
+            "jobToken.audience and jobToken.keySecret go with jobToken.issuer",
+        ),
+        (
+            &JOB_TOKENS_IN_TRANSIT[..],
+            "jobToken.keySecret.name=codehub-job-token-key",
+            "jobToken.keySecret goes with jobToken.signer=file, not transit",
+        ),
+        (
+            &JOB_TOKENS_IN_TRANSIT[..],
+            "jobToken.transitKey=",
+            "jobToken.transitKey is required",
+        ),
+        (
+            &JOB_TOKENS_IN_TRANSIT[..],
+            "transit.addr=",
+            "transit.addr is required",
+        ),
+        (
+            &JOB_TOKENS_IN_TRANSIT[..],
+            "transit.role=",
+            "transit.role is required",
+        ),
+    ] {
+        let mut args = base.to_vec();
         args.extend(["--set", set]);
         let refusal = helm(&args).unwrap_err();
         assert!(refusal.contains(what), "{set}: {refusal}");

@@ -34,14 +34,25 @@ spec:
               service:
                 name: {{ include "codehub.fullname" . }}-runner-api
                 port: {name: http}
-          # The keys codehub signs with, public by ADR 0068: this exact path and nothing else
-          # outside /v1/.
+          # The keys codehub signs with, public by ADR 0068: this exact path.
           - path: /.well-known/jwks.json
             pathType: Exact
             backend:
               service:
                 name: {{ include "codehub.fullname" . }}-api
                 port: {name: http}
+          {{- if eq (include "codehub.jobToken" .) "true" }}
+          # Where check jobs' identity tokens are on, their keys and the issuer's discovery document
+          # (ADR 0122): these two exact paths and nothing else under /.well-known/.
+          {{- range list "/.well-known/job-jwks.json" "/.well-known/openid-configuration" }}
+          - path: {{ . }}
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "codehub.fullname" $ }}-api
+                port: {name: http}
+          {{- end }}
+          {{- end }}
           - path: /v1/
             pathType: Prefix
             backend:
