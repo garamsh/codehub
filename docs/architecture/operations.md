@@ -40,6 +40,7 @@ How the server is run in production: what bounds a process under load, what it r
   - **The held count keeps the replica count, not the replicas that hold jobs.** A pool whose runners keep up still has as many replicas as its running jobs need, but which pod a scale-down stops is the Deployment's choice, not the scaler's: a stopped runner drains, and a job longer than its `--drain-timeout` is released and starts over on another runner.
   - **One runner Deployment per pool.** A job more than one pool admits is counted in each of them, and a pool whose registrations offer different labels, or whose least isolation is above what that Deployment's runner states, counts jobs the Deployment's runners cannot claim, which scales it up for nothing. A pool scaled by one Deployment whose runners all register the same labels and state at least the pool's isolation counts only what they take.
 - **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in `registry.garam.sh`, which refuses to overwrite a tag, where aurora pins it by digest (ADR 0061, ADR 0110).
+- **`login`** deploys the login role (ADR 0108), off by default: a Deployment and a Service on its own port, with the same probes and `/metrics` as the other serving roles, a database URL and a signing key of its own from Secrets, none of the core's configuration, and the migrate Job given `CODEHUB_LOGIN_ISSUER` so that it migrates schema `login` too. The routes do not carry it; the cluster routes the issuer's URL to its Service.
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
 ### Fault runs
@@ -59,11 +60,11 @@ How the server is run in production: what bounds a process under load, what it r
 - **The registry** is a Deployment of zot (`templates/registry.yaml`), one pod replaced whole, storing under `oci/` of the object store's bucket and collecting online (`registry.md`, ADR 0097).
 - **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
 - **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).
+- **The `login` role** (ADR 0108): its own listening address and database connection, schema `login` migrated by `migrate` and `all` where `--login-issuer` is given, `/readyz` 503 while that schema is older than the binary (`crates/codehub/src/login_role.rs`), and a chart Deployment and Service of its own, off by default (`templates/login.yaml`, `login` in the values); the privileges that keep its database user to schema `login` are the operator's to set (`docs/guide/deployment.md` §PostgreSQL; issue #470, lead decision of 2026-12-22).
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`.
 
 ## Decided, not built
 
-- **The `login` role** (ADR 0108): the login module as a role of the `codehub` binary with its own listening address, database connection and schema `login`, migrated by `migrate`; its database user reads only that schema and the core's roles' user cannot read it (issue #470, lead decision of 2026-12-22; `docs/guide/deployment.md` §PostgreSQL); not ready while that schema is older than the binary, and a chart Deployment of its own, off by default.
 - **The age of the permission copy as a metric**, the setting of its limits, the operator's command that puts a repository's rules back or to none, and the one that raises the term after a dump is loaded (ADR 0115, ADR 0116, ADR 0117).
 - **A position for each follower of `main` as a metric**, for checks and the index, so that one falling behind is seen (ADR 0118, ADR 0119).
 

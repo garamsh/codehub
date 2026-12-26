@@ -728,6 +728,10 @@ dependencies = [
  "clap",
  "codehub-runner",
  "jwt-signer",
+ "login",
+ "login-adapter-http",
+ "login-adapter-jwt",
+ "login-adapter-postgres",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-util",
@@ -2173,6 +2177,34 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "login-adapter-memory",
+ "tokio",
+]
+
+[[package]]
+name = "login-adapter-http"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "form_urlencoded",
+ "jwt-signer",
+ "login",
+ "login-adapter-memory",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "login-adapter-jwt"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "jwt-signer",
+ "login",
+ "serde_json",
  "tokio",
 ]
 
