@@ -130,6 +130,10 @@ impl CredentialPublicKey {
                     return Err(PublicKeyError::UnsupportedAlgorithm);
                 }
                 let x = bytes(parameter(map, -2))?;
+                // The parser also takes a key wrapped in DER, which a COSE_Key's `x` never is.
+                if x.len() != 32 {
+                    return Err(PublicKeyError::InvalidKey);
+                }
                 ParsedPublicKey::new(&ED25519, x).map_err(|_| PublicKeyError::InvalidKey)?;
                 Key::Ed25519(x.to_vec())
             }
@@ -209,7 +213,9 @@ impl CredentialPublicKey {
 #[cfg(test)]
 mod tests {
     use aws_lc_rs::rand::SystemRandom;
-    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+    use aws_lc_rs::signature::{
+        ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _,
+    };
 
     use super::*;
 
@@ -295,6 +301,40 @@ mod tests {
         assert_eq!(
             CredentialPublicKey::from_encoded(&[0xa2, 0x01, 0x01, 0x01, 0x02]),
             Err(PublicKeyError::Cbor(CborError::DuplicateKey))
+        );
+    }
+
+    /// The COSE_Key of an EdDSA key on Ed25519 whose `x` is `x`, of up to 255 bytes.
+    fn okp(x: &[u8]) -> Vec<u8> {
+        let mut key = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58];
+        key.push(u8::try_from(x.len()).unwrap());
+        key.extend(x);
+        key
+    }
+
+    #[test]
+    fn refuses_an_ed25519_x_that_is_not_32_bytes() {
+        let pair = Ed25519KeyPair::generate().unwrap();
+        let x = pair.public_key().as_ref();
+        assert_eq!(
+            CredentialPublicKey::from_encoded(&okp(x)).map(|key| key.algorithm()),
+            Ok(EDDSA)
+        );
+        // The same key in a DER SubjectPublicKeyInfo (RFC 8410, section 4), 44 bytes.
+        let der = [
+            &[
+                0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+            ][..],
+            x,
+        ]
+        .concat();
+        assert_eq!(
+            CredentialPublicKey::from_encoded(&okp(&der)),
+            Err(PublicKeyError::InvalidKey)
+        );
+        assert_eq!(
+            CredentialPublicKey::from_encoded(&okp(&x[..31])),
+            Err(PublicKeyError::InvalidKey)
         );
     }
 

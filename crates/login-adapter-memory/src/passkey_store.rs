@@ -91,11 +91,13 @@ impl PasskeyStore for MemoryPasskeyStore {
         id: &CredentialId,
         from: u32,
         to: u32,
+        backed_up: bool,
     ) -> Result<bool, PasskeyStoreError> {
         let mut state = self.state();
         match state.credentials.get_mut(id) {
             Some(credential) if credential.sign_count == from => {
                 credential.sign_count = to;
+                credential.backed_up = backed_up;
                 Ok(true)
             }
             Some(_) | None => Ok(false),

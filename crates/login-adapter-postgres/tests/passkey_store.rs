@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::TestDatabase;
 use login::domain::passkey::ceremony::{CHALLENGE_BYTES, Challenge, PendingCeremony, Purpose};
-use login::domain::passkey::credential::{Credential, CredentialId};
+use login::domain::passkey::credential::{Credential, CredentialId, Transports};
 use login::domain::passkey::public_key::CredentialPublicKey;
 use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
@@ -77,6 +77,17 @@ fn credential(id: u8, subject: Subject) -> Credential {
         public_key: CredentialPublicKey::from_encoded(&key).unwrap(),
         sign_count: 0,
         backup_eligible: true,
+        backed_up: false,
+        aaguid: [
+            0xd8, 0x52, 0x2d, 0x9f, 0x57, 0x5b, 0x48, 0x66, 0x88, 0xa9, 0xba, 0x99, 0xfa, 0x02,
+            0xf3, 0x5b,
+        ],
+        transports: Transports::try_from(vec![
+            "usb".to_owned(),
+            "a-transport-of-later-browsers".to_owned(),
+        ])
+        .unwrap(),
+        name: "Ada's key".parse().unwrap(),
         created_at: NOW,
     }
 }
@@ -188,23 +199,24 @@ async fn the_counter_advances_only_from_the_value_it_holds() {
     let kept = credential(1, ada());
     store.put_credential(&kept).await.unwrap();
 
-    assert_eq!(store.advance_sign_count(&kept.id, 0, 3).await, Ok(true));
-    assert_eq!(store.advance_sign_count(&kept.id, 0, 4).await, Ok(false));
     assert_eq!(
-        store
-            .credential(&kept.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .sign_count,
-        3
+        store.advance_sign_count(&kept.id, 0, 3, true).await,
+        Ok(true)
     );
+    assert_eq!(
+        store.advance_sign_count(&kept.id, 0, 4, false).await,
+        Ok(false)
+    );
+    let advanced = store.credential(&kept.id).await.unwrap().unwrap();
+    assert_eq!(advanced.sign_count, 3);
+    // The backup state is the advance's, and the refused one changed nothing.
+    assert!(advanced.backed_up);
 
     let advances: Vec<_> = (4..12)
         .map(|to| {
             let store = store.clone();
             let id = kept.id.clone();
-            tokio::spawn(async move { store.advance_sign_count(&id, 3, to).await.unwrap() })
+            tokio::spawn(async move { store.advance_sign_count(&id, 3, to, true).await.unwrap() })
         })
         .collect();
     let mut advanced = 0;

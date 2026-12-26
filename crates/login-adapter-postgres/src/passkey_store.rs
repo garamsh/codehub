@@ -1,7 +1,7 @@
 //! The passkeys' state in the tables of schema `login`.
 
 use login::domain::passkey::ceremony::{CHALLENGE_BYTES, Challenge, PendingCeremony, Purpose};
-use login::domain::passkey::credential::{Credential, CredentialId};
+use login::domain::passkey::credential::{Credential, CredentialId, Transports};
 use login::domain::passkey::public_key::CredentialPublicKey;
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
@@ -36,13 +36,35 @@ fn unreadable(what: &str) -> PasskeyStoreError {
     PasskeyStoreError::Unavailable(format!("the stored {what} does not read back"))
 }
 
-/// A row of `passkeys`: credential id, subject, public key, counter, backup eligibility and when
-/// registered.
-type CredentialRow = (Vec<u8>, String, Vec<u8>, i64, bool, i64);
+/// A row of `passkeys`: credential id, subject, public key, counter, backup eligibility, backup
+/// state, AAGUID, transports, name and when registered.
+type CredentialRow = (
+    Vec<u8>,
+    String,
+    Vec<u8>,
+    i64,
+    bool,
+    bool,
+    Vec<u8>,
+    Vec<String>,
+    String,
+    i64,
+);
 
 /// The passkey of its row.
 fn credential(row: CredentialRow) -> Result<Credential, PasskeyStoreError> {
-    let (id, subject, public_key, sign_count, backup_eligible, created_at) = row;
+    let (
+        id,
+        subject,
+        public_key,
+        sign_count,
+        backup_eligible,
+        backed_up,
+        aaguid,
+        transports,
+        name,
+        created_at,
+    ) = row;
     Ok(Credential {
         id: CredentialId::try_from(id).map_err(|_| unreadable("credential id"))?,
         subject: subject.parse().map_err(|_| unreadable("subject"))?,
@@ -50,6 +72,10 @@ fn credential(row: CredentialRow) -> Result<Credential, PasskeyStoreError> {
             .map_err(|_| unreadable("public key"))?,
         sign_count: u32::try_from(sign_count).map_err(|_| unreadable("signature counter"))?,
         backup_eligible,
+        backed_up,
+        aaguid: aaguid.try_into().map_err(|_| unreadable("AAGUID"))?,
+        transports: Transports::try_from(transports).map_err(|_| unreadable("transports"))?,
+        name: name.parse().map_err(|_| unreadable("passkey name"))?,
         created_at,
     })
 }
@@ -145,14 +171,20 @@ impl PasskeyStore for PostgresPasskeyStore {
     async fn put_credential(&self, credential: &Credential) -> Result<bool, PasskeyStoreError> {
         let inserted = sqlx::query(
             "insert into login.passkeys \
-             (credential_id, subject, public_key, sign_count, backup_eligible, created_at) \
-             values ($1, $2::uuid, $3, $4, $5, $6) on conflict (credential_id) do nothing",
+             (credential_id, subject, public_key, sign_count, backup_eligible, backed_up, aaguid, \
+              transports, name, created_at) \
+             values ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10) \
+             on conflict (credential_id) do nothing",
         )
         .bind(credential.id.as_bytes())
         .bind(credential.subject.to_string())
         .bind(credential.public_key.encoded())
         .bind(i64::from(credential.sign_count))
         .bind(credential.backup_eligible)
+        .bind(credential.backed_up)
+        .bind(credential.aaguid.as_slice())
+        .bind(credential.transports.as_slice())
+        .bind(credential.name.as_str())
         .bind(credential.created_at)
         .execute(&self.pool)
         .await
@@ -163,7 +195,8 @@ impl PasskeyStore for PostgresPasskeyStore {
     async fn credential(&self, id: &CredentialId) -> Result<Option<Credential>, PasskeyStoreError> {
         let row: Option<CredentialRow> = sqlx::query_as(
             "select credential_id, subject::text, public_key, sign_count, backup_eligible, \
-             created_at from login.passkeys where credential_id = $1",
+             backed_up, aaguid, transports, name, created_at \
+             from login.passkeys where credential_id = $1",
         )
         .bind(id.as_bytes())
         .fetch_optional(&self.pool)
@@ -177,14 +210,16 @@ impl PasskeyStore for PostgresPasskeyStore {
         id: &CredentialId,
         from: u32,
         to: u32,
+        backed_up: bool,
     ) -> Result<bool, PasskeyStoreError> {
         let updated = sqlx::query(
-            "update login.passkeys set sign_count = $3 \
+            "update login.passkeys set sign_count = $3, backed_up = $4 \
              where credential_id = $1 and sign_count = $2",
         )
         .bind(id.as_bytes())
         .bind(i64::from(from))
         .bind(i64::from(to))
+        .bind(backed_up)
         .execute(&self.pool)
         .await
         .map_err(unavailable)?;

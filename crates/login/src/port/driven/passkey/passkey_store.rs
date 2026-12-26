@@ -60,8 +60,8 @@ pub trait PasskeyStore: Send + Sync {
     async fn credential(&self, id: &CredentialId) -> Result<Option<Credential>, PasskeyStoreError>;
 
     /// Sets the signature counter of the passkey of `id` to `to` where it is still `from`, in one
-    /// step, so that of two assertions read beside each other only one is accepted; whether it
-    /// was set.
+    /// step, so that of two assertions read beside each other only one is accepted, and with it
+    /// whether the passkey is `backed_up` now; whether it was set.
     ///
     /// # Errors
     ///
@@ -71,6 +71,7 @@ pub trait PasskeyStore: Send + Sync {
         id: &CredentialId,
         from: u32,
         to: u32,
+        backed_up: bool,
     ) -> Result<bool, PasskeyStoreError>;
 }
 

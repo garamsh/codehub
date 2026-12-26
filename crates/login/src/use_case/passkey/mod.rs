@@ -6,7 +6,7 @@ use crate::domain::passkey::ceremony::{
     Asserted, AssertionResponse, CHALLENGE_BYTES, Challenge, PendingCeremony, Purpose, Refusal,
     RegistrationResponse, verify_assertion, verify_registration,
 };
-use crate::domain::passkey::credential::{Credential, CredentialId};
+use crate::domain::passkey::credential::{Credential, CredentialId, PasskeyName};
 use crate::domain::passkey::public_key::ALGORITHMS;
 use crate::domain::passkey::relying_party::RelyingParty;
 use crate::domain::people::person::Person;
@@ -154,6 +154,7 @@ impl Ceremonies for Passkeys {
         &self,
         session: &str,
         response: &RegistrationResponse,
+        name: &PasskeyName,
         now: i64,
     ) -> Result<CredentialId, PasskeyError> {
         let key = SecretHash::of(session);
@@ -169,6 +170,10 @@ impl Ceremonies for Passkeys {
             public_key: registered.public_key,
             sign_count: registered.sign_count,
             backup_eligible: registered.backup_eligible,
+            backed_up: registered.backed_up,
+            aaguid: registered.aaguid,
+            transports: registered.transports,
+            name: name.clone(),
             created_at: now,
         };
         if self
@@ -220,13 +225,18 @@ impl Ceremonies for Passkeys {
             sign_count: credential.sign_count,
             backup_eligible: credential.backup_eligible,
         };
-        let sign_count =
+        let verified =
             verify_assertion(&self.settings.relying_party, &challenge, asserted, response)
                 .map_err(PasskeyError::Refused)?;
         // Of two assertions verified against the same counter, the second finds it moved.
         if !self
             .store
-            .advance_sign_count(&id, credential.sign_count, sign_count)
+            .advance_sign_count(
+                &id,
+                credential.sign_count,
+                verified.sign_count,
+                verified.backed_up,
+            )
             .await
             .map_err(PasskeyError::Store)?
         {

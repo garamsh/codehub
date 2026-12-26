@@ -21,7 +21,9 @@ use login::domain::passkey::cbor::CborError;
 use login::domain::passkey::ceremony::{
     AssertionResponse, Challenge, PendingCeremony, Refusal, RegistrationResponse,
 };
-use login::domain::passkey::credential::{Credential, CredentialId};
+use login::domain::passkey::credential::{
+    Credential, CredentialId, InvalidTransports, PasskeyName,
+};
 use login::domain::passkey::public_key::{ALGORITHMS, EDDSA, ES256, PublicKeyError};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
@@ -119,7 +121,12 @@ struct Ceremony {
     cose_key: Option<Vec<u8>>,
     after_data: Vec<u8>,
     user_handle: Option<Vec<u8>>,
+    aaguid: [u8; 16],
+    transports: Vec<String>,
 }
+
+/// The AAGUID the tests' authenticators report.
+const AAGUID: [u8; 16] = [0xad; 16];
 
 impl Ceremony {
     #[cfg(test)]
@@ -138,6 +145,8 @@ impl Ceremony {
             cose_key: None,
             after_data: vec![],
             user_handle: None,
+            aaguid: AAGUID,
+            transports: vec!["internal".to_owned(), "hybrid".to_owned()],
         }
     }
 
@@ -174,7 +183,7 @@ impl Ceremony {
         data.push(self.flags);
         data.extend(self.sign_count.to_be_bytes());
         if self.flags & AT == AT {
-            data.extend([0; 16]);
+            data.extend(self.aaguid);
             data.extend(u16::try_from(authenticator.id.len()).unwrap().to_be_bytes());
             data.extend(&authenticator.id);
             data.extend(
@@ -205,6 +214,7 @@ impl Ceremony {
         RegistrationResponse {
             client_data_json: self.client_data(),
             attestation_object: object,
+            transports: self.transports.clone(),
         }
     }
 
@@ -270,7 +280,12 @@ async fn register(
     change(&mut ceremony);
     harness
         .passkeys
-        .finish_registration(session, &ceremony.make_registration(authenticator), NOW + 1)
+        .finish_registration(
+            session,
+            &ceremony.make_registration(authenticator),
+            &PasskeyName::default(),
+            NOW + 1,
+        )
         .await
 }
 
@@ -321,13 +336,18 @@ async fn a_signed_in_person_registers_a_passkey_and_signs_in_with_it() {
         let response = Ceremony::registration(&options.challenge).make_registration(&authenticator);
         let id = harness
             .passkeys
-            .finish_registration(&session, &response, NOW + 1)
+            .finish_registration(&session, &response, &"Laptop".parse().unwrap(), NOW + 1)
             .await
             .unwrap();
         assert_eq!(id.as_bytes(), authenticator.id);
         let kept = harness.store.credential(&id).await.unwrap().unwrap();
         assert_eq!(kept.subject, subject);
         assert_eq!(kept.public_key.algorithm(), algorithm);
+        // What only a registration reports is kept with it.
+        assert_eq!(kept.aaguid, AAGUID);
+        assert_eq!(kept.transports.as_slice(), ["internal", "hybrid"]);
+        assert_eq!(kept.name.as_str(), "Laptop");
+        assert!(!kept.backed_up);
 
         let signed_in = sign_in(&harness, &authenticator, &subject, 1, |_| {})
             .await
@@ -350,6 +370,72 @@ async fn a_signed_in_person_registers_a_passkey_and_signs_in_with_it() {
             1
         );
     }
+}
+
+#[tokio::test]
+async fn a_passkeys_backup_state_is_kept_at_registration_and_rewritten_at_each_sign_in() {
+    let harness = harness().await;
+    let (subject, session) = person(&harness, "Ada").await;
+    let authenticator = Authenticator::es256(1);
+    let id = register(&harness, &session, &authenticator, |c| c.flags |= BE | BS)
+        .await
+        .unwrap();
+    let backed_up = || async {
+        harness
+            .store
+            .credential(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .backed_up
+    };
+    assert!(backed_up().await);
+
+    sign_in(&harness, &authenticator, &subject, 1, |c| c.flags |= BE)
+        .await
+        .unwrap();
+    assert!(!backed_up().await);
+    sign_in(&harness, &authenticator, &subject, 2, |c| {
+        c.flags |= BE | BS
+    })
+    .await
+    .unwrap();
+    assert!(backed_up().await);
+}
+
+#[tokio::test]
+async fn a_registration_refuses_more_transports_or_a_longer_one_than_a_passkey_keeps() {
+    let harness = harness().await;
+    let (_, session) = person(&harness, "Ada").await;
+    for transports in [vec!["usb".to_owned(); 17], vec!["u".repeat(33)]] {
+        assert_eq!(
+            register(&harness, &session, &Authenticator::es256(1), |c| {
+                c.transports = transports;
+            })
+            .await,
+            Err(PasskeyError::Refused(Refusal::Transports(
+                InvalidTransports
+            )))
+        );
+    }
+    // The control: sixteen of 32 bytes, unknown to the login module, are kept as they came.
+    let kept = vec!["u".repeat(32); 16];
+    let id = register(&harness, &session, &Authenticator::es256(1), |c| {
+        c.transports = kept.clone();
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        harness
+            .store
+            .credential(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .transports
+            .as_slice(),
+        kept.as_slice()
+    );
 }
 
 #[tokio::test]
@@ -409,14 +495,19 @@ async fn a_registration_finishes_only_under_the_session_that_started_it() {
     assert_eq!(
         harness
             .passkeys
-            .finish_registration(second_session.as_str(), &response, NOW + 1)
+            .finish_registration(
+                second_session.as_str(),
+                &response,
+                &PasskeyName::default(),
+                NOW + 1
+            )
             .await,
         Err(PasskeyError::UnknownCeremony)
     );
     assert!(
         harness
             .passkeys
-            .finish_registration(&session, &response, NOW + 1)
+            .finish_registration(&session, &response, &PasskeyName::default(), NOW + 1)
             .await
             .is_ok()
     );
@@ -438,7 +529,12 @@ async fn a_ceremony_is_finished_once_whether_or_not_its_response_passes() {
     assert_eq!(
         harness
             .passkeys
-            .finish_registration(&session, &wrong.make_registration(&authenticator), NOW + 1)
+            .finish_registration(
+                &session,
+                &wrong.make_registration(&authenticator),
+                &PasskeyName::default(),
+                NOW + 1
+            )
             .await,
         Err(PasskeyError::Refused(Refusal::Origin))
     );
@@ -446,7 +542,7 @@ async fn a_ceremony_is_finished_once_whether_or_not_its_response_passes() {
     assert_eq!(
         harness
             .passkeys
-            .finish_registration(&session, &right, NOW + 1)
+            .finish_registration(&session, &right, &PasskeyName::default(), NOW + 1)
             .await,
         Err(PasskeyError::UnknownCeremony)
     );
@@ -697,7 +793,7 @@ async fn a_malformed_attestation_object_is_refused() {
         assert_eq!(
             harness
                 .passkeys
-                .finish_registration(&session, &response, NOW + 1)
+                .finish_registration(&session, &response, &PasskeyName::default(), NOW + 1)
                 .await,
             Err(PasskeyError::Refused(Refusal::AttestationObject(error)))
         );
@@ -951,7 +1047,12 @@ impl PasskeyStore for Racing {
             && !self.raced.swap(true, Ordering::SeqCst)
         {
             self.inner
-                .advance_sign_count(id, credential.sign_count, credential.sign_count + 1)
+                .advance_sign_count(
+                    id,
+                    credential.sign_count,
+                    credential.sign_count + 1,
+                    credential.backed_up,
+                )
                 .await?;
         }
         Ok(read)
@@ -962,8 +1063,9 @@ impl PasskeyStore for Racing {
         id: &CredentialId,
         from: u32,
         to: u32,
+        backed_up: bool,
     ) -> Result<bool, PasskeyStoreError> {
-        self.inner.advance_sign_count(id, from, to).await
+        self.inner.advance_sign_count(id, from, to, backed_up).await
     }
 }
 

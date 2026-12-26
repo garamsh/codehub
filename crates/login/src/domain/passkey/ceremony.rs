@@ -12,7 +12,7 @@ use crate::domain::passkey::authenticator_data::{
 };
 use crate::domain::passkey::cbor::{self, CborError, Value};
 use crate::domain::passkey::client_data::{ClientData, ClientDataError};
-use crate::domain::passkey::credential::CredentialId;
+use crate::domain::passkey::credential::{CredentialId, InvalidTransports, Transports};
 use crate::domain::passkey::public_key::CredentialPublicKey;
 use crate::domain::passkey::relying_party::RelyingParty;
 use crate::domain::provider::id::Subject;
@@ -72,6 +72,8 @@ pub struct RegistrationResponse {
     pub client_data_json: Vec<u8>,
     /// The attestation object's CBOR.
     pub attestation_object: Vec<u8>,
+    /// What the response's `getTransports()` returned.
+    pub transports: Vec<String>,
 }
 
 /// What a browser returns from `navigator.credentials.get()`.
@@ -100,6 +102,21 @@ pub struct RegisteredPasskey {
     pub sign_count: u32,
     /// Whether it may be backed up (flag BE).
     pub backup_eligible: bool,
+    /// Whether it is backed up (flag BS).
+    pub backed_up: bool,
+    /// The AAGUID its authenticator reports.
+    pub aaguid: [u8; 16],
+    /// The transports the browser reported.
+    pub transports: Transports,
+}
+
+/// What an assertion a ceremony verified leaves to keep for its passkey.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VerifiedAssertion {
+    /// The signature counter.
+    pub sign_count: u32,
+    /// Whether the passkey is backed up now (flag BS).
+    pub backed_up: bool,
 }
 
 /// What a passkey's record holds that an assertion is checked against.
@@ -152,6 +169,8 @@ pub enum Refusal {
     Signature,
     /// The signature counter did not increase, and the two counters are not both 0.
     SignCount,
+    /// The browser reported more transports, or a longer one, than a passkey keeps.
+    Transports(InvalidTransports),
 }
 
 impl fmt::Display for Refusal {
@@ -174,6 +193,7 @@ impl fmt::Display for Refusal {
             Self::UserHandle => f.write_str("the user handle is not the passkey's person's"),
             Self::Signature => f.write_str("the signature does not verify"),
             Self::SignCount => f.write_str("the signature counter did not increase"),
+            Self::Transports(error) => write!(f, "{error}"),
         }
     }
 }
@@ -270,7 +290,10 @@ pub fn verify_registration(
     )?;
     let data = none_attestation(&response.attestation_object)?;
     let data = checked_authenticator_data(data, party)?;
+    let transports =
+        Transports::try_from(response.transports.clone()).map_err(Refusal::Transports)?;
     let backup_eligible = data.has(BACKUP_ELIGIBLE);
+    let backed_up = data.has(BACKED_UP);
     let attested = data.attested.ok_or(Refusal::NoCredential)?;
     Ok(RegisteredPasskey {
         id: CredentialId::try_from(attested.id)
@@ -278,11 +301,15 @@ pub fn verify_registration(
         public_key: attested.public_key,
         sign_count: data.sign_count,
         backup_eligible,
+        backed_up,
+        aaguid: attested.aaguid,
+        transports,
     })
 }
 
 /// Verifies an assertion ceremony's `response` for `challenge` and `party` by the passkey
-/// `asserted` (WebAuthn Level 3, section 7.2): the signature counter to keep for it.
+/// `asserted` (WebAuthn Level 3, section 7.2): the signature counter and backup state to keep for
+/// it.
 ///
 /// # Errors
 ///
@@ -292,7 +319,7 @@ pub fn verify_assertion(
     challenge: &Challenge,
     asserted: Asserted<'_>,
     response: &AssertionResponse,
-) -> Result<u32, Refusal> {
+) -> Result<VerifiedAssertion, Refusal> {
     if response.user_handle.as_deref() != Some(asserted.user_handle) {
         return Err(Refusal::UserHandle);
     }
@@ -314,7 +341,10 @@ pub fn verify_assertion(
     if !both_zero && data.sign_count <= asserted.sign_count {
         return Err(Refusal::SignCount);
     }
-    Ok(data.sign_count)
+    Ok(VerifiedAssertion {
+        sign_count: data.sign_count,
+        backed_up: data.has(BACKED_UP),
+    })
 }
 
 #[cfg(test)]
@@ -461,6 +491,7 @@ mod tests {
             &RegistrationResponse {
                 client_data_json: hex(REGISTRATION_CLIENT_DATA),
                 attestation_object: hex(ATTESTATION_OBJECT),
+                transports: Vec::new(),
             },
         )
         .unwrap();
@@ -468,6 +499,9 @@ mod tests {
         assert_eq!(registered.public_key.algorithm(), RS256);
         assert_eq!(registered.sign_count, 0);
         assert!(!registered.backup_eligible);
+        assert!(!registered.backed_up);
+        // Windows Hello reports no AAGUID under attestation `none`.
+        assert_eq!(registered.aaguid, [0; 16]);
 
         let response = AssertionResponse {
             credential_id: hex(CREDENTIAL_ID),
@@ -485,7 +519,10 @@ mod tests {
         let assertion_challenge = challenge(&hex(ASSERTION_CHALLENGE));
         assert_eq!(
             verify_assertion(&party, &assertion_challenge, asserted, &response),
-            Ok(1)
+            Ok(VerifiedAssertion {
+                sign_count: 1,
+                backed_up: false
+            })
         );
 
         // The same assertion presented once its counter is kept is refused.
@@ -514,6 +551,7 @@ mod tests {
             &RegistrationResponse {
                 client_data_json: base64(CLIENT_DATA),
                 attestation_object: base64(ATTESTATION_OBJECT),
+                transports: Vec::new(),
             },
         )
         .unwrap();
@@ -530,6 +568,7 @@ mod tests {
             &RegistrationResponse {
                 client_data_json: base64(CLIENT_DATA),
                 attestation_object: base64(ATTESTATION_OBJECT),
+                transports: Vec::new(),
             },
         )
         .unwrap();
@@ -569,6 +608,7 @@ mod tests {
         let packed = RegistrationResponse {
             client_data_json: hex(CLIENT_DATA),
             attestation_object: hex(ATTESTATION_OBJECT),
+            transports: Vec::new(),
         };
         assert_eq!(
             verify_registration(&party, &challenge(&hex(CHALLENGE)), &packed),
@@ -581,5 +621,10 @@ mod tests {
         };
         let registered = verify_registration(&party, &challenge(&hex(CHALLENGE)), &none).unwrap();
         assert_eq!(registered.public_key.algorithm(), ES256);
+        // The AAGUID Chrome's Touch ID authenticator reports.
+        assert_eq!(
+            registered.aaguid.as_slice(),
+            hex("adce000235bcc60a648b0b25f1f05503")
+        );
     }
 }

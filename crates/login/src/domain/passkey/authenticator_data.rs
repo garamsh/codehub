@@ -38,9 +38,12 @@ pub struct AuthenticatorData {
     pub attested: Option<AttestedCredential>,
 }
 
-/// The attested credential data: the credential's id and public key.
+/// The attested credential data: the authenticator's AAGUID and the credential's id and public
+/// key.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AttestedCredential {
+    /// The AAGUID the authenticator reports, which attestation `none` leaves unverified.
+    pub aaguid: [u8; 16],
     /// The credential id.
     pub id: Vec<u8>,
     /// The credential public key.
@@ -127,10 +130,11 @@ impl TryFrom<&[u8]> for AuthenticatorData {
 /// The attested credential data `data` starts with (WebAuthn Level 3, section 6.5.2), and the
 /// bytes after it.
 fn attested_credential(data: &[u8]) -> Result<(AttestedCredential, &[u8]), AuthenticatorDataError> {
-    // The AAGUID, which attestation `none` leaves unverified, so nothing reads it.
-    let (_, rest) = data
+    let (aaguid, rest) = data
         .split_at_checked(16)
         .ok_or(AuthenticatorDataError::Truncated)?;
+    let mut aaguid_bytes = [0_u8; 16];
+    aaguid_bytes.copy_from_slice(aaguid);
     let (length, rest) = rest
         .split_at_checked(2)
         .ok_or(AuthenticatorDataError::Truncated)?;
@@ -153,6 +157,7 @@ fn attested_credential(data: &[u8]) -> Result<(AttestedCredential, &[u8]), Authe
         .map_err(AuthenticatorDataError::PublicKey)?;
     Ok((
         AttestedCredential {
+            aaguid: aaguid_bytes,
             id: id.to_vec(),
             public_key,
         },

@@ -7,7 +7,7 @@ use std::fmt;
 use crate::domain::passkey::ceremony::{
     AssertionResponse, Challenge, Refusal, RegistrationResponse,
 };
-use crate::domain::passkey::credential::CredentialId;
+use crate::domain::passkey::credential::{CredentialId, PasskeyName};
 use crate::domain::people::person::PersonName;
 use crate::domain::provider::secret::Secret;
 use crate::port::driven::passkey::passkey_store::PasskeyStoreError;
@@ -31,7 +31,8 @@ pub trait Ceremonies: Send + Sync {
     ) -> Result<CreationOptions, PasskeyError>;
 
     /// Finishes the registration `session` started with the browser's `response`: the id of the
-    /// passkey now kept for its person.
+    /// passkey now kept for its person, under `name`, with the AAGUID, transports and backup state
+    /// the registration reported.
     ///
     /// # Errors
     ///
@@ -43,6 +44,7 @@ pub trait Ceremonies: Send + Sync {
         &self,
         session: &str,
         response: &RegistrationResponse,
+        name: &PasskeyName,
         now: i64,
     ) -> Result<CredentialId, PasskeyError>;
 
