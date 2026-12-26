@@ -464,6 +464,34 @@ async fn a_cache_lays_out_its_git_checkouts_and_holds_back_a_link_out_of_the_job
 }
 
 #[tokio::test]
+async fn a_checks_files_under_a_cache_path_lay_out_its_git_checkouts_and_no_other_git() {
+    let work = scratch();
+    let (head, config) = (serve(b"ref").await, serve(b"hooks").await);
+    // The control: the check's own `.git` is held back.
+    let mut job = job("test ! -e .git && test \"$(cat target/dep/.git/HEAD)\" = ref");
+    job.caches = vec!["target".parse().unwrap()];
+    job.files = vec![
+        file(".git/config", b"hooks", &config, false),
+        file("target/dep/.git/HEAD", b"ref", &head, false),
+    ];
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    assert!(
+        execution
+            .output
+            .starts_with("codehub: .git/config was not laid out: a part of its path is `.git`"),
+        "{}",
+        execution.output
+    );
+    assert!(
+        !execution.output.contains("target/dep/.git/HEAD"),
+        "{}",
+        execution.output
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
 async fn a_download_the_server_refuses_fails_the_job() {
     let work = scratch();
     let url = serve(b"x").await;
