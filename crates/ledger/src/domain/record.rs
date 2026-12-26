@@ -6,8 +6,9 @@
 
 use std::fmt;
 
+use super::body::Body;
 use super::canonical::{Object, Value};
-use super::digest::{BodyDigest, CommitName, ContentDigest, EditsDigest, RecordDigest};
+use super::digest::{BodyDigest, CommitName, ContentDigest, EditsDigest, RecordDigest, sha256};
 use super::field::{Bytes, Count, Id, Text, Time, Word};
 use super::who::Who;
 
@@ -784,77 +785,119 @@ impl<R: Record> Recorded<R> {
     }
 }
 
-/// The digest that tells one request from another under an attempt id: that of the record it
-/// would make with every field the ledger fills in at zero, so a repeat of the same request gives
-/// the same digest wherever it lands.
+/// The digest that tells one request from another under an attempt id, taken over what its caller
+/// sent and nothing the server fills in, so that the same request sent again after a broken
+/// connection gives the same digest (ADR 0115, "asks again with the same attempt id"). Left out
+/// are the term and a number, a generation or a position the ledger gives; when the server saw it
+/// and when it verified who it was; the id the server gave a statement or a session; the
+/// permissions it used, which may have changed between the two; and for a move what it was judged
+/// by and what carried it out. A body counts by the SHA-256 of its bytes, since its digest holds
+/// random bytes drawn again for each request. Who it is by counts: the principal, the bot, the
+/// session, how they were verified but for when, and the scope.
 pub trait Request {
-    /// The request's digest.
-    fn request(&self) -> RecordDigest;
+    /// The request's digest, with `bodies` the bodies sent with it.
+    fn request(&self, bodies: &[Body]) -> RecordDigest;
+}
+
+/// The request's digest of `record`, the record it would make, without `own`, the fields of it
+/// beyond those every record has that the server fills in, and with `body` by its bytes.
+fn request(record: Value, own: &[&str], body: Option<&Body>) -> RecordDigest {
+    let mut record = record;
+    if let Value::Object(object) = &mut record {
+        for name in ["term", "at", "used"].iter().chain(own) {
+            object.remove(name);
+        }
+        if let Some(Value::Object(who)) = object.get_mut("who")
+            && let Some(Value::Object(proof)) = who.get_mut("proof")
+        {
+            proof.remove("verified_at");
+        }
+        if let Some(body) = body {
+            object.set("body", Bytes(sha256(&[body.bytes()]).to_vec()).value());
+        }
+    }
+    RecordDigest::of(&record)
 }
 
 impl Request for NewChange {
-    fn request(&self) -> RecordDigest {
-        ChangeRecord {
+    fn request(&self, _bodies: &[Body]) -> RecordDigest {
+        let record = ChangeRecord {
             term: Count::ZERO,
             change: Count::ZERO,
             given: self.clone(),
-        }
-        .digest()
+        };
+        request(record.value(), &["change"], None)
     }
 }
 
 impl Request for NewVersion {
-    fn request(&self) -> RecordDigest {
-        VersionRecord {
+    fn request(&self, _bodies: &[Body]) -> RecordDigest {
+        let record = VersionRecord {
             term: Count::ZERO,
             generation: Count::ZERO,
             version: Count::ZERO,
             first: None,
             given: self.clone(),
-        }
-        .digest()
+        };
+        request(record.value(), &["generation", "version"], None)
     }
 }
 
 impl Request for NewStatement {
-    fn request(&self) -> RecordDigest {
-        StatementRecord {
+    fn request(&self, bodies: &[Body]) -> RecordDigest {
+        let record = StatementRecord {
             term: Count::ZERO,
             generation: Count::ZERO,
             given: self.clone(),
-        }
-        .digest()
+        };
+        let body = self
+            .body
+            .and_then(|named| bodies.iter().find(|body| body.digest() == named));
+        request(record.value(), &["generation", "id"], body)
     }
 }
 
 impl Request for NewSession {
-    fn request(&self) -> RecordDigest {
-        SessionRecord {
+    fn request(&self, _bodies: &[Body]) -> RecordDigest {
+        let record = SessionRecord {
             term: Count::ZERO,
             given: self.clone(),
-        }
-        .digest()
+        };
+        request(record.value(), &["id"], None)
     }
 }
 
 impl Request for NewMove {
-    fn request(&self) -> RecordDigest {
-        MoveRecord {
+    fn request(&self, _bodies: &[Body]) -> RecordDigest {
+        let record = MoveRecord {
             term: Count::ZERO,
             position: Count::ZERO,
             previous: None,
             given: self.clone(),
-        }
-        .digest()
+        };
+        request(
+            record.value(),
+            &[
+                "position",
+                "previous",
+                "carried_by",
+                "rules",
+                "judge",
+                "filled",
+                "generations",
+                "edits_read",
+                "refs",
+            ],
+            None,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::body::Body;
     use crate::domain::body::tests::vector_used;
-    use crate::domain::who::Proof;
+    use crate::domain::who::{Actor, Proof};
 
     fn principal() -> Id {
         "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
@@ -965,9 +1008,93 @@ mod tests {
         let mut later = statement.clone();
         later.term = Count::new(5).unwrap();
         later.generation = Count::new(9).unwrap();
-        assert_eq!(statement.given.request(), later.given.request());
+        assert_eq!(statement.given.request(&[]), later.given.request(&[]));
         let mut other = statement.given.clone();
         other.content.conclusion = None;
-        assert_ne!(other.request(), statement.given.request());
+        assert_ne!(other.request(&[]), statement.given.request(&[]));
+    }
+
+    /// The vector's approval sent again: the server saw it and verified who it was later, gave
+    /// it another id, drew other random bytes for its body, and found other permissions.
+    fn sent_again(first: &NewStatement) -> (NewStatement, Body) {
+        let body = Body::new([0x33; 32], b"Looks right.".to_vec());
+        let mut again = first.clone();
+        again.header.at = "2026-01-02T03:04:06.000007Z".parse().unwrap();
+        if let Some(proof) = &mut again.header.who.proof {
+            proof.verified_at = "2026-01-02T03:04:06.000006Z".parse().unwrap();
+        }
+        again.id = "01890a5d-ac96-774b-bcce-b302099a8059".parse().unwrap();
+        again.body = Some(body.digest());
+        again.used = Some(Body::new([0x44; 32], b"other".to_vec()).digest());
+        (again, body)
+    }
+
+    #[test]
+    fn a_statement_sent_again_is_the_same_request_and_other_content_is_not() {
+        let first = vector_statement().given;
+        let first_body = Body::new([0x11; 32], b"Looks right.".to_vec());
+        let request = first.request(std::slice::from_ref(&first_body));
+        let (again, body) = sent_again(&first);
+        assert_ne!(again.body, first.body);
+        assert_eq!(again.request(std::slice::from_ref(&body)), request);
+
+        // The control: what the caller sent, changed, is another request.
+        let other_body = Body::new([0x33; 32], b"Looks wrong.".to_vec());
+        let mut other = again.clone();
+        other.body = Some(other_body.digest());
+        assert_ne!(other.request(&[other_body]), request);
+        let mut scoped = again.clone();
+        scoped.header.who.scope = vec![Text::from("repo:write")];
+        assert_ne!(scoped.request(std::slice::from_ref(&body)), request);
+        let mut acted = again.clone();
+        acted.header.who.actor = Some(Actor {
+            issuer: Text::from("https://bots.example.invalid"),
+            subject: Text::from("bot"),
+        });
+        assert_ne!(acted.request(std::slice::from_ref(&body)), request);
+        let mut elsewhere = again;
+        elsewhere.change = Count::new(13).unwrap();
+        assert_ne!(elsewhere.request(&[body]), request);
+    }
+
+    #[test]
+    fn a_move_judged_again_is_the_same_request_and_another_ref_is_not() {
+        let movement = NewMove {
+            header: vector_statement().given.header,
+            reference: Text::from("main"),
+            before: None,
+            after: Some(Commit {
+                name: CommitName::Sha1([1; 20]),
+                digest: ContentDigest::from_bytes([1; 32]),
+            }),
+            arrived: Vec::new(),
+            left: Vec::new(),
+            undoes: None,
+            carried_by: None,
+            rules: None,
+            judge: None,
+            filled: Vec::new(),
+            generations: Vec::new(),
+            edits_read: Vec::new(),
+            refs: Vec::new(),
+            used: None,
+        };
+        let mut judged = movement.clone();
+        judged.header.at = "2026-01-02T03:04:06.000007Z".parse().unwrap();
+        judged.carried_by = Some(Who::principal(principal()));
+        judged.rules = Some(Count::new(4).unwrap());
+        judged.judge = Some(Count::ONE);
+        judged.generations = vec![ChangeGeneration {
+            change: Count::ONE,
+            generation: Count::new(2).unwrap(),
+        }];
+        judged.refs = vec![RefPosition {
+            reference: Text::from("rules"),
+            position: Count::new(4).unwrap(),
+        }];
+        assert_eq!(judged.request(&[]), movement.request(&[]));
+        let mut other = judged;
+        other.reference = Text::from("release");
+        assert_ne!(other.request(&[]), movement.request(&[]));
     }
 }

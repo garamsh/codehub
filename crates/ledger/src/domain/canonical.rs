@@ -53,6 +53,16 @@ impl Object {
         }
     }
 
+    /// Takes `name` out, with its value where it had one.
+    pub fn remove(&mut self, name: &str) -> Option<Value> {
+        self.0.remove(name)
+    }
+
+    /// The value of `name`, to change in place.
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.0.get_mut(name)
+    }
+
     /// Whether the object has no fields.
     #[must_use]
     pub fn is_empty(&self) -> bool {

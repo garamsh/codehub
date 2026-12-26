@@ -457,6 +457,62 @@ pub async fn an_attempt_id_with_other_content_is_refused<H: LedgerHarness>() {
     assert_eq!(accepted.record.generation, count(2));
 }
 
+/// A statement sent again under its attempt id after a broken connection gets the first outcome,
+/// though the server saw it and verified who it was later, gave it another id, drew other random
+/// bytes for its body and found other permissions; other content under the id is refused.
+pub async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_filled_in<
+    H: LedgerHarness,
+>() {
+    let harness = H::start().await;
+    let ledger = harness.ledger();
+    let change = open(&*ledger).await;
+    let attempt = Attempt {
+        principal: id(1),
+        id: id(103),
+    };
+    let sent = |n: u16, salt: u8, text: &[u8]| {
+        let body = Body::new([salt; 32], text.to_vec());
+        let used = Body::new([salt; 32], vec![salt]);
+        let mut statement = approval(n, change, About::Change(change));
+        statement.header.who = Who {
+            proof: Some(ledger::domain::who::Proof {
+                method: "bearer".parse().unwrap(),
+                issuer: Text::from("https://id.example.invalid"),
+                verified_at: Time::from_unix_micros(1_767_323_045_000_000 + i64::from(n)).unwrap(),
+                signed_in_at: None,
+                for_this: false,
+            }),
+            scope: vec![Text::from("repo:read")],
+            ..Who::principal(id(1))
+        };
+        statement.body = Some(body.digest());
+        statement.used = Some(used.digest());
+        (statement, vec![body, used])
+    };
+    let (first, bodies) = sent(70, 1, b"Looks right.");
+    let recorded = ledger
+        .add_statement(Some(attempt), first, bodies)
+        .await
+        .unwrap();
+
+    let (again, bodies) = sent(71, 2, b"Looks right.");
+    assert_ne!(again.header.at, recorded.record.given.header.at);
+    assert_ne!(again.body, recorded.record.given.body);
+    assert_eq!(
+        ledger.add_statement(Some(attempt), again, bodies).await,
+        Ok(recorded.clone())
+    );
+
+    // The control: a body of other bytes is other content, and is refused.
+    let (other, bodies) = sent(72, 2, b"Looks wrong.");
+    assert_eq!(
+        ledger.add_statement(Some(attempt), other, bodies).await,
+        Err(LedgerError::AttemptReused)
+    );
+    let history = ledger.change(REPOSITORY, change).await.unwrap().unwrap();
+    assert_eq!(history.statements, vec![recorded]);
+}
+
 /// A scope whose element is not UTF-8 is kept byte for byte, so the record read back gives the
 /// digest it was written with.
 pub async fn a_scope_that_is_not_utf8_is_kept_as_it_came<H: LedgerHarness>() {

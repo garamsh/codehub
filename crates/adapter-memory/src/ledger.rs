@@ -176,7 +176,7 @@ impl Ledger for MemoryLedger {
     ) -> Result<Recorded<ChangeRecord>, LedgerError> {
         let mut state = lock(&self.state);
         let term = state.term(change.header.at)?;
-        let request = change.request();
+        let request = change.request(&[]);
         if let Some(done) = state.repeat(attempt, request, |done| &done.changes)? {
             return Ok(done);
         }
@@ -211,7 +211,7 @@ impl Ledger for MemoryLedger {
     ) -> Result<Recorded<VersionRecord>, LedgerError> {
         let mut state = lock(&self.state);
         let term = state.term(version.header.at)?;
-        let request = version.request();
+        let request = version.request(&[]);
         if let Some(done) = state.repeat(attempt, request, |done| &done.versions)? {
             return Ok(done);
         }
@@ -274,12 +274,12 @@ impl Ledger for MemoryLedger {
     ) -> Result<Recorded<StatementRecord>, LedgerError> {
         let mut state = lock(&self.state);
         let term = state.term(statement.header.at)?;
-        let request = statement.request();
-        if let Some(done) = state.repeat(attempt, request, |done| &done.statements)? {
-            return Ok(done);
-        }
         if !named_exactly(&[statement.body, statement.used], &bodies) {
             return Err(LedgerError::Bodies);
+        }
+        let request = statement.request(&bodies);
+        if let Some(done) = state.repeat(attempt, request, |done| &done.statements)? {
+            return Ok(done);
         }
         let repository = statement.header.repository;
         if state.statements.contains_key(&(repository, statement.id)) {
@@ -348,7 +348,7 @@ impl Ledger for MemoryLedger {
     ) -> Result<Recorded<SessionRecord>, LedgerError> {
         let mut state = lock(&self.state);
         let term = state.term(session.header.at)?;
-        let request = session.request();
+        let request = session.request(&[]);
         if let Some(done) = state.repeat(attempt, request, |done| &done.sessions)? {
             return Ok(done);
         }
@@ -376,12 +376,12 @@ impl Ledger for MemoryLedger {
     ) -> Result<Recorded<MoveRecord>, LedgerError> {
         let mut state = lock(&self.state);
         let term = state.term(movement.header.at)?;
-        let request = movement.request();
-        if let Some(done) = state.repeat(attempt, request, |done| &done.moves)? {
-            return Ok(done);
-        }
         if !named_exactly(&[movement.used], &bodies) {
             return Err(LedgerError::Bodies);
+        }
+        let request = movement.request(&bodies);
+        if let Some(done) = state.repeat(attempt, request, |done| &done.moves)? {
+            return Ok(done);
         }
         let key = (movement.header.repository, movement.reference.clone());
         let (position, previous) = match state.refs.get(&key) {

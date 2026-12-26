@@ -929,7 +929,12 @@ impl Ledger for PostgresLedger {
     ) -> Result<Recorded<ChangeRecord>, LedgerError> {
         let (mut transaction, term) = self.begin(change.header.at).await?;
         if let Some(done) = self
-            .claim(&mut transaction, attempt, change.request(), Table::Changes)
+            .claim(
+                &mut transaction,
+                attempt,
+                change.request(&[]),
+                Table::Changes,
+            )
             .await?
         {
             return change_from(&self.by_digest(&mut transaction, &CHANGES, done).await?);
@@ -976,7 +981,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
-                version.request(),
+                version.request(&[]),
                 Table::Versions,
             )
             .await?
@@ -1116,20 +1121,20 @@ impl Ledger for PostgresLedger {
         statement: NewStatement,
         bodies: Vec<Body>,
     ) -> Result<Recorded<StatementRecord>, LedgerError> {
+        if !named_exactly(&[statement.body, statement.used], &bodies) {
+            return Err(LedgerError::Bodies);
+        }
         let (mut transaction, term) = self.begin(statement.header.at).await?;
         if let Some(done) = self
             .claim(
                 &mut transaction,
                 attempt,
-                statement.request(),
+                statement.request(&bodies),
                 Table::Statements,
             )
             .await?
         {
             return statement_from(&self.by_digest(&mut transaction, &STATEMENTS, done).await?);
-        }
-        if !named_exactly(&[statement.body, statement.used], &bodies) {
-            return Err(LedgerError::Bodies);
         }
         let repository = i64::from(statement.header.repository);
         let change = i64::from(statement.change);
@@ -1285,7 +1290,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
-                session.request(),
+                session.request(&[]),
                 Table::Sessions,
             )
             .await?
@@ -1371,9 +1376,17 @@ impl Ledger for PostgresLedger {
         movement: NewMove,
         bodies: Vec<Body>,
     ) -> Result<Recorded<MoveRecord>, LedgerError> {
+        if !named_exactly(&[movement.used], &bodies) {
+            return Err(LedgerError::Bodies);
+        }
         let (mut transaction, term) = self.begin(movement.header.at).await?;
         if let Some(done) = self
-            .claim(&mut transaction, attempt, movement.request(), Table::Moves)
+            .claim(
+                &mut transaction,
+                attempt,
+                movement.request(&bodies),
+                Table::Moves,
+            )
             .await?
         {
             let row = self.by_digest(&mut transaction, &MOVES, done).await?;
@@ -1387,9 +1400,6 @@ impl Ledger for PostgresLedger {
                 .map(|(_, filled)| filled)
                 .collect();
             return move_from(&row, filled);
-        }
-        if !named_exactly(&[movement.used], &bodies) {
-            return Err(LedgerError::Bodies);
         }
         let repository = i64::from(movement.header.repository);
         let reference = movement.reference.as_bytes().to_vec();
