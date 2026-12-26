@@ -11,7 +11,9 @@
 //! lease lapses, with nothing removed.
 //!
 //! The images are the one step that goes by name in a store that knows no claim. So the holder also
-//! keeps its own deadline, counted from its last successful renewal, and removes no image past it.
+//! keeps its own deadline, counted from its last successful renewal, and removes no image past it;
+//! and it renews the claim right before each removal, since its clocks may have stood still while
+//! it was not running, so that its deadline alone would not show the claim was lost.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -20,7 +22,7 @@ use crate::domain::tenancy::deletion::Retention;
 use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::registry::package_tarballs::PackageTarballs;
-use crate::port::driven::registry::repository_images::RepositoryImages;
+use crate::port::driven::registry::repository_images::{Holding, RepositoryImages};
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DueBefore,
@@ -263,7 +265,17 @@ where
                 }
             }
         };
-        let remaining = || self.remaining(held);
+        let remaining = || -> Holding<'_> {
+            Box::pin(async {
+                match self.renew(held).await {
+                    Ok(()) => self.remaining(held),
+                    Err(error) => {
+                        self.environment.log(&error);
+                        Duration::ZERO
+                    }
+                }
+            })
+        };
         let removal = images.purge_repository(organisation, repository, &remaining);
         match within(removal, lost).await {
             Some(removed) => removed.map_err(described),
