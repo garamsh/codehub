@@ -225,6 +225,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
+    #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
     pub(crate) identity: IdentityOptions,
@@ -352,6 +354,8 @@ pub struct AllOptions {
     pub(crate) migration: MigrationOptions,
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
+    #[command(flatten)]
+    pub(crate) public_objects: PublicObjectOptions,
     #[command(flatten)]
     pub(crate) replica: ReplicaOptions,
     #[command(flatten)]
@@ -594,6 +598,27 @@ pub struct ObjectOptions {
     /// How long an upload or download grant lasts, in seconds.
     #[arg(long, env = "CODEHUB_GRANT_EXPIRY_SECONDS", default_value_t = 900)]
     pub grant_expiry_seconds: u64,
+}
+
+/// Where the clients of the user API reach the object store (issue #495).
+#[derive(Args, Debug, Default)]
+pub struct PublicObjectOptions {
+    /// The URL of the object store as clients of the user API reach it, such as `ch` outside the
+    /// cluster; `https`, or `http` for a loopback host only. Where given, the upload and download
+    /// grants the user API answers are signed for it, and the job API's grants and the server's
+    /// own requests stay at `--s3-endpoint`.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_ENDPOINT")]
+    pub s3_public_endpoint: Option<String>,
+}
+
+impl PublicObjectOptions {
+    /// The public endpoint, where one is given: an empty value is none, as where the variable is
+    /// set to nothing.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.s3_public_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.is_empty())
+    }
 }
 
 /// How callers are verified.
@@ -1661,6 +1686,7 @@ mod tests {
                     postgres_statement_cache: 100,
                 },
             },
+            public_objects: PublicObjectOptions::default(),
             replica: ReplicaOptions {
                 postgres_read_url: Some(
                     "postgres://reader:replica-secret-value@replica.example/db".to_owned(),
@@ -1805,6 +1831,34 @@ mod tests {
     }
 
     #[test]
+    fn takes_an_empty_public_endpoint_of_the_object_store_as_none() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let unset = parse(&required);
+        let empty = parse(&[&required[..], &["--s3-public-endpoint="]].concat());
+        let given = parse(
+            &[
+                &required[..],
+                &["--s3-public-endpoint=https://objects.example"],
+            ]
+            .concat(),
+        );
+
+        assert_eq!(unset.public_objects.endpoint(), None);
+        assert_eq!(empty.public_objects.endpoint(), None);
+        assert_eq!(
+            given.public_objects.endpoint(),
+            Some("https://objects.example")
+        );
+    }
+
+    #[test]
     fn leaves_access_evaluations_off_by_default_and_turns_them_on_by_flag() {
         let required = [
             "--postgres-url=postgres://db.example/codehub",
@@ -1876,7 +1930,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 98, "{all:?}");
+        assert_eq!(all.len(), 99, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1923,6 +1977,7 @@ mod tests {
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
+        let public_objects = ["s3-public-endpoint"];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
         let overload_settings = [
@@ -1981,6 +2036,7 @@ mod tests {
                 &owed_checks,
                 &backup,
                 &collection,
+                &public_objects,
             ]),
         );
         without(
@@ -1995,6 +2051,7 @@ mod tests {
                 &replica,
                 &migration,
                 &npm,
+                &public_objects,
             ]),
         );
         assert_eq!(
@@ -2062,6 +2119,14 @@ mod tests {
             Some(clap::error::ErrorKind::UnknownArgument)
         );
         assert!(controls("api", "--directory-changes=none"));
+        assert_eq!(
+            refused("runner-api", "--s3-public-endpoint=https://objects.example"),
+            Some(clap::error::ErrorKind::UnknownArgument)
+        );
+        assert!(controls(
+            "api",
+            "--s3-public-endpoint=https://objects.example"
+        ));
     }
 
     #[test]

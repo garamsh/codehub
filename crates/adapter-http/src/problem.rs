@@ -1,5 +1,7 @@
 //! Problem details (RFC 9457) and the mapping from the ports' errors to them (ADR 0024).
 
+use std::error::Error;
+
 use app::port::driven::access::authorisation_decision::AuthorisationError;
 use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driven::access::membership::{Access, MembershipError};
@@ -36,6 +38,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use crate::npm::Refused;
+
 /// The challenge of a 401 that asks for a bearer token.
 const BEARER: &str = "Bearer";
 
@@ -48,6 +51,8 @@ pub struct Problem {
     challenge: &'static str,
     retry_after: Option<u64>,
     npm: bool,
+    /// The failure behind a server error, which the log carries and the body does not.
+    cause: Option<String>,
 }
 
 impl Problem {
@@ -59,6 +64,7 @@ impl Problem {
             challenge: BEARER,
             retry_after: None,
             npm: false,
+            cause: None,
         }
     }
 
@@ -74,6 +80,7 @@ impl Problem {
             challenge: BEARER,
             retry_after: None,
             npm: false,
+            cause: None,
         }
     }
 
@@ -201,14 +208,25 @@ impl Problem {
         )
     }
 
-    /// A failure of ours; the body names no internals.
-    pub(crate) fn internal() -> Self {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed")
+    /// A failure of ours, `error`; the body names no internals.
+    pub(crate) fn failed(error: &dyn Error) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed").because(error)
+    }
+
+    /// The same server error, caused by `error`, which the response logs with its sources and
+    /// the body does not name.
+    #[must_use]
+    pub(crate) fn because(mut self, error: &dyn Error) -> Self {
+        self.cause = Some(chain(error));
+        self
     }
 }
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
+        if let Some(cause) = &self.cause {
+            tracing::error!(status = self.status.as_u16(), cause, "the request failed");
+        }
         let mut body = json!({
             "type": "about:blank",
             "title": self.status.canonical_reason().unwrap_or("Error"),
@@ -241,11 +259,26 @@ impl IntoResponse for Problem {
     }
 }
 
+/// `error` and each of its sources that its text does not already hold, joined by `: `.
+fn chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        let next_text = next.to_string();
+        if !text.contains(&next_text) {
+            text.push_str(": ");
+            text.push_str(&next_text);
+        }
+        source = next.source();
+    }
+    text
+}
+
 impl From<IdentityError> for Problem {
     fn from(error: IdentityError) -> Self {
         match error {
             IdentityError::Rejected => Self::unauthorised("the token was rejected"),
-            IdentityError::Backend(_) => Self::internal(),
+            IdentityError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -254,7 +287,9 @@ impl From<AuthenticationError> for Problem {
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::Identity(error) => error.into(),
-            AuthenticationError::Principal(_) | AuthenticationError::Entropy => Self::internal(),
+            AuthenticationError::Principal(_) | AuthenticationError::Entropy => {
+                Self::failed(&error)
+            }
         }
     }
 }
@@ -267,7 +302,7 @@ impl From<RegistryTokenError> for Problem {
             }
             RegistryTokenError::Directory(error) => error.into(),
             RegistryTokenError::Authorisation(error) => error.into(),
-            RegistryTokenError::Issuance(_) => Self::internal(),
+            RegistryTokenError::Issuance(_) => Self::failed(&error),
         }
     }
 }
@@ -275,7 +310,7 @@ impl From<RegistryTokenError> for Problem {
 impl From<AuthorisationError> for Problem {
     fn from(error: AuthorisationError) -> Self {
         match error {
-            AuthorisationError::Backend(_) => Self::internal(),
+            AuthorisationError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -301,7 +336,7 @@ impl From<DirectoryError> for Problem {
             | DirectoryError::RepositoryDeleted { .. }) => {
                 Self::new(StatusCode::CONFLICT, held.to_string())
             }
-            DirectoryError::Backend(_) => Self::internal(),
+            DirectoryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -316,7 +351,7 @@ impl From<MembershipError> for Problem {
             MembershipError::NoSuchTeam(team) => {
                 Self::new(StatusCode::NOT_FOUND, format!("there is no team {team}"))
             }
-            MembershipError::Backend(_) => Self::internal(),
+            MembershipError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -330,7 +365,7 @@ impl From<PrincipalDirectoryError> for Problem {
             linked @ PrincipalDirectoryError::LinkedElsewhere(_) => {
                 Self::new(StatusCode::CONFLICT, linked.to_string())
             }
-            PrincipalDirectoryError::Backend(_) => Self::internal(),
+            PrincipalDirectoryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -401,7 +436,7 @@ impl From<ObjectStoreError> for Problem {
             ObjectStoreError::NotFound(address) => {
                 Self::new(StatusCode::NOT_FOUND, format!("no object {address}"))
             }
-            ObjectStoreError::Backend(_) => Self::internal(),
+            ObjectStoreError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -415,7 +450,7 @@ impl From<ChangesetLogError> for Problem {
             ChangesetLogError::RefMoved { .. } => {
                 Self::new(StatusCode::CONFLICT, "main moved; try again")
             }
-            ChangesetLogError::Encode(_) | ChangesetLogError::Backend(_) => Self::internal(),
+            ChangesetLogError::Encode(_) | ChangesetLogError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -426,7 +461,7 @@ impl From<DerivedDataError> for Problem {
             DerivedDataError::NotFound(address) => {
                 Self::new(StatusCode::NOT_FOUND, format!("no changeset {address}"))
             }
-            DerivedDataError::Backend(_) => Self::internal(),
+            DerivedDataError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -440,7 +475,7 @@ impl From<DraftStoreError> for Problem {
             DraftStoreError::Moved { .. } => {
                 Self::new(StatusCode::CONFLICT, "the workspace changed; try again")
             }
-            DraftStoreError::Backend(_) => Self::internal(),
+            DraftStoreError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -479,7 +514,7 @@ impl From<LandError> for Problem {
             LandError::Tree(_)
             | LandError::Encode(_)
             | LandError::ChecksNotQueued { .. }
-            | LandError::CacheRefs(_) => Self::internal(),
+            | LandError::CacheRefs(_) => Self::failed(&error),
         }
     }
 }
@@ -502,7 +537,7 @@ impl From<HistoryError> for Problem {
         match error {
             HistoryError::Log(error) => error.into(),
             HistoryError::Derived(error) => error.into(),
-            HistoryError::FileVersions(_) => Self::internal(),
+            HistoryError::FileVersions(_) => Self::failed(&error),
         }
     }
 }
@@ -563,7 +598,7 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Blame(error) => error.into(),
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
-            SourceControlError::Discard(_) => Self::internal(),
+            SourceControlError::Discard(_) => Self::failed(&error),
             SourceControlError::Release(error) => error.into(),
             SourceControlError::Proposal(error) => error.into(),
         }
@@ -575,6 +610,7 @@ impl From<ProposalError> for Problem {
         match error {
             ProposalError::Moved { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ProposalError::Missing(_) => Self::not_found(error.to_string()),
+            ProposalError::Name(_) => Self::bad_request(error.to_string()),
             ProposalError::Drafts(error) => error.into(),
             ProposalError::Changeset(LandError::Conflicts(conflicts)) => Self::naming(
                 StatusCode::CONFLICT,
@@ -592,12 +628,14 @@ impl From<ReleaseError> for Problem {
     fn from(error: ReleaseError) -> Self {
         match error {
             ReleaseError::Moved { .. }
+            | ReleaseError::Nested(_)
             | ReleaseError::Backward { .. }
             | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ReleaseError::Missing(_) => Self::not_found(error.to_string()),
+            ReleaseError::Name(_) => Self::bad_request(error.to_string()),
             ReleaseError::Log(error) => error.into(),
             ReleaseError::Derived(error) => error.into(),
-            ReleaseError::Refs(_) => Self::internal(),
+            ReleaseError::Refs(_) => Self::failed(&error),
         }
     }
 }
@@ -615,7 +653,7 @@ impl From<RunnerRegistryError> for Problem {
             | RunnerRegistryError::InAnotherPool(_) => {
                 Self::new(StatusCode::CONFLICT, error.to_string())
             }
-            RunnerRegistryError::Backend(_) => Self::internal(),
+            RunnerRegistryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -627,7 +665,7 @@ impl From<JobQueueError> for Problem {
             JobQueueError::Finished(id) => {
                 Self::new(StatusCode::CONFLICT, format!("job {id} has ended"))
             }
-            JobQueueError::Backend(_) => Self::internal(),
+            JobQueueError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -640,7 +678,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Registry(error) => error.into(),
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
-            RunnersError::Entropy => Self::internal(),
+            RunnersError::Entropy => Self::failed(&error),
             RunnersError::NotGranted => Self::forbidden(error.to_string()),
         }
     }
@@ -680,7 +718,7 @@ impl From<JobsError> for Problem {
             | JobsError::Derived(_)
             | JobsError::Log(_)
             | JobsError::Path(_)
-            | JobsError::Revert(_) => Self::internal(),
+            | JobsError::Revert(_) => Self::failed(&error),
         }
     }
 }
@@ -691,7 +729,7 @@ impl From<ChecksError> for Problem {
             ChecksError::Access(error) => error.into(),
             ChecksError::Queue(error) => error.into(),
             ChecksError::Log(error) => error.into(),
-            ChecksError::Revert(_) => Self::internal(),
+            ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
         }
     }
@@ -734,7 +772,7 @@ impl From<RunsError> for Problem {
             RunsError::Derived(error) => error.into(),
             RunsError::Objects(error) => error.into(),
             RunsError::Log(error) => error.into(),
-            RunsError::CacheRefs(_) => Self::internal(),
+            RunsError::CacheRefs(_) => Self::failed(&error),
             RunsError::Queue(error) => error.into(),
         }
     }

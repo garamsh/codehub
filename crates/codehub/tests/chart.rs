@@ -894,54 +894,32 @@ const RUNNER_SPIFFE: &str = concat!(
     "/../../deploy/helm/codehub/ci/runner-spiffe.yaml"
 );
 
-/// The variables of the first container of `pod` that carry a value.
-#[cfg(test)]
-fn values(pod: &Value) -> Vec<(String, String)> {
-    pod["containers"][0]["env"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .filter_map(|var| {
-            Some((
-                var["name"].as_str()?.to_owned(),
-                var["value"].as_str()?.to_owned(),
-            ))
-        })
-        .collect()
-}
-
-/// The value of the variable `name` among `env`, none where it is not set.
-#[cfg(test)]
-fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
-}
-
 #[test]
 fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted() {
     let objects = render(&["-f", RUNNER_SPIFFE]);
 
     let runner_api = pod(&objects, "Deployment", "codehub-runner-api");
-    let env = values(runner_api);
+    let env = runner_api;
     assert_eq!(
-        value(&env, "CODEHUB_RUNNER_MTLS_LISTEN"),
+        variable(env, "CODEHUB_RUNNER_MTLS_LISTEN"),
         Some("0.0.0.0:8443")
     );
     // The SPIFFE IDs each organisation may register reach the api role, which registers runners,
     // and no other.
-    assert_eq!(value(&env, "CODEHUB_RUNNER_SPIFFE_ORGS"), None);
+    assert_eq!(variable(env, "CODEHUB_RUNNER_SPIFFE_ORGS"), None);
     assert_eq!(
-        value(
-            &values(pod(&objects, "Deployment", "codehub-api")),
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
             "CODEHUB_RUNNER_SPIFFE_ORGS"
         ),
         Some("spiffe://example.org/runner/=acme,spiffe://example.org/shared=globex")
     );
-    assert_eq!(value(&env, "CODEHUB_RUNNER_MTLS_ONLY"), Some("true"));
+    assert_eq!(variable(env, "CODEHUB_RUNNER_MTLS_ONLY"), Some("true"));
     assert_eq!(
-        value(&env, "CODEHUB_SPIFFE_TRUST_DOMAIN"),
+        variable(env, "CODEHUB_SPIFFE_TRUST_DOMAIN"),
         Some("example.org")
     );
-    for (variable, path) in [
+    for (name, path) in [
         (
             "CODEHUB_SPIFFE_CERTIFICATE",
             "/etc/codehub/spiffe/svid/svid.pem",
@@ -952,7 +930,7 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
             "/etc/codehub/spiffe/bundle/bundle.pem",
         ),
     ] {
-        assert_eq!(value(&env, variable), Some(path), "{variable}");
+        assert_eq!(variable(env, name), Some(path), "{name}");
     }
     let mounted = mounts(runner_api);
     for (name, path) in [
@@ -987,7 +965,7 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
 
     // The control: the user API serves no mTLS and mounts no SVID.
     let api = pod(&objects, "Deployment", "codehub-api");
-    assert_eq!(value(&values(api), "CODEHUB_RUNNER_MTLS_LISTEN"), None);
+    assert_eq!(variable(api, "CODEHUB_RUNNER_MTLS_LISTEN"), None);
     assert!(
         !mounts(api)
             .iter()
@@ -997,24 +975,24 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
     );
 
     let runner = pod(&objects, "Deployment", "codehub-runner");
-    let env = values(runner);
+    let env = runner;
     assert_eq!(
-        value(&env, "CODEHUB_RUNNER_SERVER"),
+        variable(env, "CODEHUB_RUNNER_SERVER"),
         Some("https://codehub-runner-api:8443")
     );
     assert_eq!(
-        value(&env, "CODEHUB_RUNNER_SERVER_SPIFFE_ID"),
+        variable(env, "CODEHUB_RUNNER_SERVER_SPIFFE_ID"),
         Some("spiffe://example.org/codehub/runner-api")
     );
     assert_eq!(
-        value(&env, "CODEHUB_RUNNER_JOB_SERVER_URL"),
+        variable(env, "CODEHUB_RUNNER_JOB_SERVER_URL"),
         Some("http://codehub-runner-api:8080")
     );
     assert_eq!(
-        value(&env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
+        variable(env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
         Some("/etc/codehub/spiffe/svid/svid.pem")
     );
-    assert_eq!(value(&env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
+    assert_eq!(variable(env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
     assert!(
         mounts(runner).contains(&(
             "spiffe-svid".to_owned(),
@@ -1051,4 +1029,46 @@ fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
     }
     // The control: the values as they are render.
     assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
+}
+
+/// The value the first container of `pod` gives the variable `name`, none where it sets none.
+#[cfg(test)]
+fn variable<'a>(pod: &'a Value, name: &str) -> Option<&'a str> {
+    pod["containers"][0]["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|var| var["name"] == name)
+        .and_then(|var| var["value"].as_str())
+}
+
+#[test]
+fn gives_the_public_endpoint_of_the_object_store_to_the_api_alone() {
+    let objects = render(&["--set", "s3.publicEndpoint=https://objects.example.org"]);
+    assert_eq!(
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
+            "CODEHUB_S3_PUBLIC_ENDPOINT"
+        ),
+        Some("https://objects.example.org")
+    );
+    for role in ["runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert_eq!(variable(pod, "CODEHUB_S3_PUBLIC_ENDPOINT"), None, "{role}");
+    }
+    assert!(
+        object(&objects, "ConfigMap", "codehub")["data"]
+            .get("CODEHUB_S3_PUBLIC_ENDPOINT")
+            .is_none()
+    );
+
+    // The control: unset, the api signs every grant for the endpoint.
+    let objects = render(&[]);
+    assert_eq!(
+        variable(
+            pod(&objects, "Deployment", "codehub-api"),
+            "CODEHUB_S3_PUBLIC_ENDPOINT"
+        ),
+        None
+    );
 }

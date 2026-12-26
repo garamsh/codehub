@@ -110,6 +110,10 @@ spec:
             - name: CODEHUB_RUNNER_SPIFFE_ORGS
               value: {{ join "," $.Values.runnerApi.mtls.orgs | quote }}
             {{- end }}
+            {{- if and (eq $role.command "api") $.Values.s3.publicEndpoint }}
+            - name: CODEHUB_S3_PUBLIC_ENDPOINT
+              value: {{ $.Values.s3.publicEndpoint | quote }}
+            {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_URL" "secret" $.Values.postgres.urlSecret "what" "postgres.urlSecret") | nindent 12 }}
             {{- if $.Values.postgres.readUrlSecret.name }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_READ_URL" "secret" $.Values.postgres.readUrlSecret "what" "postgres.readUrlSecret") | nindent 12 }}
