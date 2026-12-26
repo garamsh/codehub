@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chunking::ChunkList;
-use layout_rule::disk;
+use layout_rule::disk::{self, Names};
 use layout_rule::entry::{self, HeldBack, Kind, Layout};
 use object_cache::ObjectCache;
 use rustix::process::{Pid, Signal};
@@ -239,7 +239,7 @@ impl LocalExecutor {
             (None, End::Exited(0)) => execution.produced = collect_produced(dir, job).await?,
             (Some(run), End::Exited(_)) => {
                 execution.produced = collect_produced(dir, job).await?;
-                let (changes, refused) = changes(dir, job, run, &held).await?;
+                let (changes, refused) = changes(dir, job, run, &held, &disk::Disk).await?;
                 if let Some(outcome) = &mut execution.run {
                     outcome.changes = changes;
                     outcome.refused = refused;
@@ -793,13 +793,15 @@ async fn collect_produced(dir: &Path, job: &Job) -> Result<Produced, ExecutorErr
 }
 
 /// The run's changes to the workspace's files, and what it left that cannot be a change.
-/// A path under a cache path is never a change, nor a file `held` back and still absent: it was
-/// never laid out, so it is not deleted (ADR 0112).
+/// A path under a cache path is never a change, nor a file `held` back that is not in its folder
+/// under its own name, which `names` says: it was never laid out, so its absence is no deletion,
+/// and what its path reaches on a filesystem that folds names is another file (ADR 0112).
 async fn changes(
     dir: &Path,
     job: &Job,
     run: &RunWork,
     held: &HashSet<String>,
+    names: &impl Names,
 ) -> Result<(Vec<Change>, Vec<String>), ExecutorError> {
     let under_cache = |path: &Path| {
         job.caches
@@ -817,6 +819,12 @@ async fn changes(
         job.files.iter().map(|file| file.path.to_string()).collect();
     for file in &job.files {
         if under_cache(file.path.as_path()) {
+            continue;
+        }
+        if held.contains(&file.path.to_string())
+            && disk::taken_on(names, dir, file.path.as_path(), |_| false)
+                .map_err(|error| collect_failed(&file.path, &error))?
+        {
             continue;
         }
         match place(dir, &file.path).await? {

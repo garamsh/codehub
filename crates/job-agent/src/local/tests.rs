@@ -378,6 +378,55 @@ async fn a_run_reports_no_deletion_of_a_file_held_back() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+/// A filesystem that folds names, over the one the test runs on, where a hard link stands at
+/// `.0` for a name it takes for another: the path resolves and reads as the file it is taken for,
+/// and its folder does not list it.
+struct Folded(PathBuf);
+
+impl Names for Folded {
+    fn resolves(&self, path: &Path) -> std::io::Result<bool> {
+        disk::Disk.resolves(path)
+    }
+
+    fn lists(&self, folder: &Path, name: &OsStr) -> std::io::Result<bool> {
+        Ok(folder.join(name) != self.0 && disk::Disk.lists(folder, name)?)
+    }
+}
+
+#[tokio::test]
+async fn a_run_reports_no_change_of_a_name_held_back_that_the_filesystem_takes_for_another() {
+    let work = scratch();
+    let job = run_of(
+        "true",
+        vec![
+            file("README", b"one", "http://127.0.0.1:1/file", false),
+            file("readme", b"two", "http://127.0.0.1:1/file", false),
+        ],
+        &[],
+    );
+    let run = job.run.as_ref().unwrap();
+    // As a filesystem that folds case lays the job out: `README` is written and `readme` held
+    // back, and its path reaches `README`.
+    std::fs::write(work.join("README"), "one").unwrap();
+    std::fs::hard_link(work.join("README"), work.join("readme")).unwrap();
+    let held = HashSet::from(["readme".to_owned()]);
+    let folded = Folded(work.join("readme"));
+    let (found, refused) = changes(&work, &job, run, &held, &folded).await.unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    assert!(refused.is_empty(), "{refused:?}");
+
+    // The control: a `readme` the folder lists under its own name, as one the run made, is a
+    // change.
+    let (found, _) = changes(&work, &job, run, &held, &disk::Disk).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let Some(Change::Written(written)) = found.first() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(written.path.to_string(), "readme");
+    assert_eq!(written.bytes, b"one".to_vec());
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 #[tokio::test]
 async fn a_download_the_server_refuses_fails_the_job() {
     let work = scratch();
