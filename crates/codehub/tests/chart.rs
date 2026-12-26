@@ -951,6 +951,12 @@ fn renders_zot_in_the_source_bucket_without_a_cache_database_as_one_pod_and_no_c
     assert!(!objects.iter().any(|o| o["kind"] == "CronJob"));
 }
 
+#[test]
+fn logs_zot_from_warn_so_that_no_request_and_its_headers_are_logged() {
+    let (config, _) = registry_config(&[]);
+    assert_eq!(config["log"]["level"], "warn", "{:?}", config["log"]);
+}
+
 /// zot's configuration and the checksum of it on the registry's pod, rendered with `extra`.
 #[cfg(test)]
 fn registry_config(extra: &[&str]) -> (Value, Value) {

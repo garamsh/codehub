@@ -343,7 +343,8 @@ configs:
   # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays. It
   # takes Docker's schema2 manifests and manifest lists besides OCI's (`compat`), as `docker push`
   # sends them. It gives a request and its answer an hour each (`readTimeout`, `writeTimeout`), as
-  # the chart does, where its default of 60 seconds cuts off a large layer on a slow link.
+  # the chart does, where its default of 60 seconds cuts off a large layer on a slow link. It logs
+  # from `warn`, as the chart does, so that no request is logged with its headers (issue #608).
   registry:
     content: |
       {
@@ -379,7 +380,7 @@ configs:
           }
         },
         "log": {
-          "level": "info"
+          "level": "warn"
         }
       }
   # registry-mtls's configuration: the registry's bearer tokens, over TLS presenting zot's SVID and
@@ -421,6 +422,6 @@ configs:
           }
         },
         "log": {
-          "level": "info"
+          "level": "warn"
         }
       }
