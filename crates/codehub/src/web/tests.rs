@@ -1,0 +1,1155 @@
+//! The web role against an issuer, an API and an object store that stand in for the real ones,
+//! each an HTTP server in this process.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use jsonwebtoken::{EncodingKey, Header};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+use super::issuer::{IssuerClient, Registration};
+use super::routes::{Clock, Refreshes, Web, router};
+use super::session::{Sealer, Sessions};
+
+const ORIGIN: &str = "https://codehub.test";
+const CLIENT: &str = "codehub-web";
+const AUDIENCE: &str = "codehub";
+
+/// Locks `mutex`, which no test thread poisons.
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+/// The stand-in issuer: it signs with one P-256 key, takes each code and refresh token once, and
+/// records what it is asked.
+struct Issuer {
+    url: Mutex<String>,
+    key: EncodingKey,
+    jwk: Value,
+    /// The `aud` of the access tokens it issues.
+    access_audience: Mutex<Value>,
+    /// The `nonce` of the ID tokens it issues, none for the one the code was asked with.
+    nonce_override: Mutex<Option<String>>,
+    /// Each code's PKCE challenge and nonce.
+    codes: Mutex<HashMap<String, (String, String)>>,
+    refresh_tokens: Mutex<HashSet<String>>,
+    revoked: Mutex<Vec<String>>,
+    /// Whether a code's tokens carry a refresh token.
+    gives_refresh: Mutex<bool>,
+    token_calls: AtomicUsize,
+    refresh_calls: AtomicUsize,
+    /// How long it takes to answer a refresh.
+    refresh_delay: Mutex<Duration>,
+    minted: AtomicUsize,
+    /// Every token and code it gave out.
+    secrets: Mutex<Vec<String>>,
+}
+
+impl Issuer {
+    fn new() -> Arc<Self> {
+        let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
+            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &aws_lc_rs::rand::SystemRandom::new(),
+        )
+        .unwrap();
+        let key = EncodingKey::from_ec_der(pkcs8.as_ref());
+        let mut jwk = serde_json::to_value(
+            jsonwebtoken::jwk::Jwk::from_encoding_key(&key, jsonwebtoken::Algorithm::ES256)
+                .unwrap(),
+        )
+        .unwrap();
+        jwk["kid"] = json!("k1");
+        Arc::new(Self {
+            url: Mutex::new(String::new()),
+            key,
+            jwk,
+            access_audience: Mutex::new(json!(AUDIENCE)),
+            nonce_override: Mutex::new(None),
+            codes: Mutex::default(),
+            refresh_tokens: Mutex::default(),
+            revoked: Mutex::default(),
+            gives_refresh: Mutex::new(true),
+            token_calls: AtomicUsize::new(0),
+            refresh_calls: AtomicUsize::new(0),
+            refresh_delay: Mutex::new(Duration::ZERO),
+            minted: AtomicUsize::new(0),
+            secrets: Mutex::default(),
+        })
+    }
+
+    fn url(&self) -> String {
+        locked(&self.url).clone()
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let mut header = Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some("k1".to_owned());
+        let token = jsonwebtoken::encode(&header, claims, &self.key).unwrap();
+        locked(&self.secrets).push(token.clone());
+        token
+    }
+
+    fn fresh(&self, prefix: &str) -> String {
+        let value = format!("{prefix}-{}", self.minted.fetch_add(1, Ordering::SeqCst));
+        locked(&self.secrets).push(value.clone());
+        value
+    }
+
+    /// A code for a sign-in that asked with `challenge` and `nonce`, as the issuer gives one once
+    /// the person has approved.
+    fn approve(&self, challenge: &str, nonce: &str) -> String {
+        let code = self.fresh("code");
+        locked(&self.codes).insert(code.clone(), (challenge.to_owned(), nonce.to_owned()));
+        code
+    }
+
+    fn tokens(&self, nonce: Option<&str>, refresh: bool) -> Value {
+        let now = crate::unix_now();
+        let access = self.sign(&json!({
+            "iss": self.url(), "sub": "person-1", "aud": locked(&self.access_audience).clone(),
+            "exp": now + 300, "iat": now,
+        }));
+        let mut tokens =
+            json!({ "access_token": access, "token_type": "Bearer", "expires_in": 300 });
+        if refresh {
+            let refresh_token = self.fresh("refresh");
+            locked(&self.refresh_tokens).insert(refresh_token.clone());
+            tokens["refresh_token"] = json!(refresh_token);
+        }
+        if let Some(nonce) = nonce {
+            let nonce = locked(&self.nonce_override)
+                .clone()
+                .unwrap_or(nonce.to_owned());
+            tokens["id_token"] = json!(self.sign(&json!({
+                "iss": self.url(), "sub": "person-1", "aud": CLIENT, "exp": now + 300,
+                "iat": now, "nonce": nonce, "name": "Ada Lovelace",
+            })));
+        }
+        tokens
+    }
+}
+
+async fn discovery(State(issuer): State<Arc<Issuer>>) -> Response {
+    let url = issuer.url();
+    axum::Json(json!({
+        "issuer": url,
+        "authorization_endpoint": format!("{url}/authorize"),
+        "token_endpoint": format!("{url}/token"),
+        "jwks_uri": format!("{url}/jwks"),
+        "revocation_endpoint": format!("{url}/revoke"),
+    }))
+    .into_response()
+}
+
+async fn jwks(State(issuer): State<Arc<Issuer>>) -> Response {
+    axum::Json(json!({ "keys": [issuer.jwk.clone()] })).into_response()
+}
+
+fn invalid_grant() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(json!({ "error": "invalid_grant" })),
+    )
+        .into_response()
+}
+
+async fn token(
+    State(issuer): State<Arc<Issuer>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    issuer.token_calls.fetch_add(1, Ordering::SeqCst);
+    if form.get("client_id").map(String::as_str) != Some(CLIENT) {
+        return invalid_grant();
+    }
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            let Some((challenge, nonce)) = form
+                .get("code")
+                .and_then(|code| locked(&issuer.codes).remove(code))
+            else {
+                return invalid_grant();
+            };
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            if URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != challenge {
+                return invalid_grant();
+            }
+            let refresh = *locked(&issuer.gives_refresh);
+            axum::Json(issuer.tokens(Some(&nonce), refresh)).into_response()
+        }
+        Some("refresh_token") => {
+            issuer.refresh_calls.fetch_add(1, Ordering::SeqCst);
+            let delay = *locked(&issuer.refresh_delay);
+            tokio::time::sleep(delay).await;
+            let taken = form
+                .get("refresh_token")
+                .is_some_and(|token| locked(&issuer.refresh_tokens).remove(token));
+            if !taken {
+                return invalid_grant();
+            }
+            axum::Json(issuer.tokens(None, true)).into_response()
+        }
+        _ => invalid_grant(),
+    }
+}
+
+async fn revoke(
+    State(issuer): State<Arc<Issuer>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> StatusCode {
+    if let Some(token) = form.get("token") {
+        locked(&issuer.refresh_tokens).remove(token);
+        locked(&issuer.revoked).push(token.clone());
+    }
+    StatusCode::OK
+}
+
+/// A request the stand-in API received.
+struct Received {
+    method: Method,
+    uri: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+/// The stand-in API and object store, which records what it receives.
+#[derive(Default)]
+struct Api {
+    url: Mutex<String>,
+    received: Mutex<Vec<Received>>,
+    store_reads: AtomicUsize,
+}
+
+impl Api {
+    fn received(&self) -> usize {
+        locked(&self.received).len()
+    }
+}
+
+/// The large file's length: one byte over the limit.
+const LARGE: usize = 2 * 1024 * 1024 + 1;
+
+async fn api(
+    State(api): State<Arc<Api>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path().to_owned();
+    locked(&api.received).push(Received {
+        method,
+        uri: uri.to_string(),
+        headers: headers.clone(),
+        body,
+    });
+    let bearer = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer ey"));
+    if !bearer {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let download = |name: &str| {
+        json!({
+            "kind": "regular", "chunked": false, "chunks": [],
+            "download": {
+                "url": format!("{}/store/{name}", locked(&api.url)), "method": "GET",
+                "headers": [{ "name": "x-grant", "value": "signed" }], "expires_at": 0,
+            },
+        })
+    };
+    match path.as_str() {
+        "/v1/principal" => axum::Json(json!({ "id": "p" })).into_response(),
+        "/v1/orgs/o/repos/r/files/small.txt" => axum::Json(download("small")).into_response(),
+        "/v1/orgs/o/repos/r/files/large.txt" => axum::Json(download("large")).into_response(),
+        "/v1/orgs/o/repos/r/files/chunked.bin" => {
+            let mut file = download("chunked");
+            file["chunked"] = json!(true);
+            axum::Json(file).into_response()
+        }
+        _ => (
+            StatusCode::OK,
+            [
+                ("content-type", "application/json"),
+                ("etag", "\"e1\""),
+                ("set-cookie", "api=1"),
+                ("www-authenticate", "Bearer"),
+                ("x-other", "1"),
+            ],
+            "{\"ok\":true}",
+        )
+            .into_response(),
+    }
+}
+
+async fn store(
+    State(api): State<Arc<Api>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    api.store_reads.fetch_add(1, Ordering::SeqCst);
+    if headers.get("x-grant").is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match name.as_str() {
+        "small" => "<b>hello</b>\n".into_response(),
+        "large" => vec![b'a'; LARGE].into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn serve(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    url
+}
+
+/// A directory of a built app, removed when dropped.
+struct BuiltApp(PathBuf);
+
+impl BuiltApp {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "codehub-web-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(
+            root.join("index.html"),
+            "<!doctype html><title>codehub</title>",
+        )
+        .unwrap();
+        std::fs::write(root.join("assets/app-1a2b.js"), "console.log(1)").unwrap();
+        std::fs::write(
+            root.parent().unwrap().join("codehub-web-outside.txt"),
+            "outside",
+        )
+        .unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for BuiltApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A random key file's content.
+fn key_text() -> String {
+    let mut key = [0_u8; 32];
+    aws_lc_rs::rand::fill(&mut key).unwrap();
+    STANDARD.encode(key)
+}
+
+/// The web role over the stand-ins, served on a local address, with a clock the test moves.
+struct Harness {
+    url: String,
+    issuer: Arc<Issuer>,
+    api: Arc<Api>,
+    ahead: Arc<AtomicI64>,
+    http: reqwest::Client,
+    _app: BuiltApp,
+}
+
+/// A sign-in started: its cookie and what it sent the issuer.
+struct Started {
+    cookie: String,
+    state: String,
+    nonce: String,
+    challenge: String,
+    location: String,
+}
+
+impl Harness {
+    /// The status the role answers `GET path`, sent as written: an HTTP client would resolve its
+    /// dot segments first.
+    async fn raw_status(&self, path: &str, cookie: &str) -> u16 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let address = self.url.trim_start_matches("http://");
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {address}\r\nCookie: __Host-codehub={cookie}\r\n\
+             Connection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    async fn start() -> Self {
+        Self::with_key(&key_text()).await
+    }
+
+    async fn with_key(key: &str) -> Self {
+        let issuer = Issuer::new();
+        let issuer_url = serve(
+            Router::new()
+                .route("/.well-known/openid-configuration", get(discovery))
+                .route("/jwks", get(jwks))
+                .route("/token", post(token))
+                .route("/revoke", post(revoke))
+                .with_state(Arc::clone(&issuer)),
+        )
+        .await;
+        *locked(&issuer.url) = issuer_url.clone();
+        let api_state = Arc::new(Api::default());
+        let api_url = serve(
+            Router::new()
+                .route("/store/{name}", get(store))
+                .fallback(any(api))
+                .with_state(Arc::clone(&api_state)),
+        )
+        .await;
+        *locked(&api_state.url) = api_url.clone();
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let client = Arc::new(IssuerClient::new(
+            http.clone(),
+            Registration {
+                issuer: issuer_url,
+                client_id: CLIENT.to_owned(),
+                redirect_uri: format!("{ORIGIN}/auth/callback"),
+                scope: "openid offline_access".to_owned(),
+                resource: Some("https://codehub.test/v1".to_owned()),
+                audience: AUDIENCE.to_owned(),
+            },
+        ));
+        client.read().await.unwrap();
+        let ahead = Arc::new(AtomicI64::new(0));
+        let clock = {
+            let ahead = Arc::clone(&ahead);
+            Clock(Arc::new(move || {
+                crate::unix_now() + ahead.load(Ordering::SeqCst)
+            }))
+        };
+        let app = BuiltApp::new();
+        let web = Arc::new(Web {
+            origin: ORIGIN.to_owned(),
+            api: api_url,
+            root: app.0.clone(),
+            garam: Some("https://garam.test".to_owned()),
+            lifetime: 43_200,
+            issuer: client,
+            sessions: Sessions::new(Sealer::from_key_text(key).unwrap()),
+            http: http.clone(),
+            clock,
+            refreshes: Refreshes::default(),
+        });
+        Self {
+            url: serve(router(web)).await,
+            issuer,
+            api: api_state,
+            ahead,
+            http,
+            _app: app,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> reqwest::Response {
+        let mut request = self.http.request(method, format!("{}{path}", self.url));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn get(&self, path: &str, cookie: Option<&str>) -> reqwest::Response {
+        let cookie = cookie.map(|cookie| format!("__Host-codehub={cookie}"));
+        let headers: Vec<(&str, &str)> = cookie
+            .iter()
+            .map(|cookie| ("cookie", cookie.as_str()))
+            .collect();
+        self.send(Method::GET, path, &headers).await
+    }
+
+    /// `POST path` with the session `cookie` and `origin`.
+    async fn post(&self, path: &str, cookie: &str, origin: &str) -> reqwest::Response {
+        let cookie = format!("__Host-codehub={cookie}");
+        self.send(
+            Method::POST,
+            path,
+            &[("cookie", &cookie), ("origin", origin)],
+        )
+        .await
+    }
+
+    async fn begin(&self, return_to: &str) -> Started {
+        let answer = self
+            .get(
+                &format!("/auth/login?return_to={}", urlencode(return_to)),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        let cookie = set_cookie(&answer, "__Host-codehub-login").unwrap();
+        let location = header(&answer, "location");
+        let query: HashMap<String, String> = reqwest::Url::parse(&location)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        Started {
+            cookie,
+            state: query["state"].clone(),
+            nonce: query["nonce"].clone(),
+            challenge: query["code_challenge"].clone(),
+            location,
+        }
+    }
+
+    async fn callback(&self, login_cookie: &str, query: &str) -> reqwest::Response {
+        let cookie = format!("__Host-codehub-login={login_cookie}");
+        self.send(
+            Method::GET,
+            &format!("/auth/callback?{query}"),
+            &[("cookie", &cookie)],
+        )
+        .await
+    }
+
+    /// Signs in to the end and answers the session cookie.
+    async fn sign_in(&self) -> String {
+        let started = self.begin("/").await;
+        let code = self.issuer.approve(&started.challenge, &started.nonce);
+        let answer = self
+            .callback(
+                &started.cookie,
+                &format!("code={code}&state={}", started.state),
+            )
+            .await;
+        assert_eq!(
+            answer.status(),
+            StatusCode::SEE_OTHER,
+            "{}",
+            answer.text().await.unwrap()
+        );
+        set_cookie(&answer, "__Host-codehub").unwrap()
+    }
+}
+
+/// `text` percent-encoded for a query, `/` kept.
+fn urlencode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn header(answer: &reqwest::Response, name: &str) -> String {
+    answer
+        .headers()
+        .get(name)
+        .map(|value| value.to_str().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+/// The value the answer's `Set-Cookie` gives the cookie `name`, none where it sets none or clears
+/// it.
+fn set_cookie(answer: &reqwest::Response, name: &str) -> Option<String> {
+    answer
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            let (pair, attributes) = value.split_once(';')?;
+            let (key, value) = pair.split_once('=')?;
+            (key == name && !attributes.contains("Max-Age=0")).then(|| value.to_owned())
+        })
+}
+
+/// Whether the answer clears the cookie `name`.
+fn clears(answer: &reqwest::Response, name: &str) -> bool {
+    answer
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.starts_with(&format!("{name}=;")) && value.contains("Max-Age=0"))
+}
+
+#[tokio::test]
+async fn signs_in_and_out_and_sends_the_issuer_the_code_flow_with_pkce() {
+    let harness = Harness::start().await;
+    let started = harness.begin("/orgs/o/repos/r").await;
+    let request = reqwest::Url::parse(&started.location).unwrap();
+    assert_eq!(request.path(), "/authorize");
+    let query: HashMap<String, String> = request.query_pairs().into_owned().collect();
+    assert_eq!(query["response_type"], "code");
+    assert_eq!(query["client_id"], CLIENT);
+    assert_eq!(query["redirect_uri"], format!("{ORIGIN}/auth/callback"));
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["resource"], "https://codehub.test/v1");
+    assert_eq!(query["scope"], "openid offline_access");
+    assert!(started.state.len() >= 43 && started.nonce.len() >= 43);
+
+    let code = harness.issuer.approve(&started.challenge, &started.nonce);
+    let answer = harness
+        .callback(
+            &started.cookie,
+            &format!("code={code}&state={}", started.state),
+        )
+        .await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header(&answer, "location"), "/orgs/o/repos/r");
+    assert!(clears(&answer, "__Host-codehub-login"));
+    let set = header(&answer, "set-cookie");
+    let session_cookie = answer
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .find(|value| value.starts_with("__Host-codehub="))
+        .unwrap()
+        .to_owned();
+    for attribute in ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"] {
+        assert!(session_cookie.contains(attribute), "{session_cookie} {set}");
+    }
+    let cookie = set_cookie(&answer, "__Host-codehub").unwrap();
+
+    let session = harness.get("/auth/session", Some(&cookie)).await;
+    assert_eq!(session.status(), StatusCode::OK);
+    let session: Value = session.json().await.unwrap();
+    assert_eq!(session["name"], "Ada Lovelace");
+    assert_eq!(session["garam_url"], "https://garam.test");
+
+    let out = harness.post("/auth/logout", &cookie, ORIGIN).await;
+    assert_eq!(out.status(), StatusCode::NO_CONTENT);
+    assert!(clears(&out, "__Host-codehub"));
+    assert_eq!(locked(&harness.issuer.revoked).len(), 1);
+}
+
+#[tokio::test]
+async fn refuses_an_access_token_whose_audience_is_not_codehubs_alone() {
+    let harness = Harness::start().await;
+    // The control: codehub's audience alone, as a string and as a one-element array.
+    for audience in [json!(AUDIENCE), json!([AUDIENCE])] {
+        *locked(&harness.issuer.access_audience) = audience;
+        harness.sign_in().await;
+    }
+    for audience in [json!("garam"), json!([AUDIENCE, "garam"]), json!([])] {
+        *locked(&harness.issuer.access_audience) = audience.clone();
+        let started = harness.begin("/").await;
+        let code = harness.issuer.approve(&started.challenge, &started.nonce);
+        let answer = harness
+            .callback(
+                &started.cookie,
+                &format!("code={code}&state={}", started.state),
+            )
+            .await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{audience}");
+        assert_eq!(set_cookie(&answer, "__Host-codehub"), None, "{audience}");
+        assert!(answer.text().await.unwrap().contains("audience"));
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_callback_whose_state_or_nonce_differs() {
+    let harness = Harness::start().await;
+    let started = harness.begin("/").await;
+    let code = harness.issuer.approve(&started.challenge, &started.nonce);
+    let answer = harness
+        .callback(&started.cookie, &format!("code={code}&state=another"))
+        .await;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    assert!(clears(&answer, "__Host-codehub-login"));
+    assert!(answer.text().await.unwrap().contains("state"));
+    // The state is checked before the issuer is asked.
+    assert_eq!(harness.issuer.token_calls.load(Ordering::SeqCst), 0);
+
+    *locked(&harness.issuer.nonce_override) = Some("another".to_owned());
+    let started = harness.begin("/").await;
+    let code = harness.issuer.approve(&started.challenge, &started.nonce);
+    let answer = harness
+        .callback(
+            &started.cookie,
+            &format!("code={code}&state={}", started.state),
+        )
+        .await;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    assert!(answer.text().await.unwrap().contains("ID token"));
+
+    // The control: the same sign-in with the nonce it was asked with ends in a session.
+    *locked(&harness.issuer.nonce_override) = None;
+    harness.sign_in().await;
+}
+
+#[tokio::test]
+async fn refuses_a_code_used_twice_and_a_callback_without_its_cookie() {
+    let harness = Harness::start().await;
+    let started = harness.begin("/").await;
+    let code = harness.issuer.approve(&started.challenge, &started.nonce);
+    let query = format!("code={code}&state={}", started.state);
+    // The control: the code's first use signs in.
+    assert_eq!(
+        harness.callback(&started.cookie, &query).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let calls = harness.issuer.token_calls.load(Ordering::SeqCst);
+
+    // The browser holds no sign-in cookie after the first callback, so the second is refused
+    // before the issuer is asked.
+    let again = harness
+        .send(Method::GET, &format!("/auth/callback?{query}"), &[])
+        .await;
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(harness.issuer.token_calls.load(Ordering::SeqCst), calls);
+
+    // A copy of the sign-in cookie replayed with the code is refused by the issuer.
+    let replayed = harness.callback(&started.cookie, &query).await;
+    assert_eq!(replayed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(set_cookie(&replayed, "__Host-codehub"), None);
+    assert!(replayed.text().await.unwrap().contains("refused the code"));
+}
+
+#[tokio::test]
+async fn refuses_a_changed_cookie_and_one_sealed_under_another_key() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    // The control: the cookie as sealed opens.
+    assert_eq!(
+        harness.get("/auth/session", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    let mut sealed = URL_SAFE_NO_PAD.decode(&cookie).unwrap();
+    let last = sealed.len() - 1;
+    sealed[last] ^= 1;
+    let changed = URL_SAFE_NO_PAD.encode(&sealed);
+    let answer = harness.get("/auth/session", Some(&changed)).await;
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    assert!(clears(&answer, "__Host-codehub"));
+    let forwarded = harness.get("/web/api/orgs", Some(&changed)).await;
+    assert_eq!(forwarded.status(), StatusCode::UNAUTHORIZED);
+
+    let other = Harness::start().await;
+    let elsewhere = other.sign_in().await;
+    assert_eq!(
+        harness
+            .get("/auth/session", Some(&elsewhere))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        harness
+            .get("/auth/session", Some("not-sealed"))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_write_from_another_origin_before_opening_the_cookie() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let received = harness.api.received();
+    for path in ["/web/api/orgs/o/repos", "/auth/refresh", "/auth/logout"] {
+        for origin in [
+            "https://evil.test",
+            "https://codehub.test.evil.test",
+            "null",
+        ] {
+            let answer = harness.post(path, &cookie, origin).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path} {origin}");
+        }
+        let answer = harness
+            .send(
+                Method::POST,
+                path,
+                &[("cookie", &format!("__Host-codehub={cookie}"))],
+            )
+            .await;
+        assert_eq!(
+            answer.status(),
+            StatusCode::FORBIDDEN,
+            "{path} without an origin"
+        );
+    }
+    assert_eq!(harness.api.received(), received);
+    assert!(locked(&harness.issuer.revoked).is_empty());
+    // The control: the role's own origin is forwarded, and a read needs none.
+    let answer = harness.post("/web/api/orgs/o/repos", &cookie, ORIGIN).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        harness.get("/web/api/orgs", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(harness.api.received(), received + 2);
+}
+
+#[tokio::test]
+async fn sends_the_browser_back_only_to_a_path_of_its_own_origin() {
+    let harness = Harness::start().await;
+    for (asked, kept) in [
+        ("/orgs/o?tab=files", "/orgs/o?tab=files"),
+        ("//evil.test/x", "/"),
+        ("/\\evil.test", "/"),
+        ("https://evil.test/", "/"),
+        ("evil", "/"),
+        ("/a\r\nLocation: https://evil.test", "/"),
+    ] {
+        let started = harness.begin(asked).await;
+        let code = harness.issuer.approve(&started.challenge, &started.nonce);
+        let answer = harness
+            .callback(
+                &started.cookie,
+                &format!("code={code}&state={}", started.state),
+            )
+            .await;
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER, "{asked}");
+        assert_eq!(header(&answer, "location"), kept, "{asked}");
+    }
+}
+
+#[tokio::test]
+async fn does_not_forward_the_routes_it_keeps_back_or_a_path_not_in_normal_form() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let received = harness.api.received();
+    for path in [
+        "/web/api/runner/jobs/claim",
+        "/web/api/job/1",
+        "/web/api/registry/token",
+        "/web/api/npm/o/x",
+        "/web/api/orgs/../runner/jobs",
+        "/web/api/orgs/./o",
+        "/web/api/orgs//o",
+        "/web/api/orgs%2F..%2Frunner",
+        "/web/api/orgs/o%5c..",
+        "/web/api/%2e%2e/runner",
+        "/web/api/orgs/o/",
+    ] {
+        assert_eq!(harness.raw_status(path, &cookie).await, 404, "{path}");
+    }
+    assert_eq!(harness.api.received(), received);
+    // The control: a path in normal form under another first segment reaches `/v1`.
+    assert_eq!(
+        harness
+            .get("/web/api/orgs/o/repos?limit=5", Some(&cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let forwarded = &locked(&harness.api.received)[received];
+    assert_eq!(forwarded.uri, "/v1/orgs/o/repos?limit=5");
+}
+
+#[tokio::test]
+async fn forwards_the_token_and_the_named_headers_and_hands_back_only_the_named_ones() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let received = harness.api.received();
+    let cookie_header = format!("__Host-codehub={cookie}; other=1");
+    let answer = harness
+        .http
+        .patch(format!("{}/web/api/orgs/o/repos/r", harness.url))
+        .header("cookie", &cookie_header)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("if-match", "\"e0\"")
+        .header("x-forwarded-for", "10.0.0.1")
+        .header("authorization", "Bearer chosen-by-the-browser")
+        .body("{\"name\":\"r\"}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(header(&answer, "etag"), "\"e1\"");
+    assert_eq!(header(&answer, "content-type"), "application/json");
+    for absent in ["set-cookie", "www-authenticate", "x-other"] {
+        assert!(answer.headers().get(absent).is_none(), "{absent}");
+    }
+    let forwarded = &locked(&harness.api.received)[received];
+    assert_eq!(forwarded.method, Method::PATCH);
+    assert_eq!(forwarded.body.as_ref(), b"{\"name\":\"r\"}");
+    assert_eq!(forwarded.headers["if-match"], "\"e0\"");
+    assert_eq!(forwarded.headers["content-type"], "application/json");
+    let authorisation = forwarded
+        .headers
+        .get_all("authorization")
+        .iter()
+        .collect::<Vec<_>>();
+    assert_eq!(authorisation.len(), 1);
+    assert!(authorisation[0].to_str().unwrap().starts_with("Bearer ey"));
+    for absent in ["cookie", "origin", "x-forwarded-for"] {
+        assert!(forwarded.headers.get(absent).is_none(), "{absent}");
+    }
+}
+
+#[tokio::test]
+async fn refreshes_only_near_expiry_and_makes_two_tabs_refreshing_at_once_one_refresh() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    // The control: with more than a minute left, a refresh asks the issuer nothing.
+    let early = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    assert_eq!(early.status(), StatusCode::NO_CONTENT);
+    assert_eq!(set_cookie(&early, "__Host-codehub"), None);
+    assert_eq!(harness.issuer.refresh_calls.load(Ordering::SeqCst), 0);
+
+    harness.ahead.store(250, Ordering::SeqCst);
+    *locked(&harness.issuer.refresh_delay) = Duration::from_millis(200);
+    let (first, second) = tokio::join!(
+        harness.post("/auth/refresh", &cookie, ORIGIN),
+        harness.post("/auth/refresh", &cookie, ORIGIN),
+    );
+    assert_eq!(first.status(), StatusCode::NO_CONTENT);
+    assert_eq!(second.status(), StatusCode::NO_CONTENT);
+    assert_eq!(harness.issuer.refresh_calls.load(Ordering::SeqCst), 1);
+    let (first, second) = (
+        set_cookie(&first, "__Host-codehub").unwrap(),
+        set_cookie(&second, "__Host-codehub").unwrap(),
+    );
+    assert_eq!(first, second);
+    assert_ne!(first, cookie);
+    // A third tab that sends the replaced cookie within the minute gets the same session.
+    let late = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    assert_eq!(set_cookie(&late, "__Host-codehub").unwrap(), first);
+    assert_eq!(harness.issuer.refresh_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        harness.get("/web/api/orgs", Some(&first)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_and_a_logout_that_overlap_leave_no_session() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    harness.ahead.store(250, Ordering::SeqCst);
+    *locked(&harness.issuer.refresh_delay) = Duration::from_millis(300);
+    let (refreshed, out) = tokio::join!(harness.post("/auth/refresh", &cookie, ORIGIN), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        harness.post("/auth/logout", &cookie, ORIGIN).await
+    });
+    assert_eq!(out.status(), StatusCode::NO_CONTENT);
+    assert!(clears(&out, "__Host-codehub"));
+    let renewed = set_cookie(&refreshed, "__Host-codehub").unwrap();
+    // Signing out revoked the refresh token it carried and the one the refresh received.
+    assert_eq!(locked(&harness.issuer.revoked).len(), 2);
+    for stale in [&cookie, &renewed] {
+        let answer = harness.post("/auth/refresh", stale, ORIGIN).await;
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+        assert!(clears(&answer, "__Host-codehub"));
+    }
+}
+
+#[tokio::test]
+async fn ends_a_session_without_a_refresh_token_when_its_access_token_expires() {
+    let harness = Harness::start().await;
+    *locked(&harness.issuer.gives_refresh) = false;
+    let cookie = harness.sign_in().await;
+    // The control: until then the session is one.
+    assert_eq!(
+        harness.get("/auth/session", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    harness.ahead.store(301, Ordering::SeqCst);
+    assert_eq!(
+        harness.get("/auth/session", Some(&cookie)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn hands_on_a_files_content_as_plain_text_up_to_two_mebibytes() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let small = harness
+        .get("/web/content/orgs/o/repos/r/files/small.txt", Some(&cookie))
+        .await;
+    assert_eq!(small.status(), StatusCode::OK);
+    assert_eq!(header(&small, "content-type"), "text/plain; charset=utf-8");
+    assert_eq!(header(&small, "x-content-type-options"), "nosniff");
+    assert_eq!(header(&small, "cache-control"), "private, no-store");
+    assert_eq!(small.text().await.unwrap(), "<b>hello</b>\n");
+    for path in ["large.txt", "chunked.bin"] {
+        let answer = harness
+            .get(
+                &format!("/web/content/orgs/o/repos/r/files/{path}"),
+                Some(&cookie),
+            )
+            .await;
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+    let reads = harness.api.store_reads.load(Ordering::SeqCst);
+    let received = harness.api.received();
+    for path in [
+        "/web/content/orgs/o/repos/r/files/../../x",
+        "/web/content/orgs/o/repos/r/branches/x",
+        "/web/content/orgs/o",
+    ] {
+        assert_eq!(harness.raw_status(path, &cookie).await, 404, "{path}");
+    }
+    assert_eq!(
+        harness
+            .get("/web/content/orgs/o/repos/r/files/small.txt", None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(harness.api.store_reads.load(Ordering::SeqCst), reads);
+    assert_eq!(harness.api.received(), received);
+}
+
+#[tokio::test]
+async fn serves_the_app_with_its_headers_and_nothing_outside_its_directory() {
+    let harness = Harness::start().await;
+    let asset = harness.get("/assets/app-1a2b.js", None).await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        header(&asset, "cache-control"),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        header(&asset, "content-type"),
+        "text/javascript; charset=utf-8"
+    );
+    let page = harness.get("/orgs/o/repos/r", None).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(header(&page, "cache-control"), "no-cache");
+    for answer in [&asset, &page] {
+        assert!(header(answer, "content-security-policy").starts_with("default-src 'self';"));
+        assert_eq!(header(answer, "x-content-type-options"), "nosniff");
+        assert_eq!(header(answer, "referrer-policy"), "same-origin");
+    }
+    for path in [
+        "/assets/../../codehub-web-outside.txt",
+        "/assets/%2e%2e/%2e%2e/codehub-web-outside.txt",
+        "/assets/missing.js",
+        "/auth/unknown",
+        "/web/other",
+    ] {
+        assert_eq!(harness.raw_status(path, "").await, 404, "{path}");
+    }
+}
+
+/// The log lines written while the test holds it.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        locked(&self.0).extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn writes_no_token_cookie_or_code_to_an_answer_a_log_or_a_url() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let harness = Harness::start().await;
+    let started = harness.begin("/").await;
+    let code = harness.issuer.approve(&started.challenge, &started.nonce);
+    let answer = harness
+        .callback(
+            &started.cookie,
+            &format!("code={code}&state={}", started.state),
+        )
+        .await;
+    let mut seen = vec![header(&answer, "location")];
+    let cookie = set_cookie(&answer, "__Host-codehub").unwrap();
+    seen.push(answer.text().await.unwrap());
+    seen.push(
+        harness
+            .get("/auth/session", Some(&cookie))
+            .await
+            .text()
+            .await
+            .unwrap(),
+    );
+    harness.ahead.store(250, Ordering::SeqCst);
+    let refreshed = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    let renewed = set_cookie(&refreshed, "__Host-codehub").unwrap();
+    seen.push(refreshed.text().await.unwrap());
+    seen.push(
+        harness
+            .get("/web/api/orgs", Some(&renewed))
+            .await
+            .text()
+            .await
+            .unwrap(),
+    );
+    // A refused refresh and a replayed code each write a log line.
+    let refused = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    seen.push(refused.text().await.unwrap());
+    let replayed = harness
+        .callback(
+            &started.cookie,
+            &format!("code={code}&state={}", started.state),
+        )
+        .await;
+    seen.push(replayed.text().await.unwrap());
+    seen.push(
+        harness
+            .post("/auth/logout", &renewed, ORIGIN)
+            .await
+            .text()
+            .await
+            .unwrap(),
+    );
+    for forwarded in locked(&harness.api.received).iter() {
+        seen.push(forwarded.uri.clone());
+    }
+    let logs = String::from_utf8(locked(&captured.0).clone()).unwrap();
+    // The control: the log holds the lines the role wrote.
+    assert!(logs.contains("a sign-in was refused"), "{logs}");
+    seen.push(logs);
+
+    let mut secrets = locked(&harness.issuer.secrets).clone();
+    secrets.extend([
+        cookie,
+        renewed,
+        started.cookie,
+        started.nonce,
+        started.state,
+    ]);
+    assert!(secrets.len() > 8);
+    for secret in &secrets {
+        for text in &seen {
+            assert!(!text.contains(secret.as_str()), "{secret} in {text}");
+        }
+    }
+}

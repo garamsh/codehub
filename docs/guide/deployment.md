@@ -66,10 +66,12 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
 | `login` | The login module's OpenID Connect provider (ADR 0108) on its own listening address and database connection: discovery, the JWKS, the device authorization and token endpoints, and introspection. It calls no code of the core and reads none of its tables. Until the pages where a person signs in and approves come with step 2 of issue #470, it issues no token: a device authorization stays pending until it expires (issue #470, lead decision of 2026-12-23). |
+| `web` | The web screens (ADR 0127) on their own listening address, as a guest of `/v1` with no database: the built app's files, signing in by OpenID Connect at `--web-issuer` with the tokens sealed in one cookie, `/web/api/*` forwarded to `/v1/*` with the person's token, and a file's content up to 2 MiB as plain text. Its probes and `/metrics` are served on `--metrics-listen` alone, which it requires, since its listening address is public. |
 | `bucket` | `bucket claim`: marks the object store as this installation's, or with `--take-over` takes it over, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - `all` runs the login module too where `--login-issuer` is given, on `--login-listen`, after applying schema `login`'s migrations; the core still verifies its tokens over HTTP, as any issuer's.
+- `all` runs the web role too where `--web-public-url` is given, on `--web-listen`; that address serves no probe and no `/metrics`. The role fetches a file's content at the download URL `/v1` answers, which is signed for `CODEHUB_S3_PUBLIC_ENDPOINT` where that is given, so the role must reach the object store at that address, from inside a cluster too.
 - Only `migrate` and `all` change the schema. `migrate` applies schema `login`'s migrations too where `--login-issuer` is given, through the same URL as the core's, whose user then owns both schemas. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
 - Each role takes only the options its row in the table below lists, and refuses another with exit code 2. An environment variable of an option a role does not take is ignored.
 - `api` and `runner-api` serve the probes below on the listening address, as `worker` does for its own.
@@ -218,7 +220,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | Option | Variable | Secret | Roles | Purpose |
 |---|---|---|---|---|
 | `--listen` | `CODEHUB_LISTEN` | no | api, runner-api, worker, all | The address to listen on. |
-| `--metrics-listen` | `CODEHUB_METRICS_LISTEN` | no | api, runner-api, worker, all | An address that serves `GET /metrics` alone; the listening address then answers `/metrics` with 404. Where absent, the listening address serves it (ADR 0125). |
+| `--metrics-listen` | `CODEHUB_METRICS_LISTEN` | no | api, runner-api, worker, all, web | An address that serves `GET /metrics` alone; the listening address then answers `/metrics` with 404. Where absent, the listening address serves it (ADR 0125). `web` requires it, and serves its probes there too (ADR 0127). |
 | `--postgres-url` | `CODEHUB_POSTGRES_URL` | yes | api, runner-api, worker, migrate, all | The PostgreSQL database holding the metadata. |
 | `--postgres-pool-size` | `CODEHUB_POSTGRES_POOL_SIZE` | no | api, runner-api, worker, migrate, all | Connections each server process holds, 2 or more; the sum over processes stays below PostgreSQL's `max_connections` (ADR 0037). |
 | `--postgres-acquire-timeout` | `CODEHUB_POSTGRES_ACQUIRE_TIMEOUT` | no | api, runner-api, worker, migrate, all | Seconds taking a connection from the pool waits before the request fails; 1 to 3600, default 5. |
@@ -229,8 +231,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--landing-attempts` | `CODEHUB_LANDING_ATTEMPTS` | no | api, runner-api, worker, all | How often a landing is tried while `main` moves under it (ADR 0036). |
 | `--owed-checks-grace-seconds` | `CODEHUB_OWED_CHECKS_GRACE_SECONDS` | no | worker, all | Seconds, 0 to 3600, default 60, a landing has to queue its checks itself before they are queued in the background (ADR 0076). |
 | `--deletion-retention-seconds` | `CODEHUB_DELETION_RETENTION_SECONDS` | no | api, worker, all | Seconds a deleted organisation or repository can be undeleted before its purge is due, default 604800 (7 days); a purge is never due sooner than 300 seconds after the deletion (ADR 0072). |
-| `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all, login | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
-| `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all, login | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
+| `--log-format` | `CODEHUB_LOG_FORMAT` | no | api, runner-api, worker, migrate, all, login, web | How a log line is written on standard output: `json` (one object per line, the default) or `text` (ADR 0056). |
+| `--log-filter` | `CODEHUB_LOG` | no | api, runner-api, worker, migrate, all, login, web | Which log lines are kept: a level (`info` by default), or `target=level` directives separated by commas; it does not filter the exported spans (ADR 0056). |
 | `--backlog-interval` | `CODEHUB_BACKLOG_INTERVAL` | no | worker, all | Seconds, 1 to 120, between reads of the queue depth and age, each runner pool's queued and held jobs (ADR 0080) and the directory outbox size, 15 by default (ADR 0056). |
 | `--rate-limit-per-second` | `CODEHUB_RATE_LIMIT_PER_SECOND` | no | api, runner-api, all | Requests a second each caller of the user API may make (default 100), counted over what `--rate-limit-scope` names; runner routes are not limited (ADR 0055). |
 | `--rate-limit-burst` | `CODEHUB_RATE_LIMIT_BURST` | no | api, runner-api, all | Requests a caller may make at once before the rate applies (default 200). |
@@ -288,12 +290,12 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--authzen-ca-file` | `CODEHUB_AUTHZEN_CA_FILE` | no | api, runner-api, worker, all | The path of a PEM file of one or several certificates; where set, the decision point's and garam's policy service's certificates must chain to one of them and the system roots are not trusted for them. A missing file, or one with no certificate, stops the server at start. Read at start (ADR 0059). |
 | `--authzen-signer` | `CODEHUB_AUTHZEN_SIGNER` | no | api, runner-api, worker, all | What signs the assertions (ADR 0068): `file` (default), the key of `CODEHUB_AUTHZEN_KEY_FILE`, or `transit`, the OpenBao Transit key `CODEHUB_AUTHZEN_TRANSIT_KEY`, which needs `private-key-jwt` and refuses a key file or a key id. |
 | `--authzen-transit-key` | `CODEHUB_AUTHZEN_TRANSIT_KEY` | no | api, runner-api, worker, all | The Transit key that signs the assertions, such as `codehub-authzen`; required with `transit`. |
-| `--transit-addr` | `CODEHUB_TRANSIT_ADDR` | no | api, runner-api, worker, all | OpenBao's base URL; required where a signer is `transit`. The signers share these settings, so each names a Transit key of its own: where two of `CODEHUB_AUTHZEN_TRANSIT_KEY`, `CODEHUB_REGISTRY_TRANSIT_KEY` and `CODEHUB_JOB_TOKEN_TRANSIT_KEY` whose signers are `transit` name the same key, the server stops at start naming both. |
-| `--transit-mount` | `CODEHUB_TRANSIT_MOUNT` | no | api, runner-api, worker, all | The path the Transit engine is mounted at, default `transit`. |
-| `--transit-auth-path` | `CODEHUB_TRANSIT_AUTH_PATH` | no | api, runner-api, worker, all | The path OpenBao's Kubernetes auth is mounted at, default `kubernetes`. |
-| `--transit-role` | `CODEHUB_TRANSIT_ROLE` | no | api, runner-api, worker, all | The Kubernetes auth role to log in as; required where a signer is `transit`. |
-| `--transit-token-file` | `CODEHUB_TRANSIT_TOKEN_FILE` | no | api, runner-api, worker, all | The ServiceAccount token logged in with, read again at each login; default `/var/run/secrets/kubernetes.io/serviceaccount/token`. |
-| `--transit-ca-file` | `CODEHUB_TRANSIT_CA_FILE` | no | api, runner-api, worker, all | The PEM file of the CAs OpenBao's certificate must chain to, in place of the system roots. |
+| `--transit-addr` | `CODEHUB_TRANSIT_ADDR` | no | api, runner-api, worker, all, web | OpenBao's base URL; required where a signer is `transit`. The signers share these settings, so each names a Transit key of its own: where two of `CODEHUB_AUTHZEN_TRANSIT_KEY`, `CODEHUB_REGISTRY_TRANSIT_KEY` and `CODEHUB_JOB_TOKEN_TRANSIT_KEY` whose signers are `transit` name the same key, the server stops at start naming both. |
+| `--transit-mount` | `CODEHUB_TRANSIT_MOUNT` | no | api, runner-api, worker, all, web | The path the Transit engine is mounted at, default `transit`. |
+| `--transit-auth-path` | `CODEHUB_TRANSIT_AUTH_PATH` | no | api, runner-api, worker, all, web | The path OpenBao's Kubernetes auth is mounted at, default `kubernetes`. |
+| `--transit-role` | `CODEHUB_TRANSIT_ROLE` | no | api, runner-api, worker, all, web | The Kubernetes auth role to log in as; required where a signer is `transit`. |
+| `--transit-token-file` | `CODEHUB_TRANSIT_TOKEN_FILE` | no | api, runner-api, worker, all, web | The ServiceAccount token logged in with, read again at each login; default `/var/run/secrets/kubernetes.io/serviceaccount/token`. |
+| `--transit-ca-file` | `CODEHUB_TRANSIT_CA_FILE` | no | api, runner-api, worker, all, web | The PEM file of the CAs OpenBao's certificate must chain to, in place of the system roots. |
 | `--secrets-sealer` | `CODEHUB_SECRETS_SEALER` | no | api, runner-api, all | What seals the repositories' job secrets at rest (ADR 0111): `none` (default), which turns job secrets off, `file`, the key of `CODEHUB_SECRETS_KEY_FILE`, or `transit`, the OpenBao Transit key `CODEHUB_SECRETS_TRANSIT_KEY` under the Transit settings above. Every role that serves sets the same sealer, since `api` seals and `runner-api` opens. |
 | `--secrets-key-file` | `CODEHUB_SECRETS_KEY_FILE` | no | api, runner-api, all | The file holding the standard base64 form of a 256-bit key (`openssl rand -base64 32`); required with `--secrets-sealer file`, refused with any other. |
 | `--secrets-transit-key` | `CODEHUB_SECRETS_TRANSIT_KEY` | no | api, runner-api, all | The Transit key, of type `aes256-gcm96`, that seals job secrets with `--secrets-sealer transit`; default `codehub-secrets`. The Kubernetes auth role needs `update` on `<mount>/encrypt/<key>` and `<mount>/decrypt/<key>`. |
@@ -345,6 +347,20 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--login-access-token-lifetime` | `CODEHUB_LOGIN_ACCESS_TOKEN_LIFETIME` | no | login, all | Seconds an access token is valid, 60 to 86400, default 3600. |
 | `--login-request-timeout-seconds` | `CODEHUB_LOGIN_REQUEST_TIMEOUT_SECONDS` | no | login, all | Seconds a request to the login module may take before it is answered 503, 1 to 3600, default 60; the probes are not subject to it. |
 | `--login-max-in-flight` | `CODEHUB_LOGIN_MAX_IN_FLIGHT` | no | login, all | The most requests the login module serves at once, default 512; one more is answered 503 with `Retry-After`. The probes are not counted. |
+| `--web-listen` | `CODEHUB_WEB_LISTEN` | no | all, web | The address the web role listens on, apart from the core's; default `127.0.0.1:8070`. |
+| `--web-public-url` | `CODEHUB_WEB_PUBLIC_URL` | no | all, web | The screens' public origin, such as `https://codehub.garam.sh`: `https`, or `http` for a loopback host, with no path. Writes are taken only with this `Origin`, and the redirect URI registered at the issuer is its `/auth/callback`. Setting it runs the web role in `all`. |
+| `--web-api-url` | `CODEHUB_WEB_API_URL` | no | all, web | The base URL under which the API serves `/v1`, such as `http://codehub-api:8080`; required. |
+| `--web-root` | `CODEHUB_WEB_ROOT` | no | all, web | The directory of the built app, `index.html` and `assets/`; default `/usr/share/codehub/web`. |
+| `--web-issuer` | `CODEHUB_WEB_ISSUER` | no | all, web | The issuer people sign in at, under which its discovery document is; required. The role is not ready until it has read it once, and reads it again every 5 minutes. |
+| `--web-client-id` | `CODEHUB_WEB_CLIENT_ID` | no | all, web | The client the role signs in as: a public client, with PKCE `S256`; required. |
+| `--web-scope` | `CODEHUB_WEB_SCOPE` | no | all, web | The scope asked for at sign-in, default `openid offline_access`. |
+| `--web-resource` | `CODEHUB_WEB_RESOURCE` | no | all, web | The `resource` asked for at sign-in (RFC 8707); unset, none is sent. |
+| `--web-audience` | `CODEHUB_WEB_AUDIENCE` | no | all, web | codehub's audience; required. A sign-in is refused unless the access token is a JWT of the issuer whose `aud` is this alone and `/v1/principal` accepts it. |
+| `--web-sealer` | `CODEHUB_WEB_SEALER` | no | all, web | What seals the session cookie: `file`, the key of `CODEHUB_WEB_KEY_FILE`, or `transit`, the OpenBao Transit key `CODEHUB_WEB_TRANSIT_KEY` under the Transit settings above; required, since there is no unsealed mode. Every server of the role uses the same key. |
+| `--web-key-file` | `CODEHUB_WEB_KEY_FILE` | no | all, web | The file holding the standard base64 form of a 256-bit key, such as `openssl rand -base64 32` writes, for `--web-sealer file`; a new key signs everyone out. |
+| `--web-transit-key` | `CODEHUB_WEB_TRANSIT_KEY` | no | all, web | The Transit key, of type `aes256-gcm96`, for `--web-sealer transit`; default `codehub-web`. The role's Transit role must be let `update` its `encrypt` and `decrypt` paths. |
+| `--web-session-lifetime-seconds` | `CODEHUB_WEB_SESSION_LIFETIME_SECONDS` | no | all, web | Seconds a session lasts after signing in, 300 to 2592000, default 43200; without a refresh token it ends when the access token expires. |
+| `--web-garam-url` | `CODEHUB_WEB_GARAM_URL` | no | all, web | The URL of garam the top bar links to; unset, it shows no link. |
 
 ## Runner options
 
@@ -488,6 +504,8 @@ Every role that serves (`api`, `runner-api`, `worker` and `all`) answers both pr
 | Metrics | `GET /metrics` | The Prometheus text format: request, landing gate, outbound call, queue and database pool metrics (ADR 0056). Unauthenticated and outside `/v1`; the queue and outbox gauges come from `worker` and `all` only. |
 
 The `login` role answers the same three paths on its own address. Its readiness is 200 where its database answers within 2 seconds with schema `login` at least as new as the binary's latest login migration, and 503 naming what did not otherwise; it does not migrate. In `all` the login module's address answers them too, its readiness asking about schema `login`, while `all`'s own address does not.
+
+The `web` role answers the three paths on `--metrics-listen` alone, never on its listening address, which the routes make public. Its readiness is 200 once it has read the issuer's discovery document and keys, and 503 before. In `all` the web role's address answers none of them.
 
 The runner serves no port and has no probe.
 

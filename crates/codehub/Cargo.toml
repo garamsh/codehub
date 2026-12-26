@@ -27,11 +27,14 @@ adapter-toml = { path = "../adapter-toml" }
 adapter-zot = { path = "../adapter-zot" }
 app = { path = "../app" }
 async-trait.workspace = true
-axum = { workspace = true, features = ["http1", "tokio"] }
+aws-lc-rs = { workspace = true }
+base64 = { workspace = true }
+axum = { workspace = true, features = ["http1", "json", "query", "tokio"] }
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 metrics-util.workspace = true
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 jwt-signer = { path = "../jwt-signer" }
 login = { path = "../login" }
 login-adapter-http = { path = "../login-adapter-http" }
@@ -41,8 +44,12 @@ oauth-client = { path = "../oauth-client" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 otlp-export = { path = "../otlp-export" }
+reqwest = { workspace = true, features = ["form", "json", "rustls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 spiffe-tls = { path = "../spiffe-tls" }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
@@ -51,14 +58,9 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 adapter-memory = { path = "../adapter-memory" }
 metrics-util = { workspace = true, features = ["debugging"] }
-aws-lc-rs = { workspace = true }
-base64 = { workspace = true }
 chunking = { path = "../chunking" }
 codehub-runner = { path = "../codehub-runner" }
 rcgen = { workspace = true }
-reqwest = { workspace = true, features = ["json"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
 serde_norway = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
 test-support = { path = "../test-support" }
