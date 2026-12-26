@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use adapter_memory::MemoryObjectStore;
+use app::domain::checks::check::{Command, Timeout};
 use app::domain::checks::job::{End, JobId, JobResult, Outcome, Produced, ProducedFile};
+use app::domain::checks::run::{ObjectCounts, RunOutcome, RunReport, RunSettings};
 use app::domain::source::address::Address;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::upload::HeldBy;
@@ -20,14 +22,15 @@ use app::port::driven::source::object_store::{
 };
 use app::port::driving::checks::job_api::{AgentReport, JobApi};
 use app::port::driving::checks::jobs::Jobs;
+use app::port::driving::checks::runs::{Runs, StartRun};
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use app::use_case::source::landing_attempts::LandingAttempts;
 use common::Harness;
-use test_support::contract::Deployment;
 use test_support::contract::runner_deployment::{
     RunnerDeployment, Spec, check, definitions, land, land_checks_with, organisation, runner, text,
 };
+use test_support::contract::{Deployment, draft};
 
 /// An object store that answers as the memory store does, counts the reads of bytes and records
 /// the objects whose size is asked.
@@ -298,5 +301,87 @@ async fn a_report_asks_nothing_of_the_files_its_job_was_sent() {
     jobs.report(&bot, second.job.id, passed, Produced::default(), 3)
         .await
         .unwrap();
+    assert_eq!(objects.take(), (0, Vec::new()));
+}
+
+/// A runner's report of a run, which names no object, reads nothing of what the run was sent, its
+/// cache included, as a runner's report of a check's job does not (issue #502).
+#[tokio::test]
+async fn a_runners_report_of_a_run_asks_nothing_of_what_it_was_sent() {
+    let harness = Harness::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let run_file = "caches = [\"target\"]";
+    repo.stage(&ada, &draft("work"), &[(".codehub/run.toml", run_file)])
+        .await;
+    harness.teach_run(
+        run_file,
+        Ok(RunSettings {
+            caches: ["target".parse().unwrap()].into(),
+            labels: Default::default(),
+            timeout: Timeout::new(600).unwrap(),
+        }),
+    );
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let runs = harness.assembly().runs();
+    let work = draft("work");
+    let start = || {
+        runs.start(
+            &ada,
+            repo.id,
+            &work,
+            StartRun {
+                command: Command::new("make").unwrap(),
+                prefix: None,
+                add: Default::default(),
+                outputs: Default::default(),
+            },
+        )
+    };
+    let report = |outcome, caches| RunReport {
+        outcome,
+        exit_code: None,
+        stdout: None,
+        stderr: None,
+        objects: ObjectCounts::default(),
+        outputs: Vec::new(),
+        caches,
+        changes: Default::default(),
+        refused: Vec::new(),
+    };
+    let first = start().await.unwrap();
+    harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
+    let kept = repo.upload_for_job(first.id.value(), "kept\n").await;
+    let cache = vec![ProducedFile {
+        path: "target/kept".parse().unwrap(),
+        file: File {
+            chunked: false,
+            kind: FileKind::Regular,
+            content: kept,
+        },
+    }];
+    harness
+        .jobs()
+        .report_run(&bot, first.id, report(RunOutcome::Exited, cache), 1)
+        .await
+        .unwrap();
+
+    let second = start().await.unwrap();
+    let objects = Arc::new(CountingObjects::new(harness.objects.clone()));
+    let jobs = jobs_over(&harness, objects.clone());
+    let claimed = jobs.claim_run(&bot, 2).await.unwrap().unwrap();
+    // The control: the run is sent its cache, which a read of what it was sent walks.
+    assert_eq!(claimed.run.id, second.id);
+    assert_eq!(claimed.caches.len(), 1);
+    assert_eq!(claimed.caches[0].files.len(), 1);
+    objects.take();
+    jobs.report_run(
+        &bot,
+        second.id,
+        report(RunOutcome::ExecutorFailed, Vec::new()),
+        3,
+    )
+    .await
+    .unwrap();
     assert_eq!(objects.take(), (0, Vec::new()));
 }

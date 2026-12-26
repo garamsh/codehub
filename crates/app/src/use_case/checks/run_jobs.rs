@@ -345,17 +345,36 @@ impl RunJobs {
     /// names may enter a tree; each object one the run holds by an accepted upload or was sent.
     async fn stored(&self, run: &Run, report: &RunReport) -> Result<bool, JobsError> {
         let repository = run.request.repository;
-        let nameable = Nameable {
-            holds: &*self.holds,
-            held_by: HeldBy::Job(JobId::new(run.id.value())),
-            readable: self.sent(run).await?,
-        };
         let streams: Vec<Address> = report
             .stdout
             .iter()
             .chain(&report.stderr)
             .map(|stream| stream.address)
             .collect();
+        let changed = report
+            .changes
+            .iter()
+            .filter_map(|(path, change)| match change {
+                Change::File(file) => Some((path, *file)),
+                Change::Deletion => None,
+            });
+        let files: Vec<(&Path, File)> = report
+            .outputs
+            .iter()
+            .chain(&report.caches)
+            .map(|file| (&file.path, file.file))
+            .chain(changed)
+            .collect();
+        // A runner's report names no object, and is answered without reading what the run was
+        // sent.
+        if streams.is_empty() && files.is_empty() {
+            return Ok(true);
+        }
+        let nameable = Nameable {
+            holds: &*self.holds,
+            held_by: HeldBy::Job(JobId::new(run.id.value())),
+            readable: self.sent(run).await?,
+        };
         if nameable
             .first_unnamed(repository, &streams)
             .await?
@@ -371,23 +390,11 @@ impl RunJobs {
                 return Ok(false);
             }
         }
-        let produced = report
-            .outputs
-            .iter()
-            .chain(&report.caches)
-            .map(|file| (&file.path, file.file));
-        let changed = report
-            .changes
-            .iter()
-            .filter_map(|(path, change)| match change {
-                Change::File(file) => Some((path, *file)),
-                Change::Deletion => None,
-            });
         Ok(first_defect(
             &*self.objects,
             &*self.marks,
             repository,
-            produced.chain(changed),
+            files,
             self.max_file_size,
             &nameable,
         )
