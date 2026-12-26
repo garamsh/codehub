@@ -1,0 +1,24 @@
+# Runners calling runner-api over SPIFFE mTLS (ADR 0093): runner-api's mTLS port and a host runner
+# presenting its X.509-SVID in place of a token.
+postgres:
+  urlSecret: {name: pg, key: url}
+s3:
+  endpoint: http://rustfs:9000
+  region: us-east-1
+  bucket: codehub
+  accessKey: access
+  secretKeySecret: {name: s3, key: secret-key}
+runnerApi:
+  mtls:
+    enabled: true
+    only: true
+    trustDomain: example.org
+    svidSecret: {name: runner-api-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+runner:
+  enabled: true
+  spiffe:
+    enabled: true
+    svidSecret: {name: runner-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+    serverSpiffeId: spiffe://example.org/codehub/runner-api

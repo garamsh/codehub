@@ -886,3 +886,159 @@ fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own()
     let runner = pod(&objects, "Deployment", "codehub-runner");
     assert!(runner["serviceAccountName"].is_null());
 }
+
+/// Runner-api's mTLS port and a host runner presenting its SVID (ADR 0093).
+#[cfg(test)]
+const RUNNER_SPIFFE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/runner-spiffe.yaml"
+);
+
+/// The variables of the first container of `pod` that carry a value.
+#[cfg(test)]
+fn values(pod: &Value) -> Vec<(String, String)> {
+    pod["containers"][0]["env"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|var| {
+            Some((
+                var["name"].as_str()?.to_owned(),
+                var["value"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The value of the variable `name` among `env`, none where it is not set.
+#[cfg(test)]
+fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted() {
+    let objects = render(&["-f", RUNNER_SPIFFE]);
+
+    let runner_api = pod(&objects, "Deployment", "codehub-runner-api");
+    let env = values(runner_api);
+    assert_eq!(
+        value(&env, "CODEHUB_RUNNER_MTLS_LISTEN"),
+        Some("0.0.0.0:8443")
+    );
+    assert_eq!(value(&env, "CODEHUB_RUNNER_MTLS_ONLY"), Some("true"));
+    assert_eq!(
+        value(&env, "CODEHUB_SPIFFE_TRUST_DOMAIN"),
+        Some("example.org")
+    );
+    for (variable, path) in [
+        (
+            "CODEHUB_SPIFFE_CERTIFICATE",
+            "/etc/codehub/spiffe/svid/svid.pem",
+        ),
+        ("CODEHUB_SPIFFE_KEY", "/etc/codehub/spiffe/svid/key.pem"),
+        (
+            "CODEHUB_SPIFFE_BUNDLE",
+            "/etc/codehub/spiffe/bundle/bundle.pem",
+        ),
+    ] {
+        assert_eq!(value(&env, variable), Some(path), "{variable}");
+    }
+    let mounted = mounts(runner_api);
+    for (name, path) in [
+        ("spiffe-svid", "/etc/codehub/spiffe/svid"),
+        ("spiffe-bundle", "/etc/codehub/spiffe/bundle"),
+    ] {
+        assert!(
+            mounted.contains(&(name.to_owned(), true, path.to_owned())),
+            "{mounted:?}"
+        );
+    }
+    let volumes = runner_api["volumes"].as_sequence().unwrap();
+    let svid = volumes
+        .iter()
+        .find(|volume| volume["name"] == "spiffe-svid")
+        .unwrap();
+    assert_eq!(svid["secret"]["secretName"], "runner-api-svid");
+    let bundle = volumes
+        .iter()
+        .find(|volume| volume["name"] == "spiffe-bundle")
+        .unwrap();
+    assert_eq!(bundle["configMap"]["name"], "spiffe-bundle");
+    let ports = object(&objects, "Service", "codehub-runner-api")["spec"]["ports"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        ports.iter().any(|port| port["name"] == "mtls"
+            && port["port"] == 8443
+            && port["targetPort"] == "mtls"),
+        "{ports:?}"
+    );
+
+    // The control: the user API serves no mTLS and mounts no SVID.
+    let api = pod(&objects, "Deployment", "codehub-api");
+    assert_eq!(value(&values(api), "CODEHUB_RUNNER_MTLS_LISTEN"), None);
+    assert!(
+        !mounts(api)
+            .iter()
+            .any(|(name, ..)| name.starts_with("spiffe-")),
+        "{:?}",
+        mounts(api)
+    );
+
+    let runner = pod(&objects, "Deployment", "codehub-runner");
+    let env = values(runner);
+    assert_eq!(
+        value(&env, "CODEHUB_RUNNER_SERVER"),
+        Some("https://codehub-runner-api:8443")
+    );
+    assert_eq!(
+        value(&env, "CODEHUB_RUNNER_SERVER_SPIFFE_ID"),
+        Some("spiffe://example.org/codehub/runner-api")
+    );
+    assert_eq!(
+        value(&env, "CODEHUB_RUNNER_JOB_SERVER_URL"),
+        Some("http://codehub-runner-api:8080")
+    );
+    assert_eq!(
+        value(&env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
+        Some("/etc/codehub/spiffe/svid/svid.pem")
+    );
+    assert_eq!(value(&env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
+    assert!(
+        mounts(runner).contains(&(
+            "spiffe-svid".to_owned(),
+            true,
+            "/etc/codehub/spiffe/svid".to_owned()
+        )),
+        "{:?}",
+        mounts(runner)
+    );
+}
+
+#[test]
+fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
+    for (set, refusal) in [
+        (
+            "runnerApi.mtls.enabled=false",
+            "runner.spiffe needs runnerApi.mtls.enabled",
+        ),
+        (
+            "runner.spiffe.serverSpiffeId=",
+            "runner.spiffe.serverSpiffeId is required",
+        ),
+        (
+            "runner.spiffe.svidSecret.name=",
+            "runner.spiffe.svidSecret.name is required",
+        ),
+        (
+            "runnerApi.mtls.trustDomain=",
+            "runnerApi.mtls.trustDomain is required",
+        ),
+    ] {
+        let error = helm(&["-f", RUNNER_SPIFFE, "--set", set]).unwrap_err();
+        assert!(error.contains(refusal), "{set}: {error}");
+    }
+    // The control: the values as they are render.
+    assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
+}

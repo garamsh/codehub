@@ -23,6 +23,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Health
 - Telemetry
 - How the runner reaches the server
+  - SPIFFE mTLS
 
 ## Images
 
@@ -221,7 +222,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--runner-claim-hold` | `CODEHUB_RUNNER_CLAIM_HOLD` | no | runner-api, all | Seconds a runner's claim waits for a job. |
 | `--runner-heartbeat-interval` | `CODEHUB_RUNNER_HEARTBEAT_INTERVAL` | no | runner-api, all | Seconds between the heartbeats runners are told to send. |
 | `--runner-lease` | `CODEHUB_RUNNER_LEASE` | no | runner-api, all | Seconds a claim or heartbeat holds a job; it must exceed the heartbeat interval or the server refuses to start. |
-| `--runner-mtls-listen` | `CODEHUB_RUNNER_MTLS_LISTEN` | no | runner-api, all | The address of the runner API's SPIFFE mTLS listener, as `0.0.0.0:8443`; none by default. It answers only `/v1/runner/`, to a runner presenting an X.509-SVID of the trust domain that was registered by its SPIFFE ID ([runner](runner.md#spiffe-mtls)). It needs the trust domain and the three SVID files below. |
+| `--runner-mtls-listen` | `CODEHUB_RUNNER_MTLS_LISTEN` | no | runner-api, all | The address of the runner API's SPIFFE mTLS listener, as `0.0.0.0:8443`; none by default. It answers only `/v1/runner/`, to a runner presenting an X.509-SVID of the trust domain that was registered by its SPIFFE ID ([runner](#spiffe-mtls)). It needs the trust domain and the three SVID files below. |
 | `--runner-mtls-only` | `CODEHUB_RUNNER_MTLS_ONLY` | no | runner-api, all | Refuses a runner's bearer token on the HTTP listener with 401, so that runners call over the mTLS listener alone; off by default. The job API still takes job tokens there. Needs `--runner-mtls-listen`. |
 | `--spiffe-trust-domain` | `CODEHUB_SPIFFE_TRUST_DOMAIN` | no | runner-api, all | The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`. |
 | `--spiffe-certificate` | `CODEHUB_SPIFFE_CERTIFICATE` | no | runner-api, all | The file holding this process's X.509-SVID, PEM, leaf first. Read again every 10 seconds; a change applies to new connections, and files that cannot be used leave the SVID read before in use. |
@@ -297,7 +298,7 @@ A runner is registered into a pool of its organisation, which says the repositor
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
-The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`; or `--token-endpoint` with `--client-id` and `--client-secret-env`; or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](runner.md#spiffe-mtls)). It takes only one of the three. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
+The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`; or `--token-endpoint` with `--client-id` and `--client-secret-env`; or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the three. The client secret itself is read from the environment variable that `--client-secret-env` names, so that variable is a secret of the deployment, though no row below holds it.
 
 | Option | Variable | Secret | Purpose |
 |---|---|---|---|
@@ -416,3 +417,14 @@ Spans are exported only where the environment names an OTLP endpoint: `OTEL_EXPO
 ## How the runner reaches the server
 
 The runner calls the server's HTTP API under `/v1/runner/` at `CODEHUB_RUNNER_SERVER`, outbound only: the server never connects to a runner. With the roles split, route `/v1/runner/` and `/v1/job/` to `runner-api` and every other path under `/v1` to `api`; `api` answers 404 for the runner's and the job's paths and `runner-api` for every other `/v1` path. It presents a bearer token from the issuer the server accepts, and the principal it names must be registered as a runner of the organisation or repository with the labels its jobs need (`docs/architecture/runner.md`, ADR 0034).
+
+### SPIFFE mTLS
+
+In the owner's operation a runner presents an X.509-SVID in place of a token (ADR 0093). The deployment provides the SVIDs, for instance through SPIRE or cert-manager's CSI driver; codehub issues none.
+
+1. On `runner-api`, set `--runner-mtls-listen`, `--spiffe-trust-domain` and the three `--spiffe-*` files. The listener answers only `/v1/runner/`, terminates TLS itself and takes a client certificate that chains to the bundle, is of the trust domain and holds exactly one URI SAN, its SPIFFE ID. Route it to `runner-api` as TCP, with no TLS terminated on the way, because a header forwarded by a gateway is an identity the server cannot check.
+2. Register the runner by its SPIFFE ID: `ch runner register <org> --pool <pool> --spiffe-id spiffe://example.org/ns/ci/sa/runner --label linux`. The server creates the principal and links the ID to it. An ID that was never registered is refused with 401 and creates no principal.
+3. Start the runner with `--server https://<runner-api>:8443`, `--server-spiffe-id` set to the server's exact SPIFFE ID, its own SVID files and `--job-server-url` naming the server's HTTP listener for the job agent.
+4. Once every runner calls this way, set `--runner-mtls-only`, so that the HTTP listener refuses runners' bearer tokens.
+
+Both ends read their files again every 10 seconds, so a rotated SVID applies to new connections without a restart, and connections already open keep theirs. In the chart, `runnerApi.mtls` adds the listener, its Service port `mtls` and the mounted Secret and bundle ConfigMap, and `runner.spiffe` gives the runner its SVID in place of the client credentials (`deploy/helm/codehub/ci/runner-spiffe.yaml`). Route the `mtls` port with a TCP or TLS passthrough route of your gateway; the chart's HTTPRoute leaves it out.
