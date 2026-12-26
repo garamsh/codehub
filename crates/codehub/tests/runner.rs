@@ -412,6 +412,10 @@ async fn a_runner_registered_by_its_spiffe_id_runs_a_check_over_mtls_with_no_tok
         &[
             ("CODEHUB_RUNNER_MTLS_LISTEN", "127.0.0.1:0"),
             ("CODEHUB_RUNNER_MTLS_ONLY", "true"),
+            (
+                "CODEHUB_RUNNER_SPIFFE_ORGS",
+                "spiffe://example.org/runner/=acme",
+            ),
             ("CODEHUB_SPIFFE_TRUST_DOMAIN", "example.org"),
             ("CODEHUB_SPIFFE_CERTIFICATE", &server_certificate),
             ("CODEHUB_SPIFFE_KEY", &server_key),

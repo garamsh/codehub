@@ -30,6 +30,7 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs};
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
@@ -557,6 +558,9 @@ struct Http<'a> {
     backup: Option<&'a BackupOptions>,
     /// The collection's options, for the role that runs the background work.
     collection: Option<&'a CollectionOptions>,
+    /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
+    /// no user API.
+    spiffe: SpiffeGrants,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -601,6 +605,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: None,
                 collection: None,
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -627,6 +632,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: None,
                 backup: None,
                 collection: None,
+                spiffe: SpiffeGrants::default(),
             })
             .await
         }
@@ -653,6 +659,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -945,6 +952,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         backup,
         collection,
+        spiffe,
     } = http;
     let npm = npm
         .map(NpmOptions::configure)
@@ -1085,6 +1093,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
+        spiffe,
     };
     let owed_relay = owed_checks.map(|owed| {
         owed_checks_relay(

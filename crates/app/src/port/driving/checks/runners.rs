@@ -194,6 +194,8 @@ pub enum RunnersError {
     Principals(PrincipalDirectoryError),
     /// The system's random number generator failed to draw a new principal's id.
     Entropy,
+    /// The SPIFFE ID is not one the operator granted the organisation.
+    NotGranted,
 }
 
 impl fmt::Display for RunnersError {
@@ -205,6 +207,9 @@ impl fmt::Display for RunnersError {
             Self::Queue(error) => write!(f, "{error}"),
             Self::Principals(error) => write!(f, "{error}"),
             Self::Entropy => f.write_str("no random bytes for a new principal's id"),
+            Self::NotGranted => {
+                f.write_str("the organisation may not register a runner by this SPIFFE ID")
+            }
         }
     }
 }
@@ -217,7 +222,7 @@ impl std::error::Error for RunnersError {
             Self::Registry(error) => Some(error),
             Self::Queue(error) => Some(error),
             Self::Principals(error) => Some(error),
-            Self::Entropy => None,
+            Self::Entropy | Self::NotGranted => None,
         }
     }
 }

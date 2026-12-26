@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::tenancy::bundle::LAYER_LIMIT;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -238,6 +239,8 @@ pub struct ApiOptions {
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
     #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
+    #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
     pub(crate) registry: RegistryOptions,
@@ -369,6 +372,8 @@ pub struct AllOptions {
     pub(crate) retention: RetentionOptions,
     #[command(flatten)]
     pub(crate) directory: DirectoryOptions,
+    #[command(flatten)]
+    pub(crate) runner_registration: RunnerRegistrationOptions,
     #[command(flatten)]
     pub(crate) delivery: DeliveryOptions,
     #[command(flatten)]
@@ -932,6 +937,17 @@ pub struct RunnerMtlsOptions {
     /// chains to; read again when it changes.
     #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
     pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Which SPIFFE IDs each organisation may register a runner by (issue #537), for a role that
+/// serves the user API.
+#[derive(Args, Debug, Default)]
+pub struct RunnerRegistrationOptions {
+    /// The SPIFFE IDs each organisation may register a runner by, as
+    /// `<SPIFFE ID or prefix ending in '/'>=<organisation>` entries separated by commas; empty
+    /// refuses every registration by a SPIFFE ID.
+    #[arg(long, env = "CODEHUB_RUNNER_SPIFFE_ORGS", default_value = "")]
+    pub runner_spiffe_orgs: SpiffeGrants,
 }
 
 /// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
@@ -1673,6 +1689,7 @@ mod tests {
                 runner_lease: NonZeroU32::MIN.saturating_add(1),
             },
             runner_mtls: Box::default(),
+            runner_registration: RunnerRegistrationOptions::default(),
             objects: ObjectOptions {
                 s3_endpoint: "http://objects.example:9000".to_owned(),
                 s3_region: "eu-test-1".to_owned(),
@@ -1859,7 +1876,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 97, "{all:?}");
+        assert_eq!(all.len(), 98, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -1893,6 +1910,7 @@ mod tests {
             "spiffe-bundle",
         ];
         let directory_settings = ["directory-changes", "directory-garam-url"];
+        let runner_registration = ["runner-spiffe-orgs"];
         let creation_wait = ["directory-delivery-wait"];
         let registry_settings = [
             "registry-issuer",
@@ -1951,6 +1969,7 @@ mod tests {
             "runner-api",
             &concat(&[
                 &directory_settings,
+                &runner_registration,
                 &creation_wait,
                 &registry_settings,
                 &purge,
@@ -1970,6 +1989,7 @@ mod tests {
                 &identity_settings,
                 &decision_settings,
                 &runner_settings,
+                &runner_registration,
                 &creation_wait,
                 &overload_settings,
                 &replica,

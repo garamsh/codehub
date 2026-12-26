@@ -22,17 +22,24 @@ const LINUX: &str = "spiffe://example.org/runner/linux";
 /// `linux`, so that a claim finds its job.
 #[cfg(test)]
 async fn landed_with_a_check(api: &Api, ada: &str) {
-    api.repository(ada, "acme").await;
-    api.stage(ada, "acme", "d", "src/a.txt", "one\n").await;
+    landed_in(api, ada, "acme").await;
+}
+
+/// Lands, in `org`'s repository `app`, a check file defining one blocking check `lint` wanting
+/// `linux`, so that a claim finds its job.
+#[cfg(test)]
+async fn landed_in(api: &Api, token: &str, org: &str) {
+    api.repository(token, org).await;
+    api.stage(token, org, "d", "src/a.txt", "one\n").await;
     api.stage(
-        ada,
-        "acme",
+        token,
+        org,
         "d",
         ".codehub/checks.toml",
         &api.checks_file(&[("lint", &["linux"])]),
     )
     .await;
-    let landed = api.land(ada, "acme", "d").await;
+    let landed = api.land(token, org, "d").await;
     assert_eq!(landed.status, StatusCode::OK, "{}", landed.body);
 }
 
@@ -119,6 +126,61 @@ async fn registers_a_runner_by_its_spiffe_id_and_answers_that_workload_over_mtls
         let reply = send(mtls.clone(), Method::GET, uri, Some(&ada), None).await;
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn another_organisation_may_not_register_a_workload_granted_to_acme_nor_reach_its_claim() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    landed_with_a_check(&api, &ada).await;
+    landed_in(&api, &bob, "globex").await;
+
+    let refused = api
+        .post(
+            "/v1/orgs/globex/runners",
+            &bob,
+            json!({"spiffe_id": LINUX, "labels": ["linux"]}),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(
+        api.get("/v1/orgs/globex/runners", &bob).await.body["runners"],
+        json!([])
+    );
+    // The control: acme, which the workload is granted to, registers it.
+    let registered = api
+        .post(
+            "/v1/orgs/acme/runners",
+            &ada,
+            json!({"spiffe_id": LINUX, "labels": ["linux"]}),
+        )
+        .await;
+    assert_eq!(
+        registered.status,
+        StatusCode::CREATED,
+        "{}",
+        registered.body
+    );
+    // Once it is registered, globex is answered as before.
+    let again = api
+        .post(
+            "/v1/orgs/globex/runners",
+            &bob,
+            json!({"spiffe_id": LINUX, "labels": ["linux"]}),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::FORBIDDEN, "{}", again.body);
+    assert_eq!(again.body, refused.body);
+
+    let mtls =
+        adapter_http::runner_router_with_runner_mtls(state_with_bearer(&api, true)).runner_mtls;
+    let (status, job) = claim(mtls.clone(), Some(LINUX), None).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["organisation"], "acme", "{job}");
+    // globex's job, which wants the same label, is not the runner's to claim.
+    let (none, body) = claim(mtls, Some(LINUX), None).await;
+    assert_eq!(none, StatusCode::NO_CONTENT, "{body}");
 }
 
 #[tokio::test]

@@ -926,6 +926,16 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
         value(&env, "CODEHUB_RUNNER_MTLS_LISTEN"),
         Some("0.0.0.0:8443")
     );
+    // The SPIFFE IDs each organisation may register reach the api role, which registers runners,
+    // and no other.
+    assert_eq!(value(&env, "CODEHUB_RUNNER_SPIFFE_ORGS"), None);
+    assert_eq!(
+        value(
+            &values(pod(&objects, "Deployment", "codehub-api")),
+            "CODEHUB_RUNNER_SPIFFE_ORGS"
+        ),
+        Some("spiffe://example.org/runner/=acme,spiffe://example.org/shared=globex")
+    );
     assert_eq!(value(&env, "CODEHUB_RUNNER_MTLS_ONLY"), Some("true"));
     assert_eq!(
         value(&env, "CODEHUB_SPIFFE_TRUST_DOMAIN"),

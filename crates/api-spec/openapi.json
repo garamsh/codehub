@@ -4030,7 +4030,7 @@
             }
           },
           "403": {
-            "description": "The caller may not administer the organisation's runners.",
+            "description": "The caller may not administer the organisation's runners, or the operator did not grant the organisation the SPIFFE ID named.",
             "content": {
               "application/problem+json": {
                 "schema": {

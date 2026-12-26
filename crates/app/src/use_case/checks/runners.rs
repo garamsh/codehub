@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
-use crate::domain::access::spiffe::SpiffeId;
+use crate::domain::access::spiffe::{SpiffeGrants, SpiffeId};
 use crate::domain::checks::pool::{Pool, PoolName, PoolRepositories, PoolRules};
 use crate::domain::checks::runner::{NewRegistration, Placement, Registration, RegistrationId};
 use crate::domain::tenancy::name::{Label, OrganisationName};
@@ -35,6 +35,8 @@ pub struct RunnersAdapters {
     pub authorisation: Arc<dyn AuthorisationDecision>,
     /// Keeps the principals a registration may name.
     pub principals: Arc<dyn PrincipalDirectory>,
+    /// Which SPIFFE IDs each organisation may register a runner by.
+    pub spiffe: SpiffeGrants,
 }
 
 /// Runners kept in the registry the composition site passes to it, administered by the callers
@@ -45,6 +47,7 @@ pub struct RunnersService {
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
     principals: Arc<dyn PrincipalDirectory>,
+    spiffe: SpiffeGrants,
 }
 
 impl RunnersService {
@@ -56,6 +59,7 @@ impl RunnersService {
             directory,
             authorisation,
             principals,
+            spiffe,
         } = adapters;
         Self {
             registry,
@@ -63,6 +67,7 @@ impl RunnersService {
             directory,
             authorisation,
             principals,
+            spiffe,
         }
     }
 }
@@ -155,6 +160,11 @@ impl Runners for RunnersService {
         labels: BTreeSet<Label>,
     ) -> Result<RegistrationId, RunnersError> {
         self.require_admin(caller, organisation).await?;
+        // Checked before the principal is found or made, so that a refusal says nothing of
+        // whether the SPIFFE ID is already registered, and leaves no principal behind.
+        if !self.spiffe.allows(id, organisation) {
+            return Err(RunnersError::NotGranted);
+        }
         let placement = self.placement(organisation, scope).await?;
         // Checked before the principal is made, so that a registration the registry would refuse
         // for its pool leaves no principal behind.

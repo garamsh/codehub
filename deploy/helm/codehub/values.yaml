@@ -111,6 +111,10 @@ runnerApi:
     trustDomain: ""
     svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
     bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE IDs each organisation may register a runner by, each entry
+    # `<SPIFFE ID or prefix ending in '/'>=<organisation>`, as `spiffe://example.org/ci/acme/=acme`.
+    # The api role refuses a registration by any other SPIFFE ID; empty refuses every one.
+    orgs: []
   # A runner's claim holds a request open for CODEHUB_RUNNER_CLAIM_HOLD seconds, so a pod gets longer.
   terminationGracePeriodSeconds: 90
   probes:

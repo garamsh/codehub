@@ -641,6 +641,7 @@ impl From<RunnersError> for Problem {
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
             RunnersError::Entropy => Self::internal(),
+            RunnersError::NotGranted => Self::forbidden(error.to_string()),
         }
     }
 }
