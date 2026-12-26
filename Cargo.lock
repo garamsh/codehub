@@ -695,9 +695,11 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -722,6 +724,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "test-support",
  "tokio",
  "tracing",
@@ -3404,6 +3407,17 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spiffe-tls"
+version = "0.0.0"
+dependencies = [
+ "rustls",
+ "test-support",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
 ]
 
 [[package]]

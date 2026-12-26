@@ -30,6 +30,7 @@ use adapter_postgres::{
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs};
+use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
 use app::observability::Observed;
@@ -64,6 +65,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 mod bundle;
 mod database_timing;
+mod mtls;
 mod npm;
 mod overload;
 mod postgres;
@@ -159,6 +161,9 @@ pub enum Error {
     NoBackupDestination,
     /// The repository could not be backed up; carries a description.
     Backup(String),
+    /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
+    /// used; carries a description.
+    Spiffe(String),
 }
 
 impl fmt::Display for Error {
@@ -239,6 +244,11 @@ impl fmt::Display for Error {
                  CODEHUB_BACKUP_DESTINATION"
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
+            Self::Spiffe(description) => write!(
+                f,
+                "the runner API's SPIFFE mTLS (CODEHUB_SPIFFE_*) cannot be configured: \
+                 {description}"
+            ),
         }
     }
 }
@@ -551,6 +561,9 @@ struct Http<'a> {
     backup: Option<&'a BackupOptions>,
     /// The collection's options, for the role that runs the background work.
     collection: Option<&'a CollectionOptions>,
+    /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
+    /// no user API.
+    spiffe: SpiffeGrants,
 }
 
 /// Connects, and migrates where this is the `all` role, binds and serves until SIGTERM or SIGINT,
@@ -596,6 +609,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: None,
                 collection: None,
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -623,6 +637,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: None,
                 backup: None,
                 collection: None,
+                spiffe: SpiffeGrants::default(),
             })
             .await
         }
@@ -650,6 +665,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
+                spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
         }
@@ -911,6 +927,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     listen_and_serve(
         options.listen.listen,
         router,
+        None,
         background,
         options.timing.shutdown_deadline(),
     )
@@ -942,6 +959,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         backup,
         collection,
+        spiffe,
     } = http;
     let npm = npm
         .map(NpmOptions::configure)
@@ -1020,6 +1038,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let probed = Arc::new(store()?);
     let objects = Arc::new(Observed::new("object_store", store()?));
     let runner = serving.runner.unwrap_or(&UNUSED_RUNNER);
+    let runner_mtls = serving.runner_mtls;
     // Built here, before the readiness probe takes the database; only `all` runs it.
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let tarballs: Arc<dyn PackageTarballs> =
@@ -1091,6 +1110,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         attempts: LandingAttempts::new(landing.landing_attempts),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
+        spiffe,
     };
     let owed_relay = owed_checks.map(|owed| {
         owed_checks_relay(
@@ -1120,6 +1140,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 runner.runner_heartbeat_interval.get(),
             )),
             pause,
+            bearer: !runner_mtls.is_some_and(|mtls| mtls.runner_mtls_only),
         },
         readiness: Arc::new(Probe {
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
@@ -1129,18 +1150,42 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         limits: overload.limits(rate_allowance),
         npm,
     };
-    let (router, background) = match routes {
-        Routes::Api => (adapter_http::api_router(state), Vec::new()),
-        Routes::RunnerApi => (adapter_http::runner_router(state), Vec::new()),
-        Routes::All => {
+    let mtls = match runner_mtls {
+        Some(options) => mtls::bind(options).await?,
+        None => None,
+    };
+    let (router, runner_mtls, mut background) = match (routes, mtls.is_some()) {
+        (Routes::Api, _) => (adapter_http::api_router(state), None, Vec::new()),
+        (Routes::RunnerApi, false) => (adapter_http::runner_router(state), None, Vec::new()),
+        (Routes::RunnerApi, true) => {
+            let routers = adapter_http::runner_router_with_runner_mtls(state);
+            (routers.router, Some(routers.runner_mtls), Vec::new())
+        }
+        (Routes::All, with_mtls) => {
             let mut background = vec![delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);
             background.extend(backups);
             background.extend(collection);
-            (adapter_http::router(state), background)
+            if with_mtls {
+                let routers = adapter_http::router_with_runner_mtls(state);
+                (routers.router, Some(routers.runner_mtls), background)
+            } else {
+                (adapter_http::router(state), None, background)
+            }
         }
+    };
+    let runner_mtls = match (mtls, runner_mtls) {
+        (Some(mtls), Some(router)) => {
+            background.push(mtls.reloading);
+            Some(Served {
+                listen: mtls.listen,
+                listener: mtls.listener,
+                router: router.layer(axum::middleware::from_fn(mtls::workload)),
+            })
+        }
+        _ => None,
     };
     // The roles that serve the user API publish the keys garam verifies the AuthZEN client's
     // assertions with (ADR 0068).
@@ -1151,15 +1196,30 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         _ => router,
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
-    listen_and_serve(listen, router, background, timing.shutdown_deadline()).await
+    listen_and_serve(
+        listen,
+        router,
+        runner_mtls,
+        background,
+        timing.shutdown_deadline(),
+    )
+    .await
 }
 
-/// Binds `listen` and serves `router`, with the `background` tasks running alongside, until
-/// SIGTERM or SIGINT; then lets the requests in flight finish for up to `deadline` and returns,
-/// dropping any still open.
+/// The runner API's mTLS listener, bound, and what it serves.
+struct Served {
+    listen: SocketAddr,
+    listener: mtls::MtlsListener,
+    router: axum::Router,
+}
+
+/// Binds `listen` and serves `router`, and the runner API on its mTLS listener where it has one,
+/// with the `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests
+/// in flight finish for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
     listen: SocketAddr,
     router: axum::Router,
+    runner_mtls: Option<Served>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
@@ -1171,20 +1231,40 @@ async fn listen_and_serve(
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
     let _ = writeln!(std::io::stderr(), "codehub listening on {address}");
-    let background: Vec<_> = background.into_iter().map(tokio::spawn).collect();
-    let served = serve_until(
-        listener,
-        router,
+    if let Some(served) = &runner_mtls {
+        let _ = writeln!(
+            std::io::stderr(),
+            "codehub serving the runner API over SPIFFE mTLS on {}",
+            served.listen
+        );
+    }
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let stopped = move || {
+        let mut stopping = stopping.clone();
         async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-        },
-        deadline,
-    )
-    .await
+            // Ends with `true` sent, or with the sender gone, either of which is a stop.
+            let _ = stopping.wait_for(|stopped| *stopped).await;
+        }
+    };
+    let background: Vec<_> = background.into_iter().map(tokio::spawn).collect();
+    let signalled = tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        let _ = stop.send(true);
+    });
+    let http = serve_until(listener, router, stopped(), deadline);
+    let served = match runner_mtls {
+        Some(served) => {
+            let mtls = serve_until(served.listener, served.router, stopped(), deadline);
+            let (http, mtls) = tokio::join!(http, mtls);
+            http.and(mtls)
+        }
+        None => http.await,
+    }
     .map_err(Error::Serve);
+    signalled.abort();
     for task in background {
         task.abort();
     }
@@ -1199,27 +1279,39 @@ const DRAIN_NOTICE: Duration = Duration::from_secs(5);
 /// but at most [`DRAIN_NOTICE`], answers `/readyz` with 503 and serves on, then stops accepting,
 /// waits for the requests in flight and returns at `deadline` from `stop` at the latest, leaving
 /// any still open to be dropped with the runtime (ADR 0055).
-async fn serve_until(
-    listener: TcpListener,
+async fn serve_until<L>(
+    listener: L,
     router: axum::Router,
     stop: impl Future<Output = ()> + Send + 'static,
     deadline: Duration,
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: for<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>
+        + Clone
+        + std::fmt::Debug
+        + Send
+        + Sync
+        + 'static,
+{
     let (stopped, stopping) = tokio::sync::oneshot::channel();
     let draining = Arc::new(AtomicBool::new(false));
     let router = router.layer(axum::middleware::from_fn_with_state(
         Arc::clone(&draining),
         not_ready_while_draining,
     ));
-    let serving = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            stop.await;
-            draining.store(true, Ordering::Release);
-            // The receiver outlives the server, which is waiting for this.
-            let _ = stopped.send(());
-            tokio::time::sleep((deadline / 5).min(DRAIN_NOTICE)).await;
-        })
-        .into_future();
+    let serving = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<L::Addr>(),
+    )
+    .with_graceful_shutdown(async move {
+        stop.await;
+        draining.store(true, Ordering::Release);
+        // The receiver outlives the server, which is waiting for this.
+        let _ = stopped.send(());
+        tokio::time::sleep((deadline / 5).min(DRAIN_NOTICE)).await;
+    })
+    .into_future();
     tokio::pin!(serving);
     tokio::select! {
         served = &mut serving => served,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::{Caller, PrincipalId};
+use app::domain::access::spiffe::SpiffeId;
 use app::domain::checks::job_token::JobToken;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::repository::RepositoryId;
@@ -39,14 +40,30 @@ impl FromRequestParts<Arc<ApiState>> for Authenticated {
     }
 }
 
-/// The runner the request's bearer token identifies. A runner is not rate limited: the server
-/// sets how often it calls (ADR 0055).
+/// The SPIFFE ID of the X.509-SVID the request's connection presented, which the composition
+/// site's mTLS listener verified and put in the request's extensions (ADR 0093). Only the
+/// composition site puts it there: nothing a client sends does.
+#[derive(Clone, Debug)]
+pub struct Workload(pub SpiffeId);
+
+/// The runner the request's connection or bearer token identifies: the workload its client
+/// certificate names, where the mTLS listener marked it with one, and otherwise its bearer token,
+/// unless the server takes runners over mTLS only (issue #436). A runner is not rate limited: the
+/// server sets how often it calls (ADR 0055).
 pub struct AuthenticatedRunner(pub Caller);
 
 impl FromRequestParts<Arc<ApiState>> for AuthenticatedRunner {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, ports: &Arc<ApiState>) -> Result<Self, Problem> {
+        if let Some(Workload(id)) = parts.extensions.get::<Workload>() {
+            return Ok(Self(ports.authentication.authenticate_workload(id).await?));
+        }
+        if !ports.settings.bearer {
+            return Err(Problem::unauthorised(
+                "this server takes runners over SPIFFE mTLS only, on its mTLS port",
+            ));
+        }
         authenticate(parts, ports).await.map(Self)
     }
 }
