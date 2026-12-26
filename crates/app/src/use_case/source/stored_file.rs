@@ -4,6 +4,12 @@
 //!
 //! A request that references objects keeps them from collection first (ADR 0083): their unclaimed
 //! marks are removed, and an object whose mark a sweep has claimed is answered as missing.
+//!
+//! Before either, each object a change names must be one its caller may name (ADR 0113): held by
+//! an accepted upload, or readable to it otherwise. Anything else is answered as missing before the
+//! store or the marks are asked, so the answer is the same whether or not the object is stored.
+
+use std::collections::BTreeSet;
 
 use chunking::{ChunkList, WHOLE_FILE_MAX, longest_list};
 use layout_rule::link::{MAX_TARGET, TargetError};
@@ -11,8 +17,10 @@ use layout_rule::link::{MAX_TARGET, TargetError};
 use crate::domain::source::address::Address;
 use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::Path;
+use crate::domain::source::upload::HeldBy;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::source::collection_marks::{CollectionMarks, CollectionMarksError};
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driving::source::chunk_download::ChunkDownload;
 use crate::port::driving::source::file_refusal::FileRefusal;
@@ -29,6 +37,39 @@ pub(crate) enum Defect {
 /// The store's failure for a failure of the marks, which a request meets as one of the store's.
 fn unmarked(error: CollectionMarksError) -> ObjectStoreError {
     ObjectStoreError::Backend(error.to_string())
+}
+
+/// What a caller may name in a change (ADR 0113): what `held_by` holds by an accepted upload, and
+/// `readable`, what it may read otherwise: for a draft, what the draft or its base holds at a path
+/// the change names; for a job, what it was sent.
+pub(crate) struct Nameable<'a> {
+    pub(crate) holds: &'a dyn ContentHolds,
+    pub(crate) held_by: HeldBy,
+    pub(crate) readable: BTreeSet<Address>,
+}
+
+impl Nameable<'_> {
+    /// The first of `addresses` the caller may not name, if any.
+    pub(crate) async fn first_unnamed(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<Option<Address>, ObjectStoreError> {
+        let unread: Vec<Address> = addresses
+            .iter()
+            .filter(|address| !self.readable.contains(address))
+            .copied()
+            .collect();
+        if unread.is_empty() {
+            return Ok(None);
+        }
+        let held = self
+            .holds
+            .held(repository, &self.held_by, &unread)
+            .await
+            .map_err(|error| ObjectStoreError::Backend(error.to_string()))?;
+        Ok(unread.into_iter().find(|address| !held.contains(address)))
+    }
 }
 
 /// Keeps `addresses` from collection, which a request is about to reference, and returns one whose
@@ -50,28 +91,44 @@ pub(crate) async fn keep(
 }
 
 /// The first of `files` kept out of a tree, with what keeps it out; each file at its path and of at
-/// most `max_file_size` bytes. The files' objects are kept from collection first.
+/// most `max_file_size` bytes, and named by a caller that may name what `nameable` says. The files'
+/// objects are kept from collection first.
 pub(crate) async fn first_defect<'a, I>(
     objects: &dyn ObjectStore,
     marks: &dyn CollectionMarks,
     repository: RepositoryId,
     files: I,
     max_file_size: u64,
+    nameable: &Nameable<'_>,
 ) -> Result<Option<(File, Defect)>, ObjectStoreError>
 where
     I: IntoIterator<Item = (&'a Path, File)>,
 {
     let files: Vec<(&Path, File)> = files.into_iter().collect();
     let contents: Vec<Address> = files.iter().map(|(_, file)| file.content).collect();
-    if let Some(claimed) = keep(marks, repository, &contents).await? {
+    let missing = match nameable.first_unnamed(repository, &contents).await? {
+        Some(unnamed) => Some(unnamed),
+        None => keep(marks, repository, &contents).await?,
+    };
+    if let Some(missing) = missing {
         let file = files
             .iter()
             .map(|(_, file)| *file)
-            .find(|file| file.content == claimed);
-        return Ok(file.map(|file| (file, Defect::Missing(claimed))));
+            .find(|file| file.content == missing);
+        return Ok(file.map(|file| (file, Defect::Missing(missing))));
     }
     for (path, file) in files {
-        if let Some(defect) = defect(objects, marks, repository, path, file, max_file_size).await? {
+        if let Some(defect) = defect(
+            objects,
+            marks,
+            repository,
+            path,
+            file,
+            max_file_size,
+            nameable,
+        )
+        .await?
+        {
             return Ok(Some((file, defect)));
         }
     }
@@ -79,7 +136,8 @@ where
 }
 
 /// What keeps `file`, at `path` and of at most `max_file_size` bytes, out of a tree, if anything
-/// does. Its chunks are kept from collection; its own object is kept by the caller.
+/// does. Its chunks are kept from collection where the caller may name them; its own object is
+/// kept by the caller.
 async fn defect(
     objects: &dyn ObjectStore,
     marks: &dyn CollectionMarks,
@@ -87,6 +145,7 @@ async fn defect(
     path: &Path,
     file: File,
     max_file_size: u64,
+    nameable: &Nameable<'_>,
 ) -> Result<Option<Defect>, ObjectStoreError> {
     let size = match objects.size(repository, file.content).await {
         Ok(size) => size,
@@ -125,6 +184,9 @@ async fn defect(
         .iter()
         .map(|chunk| Address::from_digest(chunk.digest))
         .collect();
+    if let Some(unnamed) = nameable.first_unnamed(repository, &chunks).await? {
+        return Ok(Some(Defect::Missing(unnamed)));
+    }
     if let Some(claimed) = keep(marks, repository, &chunks).await? {
         return Ok(Some(Defect::Missing(claimed)));
     }

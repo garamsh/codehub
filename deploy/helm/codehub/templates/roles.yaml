@@ -18,6 +18,11 @@ values and the subcommand the container runs.
 {{- $mtls = $values.mtls.enabled }}
 {{- end }}
 {{- /* Requests in flight get CODEHUB_SHUTDOWN_DEADLINE_SECONDS (25 by default) after SIGTERM; the pod must outlive it. */ -}}
+{{- $port := $values.service.port | default $.Values.api.service.port }}
+{{- $metrics := $.Values.metrics.port }}
+{{- if and $metrics (or (eq (toString $metrics) (toString $port)) (and $mtls (eq (toString $metrics) (toString $values.mtls.port)))) }}
+{{- fail (printf "%s: metrics.port (%v) is a port the role already serves on" $role.component $metrics) }}
+{{- end }}
 {{- $deadline := (get $.Values.config "CODEHUB_SHUTDOWN_DEADLINE_SECONDS") | default 25 | int }}
 {{- if ge $deadline ($values.terminationGracePeriodSeconds | int) }}
 {{- fail (printf "%s: terminationGracePeriodSeconds (%v) must exceed CODEHUB_SHUTDOWN_DEADLINE_SECONDS (%d)" $role.component $values.terminationGracePeriodSeconds $deadline) }}
@@ -43,7 +48,7 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
         {{- if $.Values.metrics.annotations }}
         prometheus.io/scrape: "true"
-        prometheus.io/port: {{ $values.service.port | default $.Values.api.service.port | quote }}
+        prometheus.io/port: {{ $metrics | default $port | quote }}
         prometheus.io/path: /metrics
         {{- end }}
         {{- with $values.podAnnotations }}
@@ -87,7 +92,11 @@ spec:
           args: [{{ $role.command }}]
           ports:
             - name: http
-              containerPort: {{ $values.service.port | default $.Values.api.service.port }}
+              containerPort: {{ $port }}
+            {{- if $metrics }}
+            - name: metrics
+              containerPort: {{ $metrics }}
+            {{- end }}
             {{- if $mtls }}
             - name: mtls
               containerPort: {{ $values.mtls.port }}
@@ -97,7 +106,11 @@ spec:
                 name: {{ include "codehub.fullname" $ }}
           env:
             - name: CODEHUB_LISTEN
-              value: {{ printf "0.0.0.0:%v" ($values.service.port | default $.Values.api.service.port) | quote }}
+              value: {{ printf "0.0.0.0:%v" $port | quote }}
+            {{- if $metrics }}
+            - name: CODEHUB_METRICS_LISTEN
+              value: {{ printf "0.0.0.0:%v" $metrics | quote }}
+            {{- end }}
             {{- if $mtls }}
             - name: CODEHUB_RUNNER_MTLS_LISTEN
               value: {{ printf "0.0.0.0:%v" $values.mtls.port | quote }}
@@ -270,6 +283,11 @@ spec:
       {{- if $values.service.nodePort }}
       nodePort: {{ $values.service.nodePort }}
       {{- end }}
+    {{- if $metrics }}
+    - name: metrics
+      port: {{ $metrics }}
+      targetPort: metrics
+    {{- end }}
     {{- if $mtls }}
     - name: mtls
       port: {{ $values.mtls.port }}

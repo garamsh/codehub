@@ -1,5 +1,5 @@
-//! The job API under `/v1/job/` (ADR 0077, ADR 0090): what a job's own agent describes, uploads
-//! and reports its job with, to the job token its claim issued.
+//! The job API under `/v1/job/` (ADR 0077, ADR 0090): what a job's own agent describes, uploads,
+//! has accepted and reports its job with, to the job token its claim issued.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,11 +17,12 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::extract::{Body, JobBearer, Params};
 use crate::jobs::{
-    ChangeIn, JobFileBody, ObjectCountsBody, ProducedBody, RunCacheBody, StreamIn,
-    UploadGrantsBody, UploadsBody, run_env, text,
+    ChangeIn, JobFileBody, ObjectCountsBody, ProducedBody, RunCacheBody, StreamIn, UploadsBody,
+    run_env, text,
 };
+use crate::overload::Accepter;
 use crate::problem::Problem;
-use crate::source_control::now;
+use crate::source_control::{AcceptedBody, UploadGrantsBody, now, upload_ids};
 
 /// A job as its agent is told of it.
 #[derive(Serialize)]
@@ -195,6 +196,34 @@ pub async fn uploads(
         .grant_uploads(JobId::new(job), &token, request.files()?, now())
         .await?;
     Ok(Json(grants.into()))
+}
+
+pub async fn accept_uploads(
+    State(ports): State<Arc<ApiState>>,
+    JobBearer(token): JobBearer,
+    Params(job): Params<u64>,
+    Body(request): Body<JobAcceptBody>,
+) -> Result<Json<AcceptedBody>, Problem> {
+    let uploads = upload_ids(&request.uploads)?;
+    let job = JobId::new(job);
+    let now = now();
+    // Counted only for the job's own token, so that no other caller spends the job's bucket.
+    ports.job_api.authorise(job, &token, now).await?;
+    ports
+        .limits
+        .accepts
+        .admit(&Accepter::Job(job))
+        .map_err(Problem::rate_limited)?;
+    let answers = ports
+        .job_api
+        .accept_uploads(job, &token, uploads, now)
+        .await?;
+    Ok(Json(answers.into()))
+}
+
+#[derive(Deserialize)]
+pub struct JobAcceptBody {
+    uploads: Vec<String>,
 }
 
 /// A check's job's identity token (ADR 0094).

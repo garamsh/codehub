@@ -8,7 +8,6 @@
 //! nothing for it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,11 +17,13 @@ use crate::domain::source::upload::{HeldBy, UploadId};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::source::collection_marks::CollectionMarks;
-use crate::port::driven::source::content_holds::{ContentHolds, ContentHoldsError, UploadGrant};
+use crate::port::driven::source::content_holds::{ContentHolds, UploadGrant};
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
-use crate::port::driven::source::object_store::{Grant, Holder, ObjectStore, ObjectStoreError};
-use crate::port::driving::source::source_control::UploadError;
+use crate::port::driven::source::incoming_uploads::IncomingUploads;
+use crate::port::driven::source::object_store::{Holder, ObjectStore};
+use crate::port::driving::source::upload::{
+    ACCEPT_BYTES, ACCEPT_LIMIT, Acceptance, Upload, UploadAnswer, UploadsError,
+};
 use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::source::stored_file::keep;
 
@@ -30,36 +31,10 @@ use crate::use_case::source::stored_file::keep;
 pub const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a hold outlives its holder: a draft's may be taken before the draft is opened.
 pub const HOLD_OUTLIVES: Duration = Duration::from_secs(24 * 60 * 60);
-/// The most uploads one acceptance takes.
-pub const ACCEPT_LIMIT: usize = 1000;
-/// The most bytes, in all, one acceptance takes.
-pub const ACCEPT_BYTES: u64 = 256 * 1024 * 1024;
 /// How long [`UploadSweep::run`] waits between sweeps.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How many abandoned uploads one step removes.
 const PAGE: usize = 1000;
-
-/// A grant for a client of the user API to upload the `size` bytes of the object `address` to
-/// `repository`.
-///
-/// # Errors
-///
-/// [`UploadError::TooLarge`] where `size` exceeds `max_size`, and otherwise the failure of the
-/// object store.
-pub async fn request_upload(
-    objects: &dyn ObjectStore,
-    repository: RepositoryId,
-    address: Address,
-    size: u64,
-    max_size: u64,
-) -> Result<Grant, UploadError> {
-    if size > max_size {
-        return Err(UploadError::TooLarge { size, max_size });
-    }
-    Ok(objects
-        .upload_grant(repository, address, size, Holder::Client)
-        .await?)
-}
 
 /// The ports uploads are granted and accepted through.
 #[derive(Clone)]
@@ -74,101 +49,6 @@ pub struct UploadPorts {
     pub holds: Arc<dyn ContentHolds>,
 }
 
-/// What a holder is told of one content it asked to upload.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum UploadAnswer {
-    /// The holder holds it already, so it is not uploaded again.
-    Held(Address),
-    /// Upload it under this grant, then ask for its acceptance by `upload`.
-    Granted {
-        /// The content.
-        address: Address,
-        /// The upload's own id.
-        upload: UploadId,
-        /// Where and how to send the bytes.
-        grant: Grant,
-    },
-}
-
-/// How one upload was answered by its acceptance.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Acceptance {
-    /// The holder holds the content now.
-    Accepted(Address),
-    /// The upload was not granted to the holder, or no bytes that match its grant arrived. A grant
-    /// another holder was given, and one that never was, are answered alike.
-    Missing,
-}
-
-/// Why uploads were not granted or accepted.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum UploadsError {
-    /// A content is larger than the maximum the server accepts.
-    TooLarge {
-        /// The content's size, in bytes.
-        size: u64,
-        /// The largest size accepted, in bytes.
-        max_size: u64,
-    },
-    /// One acceptance names more uploads than [`ACCEPT_LIMIT`]; carries how many.
-    TooMany(usize),
-    /// One acceptance names more bytes in all than [`ACCEPT_BYTES`]; carries how many.
-    TooManyBytes(u64),
-    /// A sweep is removing the content from the store: try again once it has.
-    Busy(Address),
-    /// No random bytes were to be had for an upload's id.
-    Entropy,
-    /// The grants or holds failed.
-    Holds(ContentHoldsError),
-    /// The store's `incoming/` namespace failed.
-    Incoming(IncomingUploadsError),
-    /// The object store or the marks failed.
-    Objects(ObjectStoreError),
-}
-
-impl fmt::Display for UploadsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooLarge { size, max_size } => {
-                write!(f, "{size} bytes exceed the {max_size} byte maximum")
-            }
-            Self::TooMany(count) => write!(
-                f,
-                "{count} uploads exceed the {ACCEPT_LIMIT} one acceptance takes"
-            ),
-            Self::TooManyBytes(bytes) => write!(
-                f,
-                "{bytes} bytes exceed the {ACCEPT_BYTES} one acceptance takes"
-            ),
-            Self::Busy(address) => write!(f, "object {address} is being collected; try again"),
-            Self::Entropy => f.write_str("no random bytes were to be had for an upload's id"),
-            Self::Holds(error) => write!(f, "{error}"),
-            Self::Incoming(error) => write!(f, "{error}"),
-            Self::Objects(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for UploadsError {}
-
-impl From<ContentHoldsError> for UploadsError {
-    fn from(error: ContentHoldsError) -> Self {
-        Self::Holds(error)
-    }
-}
-
-impl From<IncomingUploadsError> for UploadsError {
-    fn from(error: IncomingUploadsError) -> Self {
-        Self::Incoming(error)
-    }
-}
-
-impl From<ObjectStoreError> for UploadsError {
-    fn from(error: ObjectStoreError) -> Self {
-        Self::Objects(error)
-    }
-}
-
 /// A new upload's id, drawn at random.
 fn new_upload() -> Result<UploadId, UploadsError> {
     let mut bytes = [0_u8; 16];
@@ -176,59 +56,90 @@ fn new_upload() -> Result<UploadId, UploadsError> {
     Ok(UploadId::from_bytes(bytes))
 }
 
+/// How many uploads an acceptance puts at most before it writes their holds and removes them, so
+/// that one cut short keeps what it accepted: asking again answers that accepted, and reads none of
+/// it.
+const ACCEPT_STEP: usize = 100;
+
+/// How many bytes an acceptance puts at most before it writes their holds, as [`ACCEPT_STEP`] says
+/// of uploads.
+const ACCEPT_STEP_BYTES: u64 = 32 * 1024 * 1024;
+
 /// What `held_by` is told of each of `contents`, by address and size, in their order and once
-/// each: what it holds already is not granted again, and every other is granted an upload of its
-/// own, for `holder` to send, whether or not the store holds the content. The rows of the grants
-/// are written before any grant is answered.
+/// each, at `now`, in seconds since 1970-01-01T00:00:00Z: what it holds already, or may read
+/// without holding (`readable`), is not granted again, and its hold is taken at `now`, so that the
+/// sweep leaves it until `held_by` records it, and it stays nameable once it is no longer
+/// readable; every other is granted an upload of its own, for `holder` to send, whether or not the
+/// store holds the content. The rows of the grants are written before any grant is answered.
 ///
 /// # Errors
 ///
-/// [`UploadsError::TooLarge`] where a size exceeds `max_size`, and otherwise the failure of a port;
-/// then no grant is answered.
+/// [`UploadsError::TooMany`] past [`ACCEPT_LIMIT`] contents, [`UploadsError::TooLarge`] where a
+/// size exceeds `max_size` or what one acceptance takes ([`ACCEPT_BYTES`]), and otherwise the
+/// failure of a port; then no grant is answered.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate fact of the request, and its two callers pass each once"
+)]
 pub async fn grant_uploads(
     ports: &UploadPorts,
     repository: RepositoryId,
     held_by: &HeldBy,
+    readable: &BTreeSet<Address>,
     holder: Holder,
-    contents: &[(Address, u64)],
+    contents: &[Upload],
     max_size: u64,
+    now: i64,
 ) -> Result<Vec<UploadAnswer>, UploadsError> {
-    if let Some((_, size)) = contents.iter().find(|(_, size)| *size > max_size) {
+    if contents.len() > ACCEPT_LIMIT {
+        return Err(UploadsError::TooMany(contents.len()));
+    }
+    let max_size = max_size.min(ACCEPT_BYTES);
+    if let Some(upload) = contents.iter().find(|upload| upload.size > max_size) {
         return Err(UploadsError::TooLarge {
-            size: *size,
+            size: upload.size,
             max_size,
         });
     }
-    let addresses: Vec<Address> = contents.iter().map(|(address, _)| *address).collect();
-    let held = ports.holds.held(repository, held_by, &addresses).await?;
+    let (read, unread): (Vec<Address>, Vec<Address>) = contents
+        .iter()
+        .map(|upload| upload.address)
+        .partition(|address| readable.contains(address));
+    let mut held = ports.holds.held(repository, held_by, &unread).await?;
+    held.extend(read);
     let mut answers = Vec::new();
     let mut rows = Vec::new();
     let mut answered = BTreeSet::new();
-    for (address, size) in contents {
-        if !answered.insert(*address) {
+    for content in contents {
+        let address = content.address;
+        if !answered.insert(address) {
             continue;
         }
-        if held.contains(address) {
-            answers.push(UploadAnswer::Held(*address));
+        if held.contains(&address) {
+            answers.push(UploadAnswer::Held(address));
             continue;
         }
         let upload = new_upload()?;
         let grant = ports
             .incoming
-            .grant(repository, upload, *address, *size, holder)
+            .grant(repository, upload, address, content.size, holder)
             .await?;
         rows.push(UploadGrant {
             upload,
             held_by: held_by.clone(),
-            address: *address,
-            size: *size,
+            address,
+            size: content.size,
             expires_at: grant.expires_at,
         });
         answers.push(UploadAnswer::Granted {
-            address: *address,
+            address,
             upload,
             grant,
         });
+    }
+    if !held.is_empty() {
+        let renewed: Vec<Address> = held.into_iter().collect();
+        ports.holds.hold(repository, held_by, &renewed, now).await?;
     }
     if !rows.is_empty() {
         ports.holds.grant(repository, &rows).await?;
@@ -241,12 +152,14 @@ pub async fn grant_uploads(
 /// is read, its content kept from collection, put at the content's own key, and held; the upload
 /// is then removed. That is the same for content the store held already. An upload whose bytes
 /// are gone is accepted where `held_by` holds its content, as after an acceptance asked for twice.
+/// The holds are written [`ACCEPT_STEP`] uploads or [`ACCEPT_STEP_BYTES`] at a time.
 ///
 /// # Errors
 ///
 /// [`UploadsError::TooMany`] and [`UploadsError::TooManyBytes`] past the limits of one acceptance;
 /// [`UploadsError::Busy`] where a sweep is removing the content, and otherwise the failure of a
-/// port. Then nothing is held; an upload not yet removed can be accepted again.
+/// port. Then what was held before stays held, and an upload not yet removed can be accepted
+/// again.
 pub async fn accept(
     ports: &UploadPorts,
     repository: RepositoryId,
@@ -272,6 +185,8 @@ pub async fn accept(
     }
     let mut put = BTreeMap::new();
     let mut gone = BTreeMap::new();
+    let mut step = Vec::new();
+    let mut step_bytes = 0_u64;
     for (upload, granted) in &granted {
         match ports.incoming.read(repository, *upload).await? {
             Some(bytes)
@@ -288,6 +203,13 @@ pub async fn accept(
                 }
                 ports.objects.put(repository, bytes).await?;
                 put.insert(*upload, granted.address);
+                step.push((*upload, granted.address));
+                step_bytes = step_bytes.saturating_add(granted.size);
+                if step.len() == ACCEPT_STEP || step_bytes >= ACCEPT_STEP_BYTES {
+                    hold_step(ports, repository, held_by, &step, now).await?;
+                    step.clear();
+                    step_bytes = 0;
+                }
             }
             Some(_) => {}
             None => {
@@ -295,15 +217,7 @@ pub async fn accept(
             }
         }
     }
-    if !put.is_empty() {
-        let accepted: Vec<Address> = put.values().copied().collect();
-        ports
-            .holds
-            .hold(repository, held_by, &accepted, now)
-            .await?;
-        let removed: Vec<UploadId> = put.keys().copied().collect();
-        ports.incoming.remove(repository, &removed).await?;
-    }
+    hold_step(ports, repository, held_by, &step, now).await?;
     let held = if gone.is_empty() {
         BTreeSet::new()
     } else {
@@ -322,6 +236,27 @@ pub async fn accept(
             (*upload, acceptance)
         })
         .collect())
+}
+
+/// Writes that `held_by` holds what `step` put, then removes its uploads.
+async fn hold_step(
+    ports: &UploadPorts,
+    repository: RepositoryId,
+    held_by: &HeldBy,
+    step: &[(UploadId, Address)],
+    now: i64,
+) -> Result<(), UploadsError> {
+    if step.is_empty() {
+        return Ok(());
+    }
+    let accepted: Vec<Address> = step.iter().map(|(_, address)| *address).collect();
+    ports
+        .holds
+        .hold(repository, held_by, &accepted, now)
+        .await?;
+    let removed: Vec<UploadId> = step.iter().map(|(upload, _)| *upload).collect();
+    ports.incoming.remove(repository, &removed).await?;
+    Ok(())
 }
 
 /// The ports [`UploadSweep`] reads and removes through.

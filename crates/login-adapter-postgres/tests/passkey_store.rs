@@ -14,7 +14,7 @@ use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::passkey::passkey_store::PasskeyStore;
-use login::port::driven::people::people_store::PeopleStore;
+use login::port::driven::people::people_store::{PeopleStore, StandingChange};
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseOptions, PostgresPasskeyStore, PostgresPeopleStore,
 };
@@ -216,7 +216,7 @@ async fn the_counter_advances_only_from_the_value_it_holds() {
 
 #[tokio::test]
 async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
-    let (_, people, _database) = stores().await;
+    let (_, people, database) = stores().await;
     let start = |token: &str| SessionStart {
         token: SecretHash::of(token),
         expires_at: NOW + 100,
@@ -239,12 +239,25 @@ async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
         people.start_session(&unknown, &start("two"), NOW).await,
         Ok(false)
     );
-    people.suspend(&ada()).await.unwrap();
+    let admin = Subject::new_v7(1_766_000_000_000, [5; ID_RANDOM_BYTES]);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{admin}', 'Admin', true, {NOW})"
+        ))
+        .await;
+    assert_eq!(
+        people.suspend(&admin, &ada()).await,
+        Ok(StandingChange::Made)
+    );
     assert_eq!(
         people.start_session(&ada(), &start("three"), NOW).await,
         Ok(false)
     );
-    people.unsuspend(&ada()).await.unwrap();
+    assert_eq!(
+        people.unsuspend(&admin, &ada()).await,
+        Ok(StandingChange::Made)
+    );
     assert_eq!(
         people.start_session(&ada(), &start("four"), NOW).await,
         Ok(true)

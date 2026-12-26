@@ -27,10 +27,10 @@ use app::port::driving::source::source_control::{Landing, ReleaseChange};
 use app::port::driving::source::source_control::{
     SourceControl, SourceControlError, WorkspaceError,
 };
+use app::port::driving::source::upload::Acceptance;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::source::collection::CollectError;
 use app::use_case::source::collection::{Collect, Collected, CollectionPorts, GRACE};
-use app::use_case::source::upload::Acceptance;
 use app::use_case::tenancy::bundle_writing::Progress;
 use app::use_case::tenancy::bundle_writing::Unstopped;
 use chunking::{Chunk, ChunkList, MAX_CHUNK};
@@ -442,6 +442,7 @@ pub async fn a_tree_a_file_holds_the_bytes_of_is_still_followed<D: Deployment>()
     )
     .await;
     cache_ref(&deployment, repo.id, None, tree).await;
+    repo.hold_for(&ada, &draft("same-bytes"), tree).await;
     deployment
         .source_control()
         .stage(
@@ -803,10 +804,10 @@ pub async fn what_a_run_was_sent_and_reported_is_kept<H: RunnerDeployment>() {
         BTreeMap::from([("target".parse().unwrap(), tree)])
     );
     harness.jobs().claim_run(&bot, 0).await.unwrap().unwrap();
-    let stdout = repo.upload("stdout").await;
-    let stderr = repo.upload("stderr").await;
-    let produced = repo.upload("produced").await;
-    let changed = repo.upload("changed").await;
+    let stdout = repo.upload_for_job(run.id.value(), "stdout").await;
+    let stderr = repo.upload_for_job(run.id.value(), "stderr").await;
+    let produced = repo.upload_for_job(run.id.value(), "produced").await;
+    let changed = repo.upload_for_job(run.id.value(), "changed").await;
     // The workspace moves on, so the run's changes are not written back, and `sent` is the run's
     // alone.
     repo.stage(&ada, &draft("work"), &[("src/a", "moved on")])
@@ -934,7 +935,7 @@ pub async fn a_job_s_output_tree_is_kept<H: RunnerDeployment>() {
     let folders: &[(&str, &[Spec])] = &[("a", &[check("build").producing(&["dist"])])];
     land_checks_with(&repo, &ada, "first", folders, &[("a/src", "1\n")]).await;
     let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
-    let built = repo.upload("built").await;
+    let built = repo.upload_for_job(claimed.job.id.value(), "built").await;
     let produced = Produced {
         outputs: vec![ProducedFile {
             path: "a/dist/out".parse().unwrap(),

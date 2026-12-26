@@ -154,6 +154,8 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             planning: harness.planning().clone(),
             cache_refs: harness.cache_refs().clone(),
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             derived: harness.derived().clone(),
             log: log.clone(),
             drafts: harness.drafts().clone(),

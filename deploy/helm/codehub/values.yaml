@@ -326,8 +326,12 @@ serviceAccount:
   create: true
   name: codehub-api
 
-# Scrape annotations on every pod of every role.
+# Each role serves /metrics on port alone (CODEHUB_METRICS_LISTEN), named metrics on its pod and its
+# Service, and answers it 404 on its serving port, which the jobs' NetworkPolicy opens; where port
+# is empty, the serving port serves it, so jobs read it. annotations sets the scrape annotations on
+# every pod of every role, for the port that serves it.
 metrics:
+  port: 9090
   annotations: true
 
 # zot, the image registry (ADR 0097). It stores in the bucket of `s3` above, under `oci/` (ADR 0088),
@@ -436,6 +440,15 @@ runner:
     user: 10001
     # What each job's Pod asks for, which is also its limit.
     resources: {cpu: "1", memory: 2Gi, ephemeralStorage: 10Gi}
+    # The most each job's working directory and object cache hold, as their emptyDirs' sizeLimit;
+    # where empty, only resources.ephemeralStorage bounds them. A job past one is evicted, and ends
+    # with the kubelet's reason as an executor's end.
+    volumes: {work: "", cache: ""}
+    # Where each job's Pod runs and at what priority, set on the Pod as written; nothing where
+    # empty. runner.nodeSelector and runner.tolerations above place the runner's own pod.
+    nodeSelector: {}
+    tolerations: []
+    priorityClassName: ""
     # The most the namespace's Pods take together.
     quota: {pods: 10, cpu: "10", memory: 20Gi, ephemeralStorage: 100Gi}
     # The cluster's DNS, which every job reaches on port 53.

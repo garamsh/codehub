@@ -71,7 +71,7 @@ pub struct Person {
     /// Whether they may invite people and suspend them.
     pub admin: bool,
     /// Whether an admin suspended them: while they are, they sign in by no session or recovery
-    /// code, and introspection answers their tokens inactive.
+    /// code, the provider issues them no token, and introspection answers their tokens inactive.
     pub suspended: bool,
     /// When they accepted their invitation, in seconds since 1970.
     pub created_at: i64,

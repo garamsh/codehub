@@ -112,6 +112,26 @@ spec:
               value: {{ $k.resources.memory | quote }}
             - name: CODEHUB_RUNNER_KUBERNETES_EPHEMERAL_STORAGE
               value: {{ $k.resources.ephemeralStorage | quote }}
+            {{- with $k.volumes.work }}
+            - name: CODEHUB_RUNNER_KUBERNETES_WORK_SIZE_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $k.volumes.cache }}
+            - name: CODEHUB_RUNNER_KUBERNETES_CACHE_SIZE_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $k.nodeSelector }}
+            - name: CODEHUB_RUNNER_KUBERNETES_NODE_SELECTOR
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with $k.tolerations }}
+            - name: CODEHUB_RUNNER_KUBERNETES_TOLERATIONS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with $k.priorityClassName }}
+            - name: CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with $r.extraEnv }}
             {{- toYaml . | nindent 12 }}

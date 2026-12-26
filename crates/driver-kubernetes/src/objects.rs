@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use runner::driver::Environment;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The API group and version of agent-sandbox's `Sandbox` (agent-sandbox v1.0.14).
@@ -95,6 +97,83 @@ pub struct Resources {
     pub ephemeral_storage: String,
 }
 
+/// The labels a node must carry to run each environment's Pod, its `nodeSelector`, read from a
+/// JSON object of strings.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NodeSelector(pub BTreeMap<String, String>);
+
+impl FromStr for NodeSelector {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(text)
+            .map_err(|error| format!("not a JSON object of label names to values: {error}"))
+    }
+}
+
+/// One toleration of a taint, as a Pod's `tolerations` lists it. The API server checks the
+/// values when it takes the Sandbox.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Toleration {
+    /// The taint's key; every key where absent, with the operator `Exists`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// How the key and the value are matched: `Equal` or `Exists`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    /// The value the taint's value equals, for `Equal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The taint's effect it tolerates; every effect where absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    /// For `NoExecute`, how long the Pod stays on a node after the taint is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toleration_seconds: Option<i64>,
+}
+
+/// The taints each environment's Pod tolerates, read from a JSON array of tolerations.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Tolerations(pub Vec<Toleration>);
+
+impl FromStr for Tolerations {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(text).map_err(|error| {
+            format!(
+                "not a JSON array of tolerations (key, operator, value, effect, \
+                 tolerationSeconds): {error}"
+            )
+        })
+    }
+}
+
+/// Where each environment's Pod is scheduled and at what priority. What is empty is left out of
+/// the Pod, so that the cluster's defaults hold.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Placement {
+    /// The labels of the nodes it may run on.
+    pub node_selector: NodeSelector,
+    /// The taints it tolerates.
+    pub tolerations: Tolerations,
+    /// The PriorityClass it is scheduled and preempted by.
+    pub priority_class_name: Option<String>,
+}
+
+/// The most each of an environment's two empty directories holds, as quantities. Where one is
+/// absent, only the Pod's ephemeral storage bounds it; past one, the kubelet evicts the Pod.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct VolumeLimits {
+    /// The working directory's.
+    pub work: Option<String>,
+    /// The object cache's.
+    pub cache: Option<String>,
+}
+
 /// What every environment of a driver shares.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Template {
@@ -108,6 +187,10 @@ pub struct Template {
     pub user: u32,
     /// The resources of each Pod.
     pub resources: Resources,
+    /// The size limits of each Pod's working directory and object cache.
+    pub volumes: VolumeLimits,
+    /// Where each Pod runs.
+    pub placement: Placement,
 }
 
 /// The labels of `environment`'s objects.
@@ -201,9 +284,13 @@ pub fn sandbox(
         json!({"name": "work", "mountPath": WORK_DIR}),
         json!({"name": "cache", "mountPath": CACHE_DIR}),
     ];
+    let empty = |limit: &Option<String>| match limit {
+        Some(limit) => json!({"sizeLimit": limit}),
+        None => json!({}),
+    };
     let mut volumes = vec![
-        json!({"name": "work", "emptyDir": {}}),
-        json!({"name": "cache", "emptyDir": {}}),
+        json!({"name": "work", "emptyDir": empty(&template.volumes.work)}),
+        json!({"name": "cache", "emptyDir": empty(&template.volumes.cache)}),
     ];
     // One volume per directory holding files, each projecting its files' keys of the Secret.
     let mut directories: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -275,6 +362,16 @@ pub fn sandbox(
     if let Some(spec) = pod.as_object_mut() {
         if let Some(class) = &template.runtime_class {
             spec.insert("runtimeClassName".to_owned(), json!(class));
+        }
+        let placement = &template.placement;
+        if !placement.node_selector.0.is_empty() {
+            spec.insert("nodeSelector".to_owned(), json!(placement.node_selector));
+        }
+        if !placement.tolerations.0.is_empty() {
+            spec.insert("tolerations".to_owned(), json!(placement.tolerations));
+        }
+        if let Some(class) = &placement.priority_class_name {
+            spec.insert("priorityClassName".to_owned(), json!(class));
         }
         // The cluster ends a Pod past its deadline, whether or not a runner still watches it.
         if let Some(deadline) = environment.deadline {

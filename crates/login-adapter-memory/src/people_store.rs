@@ -2,7 +2,7 @@
 //! [`Suspensions`] too.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
@@ -10,13 +10,17 @@ use login::domain::people::person::Person;
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError};
+use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
 use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
 
-/// A [`PeopleStore`] in memory, which serves [`Suspensions`] from the people it keeps.
-#[derive(Debug, Default)]
+use crate::MemoryGrantStore;
+
+/// A [`PeopleStore`] in memory, which serves [`Suspensions`] from the people it keeps and revokes
+/// a suspended person's grants in the provider's [`MemoryGrantStore`].
+#[derive(Debug)]
 pub struct MemoryPeopleStore {
     state: Mutex<State>,
+    grants: Arc<MemoryGrantStore>,
 }
 
 #[derive(Debug, Default)]
@@ -29,10 +33,13 @@ struct State {
 }
 
 impl MemoryPeopleStore {
-    /// An empty store.
+    /// An empty store beside the provider's `grants`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(grants: Arc<MemoryGrantStore>) -> Self {
+        Self {
+            state: Mutex::default(),
+            grants,
+        }
     }
 
     /// Keeps `person` directly, as a test's first admin, whom no invitation made.
@@ -51,6 +58,21 @@ impl State {
         self.people
             .get(subject)
             .is_some_and(|person| !person.suspended)
+    }
+
+    /// Whether the person named `by` may suspend or unsuspend the person named `subject`, or why
+    /// not; [`StandingChange::Made`] where they may.
+    fn may_change_standing(&self, by: &Subject, subject: &Subject) -> StandingChange {
+        match self
+            .people
+            .get(by)
+            .map(|actor| (actor.admin, actor.suspended))
+        {
+            None | Some((_, true)) => StandingChange::ActorNotInGoodStanding,
+            Some((false, false)) => StandingChange::ActorNotAdmin,
+            Some((true, false)) if self.people.contains_key(subject) => StandingChange::Made,
+            Some((true, false)) => StandingChange::UnknownPerson,
+        }
     }
 
     /// Keeps `session` for `subject`, and forgets the sessions that ended by `now`.
@@ -193,28 +215,41 @@ impl PeopleStore for MemoryPeopleStore {
         Ok(())
     }
 
-    async fn suspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
+    async fn suspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
         let mut state = self.state();
-        let Some(person) = state.people.get_mut(subject) else {
-            return Ok(false);
-        };
-        person.suspended = true;
+        let change = state.may_change_standing(by, subject);
+        if change != StandingChange::Made {
+            return Ok(change);
+        }
+        if let Some(person) = state.people.get_mut(subject) {
+            person.suspended = true;
+        }
         state
             .sessions
             .retain(|_, session| session.subject != *subject);
         state
             .invitations
             .retain(|invitation| invitation.invited_by != Some(*subject));
-        Ok(true)
+        // Under the people's lock, so that the revocation is one step with the suspension.
+        self.grants.revoke_grants_of(subject);
+        Ok(StandingChange::Made)
     }
 
-    async fn unsuspend(&self, subject: &Subject) -> Result<bool, PeopleStoreError> {
-        Ok(self
-            .state()
-            .people
-            .get_mut(subject)
-            .map(|person| person.suspended = false)
-            .is_some())
+    async fn unsuspend(
+        &self,
+        by: &Subject,
+        subject: &Subject,
+    ) -> Result<StandingChange, PeopleStoreError> {
+        let mut state = self.state();
+        let change = state.may_change_standing(by, subject);
+        if let (StandingChange::Made, Some(person)) = (change, state.people.get_mut(subject)) {
+            person.suspended = false;
+        }
+        Ok(change)
     }
 
     async fn admit_attempt(

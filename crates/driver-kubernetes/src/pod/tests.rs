@@ -107,3 +107,25 @@ fn the_pods_own_reason_explains_its_end_before_the_containers() {
         })
     );
 }
+
+#[test]
+fn a_pod_evicted_past_an_empty_directorys_size_limit_ended_with_the_kubelets_reason() {
+    // What the kubelet leaves of a Pod it evicted, with no grace, for a volume past its limit.
+    let mut evicted = with_state(
+        "Failed",
+        json!({"terminated": {"exitCode": 137, "reason": "Error"}}),
+    );
+    evicted["status"]["reason"] = json!("Evicted");
+    evicted["status"]["message"] =
+        json!("Usage of EmptyDir volume \"work\" exceeds the limit \"5Gi\". ");
+    assert_eq!(
+        seen(&evicted),
+        Seen::Ended(Ended {
+            end: End::Exited(137),
+            reason: Some(
+                "Evicted: Usage of EmptyDir volume \"work\" exceeds the limit \"5Gi\".".into()
+            ),
+            log: String::new(),
+        })
+    );
+}

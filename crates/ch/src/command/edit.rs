@@ -130,11 +130,7 @@ pub(super) async fn edit(
         .map_err(|_| Failure::Other(format!("{path} is not UTF-8 text")))?;
     let (edited, replacements) = replace(&text, &arguments.old, &arguments.new, arguments.all)?;
     let bytes = edited.into_bytes();
-    let store = Store {
-        context,
-        api: &api,
-        repository,
-    };
+    let mut store = Store::new(context, &api, repository, &arguments.draft);
     // The stage is recorded only where the draft still holds the file as it was read, so a change
     // recorded to it in between is refused, with exit 4, instead of overwritten (ADR 0103).
     let read = PathEntry {
@@ -142,7 +138,8 @@ pub(super) async fn edit(
         chunked: file.chunked,
         content: file.content.clone(),
     };
-    let identity = store.upload_bytes(&bytes, file.chunks).await?;
+    let identity = store.add_bytes(&bytes, file.chunks)?;
+    store.send().await?;
     let staged = StagedFile {
         kind: file.kind,
         chunked: identity.chunked(),

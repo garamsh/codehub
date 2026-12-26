@@ -3,7 +3,7 @@
 //! Every helper panics when a reply is not the one expected, as a failed assertion does.
 
 use adapter_http::{
-    Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
+    AcceptRate, Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
     RunnerSettings,
 };
 use adapter_memory::{MemoryIdentityTokenIssuance, MemoryRegistryTokenIssuance};
@@ -17,6 +17,7 @@ use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::checks::job::JobId;
 use app::domain::source::address::Address;
 use app::domain::source::revert::Revert;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::rate_allowance::BucketShape;
@@ -117,6 +118,7 @@ pub const NPM_PUBLISH_CONCURRENCY: NonZeroUsize = NonZeroUsize::MIN.saturating_a
 /// ten thousand in flight, a minute a request and a mebibyte a body.
 pub fn limits() -> Limits {
     Limits {
+        accepts: AcceptRate::new(NonZeroU32::MAX, NonZeroU32::MAX),
         rate: Admission::per_process(BucketShape {
             per_second: NonZeroU32::MIN.saturating_add(999),
             burst: NonZeroU32::MIN.saturating_add(999),
@@ -350,30 +352,94 @@ impl Api {
             .unwrap()
     }
 
-    /// Stands in for the client of an upload grant: asks for the grant, checks it is for a `PUT`
-    /// of `content`'s address, and puts the bytes where the grant leads.
+    /// Stands in for the client of an upload for `token`'s draft `draft`: asks for a grant, checks
+    /// it is for a `PUT` of `content`'s address at a key of its own, puts the bytes there and has
+    /// the server accept them (ADR 0113). Content the draft holds already is granted nothing.
     ///
     /// # Panics
     ///
-    /// Panics when the grant is not as expected or the bytes are not stored.
-    pub async fn upload(&self, token: &str, org: &str, content: &str) -> String {
+    /// Panics when the grant or the acceptance is not as expected.
+    pub async fn upload(&self, token: &str, org: &str, draft: &str, content: &str) -> String {
         let address = Address::of(content.as_bytes()).to_string();
         let reply = self
             .post(
                 &format!("/v1/orgs/{org}/repos/app/uploads"),
                 token,
-                json!({"address": address, "size": content.len()}),
+                json!({"draft": draft, "contents": [{"address": address, "size": content.len()}]}),
             )
             .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body["method"], "PUT");
-        assert!(reply.body["url"].as_str().unwrap().ends_with(&address));
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        if reply.body["held"] == json!([address]) {
+            return address;
+        }
+        let granted = &reply.body["grants"][0];
+        assert_eq!(granted["address"], address.as_str());
+        assert_eq!(granted["grant"]["method"], "PUT");
+        let upload: UploadId = granted["upload"].as_str().unwrap().parse().unwrap();
+        assert!(
+            granted["grant"]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&upload.to_string())
+        );
         let id = self.repository_id(org).await;
         self.stores
             .objects
-            .put(id, content.as_bytes().to_vec())
-            .await
-            .unwrap();
+            .arrive(id, upload, content.as_bytes().to_vec());
+        let accepted = self
+            .post(
+                &format!("/v1/orgs/{org}/repos/app/uploads/accept"),
+                token,
+                json!({"draft": draft, "uploads": [upload.to_string()]}),
+            )
+            .await;
+        assert_eq!(accepted.status, StatusCode::OK, "{:?}", accepted.body);
+        assert_eq!(
+            accepted.body,
+            json!({"accepted": [upload.to_string()], "missing": []})
+        );
+        address
+    }
+
+    /// Stands in for the job agent of job or run `job`, holding its job token `token`: asks the
+    /// job API for a grant of `content`, puts the bytes where it leads and has the server accept
+    /// them (ADR 0113). Content the job holds or was sent is granted nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the grant or the acceptance is not as expected.
+    pub async fn upload_for_job(&self, token: &str, org: &str, job: u64, content: &str) -> String {
+        let address = Address::of(content.as_bytes()).to_string();
+        let reply = self
+            .post(
+                &format!("/v1/job/{job}/uploads"),
+                token,
+                json!({"files": [{"address": address, "size": content.len()}]}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        if reply.body["held"] == json!([address]) {
+            return address;
+        }
+        let granted = &reply.body["grants"][0];
+        assert_eq!(granted["address"], address.as_str());
+        let upload: UploadId = granted["upload"].as_str().unwrap().parse().unwrap();
+        let id = self.repository_id(org).await;
+        self.stores
+            .objects
+            .arrive(id, upload, content.as_bytes().to_vec());
+        let accepted = self
+            .post(
+                &format!("/v1/job/{job}/uploads/accept"),
+                token,
+                json!({"uploads": [upload.to_string()]}),
+            )
+            .await;
+        assert_eq!(accepted.status, StatusCode::OK, "{:?}", accepted.body);
+        assert_eq!(
+            accepted.body,
+            json!({"accepted": [upload.to_string()], "missing": []})
+        );
         address
     }
 
@@ -383,7 +449,7 @@ impl Api {
     ///
     /// Panics when the upload or the staging fails.
     pub async fn stage(&self, token: &str, org: &str, draft: &str, path: &str, content: &str) {
-        let address = self.upload(token, org, content).await;
+        let address = self.upload(token, org, draft, content).await;
         let reply = self
             .put(
                 &format!("/v1/orgs/{org}/repos/app/drafts/{draft}/files/{path}"),

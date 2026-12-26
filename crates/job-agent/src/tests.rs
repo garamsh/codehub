@@ -22,12 +22,20 @@ struct Stub {
     describe_refused: Option<StatusCode>,
     /// How many reports are answered with 503 before one is taken.
     failing_reports: usize,
+    /// How many acceptances are answered with 503 before one is taken.
+    failing_accepts: usize,
     /// The bytes served as the one file.
     file: Vec<u8>,
     /// The job's secrets, as the job API answers them; none answers 404, as an older server does.
     secrets: Option<Value>,
     /// Whether the secrets route answers 503, as where the key that opens them cannot be reached.
     secrets_unavailable: bool,
+    /// The addresses an upload is answered as held for, which get no grant.
+    held: Vec<String>,
+    /// Whether an acceptance answers every upload missing, as where no bytes arrived.
+    unaccepting: bool,
+    /// How long each acceptance and each report takes before it is answered.
+    ending: Duration,
     /// The lifetime in seconds of each identity token issued; none answers 404, as an
     /// installation that issues none does.
     identity_lifetime: Option<u64>,
@@ -71,8 +79,12 @@ async fn answer(
     uri: Uri,
     body: axum::body::Bytes,
 ) -> (StatusCode, Vec<u8>) {
-    let mut stub = stub.lock().unwrap();
     let path = uri.path().to_owned();
+    if method == Method::POST && (path.ends_with("/uploads/accept") || path.ends_with("/result")) {
+        let ending = stub.lock().unwrap().ending;
+        tokio::time::sleep(ending).await;
+    }
+    let mut stub = stub.lock().unwrap();
     stub.seen
         .push((method.clone(), path.clone(), body.to_vec()));
     match (method.as_str(), path.as_str()) {
@@ -106,17 +118,43 @@ async fn answer(
         },
         ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let grants: Vec<Value> = request["files"]
-                .as_array()
-                .unwrap()
+            let files = request["files"].as_array().unwrap();
+            // As the job API takes at most 1,000 contents in one request for grants.
+            if files.len() > 1000 {
+                return (StatusCode::BAD_REQUEST, Vec::new());
+            }
+            let (held, granted): (Vec<&Value>, Vec<&Value>) = files
                 .iter()
-                .map(|file| {
+                .partition(|file| stub.held.iter().any(|held| file["address"] == *held));
+            let grants: Vec<Value> = granted
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
                     let url = format!("{}/stored", stub.description["base"].as_str().unwrap());
-                    json!({"address": file["address"], "grant": grant(&url, "PUT")})
+                    json!({
+                        "address": file["address"],
+                        "upload": format!("{index:032x}"),
+                        "grant": grant(&url, "PUT"),
+                    })
                 })
                 .collect();
-            let body = serde_json::to_vec(&json!({ "grants": grants })).unwrap();
+            let held: Vec<&Value> = held.iter().map(|file| &file["address"]).collect();
+            let body = serde_json::to_vec(&json!({ "grants": grants, "held": held })).unwrap();
             (StatusCode::OK, body)
+        }
+        ("POST", "/v1/job/7/uploads/accept") => {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let uploads = request["uploads"].clone();
+            if stub.failing_accepts > 0 {
+                stub.failing_accepts -= 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+            }
+            let answer = if stub.unaccepting {
+                json!({"accepted": [], "missing": uploads})
+            } else {
+                json!({"accepted": uploads, "missing": []})
+            };
+            (StatusCode::OK, serde_json::to_vec(&answer).unwrap())
         }
         ("PUT", "/stored") => (StatusCode::OK, Vec::new()),
         ("POST", "/v1/job/7/result") => {
@@ -238,6 +276,20 @@ async fn the_command_runs_its_outputs_are_uploaded_and_its_end_is_reported() {
         serve("runs", "mkdir out; cp input out/copy; echo done").await;
     assert_eq!(agent(&settings, QUICK).await, Ok(0));
     assert_eq!(requests(&stub, "PUT", "/stored"), [b"input bytes".to_vec()]);
+    // The upload is accepted before the report names it (ADR 0113).
+    let accepted = requests(&stub, "POST", "/v1/job/7/uploads/accept");
+    assert_eq!(accepted.len(), 1);
+    let accepted: Value = serde_json::from_slice(&accepted[0]).unwrap();
+    assert_eq!(accepted, json!({"uploads": [format!("{:032x}", 0)]}));
+    let paths: Vec<String> = stub
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .map(|(_, path, _)| path.clone())
+        .filter(|path| path.contains("/uploads/accept") || path.ends_with("/result"))
+        .collect();
+    assert_eq!(paths, ["/v1/job/7/uploads/accept", "/v1/job/7/result"]);
     let report = reported(&stub);
     assert_eq!(report["end"], json!({"kind": "exited", "code": 0}));
     assert_eq!(
@@ -457,8 +509,101 @@ async fn a_file_whose_bytes_do_not_match_its_address_stops_the_command_from_runn
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// An upload the server does not accept is a failure, and nothing is reported: a report may name
+/// only what the job holds (ADR 0113).
 #[tokio::test]
-async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
+async fn an_upload_the_server_did_not_accept_is_a_failure_and_reports_nothing() {
+    let (stub, settings, directory) = serve("unaccepted", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().unaccepting = true;
+    let error = agent(&settings, QUICK).await.unwrap_err();
+    assert!(error.contains(&address_of(b"input bytes")), "{error}");
+    assert!(requests(&stub, "POST", "/v1/job/7/result").is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// What the job holds or was sent is neither uploaded nor accepted again, and is reported.
+#[tokio::test]
+async fn an_object_the_job_holds_is_not_uploaded_again() {
+    let (stub, settings, directory) = serve("held", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().held = vec![address_of(b"input bytes")];
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert!(requests(&stub, "PUT", "/stored").is_empty());
+    assert!(requests(&stub, "POST", "/v1/job/7/uploads/accept").is_empty());
+    assert_eq!(
+        reported(&stub)["outputs"][0]["address"],
+        address_of(b"input bytes")
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// An acceptance and a report each take longer than the other calls may: the server's own limit
+/// for a request is 60 seconds, and one that reads many objects may take most of it (issue #502).
+#[tokio::test]
+async fn an_acceptance_and_a_report_that_take_12_seconds_are_waited_for() {
+    let (stub, settings, directory) = serve("slow", "mkdir out; cp input out/copy").await;
+    stub.lock().unwrap().ending = Duration::from_secs(12);
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/uploads/accept").len(), 1);
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 1);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A job that leaves more objects than one request for grants takes asks for them in batches,
+/// each uploaded and accepted before the next, and reports.
+#[tokio::test]
+async fn a_job_that_leaves_more_objects_than_one_request_takes_uploads_them_in_batches() {
+    let (stub, settings, directory) = serve(
+        "batches",
+        "mkdir out; i=0; while [ $i -lt 1001 ]; do echo $i > out/$i; i=$((i+1)); done",
+    )
+    .await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    let grants = requests(&stub, "POST", "/v1/job/7/uploads");
+    assert!(grants.len() >= 2, "{} requests for grants", grants.len());
+    assert_eq!(requests(&stub, "PUT", "/stored").len(), 1001);
+    assert_eq!(reported(&stub)["outputs"].as_array().unwrap().len(), 1001);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A retry window shorter than one acceptance or report takes, as the server's request limit is
+/// longer than the agent's window.
+const SHORT: Retry = Retry {
+    window: Duration::from_millis(100),
+    pause: Duration::from_millis(10),
+};
+
+/// An acceptance the server answers 503 to after longer than the retry window is made again: one
+/// attempt alone may take most of the server's request limit (issue #502).
+#[tokio::test]
+async fn an_acceptance_answered_503_after_the_retry_window_is_made_again_and_the_job_reported() {
+    let (stub, settings, directory) = serve("slow-accept", "mkdir out; cp input out/copy").await;
+    {
+        let mut stub = stub.lock().unwrap();
+        stub.ending = Duration::from_millis(300);
+        stub.failing_accepts = 1;
+    }
+    assert_eq!(agent(&settings, SHORT).await, Ok(0));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/uploads/accept").len(), 2);
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 1);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A report the server answers 503 to after longer than the retry window is made again.
+#[tokio::test]
+async fn a_report_answered_503_after_the_retry_window_is_made_again() {
+    let (stub, settings, directory) = serve("slow-report", "exit 3").await;
+    {
+        let mut stub = stub.lock().unwrap();
+        stub.ending = Duration::from_millis(300);
+        stub.failing_reports = 1;
+    }
+    assert_eq!(agent(&settings, SHORT).await, Ok(3));
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_report_the_server_did_not_take_is_made_again() {
     let (stub, settings, directory) = serve("retry", "exit 3").await;
     stub.lock().unwrap().failing_reports = 2;
     assert_eq!(agent(&settings, QUICK).await, Ok(3));
@@ -467,15 +612,12 @@ async fn a_report_the_server_did_not_take_is_made_again_within_the_window() {
 }
 
 #[tokio::test]
-async fn a_report_never_taken_within_the_window_is_a_failure() {
+async fn a_report_never_taken_in_its_tries_is_a_failure() {
     let (stub, settings, directory) = serve("gives-up", "true").await;
     stub.lock().unwrap().failing_reports = usize::MAX;
-    let short = Retry {
-        window: Duration::from_millis(100),
-        pause: Duration::from_millis(10),
-    };
-    let error = agent(&settings, short).await.unwrap_err();
+    let error = agent(&settings, SHORT).await.unwrap_err();
     assert!(error.contains("503"), "{error}");
+    assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 5);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
