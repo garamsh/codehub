@@ -16,6 +16,7 @@ use axum::response::Response;
 use adapter_http::{Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
+use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::principal::Identity;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
 use app::domain::source::address::Address;
@@ -233,6 +234,34 @@ impl Server {
         self.stores.identity.register(
             &token.parse().unwrap(),
             Identity::new(Self::ISSUER, name).unwrap(),
+        );
+        token
+    }
+
+    /// The credential the server accepts for the bot `bot` acting for the principal `owner`: an
+    /// opaque token that identifies `owner` with `bot` as its `act` (ADR 0100, ADR 0101).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `owner` or `bot` is not a valid subject.
+    #[must_use]
+    pub fn bot_token(&self, owner: &str, bot: &str) -> String {
+        let token = format!("opaque-{owner}-bot");
+        let act = Act::from_entries(
+            Self::ISSUER,
+            [ActEntry {
+                issuer: None,
+                subject: bot,
+            }],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        self.stores.identity.register_acting(
+            &token.parse().unwrap(),
+            Identity::new(Self::ISSUER, owner).unwrap(),
+            act,
         );
         token
     }

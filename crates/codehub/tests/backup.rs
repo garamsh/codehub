@@ -462,6 +462,7 @@ async fn a_deleted_repository_is_no_longer_backed_up_but_keeps_its_newest_bundle
             &Deletion {
                 at: START,
                 by: app::domain::access::principal::PrincipalId::new_v7(0, [0; 10]),
+                actor: None,
             },
         )
         .await
@@ -1117,6 +1118,7 @@ async fn purge(deployment: &Deployment) {
             &Deletion {
                 at: START,
                 by: app::domain::access::principal::PrincipalId::new_v7(0, [0; 10]),
+                actor: None,
             },
         )
         .await

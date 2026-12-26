@@ -8,6 +8,7 @@ use super::address::Address;
 use super::changeset::Change;
 use super::file::File;
 use super::path::Path;
+use crate::domain::access::actor::Actor;
 use crate::domain::access::principal::PrincipalId;
 use crate::domain::tenancy::name::DraftName;
 
@@ -69,6 +70,9 @@ pub struct Draft {
     pub recorded_at: i64,
     /// The staged paths, each with its latest change.
     pub changes: BTreeMap<Path, Change>,
+    /// The party that opened the draft for its principal, a bot for a bot's token; `None` where
+    /// the principal opened it itself (ADR 0101).
+    pub actor: Option<Actor>,
 }
 
 /// What a draft's change to a path does against the base's file at that path.

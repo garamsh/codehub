@@ -1,6 +1,6 @@
 # ADR 0103: A write to a draft may carry preconditions that the server checks in the same record
 
-> Status: accepted
+> Status: accepted; the `content` of a `path` precondition superseded by ADR-0112
 > Date: 2026-12-21
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

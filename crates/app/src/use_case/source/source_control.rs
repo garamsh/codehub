@@ -556,7 +556,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .await
             .map_err(WorkspaceError::from)?;
         self.drafts
-            .open(repository, &draft, base)
+            .open(repository, &draft, base, caller.actor())
             .await
             .map_err(WorkspaceError::from)?;
         record_if(
@@ -596,7 +596,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .map_err(WorkspaceError::from)?;
         let opened = self
             .drafts
-            .open(repository, &draft_id(caller, draft), base)
+            .open(repository, &draft_id(caller, draft), base, caller.actor())
             .await
             .map_err(WorkspaceError::from)?;
         self.read_workspace(caller, repository, &organisation, &name, &opened)
@@ -887,7 +887,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 &*self.log,
                 &*self.derived,
                 repository,
-                caller.principal().identity(),
+                &caller.author(),
                 staged,
                 landing,
                 self.attempts,
@@ -1073,7 +1073,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .put(
                 repository,
                 name,
-                caller.principal().identity(),
+                &caller.author(),
                 staged,
                 landing,
                 expected,

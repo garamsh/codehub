@@ -295,10 +295,12 @@ impl Readiness for () {
 }
 
 /// `routes` over `state`, with the probes over the state's readiness, and a fallback for a request
-/// no route matches.
-fn serve(routes: Router<Arc<ApiState>>, state: ApiState) -> Router {
+/// no route matches. Every caller the state's authentication establishes is recorded on its
+/// request's span with the party acting for it (ADR 0101).
+fn serve(routes: Router<Arc<ApiState>>, mut state: ApiState) -> Router {
     let readiness = Arc::clone(&state.readiness);
     let body_bytes = state.limits.body_bytes;
+    state.authentication = Arc::new(observe::Recorded(state.authentication));
     let state = Arc::new(state);
     routes
         .fallback(no_route)

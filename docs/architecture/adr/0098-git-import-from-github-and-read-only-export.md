@@ -1,6 +1,6 @@
 # ADR 0098: A repository is imported from GitHub and exported read-only to Git, through a deterministic mapping between changesets and commits
 
-> Status: accepted
+> Status: accepted; the mapping between changesets and commits, the original hash as metadata and the export as derived data superseded by ADR-0112
 > Date: 2026-12-20
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

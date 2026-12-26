@@ -1,6 +1,6 @@
 # ADR 0088: One bucket holds every stored format, each under a top-level namespace
 
-> Status: accepted
+> Status: accepted; the list of namespaces extended by ADR-0113 with `incoming/`
 > Date: 2026-12-20
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

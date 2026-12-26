@@ -20,6 +20,7 @@ test-support = { path = "../test-support" }
 metrics-exporter-prometheus.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

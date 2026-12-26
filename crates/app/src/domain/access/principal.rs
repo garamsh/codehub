@@ -4,6 +4,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use super::actor::{Act, Actor, Author};
+
 /// The opaque id codehub names a principal by: a UUIDv7 (RFC 9562, section 5.7). It carries no
 /// meaning a client may read, and stored references name a principal by it (ADR 0091).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -120,6 +122,9 @@ pub enum InvalidIdentity {
     Issuer,
     /// The subject is empty.
     Subject,
+    /// An actor's subject holds a control character, a line break among them: it is written into
+    /// the author text of the changesets the actor lands (ADR 0101).
+    ActorSubject,
 }
 
 impl fmt::Display for InvalidIdentity {
@@ -127,6 +132,7 @@ impl fmt::Display for InvalidIdentity {
         match self {
             Self::Issuer => f.write_str("an issuer is not empty and holds no whitespace"),
             Self::Subject => f.write_str("a subject is not empty"),
+            Self::ActorSubject => f.write_str("an actor's subject holds no control character"),
         }
     }
 }
@@ -211,22 +217,46 @@ impl Principal {
     }
 }
 
-/// A principal the application has established from a presented credential. Only the application
-/// constructs one, so a driving operation that takes it acts for a verified identity.
+/// A principal the application has established from a presented credential, and the party acting
+/// for it where the credential names one (ADR 0101). Only the application constructs one, so a
+/// driving operation that takes it acts for a verified identity.
 #[derive(Clone, Debug)]
 pub struct Caller {
     principal: Principal,
+    act: Option<Act>,
 }
 
 impl Caller {
-    pub(crate) const fn new(principal: Principal) -> Self {
-        Self { principal }
+    pub(crate) const fn new(principal: Principal, act: Option<Act>) -> Self {
+        Self { principal, act }
     }
 
-    /// Who is calling.
+    /// Who is calling: the principal every decision is asked for.
     #[must_use]
     pub const fn principal(&self) -> &Principal {
         &self.principal
+    }
+
+    /// What the credential says of the party acting for the principal; `None` where it names none.
+    #[must_use]
+    pub const fn act(&self) -> Option<&Act> {
+        self.act.as_ref()
+    }
+
+    /// The party acting for the principal, a bot for a bot's token; `None` where none acts.
+    #[must_use]
+    pub fn actor(&self) -> Option<&Actor> {
+        self.act.as_ref().map(Act::actor)
+    }
+
+    /// The author text of a changeset the caller lands: the principal's identity, and the bot
+    /// where one acts (ADR 0101).
+    #[must_use]
+    pub fn author(&self) -> Author<'_> {
+        Author {
+            identity: self.principal.identity(),
+            actor: self.actor(),
+        }
     }
 }
 

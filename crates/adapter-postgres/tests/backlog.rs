@@ -87,6 +87,7 @@ async fn queue_run(
         organisation: organisation(org),
         repository,
         principal: caller.principal().id(),
+        actor: None,
         draft: "work".parse().unwrap(),
         instance: Instance::new(1),
         version: 0,
