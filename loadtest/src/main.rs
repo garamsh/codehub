@@ -14,7 +14,7 @@ mod stats;
 mod tokens;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use clap::{Parser, ValueEnum};
 use serde::Serialize;
 
 use crate::host::Host;
-use crate::scenario::{Limit, Plan, Scenario};
+use crate::scenario::{Limit, Pace, Plan, Scenario};
 use crate::stats::Report;
 
 /// Why the harness could not finish.
@@ -103,16 +103,19 @@ struct Cli {
     /// Files each landing of `external` and `landing-rate` stages.
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
     paths_per_landing: u32,
-    /// Landings `landing-rate` starts a second, however long each takes.
-    #[arg(long, default_value_t = 3.5, value_parser = positive)]
-    rate: f64,
+    /// Landings `landing-rate` starts a second, however long each takes; several, comma-separated,
+    /// are measured one after another on one seed.
+    #[arg(long, value_delimiter = ',', default_value = "3.5", value_parser = positive)]
+    rate: Vec<f64>,
     /// Files `landing-rate` seeds the repository with before it starts landing.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
     files: u64,
-    /// Milliseconds `landing-rate` adds to each round trip to the database, through its relay.
-    #[arg(long, default_value_t = 0.0, value_parser = not_negative)]
-    database_delay_ms: f64,
-    /// Also write the figures, the commit and the machine to this file as JSON.
+    /// Milliseconds `landing-rate` adds to each round trip to the database, through its relay;
+    /// several, comma-separated, are each measured at every rate.
+    #[arg(long, value_delimiter = ',', default_value = "0", value_parser = not_negative)]
+    database_delay_ms: Vec<f64>,
+    /// Also write the figures, the commit and the machine to this file as JSON; `landing-rate`
+    /// writes a file for each rate and delay, `-<rate>-<delay>` added to this name.
     #[arg(long)]
     json: Option<PathBuf>,
     #[command(flatten)]
@@ -154,6 +157,29 @@ struct Output<'a> {
     scenarios: &'a [Report],
 }
 
+/// Each of `rates` at each of `delays_ms`, rate by rate, as (rate, delay in milliseconds).
+fn combinations(rates: &[f64], delays_ms: &[f64]) -> Vec<(f64, f64)> {
+    rates
+        .iter()
+        .flat_map(|rate| delays_ms.iter().map(move |delay| (*rate, *delay)))
+        .collect()
+}
+
+/// `path` with `-<rate>-<delay>` added before its extension.
+fn per_combination(path: &Path, rate: f64, delay_ms: f64) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match path.extension() {
+        Some(extension) => format!("{stem}-{rate}-{delay_ms}.{}", extension.to_string_lossy()),
+        None => format!("{stem}-{rate}-{delay_ms}"),
+    };
+    path.with_file_name(name)
+}
+
+fn write_json(path: &Path, output: &Output<'_>) -> Result<(), Failure> {
+    std::fs::write(path, serde_json::to_string_pretty(output)?)?;
+    Ok(())
+}
+
 async fn run(cli: &Cli) -> Result<bool, Failure> {
     if cli.remote.print_token {
         return remote::print_token(&cli.remote).await;
@@ -180,38 +206,72 @@ async fn run(cli: &Cli) -> Result<bool, Failure> {
         ),
         (None, None) => (Limit::Duration(Duration::from_secs(10)), Some(10), None),
     };
+    let landing_rate = matches!(cli.scenario, Choice::LandingRate);
+    let combinations = combinations(&cli.rate, &cli.database_delay_ms);
+    let single = if let [combination] = combinations.as_slice() {
+        Some(*combination)
+    } else {
+        None
+    };
+    if single.is_none() && !landing_rate {
+        return Err(Failure::new(
+            "several rates or delays are measured by `landing-rate` alone",
+        ));
+    }
+    let paces: Vec<Pace> = combinations
+        .iter()
+        .map(|(rate, delay_ms)| Pace {
+            rate: *rate,
+            database_delay: Duration::from_secs_f64(delay_ms / 1000.0),
+        })
+        .collect();
     let plan = Plan {
         agents: cli.agents as usize,
         limit,
         paths_per_landing: cli.paths_per_landing as usize,
-        rate: cli.rate,
         files: cli.files,
-        database_delay: Duration::from_secs_f64(cli.database_delay_ms / 1000.0),
+    };
+    let parameters = |landings_per_second, database_delay_ms| Parameters {
+        agents: cli.agents,
+        replicas: 2,
+        duration_seconds,
+        operations_per_agent,
+        paths_per_landing: cli.paths_per_landing,
+        landings_per_second,
+        files: cli.files,
+        database_delay_ms,
     };
     let host = Host::read();
     println!("{}", host.line());
     let mut reports = Vec::new();
     for scenario in cli.scenario.scenarios() {
-        let report = scenario::run(scenario, plan, &binary).await?;
-        println!("{}", report.table());
-        reports.push(report);
+        scenario::run(scenario, plan, &paces, &binary, |report| {
+            println!("{}", report.table());
+            if let (Some(path), Some(rate)) = (&cli.json, &report.rate) {
+                let (rate, delay_ms) = (rate.landings_per_second, rate.database_delay_ms);
+                write_json(
+                    &per_combination(path, rate, delay_ms),
+                    &Output {
+                        host: &host,
+                        parameters: parameters(rate, delay_ms),
+                        scenarios: std::slice::from_ref(&report),
+                    },
+                )?;
+            }
+            reports.push(report);
+            Ok(())
+        })
+        .await?;
     }
-    if let Some(path) = &cli.json {
-        let output = Output {
-            host: &host,
-            parameters: Parameters {
-                agents: cli.agents,
-                replicas: 2,
-                duration_seconds,
-                operations_per_agent,
-                paths_per_landing: cli.paths_per_landing,
-                landings_per_second: cli.rate,
-                files: cli.files,
-                database_delay_ms: cli.database_delay_ms,
+    if let (Some(path), Some((rate, delay_ms)), false) = (&cli.json, single, landing_rate) {
+        write_json(
+            path,
+            &Output {
+                host: &host,
+                parameters: parameters(rate, delay_ms),
+                scenarios: &reports,
             },
-            scenarios: &reports,
-        };
-        std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
+        )?;
     }
     Ok(reports.iter().all(Report::clean))
 }
@@ -267,13 +327,45 @@ mod tests {
         assert!(matches!(cli.scenario, Choice::LandingRate));
         assert_eq!(
             (cli.files, cli.rate, cli.database_delay_ms),
-            (100_000, 35.0, 1.0)
+            (100_000, vec![35.0], vec![1.0])
         );
         // Unnamed, the rate is the target's peak and the delay none.
         let defaults = Cli::try_parse_from(["loadtest", "--scenario", "landing-rate"]).unwrap();
         assert_eq!(
             (defaults.files, defaults.rate, defaults.database_delay_ms),
-            (10_000, 3.5, 0.0)
+            (10_000, vec![3.5], vec![0.0])
+        );
+    }
+
+    #[test]
+    fn measures_each_rate_at_each_delay_from_comma_separated_lists() {
+        let cli = Cli::try_parse_from([
+            "loadtest",
+            "--scenario",
+            "landing-rate",
+            "--rate",
+            "3.5,35",
+            "--database-delay-ms",
+            "0,1",
+        ])
+        .unwrap();
+        assert_eq!(
+            combinations(&cli.rate, &cli.database_delay_ms),
+            vec![(3.5, 0.0), (3.5, 1.0), (35.0, 0.0), (35.0, 1.0)]
+        );
+        // Every item is checked: a list with one rate of 0 is refused as a single 0 is.
+        assert!(Cli::try_parse_from(["loadtest", "--rate", "3.5,0"]).is_err());
+    }
+
+    #[test]
+    fn names_each_combinations_json_by_its_rate_and_delay() {
+        assert_eq!(
+            per_combination(Path::new("target/loadtest-rate-1000000.json"), 3.5, 0.0),
+            Path::new("target/loadtest-rate-1000000-3.5-0.json")
+        );
+        assert_eq!(
+            per_combination(Path::new("target/rate"), 35.0, 1.0),
+            Path::new("target/rate-35-1")
         );
     }
 }

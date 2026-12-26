@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::domain::provider::device::{Decision, DeviceAuthorization};
+use crate::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest};
 use crate::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use crate::domain::provider::id::GrantId;
 use crate::domain::provider::secret::SecretHash;
@@ -23,6 +23,18 @@ pub trait GrantStore: Send + Sync {
         authorization: &DeviceAuthorization,
         now: i64,
     ) -> Result<(), GrantStoreError>;
+
+    /// The client and scope of the pending device authorization whose user code is `user_code`,
+    /// where one has not expired at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`GrantStoreError::Unavailable`] where the store fails.
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError>;
 
     /// Records `decision` on the pending device authorization whose user code is `user_code`, and
     /// says whether there was one that had not expired at `now`.

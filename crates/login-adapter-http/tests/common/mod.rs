@@ -1,5 +1,7 @@
-//! The provider's routes over in-memory adapters, and a client calling them in process.
+//! The provider's routes and the pages over in-memory adapters, and a client calling them in
+//! process from a peer at [`PEER`].
 
+use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,14 +9,24 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jwt_signer::{JwkSet, Signer, SigningError};
+use login::domain::passkey::relying_party::RelyingParty;
+use login::domain::people::person::Person;
+use login::domain::people::recovery_code::hash_presented;
 use login::domain::provider::client::{Client, Clients};
+use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
+use login::port::driven::people::people_store::PeopleStore;
+use login::use_case::passkey::{PasskeySettings, Passkeys};
+use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_http::{Bounds, LoginRoutes, NotReady, Readiness, router};
-use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
+use login_adapter_http::{Bounds, LoginRoutes, NotReady, Readiness, TrustedProxies, router};
+use login_adapter_memory::{
+    MemoryGrantStore, MemoryPasskeyStore, MemoryPeopleStore, RecordingAccessTokenSigning,
+};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -26,6 +38,22 @@ pub const INTROSPECTION: (&str, &str) = ("codehub-core", "introspection-secret")
 
 /// The Unix time every test starts at.
 pub const NOW: i64 = 1_800_000_000;
+
+/// The address every request comes from.
+pub const PEER: &str = "192.0.2.7:40000";
+
+/// The recovery code of the admin every harness holds.
+pub const ADMIN_CODE: &str = "ADM1-ADM1-ADM1-ADM1";
+
+/// The admin's subject.
+///
+/// # Panics
+///
+/// Never.
+#[cfg(test)]
+pub fn admin() -> Subject {
+    Subject::new_v7(1_766_000_000_000, [9; ID_RANDOM_BYTES])
+}
 
 /// A signer whose key set is fixed and empty; the provider's tokens are signed by the recording
 /// signer instead.
@@ -80,8 +108,10 @@ impl Readiness for Settable {
 pub struct Harness {
     /// The routes.
     pub router: Router,
-    /// The provider, for what no route does yet: a person's decision.
+    /// The provider, for what no route does: a person's decision, without a session.
     pub provider: Arc<Provider>,
+    /// The people store, to read what it keeps.
+    pub people: Arc<MemoryPeopleStore>,
     /// The readiness probe.
     pub readiness: Arc<Settable>,
     /// The time the routes answer at.
@@ -100,6 +130,12 @@ pub fn harness() -> Harness {
     harness_over(Arc::new(NoKeys), UNREACHED)
 }
 
+/// [`harness`], with `trusted` the proxies whose `X-Forwarded-For` is read.
+#[cfg(test)]
+pub fn harness_trusting(trusted: TrustedProxies) -> Harness {
+    harness_of(Arc::new(NoKeys), UNREACHED, trusted)
+}
+
 /// A provider serving `ch` (the device grant) behind the routes within `bounds`, with `signer`'s
 /// keys at the JWKS, at [`NOW`].
 ///
@@ -108,6 +144,17 @@ pub fn harness() -> Harness {
 /// Never: every value it parses is valid.
 #[cfg(test)]
 pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
+    harness_of(signer, bounds, TrustedProxies::default())
+}
+
+/// The routes over in-memory adapters holding one admin, [`admin`], who signs in with
+/// [`ADMIN_CODE`], with `signer`'s keys at the JWKS, within `bounds`, trusting `trusted`.
+///
+/// # Panics
+///
+/// Never: every value it parses is valid.
+#[cfg(test)]
+pub fn harness_of(signer: Arc<dyn Signer>, bounds: Bounds, trusted: TrustedProxies) -> Harness {
     let settings = ProviderSettings {
         issuer: ISSUER.parse().unwrap(),
         audience: "codehub".parse().unwrap(),
@@ -117,11 +164,31 @@ pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
         lifetimes: Lifetimes::default(),
     };
     let grants = Arc::new(MemoryGrantStore::new());
+    let people = Arc::new(MemoryPeopleStore::new(grants.clone()));
+    people.put_person(Person {
+        subject: admin(),
+        name: "Admin".parse().unwrap(),
+        admin: true,
+        suspended: false,
+        created_at: NOW,
+    });
+    give_admin_code(&people);
     let provider = Arc::new(Provider::new(
-        grants.clone(),
+        grants,
         Arc::new(RecordingAccessTokenSigning::new()),
-        Arc::new(MemoryPeopleStore::new(grants)),
+        people.clone(),
         settings,
+    ));
+    let relying_party = RelyingParty::of_issuer(&ISSUER.parse().unwrap()).unwrap();
+    let accounts = Arc::new(Accounts::new(
+        people.clone(),
+        provider.clone(),
+        PeopleSettings::default(),
+    ));
+    let passkeys = Arc::new(Passkeys::new(
+        Arc::new(MemoryPasskeyStore::new()),
+        people.clone(),
+        PasskeySettings::new(relying_party.clone()),
     ));
     let readiness = Arc::new(Settable::default());
     let now = Arc::new(AtomicI64::new(NOW));
@@ -131,14 +198,20 @@ pub fn harness_over(signer: Arc<dyn Signer>, bounds: Bounds) -> Harness {
         device: provider.clone(),
         tokens: provider.clone(),
         introspection: provider.clone(),
+        people: accounts,
+        passkeys,
+        relying_party,
+        trusted_proxies: trusted,
         signer,
         readiness: readiness.clone(),
         clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
         bounds,
-    });
+    })
+    .layer(MockConnectInfo(PEER.parse::<SocketAddr>().unwrap()));
     Harness {
         router,
         provider,
+        people,
         readiness,
         now,
     }
@@ -213,4 +286,23 @@ pub fn post(path: &str, form: &str, authorization: Option<&str>) -> Request<Body
 #[cfg(test)]
 pub fn basic(id: &str, secret: &str) -> String {
     format!("Basic {}", STANDARD.encode(format!("{id}:{secret}")))
+}
+
+/// Gives the admin [`ADMIN_CODE`] as their one recovery code.
+///
+/// # Panics
+///
+/// Where the in-memory store waits or fails, which it does not.
+#[cfg(test)]
+fn give_admin_code(people: &MemoryPeopleStore) {
+    let (subject, codes) = (admin(), [hash_presented(ADMIN_CODE)]);
+    let replacing = people.replace_recovery_codes(&subject, &codes);
+    let mut replacing = std::pin::pin!(replacing);
+    let polled = replacing
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+    let std::task::Poll::Ready(replaced) = polled else {
+        panic!("the in-memory store waited");
+    };
+    replaced.unwrap();
 }

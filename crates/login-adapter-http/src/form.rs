@@ -78,3 +78,8 @@ pub(crate) fn server_error(failure: &dyn std::fmt::Display) -> Response {
         &json!({ "error": "server_error" }),
     )
 }
+
+/// The parameters of `uri`'s query, read as a form's, or `None` where one is repeated.
+pub(crate) fn query(uri: &axum::http::Uri) -> Option<Form> {
+    Form::parse(uri.query().unwrap_or_default().as_bytes())
+}

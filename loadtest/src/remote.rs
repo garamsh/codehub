@@ -199,7 +199,7 @@ impl Context {
     fn session(&self) -> Session<'_> {
         self.api.session(
             &self.base,
-            &self.token,
+            self.token.clone(),
             &self.organisation,
             &self.repository,
         )

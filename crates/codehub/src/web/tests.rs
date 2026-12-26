@@ -399,6 +399,10 @@ impl Harness {
     }
 
     async fn with_key(key: &str) -> Self {
+        Self::sealing(Sealer::from_key_text(key).unwrap()).await
+    }
+
+    async fn sealing(sealer: Sealer) -> Self {
         let issuer = Issuer::new();
         let issuer_url = serve(
             Router::new()
@@ -450,7 +454,7 @@ impl Harness {
             garam: Some("https://garam.test".to_owned()),
             lifetime: 43_200,
             issuer: client,
-            sessions: Sessions::new(Sealer::from_key_text(key).unwrap()),
+            sessions: Sessions::new(sealer),
             http: http.clone(),
             clock,
             refreshes: Refreshes::default(),
@@ -852,6 +856,10 @@ async fn does_not_forward_the_routes_it_keeps_back_or_a_path_not_in_normal_form(
         "/web/api/orgs/o%5c..",
         "/web/api/%2e%2e/runner",
         "/web/api/orgs/o/",
+        "/web/api/orgs\\..\\runner/jobs/held",
+        "/web/api/orgs\\..\\..\\metrics",
+        "/web/content/orgs/o/repos/r/files/x\\..\\..\\..\\..\\..\\..\\..\\metrics",
+        "/web/api/r%75nner/x",
     ] {
         assert_eq!(harness.raw_status(path, &cookie).await, 404, "{path}");
     }
@@ -866,6 +874,19 @@ async fn does_not_forward_the_routes_it_keeps_back_or_a_path_not_in_normal_form(
     );
     let forwarded = &locked(&harness.api.received)[received];
     assert_eq!(forwarded.uri, "/v1/orgs/o/repos?limit=5");
+}
+
+#[test]
+fn builds_no_api_url_that_parsing_moves_off_the_path_it_was_given() {
+    let api = "http://api.test:8080/base";
+    // The control: a path in normal form is the URL's path letter for letter, with its query.
+    assert_eq!(
+        super::routes::api_url(api, "orgs/o/repos", Some("limit=5")).map(String::from),
+        Some("http://api.test:8080/base/v1/orgs/o/repos?limit=5".to_owned())
+    );
+    for path in ["orgs\\..\\runner/jobs", "orgs/../../metrics", "orgs/./o"] {
+        assert_eq!(super::routes::api_url(api, path, None), None, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1156,4 +1177,147 @@ async fn writes_no_token_cookie_or_code_to_an_answer_a_log_or_a_url() {
             assert!(!text.contains(secret.as_str()), "{secret} in {text}");
         }
     }
+}
+
+#[tokio::test]
+async fn signing_out_forgets_what_a_refresh_gave_so_the_cookie_it_replaced_is_refused() {
+    let harness = Harness::start().await;
+    let first = harness.sign_in().await;
+    harness.ahead.store(250, Ordering::SeqCst);
+    let refreshed = harness.post("/auth/refresh", &first, ORIGIN).await;
+    let second = set_cookie(&refreshed, "__Host-codehub").unwrap();
+    // The control: within the minute, the replaced cookie gets the session the refresh made.
+    let again = harness.post("/auth/refresh", &first, ORIGIN).await;
+    assert_eq!(
+        set_cookie(&again, "__Host-codehub").as_deref(),
+        Some(second.as_str())
+    );
+
+    let out = harness.post("/auth/logout", &second, ORIGIN).await;
+    assert_eq!(out.status(), StatusCode::NO_CONTENT);
+    let after = harness.post("/auth/refresh", &first, ORIGIN).await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+    assert!(clears(&after, "__Host-codehub"));
+}
+
+#[tokio::test]
+async fn a_refresh_whose_browser_goes_away_still_uses_the_refresh_token_once() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    harness.ahead.store(250, Ordering::SeqCst);
+    *locked(&harness.issuer.refresh_delay) = Duration::from_millis(500);
+    // The browser gives up while the issuer is still answering.
+    let gone = tokio::time::timeout(
+        Duration::from_millis(100),
+        harness.post("/auth/refresh", &cookie, ORIGIN),
+    )
+    .await;
+    assert!(
+        gone.is_err(),
+        "the refresh answered before the browser went away"
+    );
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let next = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    assert_eq!(next.status(), StatusCode::NO_CONTENT);
+    assert!(set_cookie(&next, "__Host-codehub").is_some());
+    assert_eq!(harness.issuer.refresh_calls.load(Ordering::SeqCst), 1);
+}
+
+/// How the stand-in OpenBao answers a decryption.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decrypting {
+    Opens,
+    RefusesTheCiphertext,
+    Fails,
+}
+
+/// A stand-in OpenBao: a login, and Transit encryption that reverses the bytes behind a version
+/// prefix and decrypts as `decrypting` says.
+async fn openbao(decrypting: Arc<Mutex<Decrypting>>) -> Arc<jwt_signer::Transit> {
+    async fn login() -> axum::Json<Value> {
+        axum::Json(json!({ "auth": { "client_token": "t", "lease_duration": 3600 } }))
+    }
+    async fn encrypt(axum::Json(body): axum::Json<Value>) -> axum::Json<Value> {
+        let mut bytes = STANDARD
+            .decode(body["plaintext"].as_str().unwrap())
+            .unwrap();
+        bytes.reverse();
+        let ciphertext = format!("vault:v1:{}", STANDARD.encode(bytes));
+        axum::Json(json!({ "data": { "ciphertext": ciphertext } }))
+    }
+    async fn decrypt(
+        State(decrypting): State<Arc<Mutex<Decrypting>>>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> Response {
+        match *locked(&decrypting) {
+            Decrypting::RefusesTheCiphertext => {
+                return (StatusCode::BAD_REQUEST, "invalid ciphertext").into_response();
+            }
+            Decrypting::Fails => {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            Decrypting::Opens => {}
+        }
+        let text = body["ciphertext"].as_str().unwrap();
+        let mut bytes = STANDARD
+            .decode(text.strip_prefix("vault:v1:").unwrap())
+            .unwrap();
+        bytes.reverse();
+        axum::Json(json!({ "data": { "plaintext": STANDARD.encode(bytes) } })).into_response()
+    }
+    let url = serve(
+        Router::new()
+            .route("/v1/auth/kubernetes/login", post(login))
+            .route("/v1/transit/encrypt/codehub-web", post(encrypt))
+            .route("/v1/transit/decrypt/codehub-web", post(decrypt))
+            .with_state(decrypting),
+    )
+    .await;
+    let token_file = std::env::temp_dir().join(format!(
+        "codehub-web-openbao-{}-{}",
+        std::process::id(),
+        url.rsplit(':').next().unwrap()
+    ));
+    std::fs::write(&token_file, "service-account-token").unwrap();
+    jwt_signer::Transit::new(
+        reqwest::Client::new(),
+        jwt_signer::TransitSettings {
+            address: url,
+            mount: "transit".to_owned(),
+            auth_path: "kubernetes".to_owned(),
+            role: "codehub-web".to_owned(),
+            token_file,
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_cookie_transit_refuses_is_no_session_and_one_it_cannot_reach_keeps_its_cookie() {
+    let decrypting = Arc::new(Mutex::new(Decrypting::Opens));
+    let transit = openbao(Arc::clone(&decrypting)).await;
+    let harness = Harness::sealing(Sealer::Transit {
+        transit,
+        key: "codehub-web".to_owned(),
+    })
+    .await;
+    // The control: a cookie Transit opens is a session.
+    let opened = harness.sign_in().await;
+    assert_eq!(
+        harness.get("/auth/session", Some(&opened)).await.status(),
+        StatusCode::OK
+    );
+
+    let refused = harness.sign_in().await;
+    *locked(&decrypting) = Decrypting::RefusesTheCiphertext;
+    let answer = harness.get("/auth/session", Some(&refused)).await;
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    assert!(clears(&answer, "__Host-codehub"));
+
+    *locked(&decrypting) = Decrypting::Opens;
+    let unreached = harness.sign_in().await;
+    *locked(&decrypting) = Decrypting::Fails;
+    let answer = harness.get("/auth/session", Some(&unreached)).await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!clears(&answer, "__Host-codehub"));
 }

@@ -498,6 +498,20 @@ impl Refreshes {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(digest)
     }
+
+    /// Forgets every use whose outcome holds `refresh_token`, so that a cookie it replaced is not
+    /// answered with that outcome again.
+    fn forget_giving(&self, refresh_token: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, refreshing| {
+                !matches!(
+                    refreshing.outcome.get(),
+                    Some(Renewal::Renewed { refresh_token: Some(given), .. }) if given == refresh_token
+                )
+            });
+    }
 }
 
 /// Renews the session where its access token is about to expire, using its refresh token once.
@@ -520,10 +534,19 @@ async fn refresh(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
         return signed_out();
     };
     let refreshing = web.refreshes.entry(digest(&refresh_token), now);
-    let outcome = refreshing
-        .outcome
-        .get_or_try_init(|| renew(&web, session, refresh_token))
-        .await;
+    // The use runs to its end apart from the request, so that a browser that goes away mid-way
+    // does not leave the next request to use the same refresh token again.
+    let using = {
+        let web = Arc::clone(&web);
+        tokio::spawn(async move {
+            refreshing
+                .outcome
+                .get_or_try_init(|| renew(&web, session, refresh_token))
+                .await
+                .cloned()
+        })
+    };
+    let outcome = using.await.unwrap_or(Err(NotRenewed::Unavailable));
     match outcome {
         Ok(Renewal::Renewed {
             sealed, max_age, ..
@@ -531,7 +554,7 @@ async fn refresh(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
             StatusCode::NO_CONTENT,
             [(
                 header::SET_COOKIE,
-                set_cookie(SESSION_COOKIE, sealed, *max_age),
+                set_cookie(SESSION_COOKIE, &sealed, max_age),
             )],
         )
             .into_response(),
@@ -599,6 +622,7 @@ async fn logout(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
                 web.issuer.revoke(renewed).await;
             }
         }
+        web.refreshes.forget_giving(&refresh_token);
         web.issuer.revoke(&refresh_token).await;
     }
     (
@@ -632,7 +656,8 @@ async fn session(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
 }
 
 /// The segments of `path`, a path as the request wrote it, where it is in normal form: no empty
-/// segment, no `.` or `..`, and no percent-encoded `/`, `\` or `.`.
+/// segment, no `.` or `..`, no `\`, which a URL parser reads as `/`, and no percent-encoded
+/// `/`, `\` or `.`.
 fn normal_segments(path: &str) -> Option<Vec<&str>> {
     let segments: Vec<&str> = path.split('/').collect();
     let normal = segments.iter().all(|segment| {
@@ -640,11 +665,36 @@ fn normal_segments(path: &str) -> Option<Vec<&str>> {
         !segment.is_empty()
             && *segment != "."
             && *segment != ".."
+            && !segment.contains('\\')
             && !lower.contains("%2f")
             && !lower.contains("%5c")
             && !lower.contains("%2e")
     });
     normal.then_some(segments)
+}
+
+/// `segment` with its percent-encoded bytes decoded, so that `r%75nner` reads `runner`.
+fn percent_decoded(segment: &str) -> String {
+    let mut decoded = Vec::with_capacity(segment.len());
+    let mut rest = segment.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = (byte == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(value) => {
+                decoded.push(value);
+                rest = tail.get(2..).unwrap_or_default();
+            }
+            None => {
+                decoded.push(byte);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// The request's path after `prefix`, as it wrote it, where it is in normal form.
@@ -653,12 +703,18 @@ fn path_under<'a>(request: &'a Request, prefix: &str) -> Option<(&'a str, Vec<&'
     normal_segments(path).map(|segments| (path, segments))
 }
 
-/// The URL of `/v1/<path>` with the request's query.
-fn api_url(web: &Web, path: &str, request: &Request) -> String {
-    match request.uri().query() {
-        Some(query) => format!("{}/v1/{path}?{query}", web.api),
-        None => format!("{}/v1/{path}", web.api),
-    }
+/// The URL of `/v1/<path>` under `api` with `query`, where the URL as parsed names that path
+/// letter for letter; none where parsing it would send the request elsewhere.
+pub(super) fn api_url(api: &str, path: &str, query: Option<&str>) -> Option<reqwest::Url> {
+    let url = match query {
+        Some(query) => format!("{api}/v1/{path}?{query}"),
+        None => format!("{api}/v1/{path}"),
+    };
+    let base = reqwest::Url::parse(api).ok()?;
+    let intended = format!("{}/v1/{path}", base.path().trim_end_matches('/'));
+    reqwest::Url::parse(&url)
+        .ok()
+        .filter(|parsed| parsed.path() == intended)
 }
 
 /// Forwards `/web/api/<path>` to `/v1/<path>` with the person's token.
@@ -675,15 +731,17 @@ async fn forward(State(web): State<Arc<Web>>, request: Request) -> Response {
     };
     if segments
         .first()
-        .is_none_or(|first| UNFORWARDED.contains(first))
+        .is_none_or(|first| UNFORWARDED.contains(&percent_decoded(first).as_str()))
     {
         return text(StatusCode::NOT_FOUND, "no such route");
     }
+    let Some(url) = api_url(&web.api, path, request.uri().query()) else {
+        return text(StatusCode::NOT_FOUND, "no such route");
+    };
     let session = match current(&web, request.headers()).await {
         Ok(session) => session,
         Err(none) => return none.into_response(),
     };
-    let url = api_url(&web, path, &request);
     let mut forwarded = web
         .http
         .request(method, url)
@@ -752,13 +810,16 @@ async fn content(State(web): State<Arc<Web>>, request: Request) -> Response {
     if !matches!(segments.as_slice(), ["orgs", _, "repos", _, "files", _, ..]) {
         return text(StatusCode::NOT_FOUND, "no such route");
     }
+    let Some(url) = api_url(&web.api, path, request.uri().query()) else {
+        return text(StatusCode::NOT_FOUND, "no such route");
+    };
     let session = match current(&web, request.headers()).await {
         Ok(session) => session,
         Err(none) => return none.into_response(),
     };
     let answer = web
         .http
-        .get(api_url(&web, path, &request))
+        .get(url)
         .bearer_auth(&session.access_token)
         .header(header::ACCEPT, "application/json")
         .send()

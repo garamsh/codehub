@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use common::TestDatabase;
 use login::domain::provider::code_challenge::CodeChallenge;
-use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
+use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest, DeviceState};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
+use login::domain::provider::user_code::UserCode;
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use login_adapter_postgres::PostgresGrantStore;
 use sqlx::{Connection, Executor, PgConnection};
@@ -556,6 +557,60 @@ async fn an_expired_grant_is_forgotten_with_its_tokens_when_the_next_grant_is_cr
     assert!(
         store
             .access_token(&SecretHash::of("access-new"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_pending_authorization_is_found_by_its_user_code_until_it_is_decided_or_expires() {
+    let (store, _database) = store().await;
+    store
+        .put_device_authorization(&device("device-1", "BCDFGHJK"), NOW)
+        .await
+        .unwrap();
+    store
+        .put_device_authorization(&device("device-2", "CDFGHJKL"), NOW)
+        .await
+        .unwrap();
+    let code: UserCode = "BCDFGHJK".parse().unwrap();
+    let other: UserCode = "CDFGHJKL".parse().unwrap();
+
+    let found = store
+        .pending_device_authorization(&code, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        Some(DeviceRequest {
+            user_code: code,
+            client_id: device("device-1", "BCDFGHJK").client_id,
+            scope: device("device-1", "BCDFGHJK").scope,
+        })
+    );
+    assert_eq!(
+        store
+            .pending_device_authorization(&"DFGHJKLM".parse().unwrap(), NOW)
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        store.pending_device_authorization(&other, NOW + 600).await,
+        Ok(None)
+    );
+    store
+        .decide_device_authorization(&code, Decision::Deny, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.pending_device_authorization(&code, NOW).await,
+        Ok(None)
+    );
+    // The control: the other, undecided, is still found before it expires.
+    assert!(
+        store
+            .pending_device_authorization(&other, NOW + 599)
             .await
             .unwrap()
             .is_some()

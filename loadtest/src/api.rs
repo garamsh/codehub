@@ -56,7 +56,7 @@ impl Api {
     pub const fn session<'a>(
         &'a self,
         base: &'a str,
-        token: &'a str,
+        token: String,
         organisation: &'a str,
         repository: &'a str,
     ) -> Session<'a> {
@@ -160,7 +160,7 @@ pub fn address(bytes: &[u8]) -> String {
 pub struct Session<'a> {
     api: &'a Api,
     base: &'a str,
-    token: &'a str,
+    token: String,
     organisation: &'a str,
     repository: &'a str,
 }
@@ -176,7 +176,7 @@ impl Session<'_> {
     /// Sends a request to the API; `None` where it got no answer.
     async fn send(&self, request: RequestBuilder) -> Option<Response> {
         self.api.requests.fetch_add(1, Ordering::Relaxed);
-        request.bearer_auth(self.token).send().await.ok()
+        request.bearer_auth(&self.token).send().await.ok()
     }
 
     /// Moves bytes the way `grant` says, with no token; `body` is what an upload sends.

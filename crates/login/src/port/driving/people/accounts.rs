@@ -7,6 +7,7 @@ use std::fmt;
 use crate::domain::people::attempt::RecoverySource;
 use crate::domain::people::person::{InvalidName, Person};
 use crate::domain::people::recovery_code::RecoveryCode;
+use crate::domain::provider::device::DeviceRequest;
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::Secret;
 use crate::port::driven::people::people_store::PeopleStoreError;
@@ -78,6 +79,22 @@ pub trait People: Send + Sync {
     ///
     /// [`PeopleError::Store`] where the store fails.
     async fn sign_out(&self, session: &str) -> Result<(), PeopleError>;
+
+    /// What the pending device authorization of `user_code` asks, for the person signed in by
+    /// `session` to see before deciding it. A code that names one is not counted against the
+    /// person's limit, as a decision is not; one that names none is.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleError::NotSignedIn`], [`PeopleError::TooManyAttempts`] where the person tried too
+    /// many user codes lately, [`PeopleError::UnknownCode`] where no pending authorization has the
+    /// code, and [`PeopleError::Store`].
+    async fn device_request(
+        &self,
+        session: &str,
+        user_code: &str,
+        now: i64,
+    ) -> Result<DeviceRequest, PeopleError>;
 
     /// Approves, or where `approve` is false denies, the device authorization of `user_code` on
     /// behalf of the person signed in by `session`, whose tokens it then names. A recorded decision
