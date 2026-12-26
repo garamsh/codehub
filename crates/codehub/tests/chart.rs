@@ -354,6 +354,33 @@ fn serves_the_npm_registries_where_the_public_url_is_given() {
 }
 
 #[test]
+fn refuses_the_runners_client_credentials_values_by_name_and_a_runner_without_an_svid() {
+    // The control: a runner naming itself by its SVID renders.
+    assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
+    for (set, what) in [
+        (
+            "runner.tokenEndpoint=\"https://idp.example.com/token\"",
+            "runner.tokenEndpoint is no longer a value",
+        ),
+        (
+            "runner.clientId=\"runner\"",
+            "runner.clientId is no longer a value",
+        ),
+        (
+            "runner.clientSecretSecret={\"name\":\"runner\"}",
+            "runner.clientSecretSecret is no longer a value",
+        ),
+        (
+            "runner.spiffe.enabled=false",
+            "runner.spiffe.enabled is required",
+        ),
+    ] {
+        let refusal = helm(&["-f", RUNNER_SPIFFE, "--set-json", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+#[test]
 fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
     // The control: the values render.
     assert!(helm(&[]).is_ok());
@@ -374,17 +401,27 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
 }
 
 /// The values that render the runner Deployment and its KEDA scaler for the pool `builders` of
-/// `acme`, with runners of four jobs each.
+/// `acme`, with runners of four jobs each naming themselves by their SVIDs.
 #[cfg(test)]
-const KEDA: [&str; 18] = [
+const KEDA: [&str; 28] = [
     "--set",
     "runner.enabled=true",
     "--set",
-    "runner.tokenEndpoint=https://idp.example.com/token",
+    "runnerApi.mtls.enabled=true",
     "--set",
-    "runner.clientId=runner",
+    "runnerApi.mtls.trustDomain=example.org",
     "--set",
-    "runner.clientSecretSecret.name=runner",
+    "runnerApi.mtls.svidSecret.name=runner-api-svid",
+    "--set",
+    "runnerApi.mtls.bundleConfigMap.name=spiffe-bundle",
+    "--set",
+    "runner.spiffe.enabled=true",
+    "--set",
+    "runner.spiffe.svidSecret.name=runner-svid",
+    "--set",
+    "runner.spiffe.bundleConfigMap.name=spiffe-bundle",
+    "--set",
+    "runner.spiffe.serverSpiffeId=spiffe://example.org/codehub/runner-api",
     "--set",
     "runner.maxJobs=4",
     "--set",
@@ -1304,7 +1341,6 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
         variable(env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
         Some("/etc/codehub/spiffe/svid/svid.pem")
     );
-    assert_eq!(variable(env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
     assert!(
         mounts(runner).contains(&(
             "spiffe-svid".to_owned(),

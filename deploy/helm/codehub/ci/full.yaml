@@ -15,6 +15,12 @@ api:
   service: {type: NodePort, port: 8080, nodePort: 30080}
 runnerApi:
   autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 60}
+  mtls:
+    enabled: true
+    trustDomain: example.org
+    svidSecret: {name: runner-api-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+    orgs: ["spiffe://example.org/runner/=acme"]
 worker:
   podDisruptionBudget: {enabled: true, minAvailable: null, maxUnavailable: 1}
   autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 2, targetCPUUtilizationPercentage: 70}
@@ -37,9 +43,11 @@ registry:
   keySecret: {name: registry-key}
 runner:
   enabled: true
-  tokenEndpoint: https://idp.example.com/token
-  clientId: runner
-  clientSecretSecret: {name: runner, key: client-secret}
+  spiffe:
+    enabled: true
+    svidSecret: {name: runner-svid}
+    bundleConfigMap: {name: spiffe-bundle}
+    serverSpiffeId: spiffe://example.org/codehub/runner-api
 keda:
   enabled: true
   pool: {organisation: acme, name: builders}

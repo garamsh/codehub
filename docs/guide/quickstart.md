@@ -186,7 +186,9 @@ The output below was produced on 2026-11-12 from the commit `ccd033a216e799dd232
 
 ### Run `codehub` federated
 
-Stop the standalone `codehub` first if it still runs, then create a separate database and start the server from the repository root:
+Stop the standalone `codehub` first if it still runs, then create a separate database and start the server from the repository root.
+
+`codehub` authenticates to the decision point by `private_key_jwt` alone and holds no shared secret (ADR 0124), and the services of `compose.yaml` hold no token endpoint for it: each test starts one of its own, with a key made in memory (`crates/test-support/src/token_endpoint.rs`). This run needs a token endpoint of yours that takes the assertions of the key in `CODEHUB_AUTHZEN_KEY_FILE`, for the client `codehub-{organisation}`; the four placeholders below are its settings. How the walkthrough gets one is #587. Until then `make test` runs this mode, in `crates/codehub/tests/external.rs` and `e2e/tests/federated.rs`.
 
 ```sh
 docker compose --env-file dev/test.env exec postgres createdb -U codehub federated
@@ -206,9 +208,10 @@ export CODEHUB_INTROSPECTION_ISSUER=$CODEHUB_TEST_KEYCLOAK_ISSUER
 export CODEHUB_INTROSPECTION_AUDIENCE=$CODEHUB_TEST_KEYCLOAK_AUDIENCE
 export CODEHUB_AUTHORISATION=authzen
 export CODEHUB_AUTHZEN_URL=$CODEHUB_TEST_AUTHZEN_URL
-export CODEHUB_AUTHZEN_TOKEN_ENDPOINT=$CODEHUB_TEST_KEYCLOAK_ISSUER/protocol/openid-connect/token
-export CODEHUB_AUTHZEN_CLIENT_ID=$CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID
-export CODEHUB_AUTHZEN_CLIENT_SECRET=$CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET
+export CODEHUB_AUTHZEN_TOKEN_ENDPOINT=<your token endpoint>
+export CODEHUB_AUTHZEN_CLIENT_ID='codehub-{organisation}'
+export CODEHUB_AUTHZEN_KEY_FILE=<your PEM PKCS#8 key>
+export CODEHUB_AUTHZEN_ISSUER=<the token endpoint's issuer identifier>
 target/debug/codehub
 ```
 
@@ -218,7 +221,7 @@ The first line of output is the same as in the standalone run:
 codehub listening on 127.0.0.1:8080
 ```
 
-The audience is `codehub`: Keycloak puts it in the `aud` claim of the tokens of the client `codehub-test`, and introspection accepts only tokens issued for it. The `codehub-authzen` client is the one `codehub` authenticates as to reach Cerbos.
+The audience is `codehub`: Keycloak puts it in the `aud` claim of the tokens of the client `codehub-test`, and introspection accepts only tokens issued for it.
 
 ### Use `ch` with a token file
 
@@ -299,7 +302,7 @@ exit 0
 
 The output below was produced on 2026-11-13 from the commit `76660678f22722c791083986a3b82208c5561ff8` plus this file's change, except step 6, produced on 2026-11-14 from the commit `972693a32fd6f8e3eb0f4e55878a295b4b8d35d7` plus this change; changeset identifiers contain a timestamp, so yours differ, and every other line is the same. Cerbos reads `dev/cerbos/policies` when it starts, so a `make services` started before the policy granted `administer_runners` answers `ch: the action is not allowed` to step 1 until the services are started again.
 
-A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
+A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way is the runner's X.509-SVID over SPIFFE mTLS (`docs/guide/deployment.md`, SPIFFE mTLS); the runner keeps no client secret (ADR 0124).
 
 1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). A registration names bob's principal by its id, which `GET /v1/principal` answers for a token of bob's, here one from the same password grant as step 2's (ADR 0091; the id below was written by hand when principal ids were added, and differs per server):
 

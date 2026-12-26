@@ -26,9 +26,10 @@ async fn reaches(server: &TlsServer, pinned: Option<&str>) -> bool {
     let client = TokenClient::new(
         &format!("{}/token", server.url),
         None,
-        Authentication::ClientSecret {
-            client_id: "codehub".to_owned(),
-            client_secret: "secret".to_owned(),
+        Authentication::PrivateKeyJwt {
+            client_id_template: "codehub-{organisation}".to_owned(),
+            signer: test_support::signer(&test_support::signing_key()),
+            issuer: server.url.clone(),
         },
         ca.as_ref(),
         Duration::from_secs(10),

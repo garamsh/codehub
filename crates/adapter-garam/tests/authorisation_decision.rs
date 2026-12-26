@@ -67,24 +67,6 @@ fn principal_of(issuer: &str, subject: &str) -> Caller {
     ))
 }
 
-/// A token client for `token_endpoint` that authenticates as `client_id` with `secret`.
-#[cfg(test)]
-fn secret_tokens(token_endpoint: &str, client_id: &str, secret: &str) -> Arc<TokenClient> {
-    Arc::new(
-        TokenClient::new(
-            token_endpoint,
-            None,
-            Authentication::ClientSecret {
-                client_id: client_id.to_owned(),
-                client_secret: secret.to_owned(),
-            },
-            None,
-            Duration::from_secs(10),
-        )
-        .unwrap(),
-    )
-}
-
 /// What a stub answers: a status line and a JSON body.
 #[cfg(test)]
 type Reply = (&'static str, String);
@@ -119,20 +101,6 @@ impl Stub {
             }
         });
         Self { url, requests }
-    }
-
-    fn adapter(&self) -> GrnAuthorisationDecision {
-        GrnAuthorisationDecision::new(
-            &self.url,
-            secret_tokens(
-                &format!("{}/token", self.url),
-                "resource-client",
-                "resource-secret",
-            ),
-            None,
-            Duration::from_secs(10),
-        )
-        .unwrap()
     }
 
     /// The requests received at `route`, as text.
@@ -978,28 +946,6 @@ async fn fails_as_a_server_error_on_any_other_refusal_of_a_token_request() {
         );
         assert!(stub.requests_to("/access/v1/evaluation").is_empty());
     }
-
-    // `unauthorized_client` denies only where the client is one per organisation: with a client
-    // secret it is a server error.
-    let stub = Stub::start(|request| {
-        if request.starts_with("POST /token ") {
-            (
-                "400 Bad Request",
-                json!({"error": "unauthorized_client"}).to_string(),
-            )
-        } else {
-            decision_reply(true)
-        }
-    })
-    .await;
-    let decided = stub
-        .adapter()
-        .decide(&user(), Action::Read, &repository("acme", "app"))
-        .await;
-    assert!(
-        matches!(decided, Err(AuthorisationError::Backend(_))),
-        "{decided:?}"
-    );
 }
 
 #[tokio::test]

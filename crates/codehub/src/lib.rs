@@ -384,15 +384,15 @@ fn verifier(
 /// The adapters the authorisation mode selects: the decision point, and where directory changes go.
 type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 
-/// The token client and the signer of its assertions, none where it authenticates by a secret.
-type TokenClientAndSigner = (Arc<TokenClient>, Option<Arc<dyn Signer>>);
+/// The token client and the signer of its assertions.
+type TokenClientAndSigner = (Arc<TokenClient>, Arc<dyn Signer>);
 
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
 ///
-/// Returns the signer of its assertions beside it, none where it authenticates by a secret, so
-/// that the role publishing the signer's keys shares it.
+/// Returns the signer of its assertions beside it, so that the role publishing the signer's keys
+/// shares it.
 fn token_client(
     token_endpoint: &str,
     audience: Option<String>,
@@ -400,32 +400,16 @@ fn token_client(
     ca: Option<&PinnedCa>,
     timeout: Duration,
 ) -> Result<TokenClientAndSigner, Error> {
-    let (authentication, signer) = match authentication {
-        ClientAuthentication::Secret {
-            client_id,
-            client_secret,
-        } => (
-            Authentication::ClientSecret {
-                client_id,
-                client_secret,
-            },
-            None,
-        ),
-        ClientAuthentication::Assertion {
-            client_id_template,
-            issuer,
-            signer,
-        } => {
-            let signer = signer_of(signer, timeout)?;
-            (
-                Authentication::PrivateKeyJwt {
-                    client_id_template,
-                    signer: Arc::clone(&signer),
-                    issuer,
-                },
-                Some(signer),
-            )
-        }
+    let ClientAuthentication {
+        client_id_template,
+        issuer,
+        signer,
+    } = authentication;
+    let signer = signer_of(signer, timeout)?;
+    let authentication = Authentication::PrivateKeyJwt {
+        client_id_template,
+        signer: Arc::clone(&signer),
+        issuer,
     };
     let tokens = TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
         .map(Arc::new)
@@ -524,13 +508,13 @@ fn grn_decider(
 }
 
 /// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
-/// the signer of the token client's assertions where it has one.
+/// the signer of the token client's assertions.
 fn authzen(
     mode: AuthzenMode<'_>,
     audience: Option<String>,
     evaluations: bool,
     timeout: Duration,
-) -> Result<(Selected, Option<Arc<dyn Signer>>), Error> {
+) -> Result<(Selected, Arc<dyn Signer>), Error> {
     let (tokens, signer) = token_client(
         mode.token_endpoint,
         audience,
@@ -1223,12 +1207,15 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 ),
                 None,
             ),
-            AuthorisationMode::Authzen(mode) => authzen(
-                *mode,
-                serving.client.authzen_audience.clone(),
-                serving.authorisation.authzen_evaluations,
-                timing.authzen_timeout(),
-            )?,
+            AuthorisationMode::Authzen(mode) => {
+                let (selected, signer) = authzen(
+                    *mode,
+                    serving.client.authzen_audience.clone(),
+                    serving.authorisation.authzen_evaluations,
+                    timing.authzen_timeout(),
+                )?;
+                (selected, Some(signer))
+            }
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
     // The grants the user API answers are signed for the address its clients reach the store at,

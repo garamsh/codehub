@@ -366,12 +366,10 @@ runner:
     limits: {memory: 2Gi}
   # The server's base URL; the chart's runner-api Service where empty.
   server: ""
-  # The OAuth client-credentials grant: the token endpoint, the client id and the Secret holding the client secret.
-  tokenEndpoint: ""
-  clientId: ""
-  clientSecretSecret: {name: "", key: client-secret}
-  # In place of the grant above, the pod's X.509-SVID, presented to runner-api's mTLS port
-  # (runnerApi.mtls, ADR 0093). The runner is registered with `ch runner register --spiffe-id`.
+  # The pod's X.509-SVID, presented to runner-api's mTLS port (runnerApi.mtls, ADR 0093), the one
+  # way the chart's runner names itself: it keeps no client secret (ADR 0124), so a runner with
+  # runner.spiffe.enabled false is refused. The runner is registered with
+  # `ch runner register --spiffe-id`.
   # The server is then the runner-api Service's mTLS port where runner.server is empty, and jobs
   # reach its http port, since the mTLS port answers no job agent.
   spiffe:

@@ -3,12 +3,11 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use clap::Parser;
 use codehub_runner::Config;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match codehub_runner::run(Config::parse()).await {
+    match codehub_runner::run(Config::from_args()).await {
         Ok(code) => code,
         Err(error) => {
             // Nowhere left to report a failed stderr write.

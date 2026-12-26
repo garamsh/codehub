@@ -12,6 +12,7 @@ oauth-client = { path = "../oauth-client" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+jwt-signer = { path = "../jwt-signer" }
 test-support = { path = "../test-support" }
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "sync"] }
 
