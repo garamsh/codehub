@@ -648,7 +648,9 @@ impl View {
     ///
     /// A path back at the base's content is sent as a restore, a path gone that the base lacks
     /// likewise, and one gone that the base holds as a deletion. A recorded path that a rule now
-    /// ignores is no longer scanned, so it is gone and the base lacks it: a restore.
+    /// ignores is no longer scanned, so it is gone and the base lacks it: a restore. A recorded
+    /// path the layout rules hold back for its name, as a view opened before them recorded
+    /// `.git/config`, is not scanned either and is no change: it is only no longer recorded.
     #[must_use]
     pub fn plan(&self, current: BTreeMap<String, Entry>) -> Plan {
         let mut changes = Vec::new();
@@ -669,7 +671,7 @@ impl View {
         }
         let recorded = current;
         for path in self.recorded.keys() {
-            if recorded.contains_key(path) {
+            if recorded.contains_key(path) || held_for_its_name(Path::new(path)) {
                 continue;
             }
             changes.push(if self.base_files.contains_key(path) {
@@ -794,6 +796,28 @@ mod tests {
                 ("l", Kind::Symlink, address(b"d")),
             ]
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_view_that_recorded_a_place_now_held_back_for_its_name_sends_no_change_of_it() {
+        let root = std::env::temp_dir().join(format!("ch-plan-git-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), "hooks").unwrap();
+        // As a view opened before the layout rules recorded it, beside a file the user removed.
+        let files = [(".git/config", "hooks"), ("gone", "base")];
+        let mut view = view(&files, &files);
+        view.root.clone_from(&root);
+
+        let plan = view.plan(view.scan(&rules(&[])).unwrap());
+        // The control: the removed file is still sent as a deletion.
+        assert_eq!(
+            plan.changes,
+            [SnapshotChange::Delete {
+                path: "gone".into()
+            }]
+        );
+        assert!(plan.recorded.is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -290,7 +290,8 @@ impl LocalExecutor {
 
     /// Lays the job's files out into `dir`, and its run's caches at their paths, and says which
     /// were held back, and why: an entry not safe to write is skipped and the rest laid out
-    /// (ADR 0112).
+    /// (ADR 0112). A check's files under one of its cache paths are its cache's, laid out by a
+    /// cache's rules after that path.
     async fn fetch_all(
         &self,
         job: &Job,
@@ -300,7 +301,17 @@ impl LocalExecutor {
         let mut made = Made::default();
         let mut held = Vec::new();
         for file in &job.files {
-            let fetched = self.fetch(job, file, dir, dir, entry::lay_out, &mut made, counts);
+            let cache = job
+                .caches
+                .iter()
+                .find(|cache| file.path.as_path().starts_with(cache.as_path()));
+            let rule = match cache {
+                Some(cache) if job.run.is_none() => {
+                    Rule::UnderCache(cache.as_path().components().count())
+                }
+                Some(_) | None => Rule::Tree,
+            };
+            let fetched = self.fetch(job, file, dir, dir, rule, &mut made, counts);
             if let Some(why) = fetched.await? {
                 held.push((file.path.clone(), why));
             }
@@ -323,9 +334,7 @@ impl LocalExecutor {
                 })?;
             made.add(dir, &base);
             for file in &cache.files {
-                // The cache's own `.git` entries are laid out (`entry::lay_out_in_cache`).
-                let rule = entry::lay_out_in_cache;
-                let fetched = self.fetch(job, file, dir, &base, rule, &mut made, counts);
+                let fetched = self.fetch(job, file, dir, &base, Rule::Cache, &mut made, counts);
                 if let Some(why) = fetched.await? {
                     let path = format!("{}/{}", cache.path, file.path);
                     let path = path
@@ -381,7 +390,7 @@ impl LocalExecutor {
             (false, true) => Kind::Executable,
             (false, false) => Kind::File,
         };
-        if let Layout::HoldBack(why) = rule(&parts, kind, None) {
+        if let Layout::HoldBack(why) = rule.lay_out(&parts, kind, None) {
             return Ok(Some(why));
         }
         if matches!(place(base, path).await?, Place::Linked) {
@@ -452,7 +461,7 @@ impl LocalExecutor {
             );
         }
         let bytes = read.map_err(|error| download_failed(path, &error))?;
-        if let Layout::HoldBack(why) = rule(parts, Kind::Link, Some(&bytes)) {
+        if let Layout::HoldBack(why) = rule.lay_out(parts, Kind::Link, Some(&bytes)) {
             return Ok(Some(why));
         }
         tokio::fs::symlink(OsStr::from_bytes(&bytes), target)
@@ -949,9 +958,37 @@ impl Made {
     }
 }
 
-/// The layout rules an entry is laid out by: the tree's, [`entry::lay_out`], or a cache's,
-/// [`entry::lay_out_in_cache`].
-type Rule = fn(&[&[u8]], Kind, Option<&[u8]>) -> Layout;
+/// The layout rules an entry is laid out by (ADR 0112).
+#[derive(Clone, Copy)]
+enum Rule {
+    /// The tree's, [`entry::lay_out`].
+    Tree,
+    /// A cache's, [`entry::lay_out_in_cache`], for an entry whose parts are from its cache's path.
+    Cache,
+    /// A cache's for an entry whose parts are from the job's root, the first so many of them a
+    /// cache path: the tree's for those, and a cache's for the whole path, so that its length and
+    /// a link's target are judged from the job's root.
+    UnderCache(usize),
+}
+
+impl Rule {
+    /// What becomes of the entry at `parts`, of `kind`, holding `target` where it is a link.
+    fn lay_out(self, parts: &[&[u8]], kind: Kind, target: Option<&[u8]>) -> Layout {
+        match self {
+            Self::Tree => entry::lay_out(parts, kind, target),
+            Self::Cache => entry::lay_out_in_cache(parts, kind, target),
+            Self::UnderCache(depth) => {
+                let cache = parts.get(..depth).unwrap_or(parts);
+                match entry::lay_out(cache, Kind::Folder, None) {
+                    Layout::HoldBack(why) => Layout::HoldBack(why),
+                    Layout::Write(_) | Layout::Folder | Layout::EmptyDirectory => {
+                        entry::lay_out_in_cache(parts, kind, target)
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Why a file is not written where a link stands in the way.
 const THROUGH_A_LINK: &str = "a directory on its way is a symbolic link";

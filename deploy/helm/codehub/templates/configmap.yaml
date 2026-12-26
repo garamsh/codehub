@@ -38,13 +38,26 @@ data:
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem
   {{- end }}
-  {{- if eq (include "codehub.transit" .) "true" }}
+  {{- if eq (include "codehub.authzenTransit" .) "true" }}
   CODEHUB_AUTHZEN_SIGNER: transit
   CODEHUB_AUTHZEN_TRANSIT_KEY: {{ required "authzen.transitKey is required where authzen.signer is transit" .Values.authzen.transitKey | quote }}
-  CODEHUB_TRANSIT_ADDR: {{ required "transit.addr is required where authzen.signer is transit" .Values.transit.addr | quote }}
+  {{- end }}
+  {{- if eq (include "codehub.jobToken" .) "true" }}
+  CODEHUB_JOB_TOKEN_ISSUER: {{ .Values.jobToken.issuer | quote }}
+  CODEHUB_JOB_TOKEN_AUDIENCE: {{ required "jobToken.audience is required where jobToken.issuer is given" .Values.jobToken.audience | quote }}
+  CODEHUB_JOB_TOKEN_LIFETIME_SECONDS: {{ .Values.jobToken.lifetimeSeconds | int64 | quote }}
+  CODEHUB_JOB_TOKEN_SIGNER: {{ .Values.jobToken.signer | quote }}
+  {{- if eq .Values.jobToken.signer "transit" }}
+  CODEHUB_JOB_TOKEN_TRANSIT_KEY: {{ required "jobToken.transitKey is required where jobToken.signer is transit" .Values.jobToken.transitKey | quote }}
+  {{- else }}
+  CODEHUB_JOB_TOKEN_KEY_FILE: /etc/codehub/job-token/key.pem
+  {{- end }}
+  {{- end }}
+  {{- if eq (include "codehub.transit" (dict "root" . "command" "")) "true" }}
+  CODEHUB_TRANSIT_ADDR: {{ required "transit.addr is required where a signer is transit" .Values.transit.addr | quote }}
   CODEHUB_TRANSIT_MOUNT: {{ .Values.transit.mount | quote }}
   CODEHUB_TRANSIT_AUTH_PATH: {{ .Values.transit.authPath | quote }}
-  CODEHUB_TRANSIT_ROLE: {{ required "transit.role is required where authzen.signer is transit" .Values.transit.role | quote }}
+  CODEHUB_TRANSIT_ROLE: {{ required "transit.role is required where a signer is transit" .Values.transit.role | quote }}
   {{- if .Values.transit.caSecret.name }}
   CODEHUB_TRANSIT_CA_FILE: /etc/codehub/transit-ca/ca.crt
   {{- end }}
