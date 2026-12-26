@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 
-use crate::api::{ApiError, JobApi};
+use crate::api::{ApiError, IdentityAnswer, JobApi};
 
 /// The variable that names the file holding the command's identity token.
 pub const IDENTITY_TOKEN_FILE: &str = "CODEHUB_ID_TOKEN_FILE";
@@ -182,16 +182,31 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The identity token `api` issues, or none where it issues none to this job.
+/// The identity token `api` issues, or none where it issues none to this job, logging the
+/// server's reason in one line where it refuses this job one.
 ///
 /// # Errors
 ///
 /// The [`ApiError`] of a call that failed beyond its retries.
 pub(crate) async fn fetch(api: &JobApi) -> Result<Option<IdentityToken>, ApiError> {
-    api.identity_token()
-        .await?
-        .map(IdentityToken::try_from)
-        .transpose()
+    match api.identity_token().await? {
+        IdentityAnswer::Token(value) => IdentityToken::try_from(value).map(Some),
+        IdentityAnswer::Absent => Ok(None),
+        IdentityAnswer::Refused(reason) => {
+            eprintln!("{}", refused_line(&reason));
+            Ok(None)
+        }
+    }
+}
+
+/// The one line the agent logs where the server gives a job no identity token, naming the reason
+/// it gave (lead decision of 2026-12-26 on issue #575). A refusal carries no token, so none is in
+/// it.
+fn refused_line(reason: &str) -> String {
+    format!(
+        "job-agent: the server gives this job no identity token ({reason}); running its command \
+         without one"
+    )
 }
 
 /// Writes a new token to `file` each time half the lifetime of the last one has passed, starting
@@ -227,6 +242,18 @@ pub(crate) async fn renew(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_logged_on_one_line_naming_the_servers_reason() {
+        let line = refused_line("job 7's check is in a folder whose name is not UTF-8");
+
+        assert!(
+            line.contains("job 7's check is in a folder whose name is not UTF-8"),
+            "{line}"
+        );
+        assert!(line.contains("without one"), "{line}");
+        assert!(!line.contains('\n'), "{line}");
+    }
 
     fn jwt(claims: &str) -> String {
         format!(

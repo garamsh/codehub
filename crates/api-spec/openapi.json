@@ -7775,7 +7775,7 @@
         "$ref": "#/components/schemas/Repository"
       },
       "Repository": {
-        "description": "A repository: its name and its identity.",
+        "description": "A repository: its name and its identity. Fields may be added later; a client ignores those it does not know.",
         "type": "object",
         "required": [
           "name",

@@ -1,7 +1,8 @@
 {{- /*
 The Gateway API counterpart of ingress.yaml: the runner routes to runner-api, the rest of /v1/ to
-api, /.well-known/jwks.json exactly to api (ADR 0068), and /v2/ to the registry. Nothing else
-outside /v1/ and /v2/ is routed, so /metrics, /healthz and /readyz, which the api serves
+api, /.well-known/jwks.json exactly to api (ADR 0068), /.well-known/job-jwks.json and
+/.well-known/openid-configuration exactly to api where check jobs' identity tokens are on
+(ADR 0122), and /v2/ to the registry. Nothing else outside /v1/ and /v2/ is routed, so /metrics, /healthz and /readyz, which the api serves
 unauthenticated beside /v1/, stay inside the cluster. The registry has
 its own host, so its route has its own switch.
 */ -}}
@@ -34,6 +35,15 @@ spec:
       backendRefs:
         - name: {{ include "codehub.fullname" . }}-api
           port: {{ .Values.api.service.port }}
+    {{- if eq (include "codehub.jobToken" .) "true" }}
+    {{- range list "/.well-known/job-jwks.json" "/.well-known/openid-configuration" }}
+    - matches:
+        - path: {type: Exact, value: {{ . }}}
+      backendRefs:
+        - name: {{ include "codehub.fullname" $ }}-api
+          port: {{ $.Values.api.service.port }}
+    {{- end }}
+    {{- end }}
     - matches:
         - path: {type: PathPrefix, value: /v1/}
       backendRefs:

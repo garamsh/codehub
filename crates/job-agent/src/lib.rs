@@ -135,8 +135,8 @@ impl Retry {
 
 /// Runs the job `settings` names, and stops it where the agent is sent `SIGTERM`. Returns the
 /// command's exit code, 128 and the signal's number where a signal ended it, 125 where it did not
-/// run, 143 where the environment was stopped, 75 where its secrets could not be fetched, which
-/// the runner takes as the job given back, and failure where the job could not be described or
+/// run, 143 where the environment was stopped, 75 where its secrets or a check's identity token
+/// could not be fetched, which the runner takes as the job given back, and failure where the job could not be described or
 /// its end not reported.
 pub async fn run(settings: &Settings) -> ExitCode {
     let (sender, stop) = Stop::channel();
