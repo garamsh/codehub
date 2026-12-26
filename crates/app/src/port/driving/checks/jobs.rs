@@ -11,6 +11,7 @@ use crate::domain::source::path::{Path, PathError};
 use crate::domain::source::tree::DeriveError;
 use crate::port::driven::access::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::checks::cache_refs::CacheRefsError;
+use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::checks::runner_registry::RunnerRegistryError;
 use crate::port::driven::source::changeset_log::ChangesetLogError;
@@ -173,6 +174,8 @@ pub enum JobsError {
     Entropy,
     /// The job queue refused or failed.
     Queue(JobQueueError),
+    /// The check planning refused or failed.
+    Planning(CheckPlanningError),
     /// The cache refs failed.
     CacheRefs(CacheRefsError),
     /// The runner registry failed.
@@ -233,6 +236,7 @@ impl fmt::Display for JobsError {
             Self::Uploads(error) => write!(f, "{error}"),
             Self::Entropy => f.write_str("no random bytes were to be had for a job token"),
             Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::CacheRefs(error) => write!(f, "{error}"),
             Self::Registry(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
@@ -288,6 +292,7 @@ impl std::error::Error for JobsError {
             | Self::IdentityToken(_)
             | Self::UnboundChanges(_) => None,
             Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::CacheRefs(error) => Some(error),
             Self::Registry(error) => Some(error),
             Self::Objects(error) => Some(error),
@@ -312,6 +317,12 @@ impl From<UploadsError> for JobsError {
 impl From<JobQueueError> for JobsError {
     fn from(error: JobQueueError) -> Self {
         Self::Queue(error)
+    }
+}
+
+impl From<CheckPlanningError> for JobsError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 

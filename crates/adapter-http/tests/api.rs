@@ -9,11 +9,14 @@ use std::time::{Duration, Instant};
 
 use adapter_http::{AcceptRate, Limits};
 use adapter_memory::MemoryIdentityTokenIssuance;
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::PrincipalId;
 use app::domain::source::address::Address;
 use app::domain::source::upload::UploadId;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::identity_verification::Verified;
 use app::port::driven::tenancy::repository_directory::DirectoryError;
 use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
 use app::use_case::access::administration::Administration;
@@ -569,6 +572,132 @@ async fn answers_the_identity_of_a_repository_it_creates_and_none_for_an_organis
         lib.body
     );
     assert_ne!(app_id, lib_id);
+}
+
+#[tokio::test]
+async fn answers_a_repositorys_identity_to_a_reader_and_404_to_others_as_for_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let carol = api.token("carol");
+    api.post("/v1/orgs", &ada, json!({"name": "acme"})).await;
+    let created = api
+        .post("/v1/orgs/acme/repos", &ada, json!({"name": "app"}))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let found = api.get("/v1/orgs/acme/repos/app", &ada).await;
+    assert_eq!(found.status, StatusCode::OK);
+    assert_eq!(found.body, created.body);
+
+    let hidden = api.get("/v1/orgs/acme/repos/app", &carol).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &carol).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        hidden.body["detail"]
+            .as_str()
+            .map(|d| d.replace("app", "ghost")),
+        missing.body["detail"].as_str().map(str::to_owned),
+        "a hidden repository reads as a missing one"
+    );
+}
+
+/// The `detail` of a 404 for `/v1/orgs/acme/repos/{name}`, with the repository's name made
+/// `ghost`, so a hidden repository's answer compares with a missing one's.
+#[cfg(test)]
+fn not_found_detail(reply: &Reply, name: &str) -> Option<String> {
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    reply.body["detail"]
+        .as_str()
+        .map(|detail| detail.replace(name, "ghost"))
+}
+
+#[tokio::test]
+async fn answers_a_repositorys_identity_to_a_member_who_may_read_part_of_it() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    let whole = api.get("/v1/orgs/acme/repos/app", &ada).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &bob).await;
+    // The control: a member granted nothing on the repository is answered as for a missing one.
+    assert_eq!(
+        not_found_detail(&api.get("/v1/orgs/acme/repos/app", &bob).await, "app"),
+        not_found_detail(&missing, "ghost")
+    );
+
+    grant(&api, Method::PUT, &ada, "bob", "src").await;
+    let found = api.get("/v1/orgs/acme/repos/app", &bob).await;
+
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.body, whole.body);
+}
+
+#[tokio::test]
+async fn answers_a_deleted_repository_as_a_missing_one() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    assert_eq!(
+        api.get("/v1/orgs/acme/repos/app", &ada).await.status,
+        StatusCode::OK
+    );
+
+    let deleted = delete(&api, &ada, "/v1/orgs/acme/repos/app").await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+
+    assert_eq!(
+        not_found_detail(&api.get("/v1/orgs/acme/repos/app", &ada).await, "app"),
+        not_found_detail(&api.get("/v1/orgs/acme/repos/ghost", &ada).await, "ghost")
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_repositorys_identity_to_a_bot_not_delegated_repo_read() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bot = |token: &str, scope: &str| {
+        let act = Act::from_entries(
+            "https://id.test",
+            [ActEntry {
+                issuer: None,
+                subject: BOT,
+            }],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .delegated(Delegation::new(Scope::parse(scope), u64::MAX));
+        api.stores.identity.register_verified(
+            &token.parse().unwrap(),
+            Verified {
+                identity: Api::identity("ada"),
+                act: Some(act),
+                binding: None,
+            },
+        );
+        token.to_owned()
+    };
+    let writer = bot("token-bot-write", "codehub:repo.write");
+    let reader = bot("token-bot-read", "codehub:repo.read");
+
+    let refused = api.get("/v1/orgs/acme/repos/app", &writer).await;
+    let missing = api.get("/v1/orgs/acme/repos/ghost", &writer).await;
+
+    assert_eq!(
+        not_found_detail(&refused, "app"),
+        not_found_detail(&missing, "ghost")
+    );
+    // The control: the same owner's bot delegated `codehub:repo.read` is answered.
+    let found = api.get("/v1/orgs/acme/repos/app", &reader).await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(
+        found.body,
+        api.get("/v1/orgs/acme/repos/app", &ada).await.body
+    );
 }
 
 #[tokio::test]

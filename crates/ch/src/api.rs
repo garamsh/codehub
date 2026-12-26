@@ -9,11 +9,10 @@ use serde::de::DeserializeOwned;
 use crate::failure::{Failure, Operation};
 use crate::state::RepositoryRef;
 use crate::wire::{
-    Access, Blame, Checks, Created, CreatedRepository, Deleted, Description, Diff, File, Files,
-    Grant, History, Landed, Landing, ListedRef, Member, NewName, NewPool, NewRunner, Plan, Pool,
-    PoolRules, Pools, Principal, PutReleaseRef, Ref, RefList, Run, RunFiles, Runner, Runners,
-    Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants,
-    Workspace,
+    Access, Blame, Checks, Created, Deleted, Description, Diff, File, Files, Grant, History,
+    Landed, Landing, ListedRef, Member, NewName, NewPool, NewRunner, Plan, Pool, PoolRules, Pools,
+    Principal, PutReleaseRef, Ref, RefList, Repository, Run, RunFiles, Runner, Runners, Snapshot,
+    StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants, Workspace,
 };
 use crate::wire::{DraftAcceptance, DraftUploads};
 
@@ -165,12 +164,23 @@ impl<'a> Api<'a> {
     pub async fn create_repository(
         &self,
         repository: &RepositoryRef,
-    ) -> Result<CreatedRepository, Failure> {
+    ) -> Result<Repository, Failure> {
         let body = NewName {
             name: repository.repository.clone(),
         };
         let path = format!("orgs/{}/repos", encode(&repository.organisation));
         self.call(Method::POST, &path, Some(&body), Operation::Other)
+            .await
+    }
+
+    /// The repository, with its identity.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn repository(&self, repository: &RepositoryRef) -> Result<Repository, Failure> {
+        let path = repo_path(repository);
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
             .await
     }
 
@@ -215,7 +225,7 @@ impl<'a> Api<'a> {
     pub async fn undelete_repository(
         &self,
         repository: &RepositoryRef,
-    ) -> Result<CreatedRepository, Failure> {
+    ) -> Result<Repository, Failure> {
         let path = format!("{}/undelete", repo_path(repository));
         self.call(Method::POST, &path, None::<&()>, Operation::Other)
             .await

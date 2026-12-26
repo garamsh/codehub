@@ -24,6 +24,7 @@ use tokio::net::unix::pipe;
 use tokio::process::Command;
 
 use crate::executor::{End, Execution, ExecutorError, ObjectCounts, Stop};
+use crate::identity::{IDENTITY_TOKEN_FILE, IDENTITY_TOKEN_LIMIT, IdentityFile};
 use crate::job::{
     Address, Change, Download, Job, JobFile, Produced, ProducedFile, RelativePath, RunOutcome,
     RunWork, Stream,
@@ -610,6 +611,9 @@ impl LocalExecutor {
         // A secret never overrides a CODEHUB_* variable, whose names it may not take anyway.
         command.envs(job.secrets.variables());
         command.envs(job.env.iter().map(|(name, value)| (name, value)));
+        if let Some(identity) = &job.identity {
+            command.env(IDENTITY_TOKEN_FILE, identity.path());
+        }
         // The headers of a trace export may hold the collector's credential.
         for name in [
             "OTEL_EXPORTER_OTLP_HEADERS",
@@ -626,8 +630,15 @@ impl LocalExecutor {
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw);
         let limit = if is_run { STREAM_LIMIT } else { OUTPUT_LIMIT };
-        let values = job.secrets.values();
-        let margin = values.first().map_or(0, |longest| longest.len());
+        // An identity token is written again while the command runs, so the margin is the
+        // longest any of them may be.
+        let longest_token = job.identity.as_ref().map_or(0, |_| IDENTITY_TOKEN_LIMIT);
+        let margin = job
+            .secrets
+            .values()
+            .first()
+            .map_or(0, |longest| longest.len())
+            .max(longest_token);
         let out_tail = Arc::new(Mutex::new(Tail::with_margin(limit, margin)));
         let err_tail = Arc::new(Mutex::new(Tail::with_limit(limit)));
         {
@@ -691,6 +702,10 @@ impl LocalExecutor {
             };
             (String::new(), Some(outcome))
         } else {
+            let tokens = job.identity.as_ref().map(IdentityFile::tokens);
+            let mut values = job.secrets.values();
+            values.extend(tokens.iter().flatten().map(String::as_str));
+            values.sort_by_key(|value| std::cmp::Reverse(value.len()));
             (take(out_tail).masked(&values), None)
         };
         Ok(Execution {

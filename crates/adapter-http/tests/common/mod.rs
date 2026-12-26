@@ -21,7 +21,7 @@ use app::domain::source::upload::UploadId;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::rate_allowance::BucketShape;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::source::object_store::ObjectStore;
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::port::driving::access::authentication::Authentication;
@@ -510,7 +510,7 @@ impl Api {
             reason: reason.to_owned(),
         };
         self.stores
-            .queue
+            .planning
             .record_revert(JobId::new(job), revert)
             .await
             .unwrap();

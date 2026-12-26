@@ -36,8 +36,39 @@ struct Stub {
     unaccepting: bool,
     /// How long each acceptance and each report takes before it is answered.
     ending: Duration,
+    /// The lifetime in seconds of each identity token issued; none answers 404, as an
+    /// installation that issues none does.
+    identity_lifetime: Option<u64>,
+    /// The status the identity token route answers in place of a token.
+    identity_status: Option<StatusCode>,
+    /// Every identity token issued, with when.
+    issued: Vec<(String, std::time::Instant)>,
     /// Every request: its method, path and body.
     seen: Vec<(Method, String, Vec<u8>)>,
+}
+
+/// A JWT of the shape the job API issues, distinct for each `serial`, whose `exp` is `lifetime`
+/// seconds after its `iat`. Its signature is not one.
+fn identity_token(serial: usize, lifetime: u64) -> String {
+    use base64::Engine as _;
+    let encode = |value: Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap())
+    };
+    let iat = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let claims = json!({
+        "sub": "repo:acme/web@42:ref:main:check:unit",
+        "iat": iat,
+        "exp": iat + lifetime,
+        "jti": serial,
+    });
+    format!(
+        "{}.{}.c2lnbmF0dXJl",
+        encode(json!({"alg": "RS256", "typ": "JWT"})),
+        encode(claims)
+    )
 }
 
 type Shared = Arc<Mutex<Stub>>;
@@ -71,6 +102,19 @@ async fn answer(
         ("GET", "/v1/job/7/secrets") => match &stub.secrets {
             Some(secrets) => (StatusCode::OK, serde_json::to_vec(secrets).unwrap()),
             None => (StatusCode::NOT_FOUND, Vec::new()),
+        },
+        ("GET", "/v1/job/7/identity-token") => match (stub.identity_status, stub.identity_lifetime)
+        {
+            (Some(status), _) => (status, Vec::new()),
+            (None, None) => (StatusCode::NOT_FOUND, Vec::new()),
+            (None, Some(lifetime)) => {
+                let token = identity_token(stub.issued.len(), lifetime);
+                stub.issued.push((token.clone(), std::time::Instant::now()));
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&json!({"token": token})).unwrap(),
+                )
+            }
         },
         ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
@@ -291,6 +335,113 @@ async fn a_server_without_the_secrets_route_gives_the_command_none() {
     assert_eq!(agent(&settings, QUICK).await, Ok(0));
     assert_eq!(requests(&stub, "GET", "/v1/job/7/secrets").len(), 1);
     assert_eq!(reported(&stub)["output_tail"], "none\n");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Where the agent of this process writes job 7's identity token under `directory`.
+fn identity_file(directory: &Path) -> PathBuf {
+    directory.join(format!("codehub-identity-token-{}-7", std::process::id()))
+}
+
+#[tokio::test]
+async fn a_check_command_reads_its_identity_token_from_a_file_outside_its_directory_only_its_owner_reads()
+ {
+    let (stub, settings, directory) = serve(
+        "identity",
+        r#"test "$(stat -c %a "$CODEHUB_ID_TOKEN_FILE")" = 600 || exit 10
+case "$CODEHUB_ID_TOKEN_FILE" in "$PWD"/*) exit 11;; esac
+cat "$CODEHUB_ID_TOKEN_FILE""#,
+    )
+    .await;
+    stub.lock().unwrap().identity_lifetime = Some(300);
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(stub.lock().unwrap().issued.len(), 1);
+    // Only the token's exact bytes are masked, so `***` is the command having read it whole.
+    assert_eq!(reported(&stub)["output_tail"], "***");
+    let tail = String::from_utf8(requests(&stub, "POST", "/v1/job/7/result").concat()).unwrap();
+    let issued = stub.lock().unwrap().issued[0].0.clone();
+    assert!(!tail.contains(&issued));
+    assert!(!identity_file(&directory).exists());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_command_that_outlives_its_identity_token_reads_a_new_one_before_the_first_expires() {
+    let (stub, settings, directory) = serve(
+        "identity-renewed",
+        r#"first=$(cat "$CODEHUB_ID_TOKEN_FILE"); i=0
+while [ "$(cat "$CODEHUB_ID_TOKEN_FILE")" = "$first" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+[ "$(cat "$CODEHUB_ID_TOKEN_FILE")" != "$first" ] && echo renewed"#,
+    )
+    .await;
+    stub.lock().unwrap().identity_lifetime = Some(2);
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(reported(&stub)["output_tail"], "renewed\n");
+    let issued = stub.lock().unwrap().issued.clone();
+    assert!(issued.len() >= 2, "{}", issued.len());
+    let (first, renewed) = (&issued[0], &issued[1]);
+    assert_ne!(first.0, renewed.0);
+    assert!(renewed.1.duration_since(first.1) < Duration::from_secs(2));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_job_issued_no_identity_token_runs_its_command_with_none() {
+    let command = r#"test -z "${CODEHUB_ID_TOKEN_FILE+set}" && echo none"#;
+    let (stub, settings, directory) = serve("no-identity", command).await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(reported(&stub)["output_tail"], "none\n");
+    assert_eq!(requests(&stub, "GET", "/v1/job/7/identity-token").len(), 1);
+    // A check the server gives none, such as one in a folder whose name is not UTF-8, is the same.
+    stub.lock().unwrap().identity_status = Some(StatusCode::FORBIDDEN);
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(reported(&stub)["output_tail"], "none\n");
+    // The control: issued one, the same command finds the variable set.
+    stub.lock().unwrap().identity_status = None;
+    stub.lock().unwrap().identity_lifetime = Some(300);
+    assert_eq!(agent(&settings, QUICK).await, Ok(1));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_job_whose_identity_token_cannot_be_fetched_is_given_back_unreported_and_not_run() {
+    let (stub, settings, directory) = serve("identity-down", "true").await;
+    stub.lock().unwrap().identity_status = Some(StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(agent(&settings, QUICK).await, Ok(75));
+    assert!(requests(&stub, "GET", "/v1/job/7/identity-token").len() > 1);
+    assert!(requests(&stub, "GET", "/file").is_empty());
+    assert!(requests(&stub, "POST", "/v1/job/7/result").is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_job_asks_for_no_identity_token() {
+    let command = r#"test -z "${CODEHUB_ID_TOKEN_FILE+set}""#;
+    let (stub, settings, directory) = serve("run-identity", command).await;
+    {
+        let mut stub = stub.lock().unwrap();
+        stub.identity_lifetime = Some(300);
+        let check = stub.description.clone();
+        stub.description = json!({
+            "base": check["base"],
+            "kind": "run",
+            "id": 7,
+            "command": command,
+            "timeout": 60,
+            "env": {"CODEHUB_ORGANISATION": "acme", "CODEHUB_DRAFT": "feature"},
+            "outputs": [],
+            "files": check["files"],
+            "add": [],
+            "caches": [],
+        });
+    }
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert!(requests(&stub, "GET", "/v1/job/7/identity-token").is_empty());
+    // The control: the same stub describing a check is asked for one.
+    let base = settings.server.clone().unwrap();
+    stub.lock().unwrap().description = description(&base, "true", b"input bytes");
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    assert_eq!(requests(&stub, "GET", "/v1/job/7/identity-token").len(), 1);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

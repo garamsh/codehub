@@ -168,6 +168,7 @@ fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
             log: harness.log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
         },
@@ -177,6 +178,7 @@ fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
         JobsAdapters {
             registry: harness.registry.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             cache_refs: harness.cache_refs.clone(),
             objects,
             incoming: harness.objects.clone(),

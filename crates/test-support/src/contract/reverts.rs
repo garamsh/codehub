@@ -141,6 +141,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             log: log.clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
         },
@@ -150,6 +151,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
         JobsAdapters {
             registry: harness.registry().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             cache_refs: harness.cache_refs().clone(),
             objects: harness.objects().clone(),
             incoming: harness.objects().clone(),

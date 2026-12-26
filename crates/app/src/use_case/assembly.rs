@@ -12,6 +12,7 @@ use crate::port::driven::access::membership::Membership;
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
@@ -73,6 +74,8 @@ pub struct Assembly {
     pub releases: Arc<dyn ReleaseRefs>,
     /// Holds the jobs.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks of each landing, over the same jobs.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Holds the cache refs.
     pub cache_refs: Arc<dyn CacheRefs>,
     /// Finds the callers' registrations.
@@ -213,6 +216,7 @@ impl Assembly {
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),
+            planning: Arc::clone(&self.planning),
             definitions: Arc::clone(&self.definitions),
             owed: Arc::clone(&self.owed),
         }
@@ -236,6 +240,7 @@ impl Assembly {
             JobsAdapters {
                 registry: Arc::clone(&self.registry),
                 queue: Arc::clone(&self.queue),
+                planning: Arc::clone(&self.planning),
                 cache_refs: Arc::clone(&self.cache_refs),
                 objects: Arc::clone(&self.objects),
                 incoming: Arc::clone(&self.incoming),
@@ -270,6 +275,7 @@ impl Assembly {
         ChecksService::new(
             ChecksAdapters {
                 queue: Arc::clone(&self.queue),
+                planning: Arc::clone(&self.planning),
                 log: Arc::clone(&self.log),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),

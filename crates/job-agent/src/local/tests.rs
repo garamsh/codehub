@@ -39,6 +39,7 @@ fn job(command: &str) -> Job {
         files: Vec::new(),
         run: None,
         secrets: Secrets::default(),
+        identity: None,
     }
 }
 

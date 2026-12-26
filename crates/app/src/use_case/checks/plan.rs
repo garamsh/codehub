@@ -12,7 +12,7 @@ use crate::domain::source::draft::DraftId;
 use crate::domain::source::path::Path;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
-use crate::port::driven::checks::job_queue::JobQueue;
+use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
@@ -25,7 +25,7 @@ use crate::use_case::source::land::rebase;
 
 /// The driven ports a plan is made over.
 pub(crate) struct PlanPorts {
-    pub queue: Arc<dyn JobQueue>,
+    pub planning: Arc<dyn CheckPlanning>,
     pub log: Arc<dyn ChangesetLog>,
     pub objects: Arc<dyn ObjectStore>,
     pub derived: Arc<dyn DerivedData>,
@@ -138,7 +138,7 @@ pub(crate) async fn plan(
         if let Resolved::Ready(dependencies) = resolved {
             let key = dependencies.key(definition);
             cached = ports
-                .queue
+                .planning
                 .passed_with_key(repository, key)
                 .await?
                 .map(|output| (key, output));

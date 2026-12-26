@@ -550,6 +550,11 @@ pub enum RepoCommand {
         /// The repository, as `<org>/<repo>`.
         repository: RepositoryRef,
     },
+    /// Print a repository's identity, which a job identity token's `sub` carries.
+    Show {
+        /// The repository, as `<org>/<repo>`.
+        repository: RepositoryRef,
+    },
     /// Delete a repository; undelete it until the purge is due.
     Delete {
         /// The repository, as `<org>/<repo>`.
