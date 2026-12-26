@@ -1129,6 +1129,8 @@ fn the_runner_gives_each_job_the_placement_and_size_limits_given_and_none_where_
         "runner.kubernetes.volumes.work=5Gi",
         "--set",
         "runner.kubernetes.volumes.cache=2Gi",
+        "--set-json",
+        r#"runner.kubernetes.affinity={"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":{"matchLabels":{"codehub.garam.sh/pool":"main"}},"topologyKey":"kubernetes.io/hostname"}]}}"#,
     ]);
     let runner = pod(&placed, "Deployment", "codehub-runner");
     let json = |name: &str| -> serde_json::Value {
@@ -1142,6 +1144,13 @@ fn the_runner_gives_each_job_the_placement_and_size_limits_given_and_none_where_
         json("CODEHUB_RUNNER_KUBERNETES_TOLERATIONS"),
         serde_json::json!([{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}])
     );
+    assert_eq!(
+        json("CODEHUB_RUNNER_KUBERNETES_AFFINITY"),
+        serde_json::json!({"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+            "labelSelector": {"matchLabels": {"codehub.garam.sh/pool": "main"}},
+            "topologyKey": "kubernetes.io/hostname",
+        }]}})
+    );
     for (name, given) in [
         (
             "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME",
@@ -1153,7 +1162,9 @@ fn the_runner_gives_each_job_the_placement_and_size_limits_given_and_none_where_
         assert_eq!(variable(runner, name), Some(given), "{name}");
     }
     // The runner's own pod is not placed by its jobs' values.
-    assert!(runner.get("nodeSelector").is_none() && runner.get("tolerations").is_none());
+    for key in ["nodeSelector", "tolerations", "affinity"] {
+        assert!(runner.get(key).is_none(), "{key}");
+    }
     let unplaced = render(&["-f", RUNNER_KUBERNETES]);
     let runner = pod(&unplaced, "Deployment", "codehub-runner");
     assert_eq!(
@@ -1166,6 +1177,7 @@ fn the_runner_gives_each_job_the_placement_and_size_limits_given_and_none_where_
         "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME",
         "CODEHUB_RUNNER_KUBERNETES_WORK_SIZE_LIMIT",
         "CODEHUB_RUNNER_KUBERNETES_CACHE_SIZE_LIMIT",
+        "CODEHUB_RUNNER_KUBERNETES_AFFINITY",
     ] {
         assert_eq!(variable(runner, name), None, "{name}");
     }

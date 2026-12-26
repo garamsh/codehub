@@ -21,6 +21,8 @@ The lead decided on issue #591:
 
 Signing in with a garam account waits on a change on garam's side, after garam's release; the role is built and tested against Dex and does not wait for it.
 
+The lead then took the choices below as proposed on issue #591 (lead decision of 2026-12-27) and changed six of them: Node's line is 26, the current LTS since 2026-10-28, not 24, which has been in maintenance since 2026-10-20 (nodejs/Release, `schedule.json`); the session's lifetime is a setting named with its unit; signing out takes the same lock as refreshing; the limit that the server cannot revoke a sealed cookie is written here; the role fetches file content at the store's public address; and the chart refuses to render the role without a metrics port.
+
 What this ADR adds to those decisions, and the alternatives not taken:
 
 - **Refreshing under several tabs.** A refresh token that the issuer takes once is lost to the second of two refreshes sent with it, and an issuer that detects reuse revokes the token the first one received. A store shared by the servers would let them agree; decision 4 excludes it. So the browser sends one refresh at a time (below), and each server keeps, for a short while, what it last received for a refresh token. Not taken: refreshing inside a forwarded request, where two tabs' requests reach two servers with the same token; a lock in PostgreSQL, which is the store decision 4 excludes.
@@ -34,7 +36,7 @@ What this ADR adds to those decisions, and the alternatives not taken:
 ### The app
 
 - **`web/` holds the app**: React and TypeScript, built by Vite into static files with content-hashed names under `assets/` and one `index.html`. Design values copied from `garamsh/garam`'s `lib/design` name the commit they came from.
-- **Its toolchain** is Node's LTS line named in `web/.node-version`, 24 to start; npm with a committed `package-lock.json`, installed by `npm ci`; Vitest for its tests; `tsc --noEmit` for types; Biome for format and lint; Playwright with Chromium for the browser tests. `make web` builds it and runs format, types and tests, and `make ci` runs `make web`.
+- **Its toolchain** is Node's LTS line named in `web/.node-version`, 26 to start; npm with a committed `package-lock.json`, installed by `npm ci`; Vitest for its tests; `tsc --noEmit` for types; Biome for format and lint; Playwright with Chromium for the browser tests. `make web` builds it and runs format, types and tests, and `make ci` runs `make web`.
 - **The browser tests** sign in against Dex through the role and run beside `make e2e` as `make e2e-web`.
 - **The app reads only `/auth/*`, `/web/api/*` and `/web/content/*`** of its own origin, and shows a repository's text as text.
 
@@ -55,14 +57,16 @@ What this ADR adds to those decisions, and the alternatives not taken:
 
 ### The session
 
-- **The session is the cookie `__Host-codehub`**, `Path=/`, `HttpOnly`, `Secure`, `SameSite=Lax`, holding the access token, its expiry, the refresh token where one was given, the person's name to show (the ID token's `name`, else `preferred_username`, else `email`, else `sub`) and the session's end. The session ends at `--web-session-lifetime` after signing in, 12 hours by default, or, without a refresh token, when the access token expires.
+- **The session is the cookie `__Host-codehub`**, `Path=/`, `HttpOnly`, `Secure`, `SameSite=Lax`, holding the access token, its expiry, the refresh token where one was given, the person's name to show (the ID token's `name`, else `preferred_username`, else `email`, else `sub`) and the session's end. The session ends at `--web-session-lifetime-seconds` (`CODEHUB_WEB_SESSION_LIFETIME_SECONDS`, 43200 by default, 12 hours) after signing in, named with its unit as `CODEHUB_JOB_TOKEN_LIFETIME_SECONDS` and `CODEHUB_GRANT_EXPIRY_SECONDS` are, or, without a refresh token, when the access token expires.
 - **The cookie is sealed by `--web-sealer`**: `file`, a 256-bit key whose standard base64 form is in `--web-key-file`, with AES-256-GCM, a random nonce per cookie and the cookie's name as associated data; or `transit`, the Transit key `--web-transit-key` (`codehub-web` by default, type `aes256-gcm96`) over ADR 0068's Transit session, with the cookie's name encrypted ahead of the content. Its first byte names its form, as ADR 0111's values do. There is no unsealed mode: the role does not start without a sealer.
 - **A server keeps the sessions it opened under Transit** in memory, by the SHA-256 of the cookie, until the access token's expiry, at most 10,000 of them. It is a cache: a server that restarts opens each cookie again.
 - **A cookie that does not open, has ended, or was sealed under another key** is no session: the role clears it, answers `/web/api/*` and `/web/content/*` with 401, and the app sends the person to `/auth/login`.
 - **A sealed cookie larger than 4096 bytes** is not set: signing in fails with 502 naming the size, and the issuer's tokens are too large for this role.
 - **All servers of the role use the same key**, so any of them opens a cookie another sealed. Changing the key file signs everyone out; Transit keeps its earlier versions, so rotating its key does not.
 - **`GET /auth/session`** answers the name to show, the session's end and the garam link, `--web-garam-url` where given, or 401. It is what the top bar reads.
-- **`POST /auth/logout`**, with the role's own `Origin`, clears the cookie and revokes the refresh token at the issuer's `revocation_endpoint` (RFC 7009) where the discovery document names one.
+- **`POST /auth/logout`**, with the role's own `Origin`, clears the cookie, forgets what the server keeps for the cookie's refresh token (below), and revokes that refresh token, the one in the cookie the request carries, at the issuer's `revocation_endpoint` (RFC 7009) where the discovery document names one.
+- **The app signs out under the lock it refreshes under**, `codehub-refresh` (below), so a refresh another tab started ends before the logout is sent: its answer cannot set the session cookie again after the logout cleared it, and the refresh token the logout revokes is the newest one, not the one that refresh replaced.
+- **The server cannot revoke a sealed cookie.** A copy of the cookie taken before signing out stays usable until its access token expires, and where the issuer takes no revocation, its refresh token keeps refreshing until the session's end. This is the cost of decision 4's keeping no store on the server; a store of revoked sessions is what would remove it.
 
 ### Refreshing
 
@@ -89,8 +93,9 @@ What this ADR adds to those decisions, and the alternatives not taken:
 
 ### Deployment
 
+- **The role fetches file content at the object store's public address.** The download URL `/v1` answers is signed for `CODEHUB_S3_PUBLIC_ENDPOINT` where that is given (the chart's `s3.publicEndpoint`), since SigV4 signs the host, so the role's pods must reach the store at that address, from inside the cluster too; `docs/guide/deployment.md` says so where it describes the role.
 - **The server image holds the built app** at `/usr/share/codehub/web`, built from `web/` in a stage of `deploy/server.Dockerfile`.
-- **The chart's `web` values**, off by default, deploy a Deployment and a Service for the role, and the `HTTPRoute` sends `/`, `/assets`, `/auth` and `/web/api` to it; `/v1/` and `/.well-known/` go where they go today. The chart renders as before while `web` is off. This adds those paths to ADR 0060's routes, as ADRs 0068 and 0122 added theirs.
+- **The chart's `web` values**, off by default, deploy a Deployment and a Service for the role, and the `HTTPRoute` sends `/`, `/assets`, `/auth` and `/web/api` to it; `/v1/` and `/.well-known/` go where they go today. The chart renders as before while `web` is off, and refuses to render with `web` on and `metrics.port` empty, since the role does not start without its metrics address and the render is where that is seen before deploying. This adds those paths to ADR 0060's routes, as ADRs 0068 and 0122 added theirs.
 
 ## Consequences
 
@@ -108,3 +113,4 @@ What this ADR adds to those decisions, and the alternatives not taken:
 - OpenBao's load or latency rises with the screens' requests, which says the cache of opened sessions does not hold them.
 - An issuer that codehub must serve gives no access token whose audience is codehub's alone, or only opaque ones.
 - The screens need a URL of the store's in the browser, beyond the signed download URL.
+- A session is used after its person signed out, from a copied cookie, which says the limit on revoking a sealed cookie costs more than a store would.
