@@ -54,6 +54,23 @@ async fn lands_a_change_to_a_large_file_by_uploading_the_chunks_that_differ() {
     let uploaded: BTreeSet<String> = server.take_uploads().into_iter().collect();
     assert_eq!(uploaded, before);
     assert!(!uploaded.contains(&list_before));
+    // The chunks the registration misses are accepted as soon as they are uploaded, so that a file
+    // uploaded more slowly than a grant stands is resumed from what was held (ADR 0126).
+    let requests = server.take_requests();
+    let registered = requests
+        .iter()
+        .position(|seen| seen == "POST /uploads/files")
+        .unwrap();
+    assert_eq!(
+        requests[registered..registered + 4],
+        [
+            "POST /uploads/files",
+            "POST /uploads",
+            "POST /uploads/accept",
+            "POST /uploads/files",
+        ],
+        "{requests:?}"
+    );
 
     let view = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(unique("chunked"));
     ada.ok(&["open", view.to_str().unwrap()]).await;

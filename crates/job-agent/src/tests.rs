@@ -796,19 +796,30 @@ async fn a_runs_large_change_is_registered_its_missing_chunks_uploaded_and_repor
         assert!(asked.contains(chunk), "{chunk}");
     }
     assert!(!asked.contains(&change["address"].as_str().unwrap().to_owned()));
-    // The report waits for the server to name the file.
+    // The chunks answered missing are accepted as soon as they are uploaded, so that a change
+    // uploaded more slowly than a grant stands is resumed from what was held (ADR 0126); the
+    // report waits for the server to name the file.
     let order: Vec<String> = stub
         .lock()
         .unwrap()
         .seen
         .iter()
         .map(|(method, path, _)| format!("{method} {path}"))
-        .filter(|seen| seen.contains("/uploads/files") || seen.ends_with("/result"))
+        .filter(|seen| {
+            seen.contains("/uploads/files")
+                || seen.ends_with("/uploads/accept")
+                || seen.ends_with("/result")
+        })
         .collect();
+    let registered = order
+        .iter()
+        .position(|seen| seen.ends_with("/uploads/files"))
+        .unwrap();
     assert_eq!(
-        order,
+        order[registered..],
         [
             "POST /v1/job/7/uploads/files",
+            "POST /v1/job/7/uploads/accept",
             "POST /v1/job/7/uploads/files",
             "GET /v1/job/7/uploads/files/00000000000000000000000000000000",
             "POST /v1/job/7/result",

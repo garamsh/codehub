@@ -3,7 +3,8 @@
 -- `content_holds`.
 -- `id` is the registration's own, drawn at random, which its holder asks after it by. `list` is the
 -- address of the file's chunk list and `chunks` its encoding, which the worker reads the chunks in
--- the order of. A registration is pending while `sha256`, `missing` and `refused` are all null:
+-- the order of; `size` is the size its holder last stated, which a registration refused for it
+-- starts over at another of. A registration is pending while `sha256`, `missing` and `refused` are all null:
 -- `sha256` is the whole file's, once the worker has read every chunk; `missing` holds the addresses
 -- of the chunks it found neither held nor uploaded, 32 bytes each; `refused` says why it can never
 -- be named. `claimed_until` is when the worker naming it is taken over, and `attempt` counts the
@@ -23,6 +24,7 @@ create table chunked_files (
     job bigint,
     list bytea not null check (length(list) = 32),
     chunks bytea not null,
+    size bigint not null check (size >= 0),
     sha256 bytea check (length(sha256) = 32),
     missing bytea check (length(missing) % 32 = 0),
     refused text,

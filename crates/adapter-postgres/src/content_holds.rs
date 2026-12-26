@@ -175,6 +175,24 @@ macro_rules! of_holder {
     };
 }
 
+/// The assignment of `$column` on a registration's conflict: `$anew` where the row takes what was
+/// found now, as [`ContentHolds::register`] says, with `$12` whether the holder holds the list, and
+/// `$kept` otherwise.
+macro_rules! anew {
+    ($column:literal, $anew:literal, $kept:literal) => {
+        concat!(
+            $column,
+            " = case when chunked_files.missing is not null \
+             or (chunked_files.refused is not null and chunked_files.size <> excluded.size) \
+             or (chunked_files.sha256 is not null and not $12) then ",
+            $anew,
+            " else ",
+            $kept,
+            " end"
+        )
+    };
+}
+
 #[async_trait::async_trait]
 impl ContentHolds for PostgresContentHolds {
     async fn grant(
@@ -387,6 +405,7 @@ impl ContentHolds for PostgresContentHolds {
         &self,
         repository_id: RepositoryId,
         registration: &Registration,
+        size: u64,
         found: &Registered,
         kept: &[UploadId],
         now: i64,
@@ -395,24 +414,49 @@ impl ContentHolds for PostgresContentHolds {
         let encoded = registration.list.encode();
         let list = Address::of(&encoded).digest().to_vec();
         let (_, missing, refused) = outcome_columns(found);
+        let size = i64::try_from(size).map_err(backend)?;
         let mut transaction = self.pool.begin().await.map_err(backend)?;
-        // Only a row found missing takes what was found now; any other stands as it was.
+        // A named file's list is held anew with the registration, so that it outlives the
+        // holder's holds no sooner than the registration does.
+        let list_held = self
+            .statements
+            .query(of_holder!(
+                "update content_holds set accepted_at = greatest(accepted_at, $6) \
+                 where repository = $1 and",
+                "and address = $5"
+            ))
+            .bind(repository(repository_id)?)
+            .bind(holder.principal.clone())
+            .bind(holder.draft.clone())
+            .bind(holder.job)
+            .bind(list.clone())
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?
+            .rows_affected()
+            > 0;
+        // A row found missing, refused at another stated size, or named with its list no longer
+        // held takes what was found now; any other stands as it was.
         let (id, sha256, missing, refused) = self
             .statements
-            .query_as::<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, Option<String>)>(
+            .query_as::<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, Option<String>)>(concat!(
                 "insert into chunked_files (repository, id, principal, draft, job, list, chunks, \
-                     missing, refused, registered_at) \
-                 values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10) \
+                     size, missing, refused, registered_at) \
+                 values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11) \
                  on conflict (repository, principal, draft, job, list) do update \
-                 set registered_at = greatest(chunked_files.registered_at, excluded.registered_at), \
-                     claimed_until = case when chunked_files.missing is null \
-                         then chunked_files.claimed_until end, \
-                     refused = case when chunked_files.missing is null \
-                         then chunked_files.refused else excluded.refused end, \
-                     missing = case when chunked_files.missing is null \
-                         then null else excluded.missing end \
-                 returning id, sha256, missing, refused",
-            )
+                 set registered_at = greatest(chunked_files.registered_at, excluded.registered_at), ",
+                anew!("size", "excluded.size", "chunked_files.size"),
+                ", ",
+                anew!("claimed_until", "null", "chunked_files.claimed_until"),
+                ", ",
+                anew!("sha256", "null", "chunked_files.sha256"),
+                ", ",
+                anew!("missing", "excluded.missing", "chunked_files.missing"),
+                ", ",
+                anew!("refused", "excluded.refused", "chunked_files.refused"),
+                " returning id, sha256, missing, refused"
+            ))
             .bind(repository(repository_id)?)
             .bind(registration.id.bytes().to_vec())
             .bind(holder.principal.clone())
@@ -420,9 +464,11 @@ impl ContentHolds for PostgresContentHolds {
             .bind(holder.job)
             .bind(list.clone())
             .bind(encoded)
+            .bind(size)
             .bind(missing)
             .bind(refused)
             .bind(now)
+            .bind(list_held)
             .fetch_one(&mut *transaction)
             .await
             .map_err(backend)?;

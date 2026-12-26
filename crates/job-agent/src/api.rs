@@ -331,14 +331,13 @@ impl JobApi {
     /// has the server accept them (ADR 0113), one batch at a time ([`batches`]).
     async fn upload(&self, objects: &[Object<'_>]) -> Result<(), ApiError> {
         for batch in batches(objects) {
-            self.upload_batch(&batch, true).await?;
+            self.upload_batch(&batch).await?;
         }
         Ok(())
     }
 
-    /// Asks for grants for `batch`, uploads what is granted and, where `accepted`, has the server
-    /// accept it.
-    async fn upload_batch(&self, batch: &[&Object<'_>], accepted: bool) -> Result<(), ApiError> {
+    /// Asks for grants for `batch`, uploads what is granted and has the server accept it.
+    async fn upload_batch(&self, batch: &[&Object<'_>]) -> Result<(), ApiError> {
         let request = JobUploads {
             files: batch
                 .iter()
@@ -368,14 +367,11 @@ impl JobApi {
             self.put(&grant.grant, bytes).await?;
             uploads.push((grant.upload, grant.address));
         }
-        if !accepted {
-            return Ok(());
-        }
         self.accept(uploads).await
     }
 
-    /// Registers `file`, a run's change above 8 MiB, uploading the chunks the server answers
-    /// missing, and waits until the server names it (ADR 0113 "Large files", ADR 0126).
+    /// Registers `file`, a run's change above 8 MiB, uploading and having the server accept the
+    /// chunks it answers missing, and waits until the server names it (ADR 0113 "Large files", ADR 0126).
     ///
     /// # Errors
     ///
@@ -439,8 +435,11 @@ impl JobApi {
                                 .ok_or_else(|| unnamed(format!("{wanted} is no chunk of it")))
                         })
                         .collect::<Result<_, ApiError>>()?;
+                    // Each batch is accepted as soon as it is uploaded, so that a change whose
+                    // chunks take longer to upload than a grant stands is resumed from what was
+                    // held (ADR 0126).
                     for batch in batches_of(missing) {
-                        self.upload_batch(&batch, false).await?;
+                        self.upload_batch(&batch).await?;
                     }
                 }
             }

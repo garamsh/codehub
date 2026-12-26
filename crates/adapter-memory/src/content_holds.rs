@@ -42,6 +42,8 @@ impl State {
 /// One registered file as it stands.
 struct Registering {
     registration: Registration,
+    /// The size its holder last stated.
+    size: u64,
     registered_at: i64,
     state: Registered,
     claimed_until: Option<i64>,
@@ -214,6 +216,7 @@ impl ContentHolds for MemoryContentHolds {
         &self,
         repository: RepositoryId,
         registration: &Registration,
+        size: u64,
         found: &Registered,
         kept: &[UploadId],
         now: i64,
@@ -221,6 +224,15 @@ impl ContentHolds for MemoryContentHolds {
         let mut state = lock(&self.state);
         let list = registration.address();
         let key = (repository, registration.held_by.clone(), list);
+        // A named file's list is held anew with the registration, so that it outlives the
+        // holder's holds no sooner than the registration does.
+        let list_held = match state.holds.get_mut(&key) {
+            Some(accepted) => {
+                *accepted = (*accepted).max(now);
+                true
+            }
+            None => false,
+        };
         if !state.registrations.contains_key(&key)
             && state.registrations.iter().any(|((of, _, _), registering)| {
                 *of == repository && registering.registration.id == registration.id
@@ -232,14 +244,22 @@ impl ContentHolds for MemoryContentHolds {
         }
         let registering = state.registrations.entry(key).or_insert(Registering {
             registration: registration.clone(),
+            size,
             registered_at: now,
             state: found.clone(),
             claimed_until: None,
             attempt: 0,
         });
         registering.registered_at = registering.registered_at.max(now);
-        if matches!(registering.state, Registered::Missing(_)) {
+        let anew = match registering.state {
+            Registered::Missing(_) => true,
+            Registered::Refused(_) => registering.size != size,
+            Registered::Named(_) => !list_held,
+            Registered::Pending => false,
+        };
+        if anew {
             registering.state = found.clone();
+            registering.size = size;
             registering.claimed_until = None;
         }
         let answer = (registering.registration.id, registering.state.clone());

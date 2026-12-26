@@ -271,7 +271,7 @@ impl<'a> Store<'a> {
     pub(crate) async fn send(&mut self) -> Result<(), Failure> {
         let pending = std::mem::take(&mut self.pending);
         for batch in batches(pending.iter().collect()) {
-            self.send_batch(&batch, true).await?;
+            self.send_batch(&batch).await?;
         }
         for (at, list) in std::mem::take(&mut self.large) {
             self.register(&at, &list).await?;
@@ -279,8 +279,8 @@ impl<'a> Store<'a> {
         Ok(())
     }
 
-    /// Registers the large file `list` to be recorded at `at`, uploading the chunks the server
-    /// answers missing, and waits until the server names it.
+    /// Registers the large file `list` to be recorded at `at`, uploading and having the server
+    /// accept the chunks it answers missing, and waits until the server names it.
     async fn register(&self, at: &str, list: &ChunkList) -> Result<(), Failure> {
         let registration = DraftFileRegistration {
             draft: self.draft.to_owned(),
@@ -329,8 +329,11 @@ impl<'a> Store<'a> {
                             })
                         })
                         .collect::<Result<Vec<&Pending>, Failure>>()?;
+                    // Each batch is accepted as soon as it is uploaded, so that a file whose
+                    // chunks take longer to upload than a grant stands is resumed from what was
+                    // held (ADR 0126).
                     for batch in batches(missing) {
-                        self.send_batch(&batch, false).await?;
+                        self.send_batch(&batch).await?;
                     }
                 }
             }
@@ -340,9 +343,8 @@ impl<'a> Store<'a> {
         )))
     }
 
-    /// Asks for grants for `batch`, uploads what is granted, and, where `accepted`, has the server
-    /// accept it.
-    async fn send_batch(&self, batch: &[&Pending], accepted: bool) -> Result<(), Failure> {
+    /// Asks for grants for `batch`, uploads what is granted, and has the server accept it.
+    async fn send_batch(&self, batch: &[&Pending]) -> Result<(), Failure> {
         if batch.is_empty() {
             return Ok(());
         }
@@ -371,7 +373,7 @@ impl<'a> Store<'a> {
                 uploads.push((grant.upload, grant.address));
             }
         }
-        if uploads.is_empty() || !accepted {
+        if uploads.is_empty() {
             return Ok(());
         }
         let acceptance = DraftAcceptance {

@@ -83,10 +83,15 @@ pub struct Server {
     url: String,
     stores: Arc<Stores>,
     uploads: Uploads,
+    requests: Requests,
 }
 
 /// The addresses upload grants were asked for.
 type Uploads = Arc<Mutex<Vec<String>>>;
+
+/// The requests of the user API's uploads, each as its method and its path from `/uploads` on, in
+/// the order they came.
+type Requests = Arc<Mutex<Vec<String>>>;
 
 /// Serves the API on a port of `127.0.0.1` for as long as the test runs.
 ///
@@ -220,6 +225,8 @@ async fn bind(
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));
+    let requests = Requests::default();
+    let router = router.layer(middleware::from_fn_with_state(requests.clone(), seen));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -227,7 +234,20 @@ async fn bind(
         url,
         stores,
         uploads,
+        requests,
     }
+}
+
+async fn seen(State(requests): State<Requests>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if let Some(at) = path
+        .find("/uploads")
+        .filter(|_| path.starts_with("/v1/orgs/"))
+    {
+        let seen = format!("{} {}", request.method(), &path[at..]);
+        requests.lock().unwrap().push(seen);
+    }
+    next.run(request).await
 }
 
 async fn record(State(uploads): State<Uploads>, request: Request, next: Next) -> Response {
@@ -267,6 +287,17 @@ impl Server {
     #[must_use]
     pub fn take_uploads(&self) -> Vec<String> {
         std::mem::take(&mut self.uploads.lock().unwrap())
+    }
+
+    /// The requests of the user API's uploads since the last call, each as its method and path
+    /// with the repository's part left out (`POST /uploads/accept`), in the order they came.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a request of the server panicked while recording.
+    #[must_use]
+    pub fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.requests.lock().unwrap())
     }
 
     /// A user named `name` whose credential the server accepts, logged in through a state file

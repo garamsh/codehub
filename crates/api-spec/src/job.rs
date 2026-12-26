@@ -247,7 +247,7 @@ pub enum RegisteredState {
     Pending,
     /// Named and held: it may be recorded.
     Accepted,
-    /// It can never be named.
+    /// It can never be named, however often it is registered again with the same size.
     Refused,
 }
 

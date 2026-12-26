@@ -43,3 +43,26 @@ async fn the_sweep_leaves_the_uploads_of_a_pending_registration() {
 async fn the_registrations_of_an_ended_holder_go_with_its_holds() {
     large_files::the_registrations_of_an_ended_holder_go_with_its_holds::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_file_uploaded_more_slowly_than_a_grant_stands_is_named() {
+    large_files::a_file_uploaded_more_slowly_than_a_grant_stands_is_named::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_named_file_registered_again_keeps_its_list_held_past_the_sweep() {
+    large_files::a_named_file_registered_again_keeps_its_list_held_past_the_sweep::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn a_named_file_whose_list_is_no_longer_held_is_named_anew() {
+    large_files::a_named_file_whose_list_is_no_longer_held_is_named_anew::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_file_refused_for_its_stated_size_is_registered_anew_at_its_true_size() {
+    large_files::a_file_refused_for_its_stated_size_is_registered_anew_at_its_true_size::<Harness>(
+    )
+    .await;
+}

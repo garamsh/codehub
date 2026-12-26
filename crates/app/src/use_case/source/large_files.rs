@@ -20,10 +20,12 @@ use crate::port::driven::source::content_holds::{
     ClaimedRegistration, Registered, Registration, UploadGrant,
 };
 use crate::port::driven::source::object_store::ObjectStoreError;
-use crate::port::driving::source::upload::{Registering, UploadsError};
+use crate::port::driving::source::upload::{
+    ACCEPT_BYTES, ACCEPT_LIMIT, Acceptance, Registering, UploadsError,
+};
 use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::source::stored_file::keep;
-use crate::use_case::source::upload::UploadPorts;
+use crate::use_case::source::upload::{UploadPorts, accept};
 
 /// How long a `worker`'s claim of a registration lasts; another takes it over once it has ended.
 pub const CLAIM: Duration = Duration::from_secs(60);
@@ -41,8 +43,10 @@ pub const IDLE_WAIT: Duration = Duration::from_secs(5);
 /// under a grant that still stands; those held or readable take their hold anew, and those
 /// uploaded are kept from the sweep of uploads while the registration is pending, so that both are
 /// there when the `worker` reads them. Where any chunk is none of these, the registration is
-/// missing them, and is pending again once it is registered with none missing. A stated size that
-/// is not what the chunks add up to is refused.
+/// missing them, and is pending again once it is registered with none missing; those uploaded
+/// whose bytes arrived are then accepted as the holder's, as many as one acceptance takes, so that
+/// a file whose chunks take longer to upload than a grant stands is still named (ADR 0126). A
+/// stated size that is not what the chunks add up to is refused.
 ///
 /// # Errors
 ///
@@ -76,7 +80,7 @@ pub async fn register(
         .filter(|chunk| !held.contains(chunk))
         .copied()
         .collect();
-    let standing: Vec<UploadGrant> = ports
+    let mut standing: Vec<UploadGrant> = ports
         .holds
         .uploads_of(repository, held_by, &unheld)
         .await?
@@ -98,6 +102,10 @@ pub async fn register(
     } else {
         Registered::Missing(missing)
     };
+    if matches!(found, Registered::Missing(_)) {
+        let accepted = accept_arrived(ports, repository, held_by, &standing, now).await?;
+        standing.retain(|grant| !accepted.contains(&grant.upload));
+    }
     if found == Registered::Pending {
         let kept: Vec<Address> = chunks
             .iter()
@@ -116,8 +124,42 @@ pub async fn register(
     };
     Ok(ports
         .holds
-        .register(repository, &registration, &found, &uploads, now)
+        .register(repository, &registration, size, &found, &uploads, now)
         .await?)
+}
+
+/// Accepts for `held_by` at `now` those of `standing` whose bytes arrived, taking them in order up
+/// to what one acceptance takes ([`ACCEPT_LIMIT`], [`ACCEPT_BYTES`]), and answers the uploads it
+/// accepted. Where a sweep is removing one's content, it answers none, and they stay uploaded for
+/// the next registration.
+async fn accept_arrived(
+    ports: &UploadPorts,
+    repository: RepositoryId,
+    held_by: &HeldBy,
+    standing: &[UploadGrant],
+    now: i64,
+) -> Result<BTreeSet<UploadId>, UploadsError> {
+    let mut bytes = 0_u64;
+    let mut uploads = Vec::new();
+    for grant in standing.iter().take(ACCEPT_LIMIT) {
+        bytes = bytes.saturating_add(grant.size);
+        if bytes > ACCEPT_BYTES {
+            break;
+        }
+        uploads.push(grant.upload);
+    }
+    if uploads.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    match accept(ports, repository, held_by, &uploads, now).await {
+        Ok(answers) => Ok(answers
+            .into_iter()
+            .filter(|(_, acceptance)| matches!(acceptance, Acceptance::Accepted(_)))
+            .map(|(upload, _)| upload)
+            .collect()),
+        Err(UploadsError::Busy(_)) => Ok(BTreeSet::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Where the registration `id` of `held_by` stands; `None` where `held_by` registered none of

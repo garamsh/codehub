@@ -182,11 +182,13 @@ pub trait ContentHolds: Send + Sync {
         uploads: &[UploadId],
     ) -> Result<(), ContentHoldsError>;
 
-    /// Writes `registration` in `repository` at `now`, in seconds since 1970-01-01T00:00:00Z, and
-    /// answers its id and where it stands then. One not there is written as `found` says it
-    /// stands, and so is one the `worker` found missing; any other stands as it was. Where it
-    /// stands pending then, each of `kept`, the holder's uploads of its chunks under grants that
-    /// still stand, is not swept while it is.
+    /// Writes `registration`, stated as `size` bytes, in `repository` at `now`, in seconds since
+    /// 1970-01-01T00:00:00Z, and answers its id and where it stands then. One not there is written
+    /// as `found` says it stands, and so is one the `worker` found missing, one refused that was
+    /// stated as another size, and one named whose chunk list its holder no longer holds; one
+    /// named whose list it holds takes that hold anew at `now`, and any other stands as it was.
+    /// Where it stands pending then, each of `kept`, the holder's uploads of its chunks under
+    /// grants that still stand, is not swept while it is.
     ///
     /// # Errors
     ///
@@ -195,6 +197,7 @@ pub trait ContentHolds: Send + Sync {
         &self,
         repository: RepositoryId,
         registration: &Registration,
+        size: u64,
         found: &Registered,
         kept: &[UploadId],
         now: i64,

@@ -10679,7 +10679,7 @@
               "accepted",
               "refused"
             ],
-            "description": "`missing`: the chunks in `missing` are neither held, uploaded under a grant that still stands, nor readable at the path; upload them and register again. `pending`: the `worker` has yet to name the file; ask again. `accepted`: the file is named and held, and may be recorded. `refused`: it can never be named, as `reason` says, however often it is registered again."
+            "description": "`missing`: the chunks in `missing` are neither held, uploaded under a grant that still stands, nor readable at the path; upload them and register again. `pending`: the `worker` has yet to name the file; ask again. `accepted`: the file is named and held, and may be recorded. `refused`: it can never be named, as `reason` says, however often it is registered again with the same `size`."
           },
           "missing": {
             "type": "array",

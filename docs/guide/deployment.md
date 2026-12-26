@@ -352,6 +352,8 @@ A runner is registered into a pool of its organisation, which says the repositor
 
 Start the server before its runners: until the server answers, a runner's claims fail and are made again every 5 seconds, a runner with `--once` exits on its failed claim, and a sweep removes no job's environment, since it removes only those of jobs the server says no runner holds.
 
+Where the runners are deployed apart from the server, upgrade them with it, the job agent's image (`--job-agent-image`) included: a server with ADR 0126 refuses a run's change above 8 MiB that an earlier job agent reports, since that agent does not register it, so the run fails until its runner is upgraded.
+
 The runner is configured by options, and by the variables where the table gives one. It needs one way to name itself to the server: `--token-file`, or, in place of a token, an X.509-SVID with `--spiffe-certificate`, `--spiffe-key`, `--spiffe-bundle` and `--server-spiffe-id`, which calls the server's SPIFFE mTLS listener (see [SPIFFE mTLS](#spiffe-mtls)). It takes only one of the two, and keeps no client secret (see [Removed settings](#removed-settings)).
 
 | Option | Variable | Secret | Purpose |
