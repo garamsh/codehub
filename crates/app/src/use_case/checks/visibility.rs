@@ -113,7 +113,7 @@ impl<'a> Reader<'a> {
         } else {
             allowed_paths(
                 self.authorisation,
-                self.caller.principal(),
+                self.caller,
                 self.organisation,
                 self.name,
                 self.repository,

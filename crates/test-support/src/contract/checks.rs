@@ -1,11 +1,11 @@
 //! Checks queued on landing, run by runners, and what they do to `last-green`.
 
-use crate::contract::draft;
 use crate::contract::recorded_derived::RecordedDerived;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, Spec, check, land, land_checks, land_checks_in, land_checks_with,
     organisation, runner,
 };
+use crate::contract::{draft, scoped_bot};
 use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
@@ -15,10 +15,12 @@ use app::domain::checks::job::{
     StopReason, empty_output_tree,
 };
 use app::domain::source::address::Address;
+use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Component, Path, Prefix};
 use app::domain::source::tree::Entry;
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::access::authorisation_decision::Action;
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
@@ -29,11 +31,11 @@ use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::object_store::{Holder, ObjectStore};
 use app::port::driving::access::members::Members;
-use app::port::driving::checks::jobs::{Claimed, Jobs, Upload};
+use app::port::driving::checks::jobs::{Claimed, Jobs, JobsError, Upload};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
 };
-use app::port::driving::source::source_control::{LandError, SourceControl};
+use app::port::driving::source::source_control::{LandError, Landing, SourceControl};
 use app::use_case::access::administration::Administration;
 use app::use_case::access::members::{MembersAdapters, MembersService};
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
@@ -207,6 +209,42 @@ pub async fn last_green_moves_once_every_blocking_check_passed<H: RunnerDeployme
     assert!(done.iter().all(|j| j.state == JobState::Passed));
     assert!(done.iter().all(|j| j.exit_code == Some(0)));
     assert!(done.iter().all(|j| j.output == b"ok"));
+}
+
+/// A bot acting for a principal registered as a runner claims no job and reports none, whatever
+/// its token's scope names, since no scope names a runner's calls (ADR 0102); the principal's own
+/// token claims the job and reports it.
+pub async fn a_bot_acting_for_a_runner_claims_and_reports_no_job<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks(&repo, &ada, "checks", &[check("unit")]).await;
+    let worker = runner(&harness, &ada, &organisation("acme"), "worker", &[]).await;
+    let every = Action::ALL
+        .iter()
+        .filter_map(|action| action.scope_name())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bot = scoped_bot(&worker, &every);
+
+    assert!(matches!(
+        harness.jobs().claim(&bot, 0).await,
+        Err(JobsError::Acting)
+    ));
+    let claimed = harness.jobs().claim(&worker, 0).await.unwrap().unwrap();
+    assert_eq!(
+        harness
+            .jobs()
+            .report(&bot, claimed.job.id, passed(), Produced::default(), 1)
+            .await,
+        Err(JobsError::Acting)
+    );
+    // The control: the job is still the runner's to report.
+    harness
+        .jobs()
+        .report(&worker, claimed.job.id, passed(), Produced::default(), 1)
+        .await
+        .unwrap();
 }
 
 /// A failed blocking check keeps the changeset from `last-green`, and a failed non-blocking check
@@ -966,6 +1004,57 @@ pub async fn a_check_whose_key_passed_is_not_queued_again<H: RunnerDeployment>()
     let elsewhere = land_checks_with(&other, &ada, "first", folders, &files).await;
     let after = jobs(&harness, &ada, &other, elsewhere, 3).await;
     assert_eq!(job_of(&after, "lib:unit").state, JobState::Queued);
+}
+
+/// A file made executable runs the checks that read it again, though its content is the same; a
+/// landing that leaves it as it is passes them from the cache (ADR 0112).
+pub async fn a_file_made_executable_runs_its_checks_again<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[("lib", &[check("unit")])];
+    let files = [("lib/a", "1\n"), ("docs/x", "1\n")];
+    land_checks_with(&repo, &ada, "first", folders, &files).await;
+    run_all(&harness, &bot, &[], 0).await;
+
+    let chmod = draft("chmod");
+    let executable = File {
+        kind: FileKind::Executable,
+        chunked: false,
+        content: repo.upload("1\n").await,
+    };
+    harness
+        .source_control()
+        .stage(
+            &ada,
+            repo.id,
+            &chmod,
+            "lib/a".parse().unwrap(),
+            Change::File(executable),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let landing = Landing {
+        message: "chmod".to_owned(),
+        timestamp: 0,
+    };
+    let made = harness
+        .checked_source_control()
+        .land(&ada, repo.id, &chmod, landing)
+        .await
+        .unwrap();
+    let after = jobs(&harness, &ada, &repo, made, 1).await;
+    assert_eq!(job_of(&after, "lib:unit").state, JobState::Queued);
+    run_all(&harness, &bot, &[], 2).await;
+
+    // Control: a landing that leaves the file as it is passes the check from the cache.
+    let unchanged = land(&repo, &ada, "edit-docs", &[("docs/x", "2\n")])
+        .await
+        .unwrap();
+    let after = jobs(&harness, &ada, &repo, unchanged, 3).await;
+    assert_eq!(job_of(&after, "lib:unit").state, JobState::Cached);
 }
 
 /// A run that did not pass is not cached: the next landing queues the same key again, and once a

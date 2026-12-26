@@ -10,7 +10,7 @@ use std::future::Future;
 use crate::domain::checks::check::{CheckDefinition, CheckKey, needs_fault};
 use crate::domain::checks::job::Needs;
 use crate::domain::source::address::Address;
-use crate::domain::source::file::File;
+use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::{Path, PathError, Prefix};
 use crate::domain::source::tree::{Entry, Tree};
 use crate::domain::tenancy::repository::RepositoryId;
@@ -85,13 +85,13 @@ pub(crate) struct Dependencies {
 }
 
 impl Dependencies {
-    /// The key of `check`, the check these are the dependencies of. The key covers the content of
-    /// each input and not its kind.
+    /// The key of `check`, the check these are the dependencies of. The key covers the mode and
+    /// the content of each input (ADR 0112), not how the content is stored.
     pub(crate) fn key(&self, check: &CheckDefinition) -> CheckKey {
-        let inputs: Vec<(Path, Address)> = self
+        let inputs: Vec<(Path, FileKind, Address)> = self
             .inputs
             .iter()
-            .map(|(path, file)| (path.clone(), file.content))
+            .map(|(path, file)| (path.clone(), file.kind, file.content))
             .collect();
         CheckKey::new(check, &inputs, &self.needed)
     }

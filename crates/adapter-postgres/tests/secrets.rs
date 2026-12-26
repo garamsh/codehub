@@ -33,6 +33,6 @@ async fn a_repository_holds_secrets_within_its_limits() {
 }
 
 #[tokio::test]
-async fn a_bot_administers_no_secrets_and_the_decision_point_is_not_asked() {
-    secrets::a_bot_administers_no_secrets_and_the_decision_point_is_not_asked::<Harness>().await;
+async fn a_bot_administers_secrets_only_where_its_scope_names_them() {
+    secrets::a_bot_administers_secrets_only_where_its_scope_names_them::<Harness>().await;
 }

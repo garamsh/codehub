@@ -42,7 +42,8 @@ use adapter_memory::{
     MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs, MemorySecretSealer,
 };
 use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
+use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::CacheKey;
@@ -325,7 +326,7 @@ pub trait Deployment: Sized + Send + Sync {
             self.identity()
                 .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
-                .authenticate(&Self::credential(name))
+                .authenticate(&Presentation::bearer(Self::credential(name)))
                 .await
                 .unwrap()
         }
@@ -351,7 +352,7 @@ pub trait Deployment: Sized + Send + Sync {
             .unwrap();
             self.identity().register_acting(&credential, identity, act);
             self.authentication()
-                .authenticate(&credential)
+                .authenticate(&Presentation::bearer(credential))
                 .await
                 .unwrap()
         }
@@ -551,6 +552,25 @@ pub fn root_cache_key(name: &str, cache: &str) -> CacheKey {
         scope: CheckScope::new([Prefix::whole()]),
         path: cache.parse().unwrap(),
     }
+}
+
+/// The bot `grn:acme/iam/bot/b` acting for `owner`, its token delegating the actions `scope`
+/// names, as authentication makes one once the token's checks pass (ADR 0102).
+#[must_use]
+pub fn scoped_bot(owner: &Caller, scope: &str) -> Caller {
+    let act = Act::from_entries(
+        owner.principal().identity().issuer(),
+        [ActEntry {
+            issuer: None,
+            subject: "grn:acme/iam/bot/b",
+        }],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .delegated(Delegation::new(Scope::parse(scope), u64::MAX));
+    Caller::acting(owner.principal().clone(), act)
 }
 
 impl<H: Deployment> Repo<'_, H> {

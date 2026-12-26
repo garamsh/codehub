@@ -58,28 +58,18 @@ impl SecretsService {
         }
     }
 
-    /// Requires that no bot acts for `caller`, and that `caller` may read `repository` and holds
-    /// `secrets` on it. A bot is refused before the decision point is asked: until a bot token's
-    /// scopes are checked, the decision point would answer for the principal's grants (issue
-    /// #474).
+    /// Requires that `caller` may read `repository` and holds `secrets` on it; a bot's token must
+    /// name both in its scope (ADR 0102).
     async fn require_secrets(
         &self,
         caller: &Caller,
         repository: RepositoryId,
     ) -> Result<(), SecretsError> {
-        if caller.act().is_some() {
-            return Err(SecretsError::Acting);
-        }
-        let (organisation, name) = readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::Secrets,
             &Resource::Repository {
                 organisation,

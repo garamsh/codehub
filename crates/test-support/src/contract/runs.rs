@@ -2,13 +2,15 @@
 //! settings file, the cache refs a start seeds, and who may read, cancel and list a run.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
     LEASE, RunnerDeployment, check, definitions, land, land_checks, organisation, runner, text,
 };
 use crate::contract::runners::pool;
-use crate::contract::{IDLE, Repo, draft, root_cache_key, sweep};
+use crate::contract::{IDLE, Repo, draft, root_cache_key, scoped_bot, sweep};
+use app::domain::access::actor::Actor;
 use app::domain::access::principal::Caller;
 use app::domain::checks::check::{CheckId, CheckScope, Command, Timeout};
 use app::domain::checks::job::{
@@ -26,6 +28,9 @@ use app::domain::source::draft::Draft;
 use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Path, Prefix};
+use app::port::driven::access::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
@@ -38,6 +43,7 @@ use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runners::Scope;
 use app::port::driving::checks::runs::{Runs, RunsError, StartRun, StreamDownloads};
 use app::port::driving::source::source_control::SourceControl;
+use app::use_case::assembly::Assembly;
 
 const RUN_FILE: &str = ".codehub/run.toml";
 
@@ -824,6 +830,128 @@ pub async fn an_exited_run_writes_its_changes_to_the_workspace<H: RunnerDeployme
             (path("src/new"), Change::File(regular(new))),
         ])
     );
+}
+
+/// A decision point that keeps the actor of each `write` asked of it and answers as `inner` does.
+struct KeepsWriteActors {
+    inner: Arc<dyn AuthorisationDecision>,
+    actors: Mutex<Vec<Option<Actor>>>,
+}
+
+impl KeepsWriteActors {
+    fn keep(&self, subject: &Caller, action: Action) {
+        if action == Action::Write {
+            self.actors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(subject.actor().cloned());
+        }
+    }
+
+    fn actors(&self) -> Vec<Option<Actor>> {
+        self.actors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for KeepsWriteActors {
+    async fn decide(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        self.keep(subject, action);
+        self.inner.decide(subject, action, resource).await
+    }
+
+    async fn decide_all(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resources: &[Resource],
+    ) -> Result<Vec<Decision>, AuthorisationError> {
+        self.keep(subject, action);
+        self.inner.decide_all(subject, action, resources).await
+    }
+}
+
+/// A bot's run writes its changes back under its token's scope, not its owner's grants: one whose
+/// scope names `read` and `run` alone ends with the write denied, the decision point not asked and
+/// the workspace as it was; one whose scope also names `write` writes them, decided with the bot
+/// as the actor (ADR 0102).
+pub async fn a_bots_run_writes_back_only_where_its_scope_names_write<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let (repo, worker) = runnable(&harness, &ada, &[("src/a", "a")], &[("src/a", "x")]).await;
+    let kept = Arc::new(KeepsWriteActors {
+        inner: harness.authorisation().clone(),
+        actors: Mutex::new(Vec::new()),
+    });
+    let authorisation: Arc<dyn AuthorisationDecision> = kept.clone();
+    let jobs = Assembly {
+        authorisation,
+        ..harness.assembly()
+    }
+    .jobs();
+    let new = repo.upload("new").await;
+    let report = || exited(vec![("src/a", Change::File(regular(new)))]);
+
+    let reader = scoped_bot(&ada, "codehub:repo.read codehub:repo.run");
+    let run = start(&repo, &reader, request(None, &[])).await.unwrap();
+    let before = workspace(&harness, &repo, &ada).await;
+    jobs.claim_run(&worker, 0).await.unwrap().unwrap();
+    jobs.report_run(&worker, run.id, report(), 1).await.unwrap();
+    let ended = read(&harness, &repo, &ada, run.id).await;
+    assert_eq!(
+        result_of(&ended).write_back,
+        not_written(NotWritten::WriteDenied, &["src/a"])
+    );
+    assert_eq!(workspace(&harness, &repo, &ada).await, before);
+    assert_eq!(kept.actors(), []);
+
+    // The control: the same bot with `write` in its scope.
+    let writer = scoped_bot(
+        &ada,
+        "codehub:repo.read codehub:repo.run codehub:repo.write",
+    );
+    let run = start(&repo, &writer, request(None, &[])).await.unwrap();
+    jobs.claim_run(&worker, 2).await.unwrap().unwrap();
+    jobs.report_run(&worker, run.id, report(), 3).await.unwrap();
+    let ended = read(&harness, &repo, &ada, run.id).await;
+    assert_eq!(result_of(&ended).write_back, written(&["src/a"]));
+    assert_eq!(
+        workspace(&harness, &repo, &ada).await.changes,
+        BTreeMap::from([(path("src/a"), Change::File(regular(new)))])
+    );
+    assert_eq!(kept.actors(), [writer.actor().cloned()]);
+}
+
+/// Cancelling a run asks `run` as starting one does: a bot whose scope names `read` alone cancels
+/// none of its owner's runs, and the run stays queued; one whose scope also names `run` cancels it
+/// (ADR 0102).
+pub async fn a_bot_cancels_a_run_only_where_its_scope_names_run<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
+    let runs = harness.assembly().runs();
+    let run = start(&repo, &ada, request(None, &[])).await.unwrap();
+
+    let reader = scoped_bot(&ada, "codehub:repo.read");
+    assert_eq!(
+        runs.cancel(&reader, repo.id, run.id).await,
+        Err(RunsError::Access(AccessError::Denied(Action::Run)))
+    );
+    assert_eq!(runs.get(&ada, repo.id, run.id).await, Ok(run.clone()));
+
+    // The control: the same bot with `run` in its scope.
+    let runner = scoped_bot(&ada, "codehub:repo.read codehub:repo.run");
+    let cancelled = runs.cancel(&runner, repo.id, run.id).await.unwrap();
+    assert_eq!(cancelled.state, RunState::Cancelled);
 }
 
 /// A run that changed nothing is written, with no paths, whatever became of the workspace.
