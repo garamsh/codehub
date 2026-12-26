@@ -22,7 +22,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **The application has two rings.** The inner domain ring holds the object model, deltas, merge and derivation. The application ring around it holds the use cases and the ports.
 - **The domain ring is pure.** It performs no I/O and reaches no port; what it needs from outside is passed to it as a value by a use case, and what it produces is returned to one.
 - **Every reference points inward.** The application ring references the domain ring; a reference pointing outward from the domain ring — to a use case, a port, or anything outside the application — is a defect, even where the language permits it.
-- **Each ring is divided one level down by system** (ADR 0114, `systems.md`): the store, workspaces, checks, the index and the organisation system, beside registry. A system's modules name another's only through a port that it may call, and a test fails where they do not. Until that is built the division is by concern: source, access, checks, registry and tenancy (issue #447 item 16). A module goes in the concern of its main user; a module every concern uses, with no main user, stays undivided.
+- **Each ring is divided one level down by system** (ADR 0114, ADR 0120, `systems.md`): the store, workspaces, checks, the index and the organisation system, beside registry, and the ledger's part that `app` still holds until the `ledger` crate takes it over (#508). A system's modules name another's domain and ports only where it may call that system, every system may name the organisation system and the plain values a content address and a path are, and no module calls another system's use case. A test fails where a module does otherwise and the crossing is not listed with the slice that removes it. A module goes in the system that owns what it does; a module every system uses, with no owner, stays undivided.
 - **Ports wait; the domain ring does not.** A port's operations may suspend while the outside answers, and a use case waits on them; a domain function runs to completion on the values passed to it (ADR 0018).
 
 ### Shape rules every project carries
@@ -33,8 +33,9 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 ## Built
 
-- **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`, each holding one directory per concern; `src/use_case/assembly.rs` and `src/use_case/environment.rs` serve every concern and stay at its root.
-- **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/source/object_store.rs`.
+- **The application** is `crates/app`: the domain ring under `src/domain/`, the ports under `src/port/driving/` and `src/port/driven/`, and the use cases under `src/use_case/`, each holding one directory per system (`checks`, `index`, `ledger`, `organisation`, `registry`, `store`, `workspaces`); `src/use_case/assembly.rs` and `src/use_case/environment.rs` serve every system and stay at its root.
+- **The test of the systems' boundaries** (ADR 0114): `crates/app/tests/systems.rs` reads every path `app`'s sources name, and `crates/adapter-postgres/tests/systems.rs` the tables the SQL of each system's adapters names, from `src/<system>/`. Each holds the crossings that exist now, each with the slice that removes it, fails on one not listed and on a listed one that is gone, and carries a violation of each kind it catches.
+- **Ports are shared trait objects through `async-trait`** (ADR 0050), as in `crates/app/src/port/driven/store/object_store.rs`.
 - **The adapters are the crates `crates/adapter-*`**: AuthZEN in the plain profile, a filesystem, garam (the `grn` profile and its directory changes, optional behind the `codehub` package's `garam` feature, ADR 0106), Git's packs and `git-upload-pack` (no port yet), GitHub Actions workflows, HTTP, introspection, in-memory, the job identity token's JWT, an OCI image layout, OIDC, PostgreSQL, the registry's token, S3, TOML and zot.
 - **The ledger is a crate of its own**, `crates/ledger` (ADR 0114): its domain ring under `src/domain/` and its port under `src/port/driven/`, naming no crate of another system. Its adapters are modules of `adapter-postgres` and `adapter-memory`. It has no use case yet, since nothing calls it.
 - **The runner's core is the crate `runner`** (`crates/runner`): its loop and its two ports, the job source and the executor driver, which name no server and no backend. The drivers are crates of their own beside it, `crates/driver-host` and `crates/driver-kubernetes` (issue #447 item 17), and the HTTP job source is in `codehub-runner`.
@@ -43,7 +44,7 @@ The hexagonal structure of the system: what the unit is, what may reference what
 
 ## Decided, not built
 
-- **The division by system and its test** (ADR 0114), and the ledger's use cases in `crates/ledger`.
+- **The ledger's use cases in `crates/ledger`** (ADR 0114), and the crossings the tests of the systems list, removed by the slices they name.
 
 ## Rationale
 

@@ -3,18 +3,20 @@
 
 use std::sync::Arc;
 
-use app::domain::access::credential::{Credential, Presentation};
-use app::domain::access::principal::{Caller, Identity, PrincipalId};
-use app::domain::access::spiffe::SpiffeId;
-use app::domain::tenancy::name::OrganisationName;
-use app::port::driven::access::identity_verification::IdentityError;
-use app::port::driven::access::membership::Role;
-use app::port::driven::access::principal_directory::{PrincipalDirectory, PrincipalDirectoryError};
+use app::domain::organisation::credential::{Credential, Presentation};
+use app::domain::organisation::name::OrganisationName;
+use app::domain::organisation::principal::{Caller, Identity, PrincipalId};
+use app::domain::organisation::spiffe::SpiffeId;
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
-use app::port::driving::access::authentication::{Authentication, AuthenticationError};
-use app::port::driving::access::members::{Members, MembersError};
+use app::port::driven::organisation::identity_verification::IdentityError;
+use app::port::driven::organisation::membership::Role;
+use app::port::driven::organisation::principal_directory::{
+    PrincipalDirectory, PrincipalDirectoryError,
+};
 use app::port::driving::checks::runners::{Runners, RunnersError, Scope};
-use app::port::driving::tenancy::repositories::Repositories;
+use app::port::driving::organisation::authentication::{Authentication, AuthenticationError};
+use app::port::driving::organisation::members::{Members, MembersError};
+use app::port::driving::organisation::repositories::Repositories;
 
 use crate::contract::Deployment;
 

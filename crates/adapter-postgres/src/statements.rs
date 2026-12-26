@@ -69,12 +69,12 @@ mod tests {
 
     use app::domain::checks::job_token::JobTokenHash;
     use app::domain::checks::pool::RunnerStatement;
-    use app::domain::source::address::Address;
-    use app::domain::source::changeset::Changeset;
-    use app::domain::tenancy::repository::RepositoryId;
+    use app::domain::ledger::changeset::Changeset;
+    use app::domain::organisation::repository::RepositoryId;
+    use app::domain::store::address::Address;
     use app::port::driven::checks::job_queue::JobQueue;
-    use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-    use app::port::driven::source::derived_data::DerivedData;
+    use app::port::driven::index::derived_data::DerivedData;
+    use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
     use test_support::TestDatabase;
 
     use crate::{
@@ -203,8 +203,19 @@ mod tests {
     fn no_statement_is_made_but_through_statements() {
         let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut strays = Vec::new();
-        for entry in fs::read_dir(sources).unwrap() {
-            let path = entry.unwrap().path();
+        let mut directories = vec![sources];
+        let mut files = Vec::new();
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        for path in files {
             if path.file_name().is_some_and(|name| name == "statements.rs") {
                 continue;
             }

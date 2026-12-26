@@ -3,11 +3,11 @@
 
 use std::future::Future;
 
-use crate::domain::source::address::Address;
-use crate::domain::tenancy::repository::RepositoryId;
-use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError};
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
-use crate::use_case::source::ancestry::is_first_parent_ancestor;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
+use crate::use_case::index::ancestry::is_first_parent_ancestor;
 
 /// Points a pointer at `candidate`, unless it already points at `candidate` or at a descendant of
 /// it, following first parents. `read` returns the changeset the pointer is at, and `swap`

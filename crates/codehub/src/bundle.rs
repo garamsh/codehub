@@ -11,14 +11,14 @@ use adapter_postgres::{
     PostgresRepositoryDirectory,
 };
 use adapter_s3::{S3BundleDestination, S3BundleStore, S3ObjectStore};
-use app::domain::tenancy::bundle::LAYER_LIMIT;
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::bundle_store::{self, BundleStore};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::use_case::tenancy::backup_bundle::BackedUp;
-use app::use_case::tenancy::backups::Backups;
-use app::use_case::tenancy::export_bundle::Export;
-use app::use_case::tenancy::import_bundle::Import;
+use app::domain::organisation::bundle::LAYER_LIMIT;
+use app::port::driven::organisation::bundle_store::{self, BundleStore};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driven::store::object_store::ObjectStore;
+use app::use_case::organisation::backup_bundle::BackedUp;
+use app::use_case::organisation::backups::Backups;
+use app::use_case::organisation::export_bundle::Export;
+use app::use_case::organisation::import_bundle::Import;
 
 use crate::settings::{
     BackupOptions, BundleBackupOptions, BundleCommand, BundleDestination, BundleDestinationOptions,

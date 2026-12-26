@@ -5,10 +5,10 @@
 use std::fmt;
 
 use crate::domain::checks::job::{CacheKey, CacheRef};
-use crate::domain::source::address::Address;
-use crate::domain::source::draft::Instance;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::workspaces::draft::Instance;
 
 /// Holds the cache refs.
 #[async_trait::async_trait]

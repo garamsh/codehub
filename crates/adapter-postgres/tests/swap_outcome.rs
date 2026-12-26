@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_postgres::{Database, PostgresChangesetLog};
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Changeset;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use app::port::driving::source::source_control::{Landing, SourceControl};
-use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::domain::ledger::changeset::Changeset;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driving::workspaces::source_control::{Landing, SourceControl};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use common::Harness;
 use common::proxy::{Fault, Proxy};
 use sqlx::postgres::PgConnectOptions;

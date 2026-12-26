@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::source::address::Address;
-use app::domain::source::ancestry::Skip;
-use app::domain::source::blame::Blame;
-use app::domain::source::file_version::FileVersionNode;
-use app::domain::source::path::Path;
-use app::domain::source::tree::Tree;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::derived_data::{DerivedData, DerivedDataError};
+use app::domain::index::ancestry::Skip;
+use app::domain::index::blame::Blame;
+use app::domain::index::file_version::FileVersionNode;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::path::Path;
+use app::domain::store::tree::Tree;
+use app::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 
 /// Records the trees read and the blames stored, and otherwise answers as `inner` does.
 pub(crate) struct RecordedDerived {

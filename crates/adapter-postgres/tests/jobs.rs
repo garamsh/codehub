@@ -12,12 +12,12 @@ use app::domain::checks::job::{Heartbeat, Job, JobState, NewJob, Resolution, Sto
 use app::domain::checks::job_token::{JOB_TOKEN_BYTES, JobToken, JobTokenHash};
 use app::domain::checks::pool::RunnerStatement;
 use app::domain::checks::runner::{NewRegistration, Placement, Registration};
-use app::domain::source::changeset::Changeset;
-use app::domain::tenancy::name::Label;
+use app::domain::ledger::changeset::Changeset;
+use app::domain::organisation::name::Label;
 use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::source::changeset_log::ChangesetLog;
+use app::port::driven::ledger::changeset_log::ChangesetLog;
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::Deployment;

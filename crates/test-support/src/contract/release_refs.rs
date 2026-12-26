@@ -3,20 +3,20 @@
 use crate::contract::access::Admin;
 use crate::contract::merged::append;
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::access::principal::Caller;
-use app::domain::source::address::Address;
-use app::domain::source::path::Path;
-use app::domain::source::proposal::ProposalName;
-use app::domain::source::release::{RefNameError, ReleaseName, ReleaseRef};
-use app::port::driven::access::authorisation_decision::{
+use app::domain::ledger::proposal::ProposalName;
+use app::domain::ledger::release::{RefNameError, ReleaseName, ReleaseRef};
+use app::domain::organisation::principal::Caller;
+use app::domain::store::address::Address;
+use app::domain::store::path::Path;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::ledger::release_refs::ReleaseRefs;
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::release_refs::ReleaseRefs;
-use app::port::driving::access::AccessError;
-use app::port::driving::access::members::MembersError;
-use app::port::driving::source::source_control::{
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::members::MembersError;
+use app::port::driving::workspaces::source_control::{
     Landing, ProposalError, ReleaseChange, ReleaseError, SourceControl, SourceControlError,
 };
 

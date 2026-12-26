@@ -9,7 +9,7 @@ use adapter_http::ApiState;
 use adapter_memory::MemoryRegistryTokenIssuance;
 use app::domain::registry::image::ImageAction;
 use app::port::driven::registry::registry_token_issuance::GrantedEntry;
-use app::use_case::access::administration::Administration;
+use app::use_case::organisation::administration::Administration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};

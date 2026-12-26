@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use app::domain::checks::job::{End, Job, JobId, Produced};
 use app::domain::checks::run::Run;
-use app::domain::source::upload::RegisteredFileId;
+use app::domain::store::upload::RegisteredFileId;
 use app::port::driving::checks::job_api::{AgentReport, Description};
 use app::port::driving::checks::jobs::{ClaimedCache, ClaimedFile};
 use axum::Json;

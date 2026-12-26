@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use app::domain::access::principal::PrincipalId;
 use app::domain::checks::pool::{Isolation, Pool, PoolId, PoolName, PoolRules};
 use app::domain::checks::runner::{NewRegistration, Registration, RegistrationId};
-use app::domain::tenancy::name::{Label, OrganisationName};
+use app::domain::organisation::name::{Label, OrganisationName};
+use app::domain::organisation::principal::PrincipalId;
 use app::port::driven::checks::runner_registry::{RunnerRegistry, RunnerRegistryError};
 
 use crate::lock;

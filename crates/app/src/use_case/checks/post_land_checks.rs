@@ -7,35 +7,35 @@ use std::sync::Arc;
 
 use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::{Change, Changeset};
-use crate::domain::source::draft::{Draft, Instance};
-use crate::domain::source::file::File;
-use crate::domain::source::path::Path;
-use crate::domain::source::revert::{self, AUTHOR, Revert};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::checks::revert::{self, AUTHOR, Revert};
+use crate::domain::ledger::changeset::{Change, Changeset};
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::File;
+use crate::domain::store::path::Path;
+use crate::domain::workspaces::draft::{Draft, Instance};
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
-use crate::port::driven::source::changeset_log::ChangesetLog;
-use crate::port::driven::source::changeset_log::ChangesetLogError;
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driven::source::object_store::ObjectStore;
-use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::ledger::changeset_log::ChangesetLog;
+use crate::port::driven::ledger::changeset_log::ChangesetLogError;
+use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
-use crate::port::driving::source::source_control::{LandError, Landing, PathConflict};
+use crate::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
     DefinitionsError, Files, Resolved, Unreadable, definitions_by_folder, read_definitions,
     resolve, tree_files,
 };
 use crate::use_case::checks::visibility::declaring_file;
-use crate::use_case::source::land::{LandingJudge, land_judged};
-use crate::use_case::source::landing_attempts::LandingAttempts;
-use crate::use_case::source::read_file::file_at;
-use crate::use_case::source::source_control::{AfterLanding, AfterLandingError};
+use crate::use_case::index::read_file::file_at;
+use crate::use_case::ledger::land::{LandingJudge, land_judged};
+use crate::use_case::ledger::landing_attempts::LandingAttempts;
+use crate::use_case::workspaces::source_control::{AfterLanding, AfterLandingError};
 
 /// Why an ended job was not settled.
 #[derive(Clone, PartialEq, Eq, Debug)]

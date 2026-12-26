@@ -3,9 +3,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::domain::source::address::Address;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::tenancy::bundle_store::{
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::port::driven::organisation::bundle_store::{
     BundleDestination, BundleFile, BundleStore, BundleStoreError, StoredBlob,
 };
 use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};

@@ -7,28 +7,28 @@ pub mod common;
 use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
-use app::domain::access::principal::{Caller, PrincipalId};
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::deletion::{Deletion, Retention};
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::deletion::{Deletion, Retention};
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::{Caller, PrincipalId};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::path::{Path, Prefix};
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::tenancy::directory_changes::{
+use app::port::driven::organisation::directory_changes::{
     ChangeKind, OrganisationChange, RepositoryChange,
 };
-use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
-use app::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
-use app::port::driving::access::AccessError;
-use app::port::driving::access::members::{Members, MembersError};
-use app::port::driving::source::source_control::SourceControl;
-use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
-use app::use_case::access::administration::Administration;
-use app::use_case::access::members::{MembersAdapters, MembersService};
-use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
-use app::use_case::tenancy::repositories::{RepositoriesAdapters, RepositoriesService};
+use app::port::driven::organisation::directory_outbox::DirectoryOutbox;
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::members::{Members, MembersError};
+use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
+use app::port::driving::workspaces::source_control::SourceControl;
+use app::use_case::organisation::administration::Administration;
+use app::use_case::organisation::members::{MembersAdapters, MembersService};
+use app::use_case::organisation::repositories::{RepositoriesAdapters, RepositoriesService};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use common::Harness;
 use test_support::contract::{Deployment, MAX_UPLOAD_SIZE};
 

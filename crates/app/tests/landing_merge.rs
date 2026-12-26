@@ -4,15 +4,15 @@
 
 pub mod common;
 
-use app::domain::source::address::Address;
-use app::domain::source::file::File;
-use app::domain::source::path::Component;
-use app::domain::source::tree::Entry;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::collection_marks::CollectionMarks;
-use app::port::driven::source::derived_data::DerivedData;
-use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
-use app::port::driving::source::source_control::{LandError, SourceControlError};
+use app::domain::store::address::Address;
+use app::domain::store::file::File;
+use app::domain::store::path::Component;
+use app::domain::store::tree::Entry;
+use app::port::driven::index::derived_data::DerivedData;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
+use app::port::driving::workspaces::source_control::{LandError, SourceControlError};
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use common::Harness;
 use test_support::contract::{Deployment, Repo, draft};

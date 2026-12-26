@@ -8,31 +8,31 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::contract::access::{Admin, CountsCalls};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
 use crate::contract::{IDLE, sweep};
-use app::domain::access::actor::Actor;
-use app::domain::access::principal::Caller;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Change;
-use app::domain::source::diff::{ContentDiff, KindChange};
-use app::domain::source::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
-use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Path, Prefix};
-use app::domain::source::upload::HeldBy;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::ledger::changeset::Change;
+use app::domain::organisation::actor::Actor;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::domain::store::path::{Path, Prefix};
+use app::domain::store::upload::HeldBy;
+use app::domain::workspaces::diff::{ContentDiff, KindChange};
+use app::domain::workspaces::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
+use app::port::driven::index::derived_data::DerivedDataError;
+use app::port::driven::ledger::changeset_log::ChangesetLog;
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::source::changeset_log::ChangesetLog;
-use app::port::driven::source::derived_data::DerivedDataError;
-use app::port::driven::source::draft_store::{DraftStore, DraftStoreError, IdleDraft};
-use app::port::driven::source::object_store::{GrantMethod, Holder, ObjectStore};
-use app::port::driving::access::AccessError;
-use app::port::driving::source::file_refusal::{FileRefusal, ListError, TargetError};
-use app::port::driving::source::source_control::{
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::object_store::{GrantMethod, Holder, ObjectStore};
+use app::port::driven::workspaces::draft_store::{DraftStore, DraftStoreError, IdleDraft};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::store::file_refusal::{FileRefusal, ListError, TargetError};
+use app::port::driving::workspaces::source_control::{
     Landing, ListFilesError, ListedFile, SourceControl, SourceControlError, Workspace,
     WorkspaceError,
 };
-use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use chunking::{ChunkList, MAX_CHUNK};
 
 async fn list<H: Deployment>(

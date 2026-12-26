@@ -6,22 +6,22 @@ use std::sync::Arc;
 
 use crate::domain::checks::check::{CheckDefinition, CheckId, CheckKey};
 use crate::domain::checks::job::{Needs, Standing};
-use crate::domain::source::address::Address;
-use crate::domain::source::changeset::Change;
-use crate::domain::source::draft::DraftId;
-use crate::domain::source::path::Path;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::ledger::changeset::Change;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::path::Path;
+use crate::domain::workspaces::draft::DraftId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::CheckPlanning;
-use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use crate::port::driven::source::derived_data::DerivedData;
-use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::object_store::ObjectStore;
+use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::store::object_store::ObjectStore;
+use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::{Plan, PlanError, PlanOutcome, PlannedCheck, RunReason};
 use crate::use_case::checks::tree_checks::{
     DefinitionsError, Files, Resolved, Unreadable, read_definitions, resolve, tree_files,
 };
-use crate::use_case::source::land::rebase;
+use crate::use_case::ledger::land::rebase;
 
 /// The driven ports a plan is made over.
 pub(crate) struct PlanPorts {

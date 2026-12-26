@@ -9,23 +9,23 @@ use adapter_memory::{
     MemoryObjectStore, MemoryRepositoryDirectory,
 };
 use adapter_oci_layout::OciBundleFormat;
-use app::domain::source::address::Address;
-use app::domain::source::changeset::{Change, Changeset};
-use app::domain::source::file::{File, FileKind};
-use app::domain::tenancy::deletion::Deletion;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
-use app::port::driven::source::object_store::ObjectStore;
-use app::port::driven::tenancy::backup_schedule::BackupSchedule;
-use app::port::driven::tenancy::bundle_format::BundleFormat;
-use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::use_case::tenancy::backup_bundle::{BackedUp, Backup, BackupError};
-use app::use_case::tenancy::backups::{BackUpError, BackupSettings, Backups, Swept};
-use app::use_case::tenancy::bundle_writing::{Progress, Unstopped};
-use app::use_case::tenancy::import_bundle::Import;
-use app::use_case::tenancy::prune_bundles::{Prune, PruneError, Pruned};
+use app::domain::ledger::changeset::{Change, Changeset};
+use app::domain::organisation::deletion::Deletion;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::file::{File, FileKind};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::backup_schedule::BackupSchedule;
+use app::port::driven::organisation::bundle_format::BundleFormat;
+use app::port::driven::organisation::bundle_store::{BundleFile, BundleStore};
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driven::store::object_store::ObjectStore;
+use app::use_case::organisation::backup_bundle::{BackedUp, Backup, BackupError};
+use app::use_case::organisation::backups::{BackUpError, BackupSettings, Backups, Swept};
+use app::use_case::organisation::bundle_writing::{Progress, Unstopped};
+use app::use_case::organisation::import_bundle::Import;
+use app::use_case::organisation::prune_bundles::{Prune, PruneError, Pruned};
 use chunking::ChunkList;
 use test_support::contract::At;
 
@@ -193,8 +193,8 @@ impl Deployment {
         &self,
         store: &dyn BundleStore,
         now: i64,
-    ) -> Result<(), app::use_case::tenancy::export_bundle::ExportError> {
-        app::use_case::tenancy::export_bundle::Export {
+    ) -> Result<(), app::use_case::organisation::export_bundle::ExportError> {
+        app::use_case::organisation::export_bundle::Export {
             directory: self.directory.as_ref(),
             log: self.log.as_ref(),
             objects: self.objects.as_ref(),
@@ -461,7 +461,7 @@ async fn a_deleted_repository_is_no_longer_backed_up_but_keeps_its_newest_bundle
             &name("widgets"),
             &Deletion {
                 at: START,
-                by: app::domain::access::principal::PrincipalId::new_v7(0, [0; 10]),
+                by: app::domain::organisation::principal::PrincipalId::new_v7(0, [0; 10]),
                 actor: None,
             },
         )
@@ -739,8 +739,8 @@ impl ObjectStore for SlowObjects {
         after: Option<Address>,
         limit: usize,
     ) -> Result<
-        Vec<app::port::driven::source::object_store::Written>,
-        app::port::driven::source::object_store::ObjectStoreError,
+        Vec<app::port::driven::store::object_store::Written>,
+        app::port::driven::store::object_store::ObjectStoreError,
     > {
         self.inner.written(repository, after, limit).await
     }
@@ -749,7 +749,7 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         addresses: &[Address],
-    ) -> Result<(), app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<(), app::port::driven::store::object_store::ObjectStoreError> {
         self.inner.remove(repository, addresses).await
     }
 
@@ -757,7 +757,7 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         bytes: Vec<u8>,
-    ) -> Result<Address, app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<Address, app::port::driven::store::object_store::ObjectStoreError> {
         self.inner.put(repository, bytes).await
     }
 
@@ -765,7 +765,7 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         address: Address,
-    ) -> Result<Vec<u8>, app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<Vec<u8>, app::port::driven::store::object_store::ObjectStoreError> {
         let elapsed = self
             .clock
             .0
@@ -794,7 +794,7 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         address: Address,
-    ) -> Result<u64, app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<u64, app::port::driven::store::object_store::ObjectStoreError> {
         self.inner.size(repository, address).await
     }
 
@@ -802,7 +802,7 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         address: Address,
-    ) -> Result<bool, app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<bool, app::port::driven::store::object_store::ObjectStoreError> {
         self.inner.exists(repository, address).await
     }
 
@@ -810,10 +810,10 @@ impl ObjectStore for SlowObjects {
         &self,
         repository: RepositoryId,
         address: Address,
-        holder: app::port::driven::source::object_store::Holder,
+        holder: app::port::driven::store::object_store::Holder,
     ) -> Result<
-        app::port::driven::source::object_store::Grant,
-        app::port::driven::source::object_store::ObjectStoreError,
+        app::port::driven::store::object_store::Grant,
+        app::port::driven::store::object_store::ObjectStoreError,
     > {
         self.inner.download_grant(repository, address, holder).await
     }
@@ -821,7 +821,7 @@ impl ObjectStore for SlowObjects {
     async fn remove_batch(
         &self,
         repository: RepositoryId,
-    ) -> Result<u64, app::port::driven::source::object_store::ObjectStoreError> {
+    ) -> Result<u64, app::port::driven::store::object_store::ObjectStoreError> {
         self.inner.remove_batch(repository).await
     }
 }
@@ -950,11 +950,14 @@ impl BundleStore for Unanswering<'_> {
     async fn read(
         &self,
         file: BundleFile,
-    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<Option<Vec<u8>>, app::port::driven::organisation::bundle_store::BundleStoreError>
+    {
         match file {
-            BundleFile::Blob(_) => Err(app::port::driven::tenancy::bundle_store::BundleStoreError(
-                "the store did not answer".to_owned(),
-            )),
+            BundleFile::Blob(_) => Err(
+                app::port::driven::organisation::bundle_store::BundleStoreError(
+                    "the store did not answer".to_owned(),
+                ),
+            ),
             BundleFile::Marker | BundleFile::Index => self.0.read(file).await,
         }
     }
@@ -963,7 +966,7 @@ impl BundleStore for Unanswering<'_> {
         &self,
         file: BundleFile,
         bytes: Vec<u8>,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.write(file, bytes).await
     }
 
@@ -972,15 +975,15 @@ impl BundleStore for Unanswering<'_> {
         file: BundleFile,
         expected: Option<&[u8]>,
         bytes: Vec<u8>,
-    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<bool, app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.replace(file, expected, bytes).await
     }
 
     async fn blobs(
         &self,
     ) -> Result<
-        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
-        app::port::driven::tenancy::bundle_store::BundleStoreError,
+        Vec<app::port::driven::organisation::bundle_store::StoredBlob>,
+        app::port::driven::organisation::bundle_store::BundleStoreError,
     > {
         self.0.blobs().await
     }
@@ -988,7 +991,7 @@ impl BundleStore for Unanswering<'_> {
     async fn remove(
         &self,
         file: BundleFile,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.remove(file).await
     }
 }
@@ -1098,7 +1101,7 @@ async fn a_purged_repository_s_layout_is_emptied_and_then_forgotten() {
 /// Deletes and purges the deployment's repository.
 #[cfg(test)]
 async fn purge(deployment: &Deployment) {
-    use app::port::driven::tenancy::directory_purge::{DirectoryPurge, DueBefore};
+    use app::port::driven::organisation::directory_purge::{DirectoryPurge, DueBefore};
     deployment
         .directory
         .delete_repository(
@@ -1106,7 +1109,7 @@ async fn purge(deployment: &Deployment) {
             &name("widgets"),
             &Deletion {
                 at: START,
-                by: app::domain::access::principal::PrincipalId::new_v7(0, [0; 10]),
+                by: app::domain::organisation::principal::PrincipalId::new_v7(0, [0; 10]),
                 actor: None,
             },
         )
@@ -1142,7 +1145,8 @@ impl BundleStore for NoIndex<'_> {
     async fn read(
         &self,
         file: BundleFile,
-    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<Option<Vec<u8>>, app::port::driven::organisation::bundle_store::BundleStoreError>
+    {
         self.0.read(file).await
     }
 
@@ -1150,7 +1154,7 @@ impl BundleStore for NoIndex<'_> {
         &self,
         file: BundleFile,
         bytes: Vec<u8>,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.write(file, bytes).await
     }
 
@@ -1159,17 +1163,19 @@ impl BundleStore for NoIndex<'_> {
         _: BundleFile,
         _: Option<&[u8]>,
         _: Vec<u8>,
-    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
-        Err(app::port::driven::tenancy::bundle_store::BundleStoreError(
-            "the index was not written".to_owned(),
-        ))
+    ) -> Result<bool, app::port::driven::organisation::bundle_store::BundleStoreError> {
+        Err(
+            app::port::driven::organisation::bundle_store::BundleStoreError(
+                "the index was not written".to_owned(),
+            ),
+        )
     }
 
     async fn blobs(
         &self,
     ) -> Result<
-        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
-        app::port::driven::tenancy::bundle_store::BundleStoreError,
+        Vec<app::port::driven::organisation::bundle_store::StoredBlob>,
+        app::port::driven::organisation::bundle_store::BundleStoreError,
     > {
         self.0.blobs().await
     }
@@ -1177,7 +1183,7 @@ impl BundleStore for NoIndex<'_> {
     async fn remove(
         &self,
         file: BundleFile,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.remove(file).await
     }
 }
@@ -1250,7 +1256,7 @@ async fn an_export_in_a_layout_is_never_pruned() {
     let deployment = Deployment::new().await;
     deployment.land("one", b"one", FileKind::Regular).await;
     let store = MemoryBundleStore::default();
-    app::use_case::tenancy::export_bundle::Export {
+    app::use_case::organisation::export_bundle::Export {
         directory: deployment.directory.as_ref(),
         log: deployment.log.as_ref(),
         objects: deployment.objects.as_ref(),
@@ -1500,7 +1506,8 @@ impl BundleStore for BackedUpMeanwhile<'_> {
     async fn read(
         &self,
         file: BundleFile,
-    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<Option<Vec<u8>>, app::port::driven::organisation::bundle_store::BundleStoreError>
+    {
         self.inner.read(file).await
     }
 
@@ -1508,7 +1515,7 @@ impl BundleStore for BackedUpMeanwhile<'_> {
         &self,
         file: BundleFile,
         bytes: Vec<u8>,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         if file == BundleFile::Marker && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             self.deployment
@@ -1526,15 +1533,15 @@ impl BundleStore for BackedUpMeanwhile<'_> {
         file: BundleFile,
         expected: Option<&[u8]>,
         bytes: Vec<u8>,
-    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<bool, app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.inner.replace(file, expected, bytes).await
     }
 
     async fn blobs(
         &self,
     ) -> Result<
-        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
-        app::port::driven::tenancy::bundle_store::BundleStoreError,
+        Vec<app::port::driven::organisation::bundle_store::StoredBlob>,
+        app::port::driven::organisation::bundle_store::BundleStoreError,
     > {
         self.inner.blobs().await
     }
@@ -1542,7 +1549,7 @@ impl BundleStore for BackedUpMeanwhile<'_> {
     async fn remove(
         &self,
         file: BundleFile,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.inner.remove(file).await
     }
 }
@@ -1566,7 +1573,7 @@ async fn an_export_never_writes_over_an_index_a_backup_wrote_meanwhile() {
     assert!(
         matches!(
             exported,
-            Err(app::use_case::tenancy::export_bundle::ExportError::Changed)
+            Err(app::use_case::organisation::export_bundle::ExportError::Changed)
         ),
         "{exported:?}"
     );
@@ -1791,11 +1798,14 @@ impl BundleStore for FailsOn<'_> {
     async fn read(
         &self,
         file: BundleFile,
-    ) -> Result<Option<Vec<u8>>, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<Option<Vec<u8>>, app::port::driven::organisation::bundle_store::BundleStoreError>
+    {
         if file == BundleFile::Blob(self.1) {
-            return Err(app::port::driven::tenancy::bundle_store::BundleStoreError(
-                "the store did not answer".to_owned(),
-            ));
+            return Err(
+                app::port::driven::organisation::bundle_store::BundleStoreError(
+                    "the store did not answer".to_owned(),
+                ),
+            );
         }
         self.0.read(file).await
     }
@@ -1804,7 +1814,7 @@ impl BundleStore for FailsOn<'_> {
         &self,
         file: BundleFile,
         bytes: Vec<u8>,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.write(file, bytes).await
     }
 
@@ -1813,15 +1823,15 @@ impl BundleStore for FailsOn<'_> {
         file: BundleFile,
         expected: Option<&[u8]>,
         bytes: Vec<u8>,
-    ) -> Result<bool, app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<bool, app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.replace(file, expected, bytes).await
     }
 
     async fn blobs(
         &self,
     ) -> Result<
-        Vec<app::port::driven::tenancy::bundle_store::StoredBlob>,
-        app::port::driven::tenancy::bundle_store::BundleStoreError,
+        Vec<app::port::driven::organisation::bundle_store::StoredBlob>,
+        app::port::driven::organisation::bundle_store::BundleStoreError,
     > {
         self.0.blobs().await
     }
@@ -1829,7 +1839,7 @@ impl BundleStore for FailsOn<'_> {
     async fn remove(
         &self,
         file: BundleFile,
-    ) -> Result<(), app::port::driven::tenancy::bundle_store::BundleStoreError> {
+    ) -> Result<(), app::port::driven::organisation::bundle_store::BundleStoreError> {
         self.0.remove(file).await
     }
 }

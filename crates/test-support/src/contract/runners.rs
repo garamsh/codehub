@@ -13,7 +13,7 @@ use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runners::PoolRequest;
 use app::port::driving::checks::runners::Scope;
 use app::port::driving::checks::runners::{Runners, RunnersError};
-use app::port::driving::tenancy::repositories::Repositories;
+use app::port::driving::organisation::repositories::Repositories;
 
 /// An organisation administrator registers a runner, lists it, and removes it, after which the
 /// runner is refused.

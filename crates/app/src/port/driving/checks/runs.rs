@@ -4,23 +4,23 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::check::Command;
 use crate::domain::checks::run::{Run, RunId};
-use crate::domain::source::encoding::DecodeError;
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, PathError, Prefix};
-use crate::domain::tenancy::name::DraftName;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::DraftName;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::encoding::DecodeError;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, PathError, Prefix};
 use crate::port::driven::checks::cache_refs::CacheRefsError;
 use crate::port::driven::checks::check_definitions::CheckFileError;
 use crate::port::driven::checks::job_queue::JobQueueError;
-use crate::port::driven::source::changeset_log::ChangesetLogError;
-use crate::port::driven::source::derived_data::DerivedDataError;
-use crate::port::driven::source::draft_store::DraftStoreError;
-use crate::port::driven::source::object_store::{Grant, ObjectStoreError};
-use crate::port::driving::access::AccessError;
-use crate::port::driving::source::chunk_download::ChunkDownload;
+use crate::port::driven::index::derived_data::DerivedDataError;
+use crate::port::driven::ledger::changeset_log::ChangesetLogError;
+use crate::port::driven::store::object_store::{Grant, ObjectStoreError};
+use crate::port::driven::workspaces::draft_store::DraftStoreError;
+use crate::port::driving::organisation::AccessError;
+use crate::port::driving::store::chunk_download::ChunkDownload;
 
 /// What a caller asks to run.
 #[derive(Clone, PartialEq, Eq, Debug)]

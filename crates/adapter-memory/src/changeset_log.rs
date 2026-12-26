@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::domain::source::address::Address;
-use app::domain::source::changeset::Changeset;
-use app::domain::source::path::Path;
-use app::domain::source::proposal::ProposalName;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::domain::ledger::changeset::Changeset;
+use app::domain::ledger::proposal::ProposalName;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
+use app::domain::store::path::Path;
+use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 
 use crate::lock;
 use crate::owed_checks::{Entries, Entry, MemoryOwedChecks};

@@ -4,8 +4,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3BundleStore, Timeouts};
-use app::domain::source::address::Address;
-use app::port::driven::tenancy::bundle_store::{BundleFile, BundleStore};
+use app::domain::store::address::Address;
+use app::port::driven::organisation::bundle_store::{BundleFile, BundleStore};
 
 #[cfg(test)]
 fn env(name: &str) -> String {

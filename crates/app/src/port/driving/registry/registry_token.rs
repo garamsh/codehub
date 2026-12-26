@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
-use crate::port::driven::access::authorisation_decision::AuthorisationError;
+use crate::domain::organisation::principal::Caller;
+use crate::port::driven::organisation::authorisation_decision::AuthorisationError;
+use crate::port::driven::organisation::repository_directory::DirectoryError;
 use crate::port::driven::registry::registry_token_issuance::TokenIssuanceError;
-use crate::port::driven::tenancy::repository_directory::DirectoryError;
 
 /// The most scopes one request may carry.
 pub const MAX_SCOPES: usize = 16;

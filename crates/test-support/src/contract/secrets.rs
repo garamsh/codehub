@@ -10,24 +10,24 @@ use crate::contract::runner_deployment::{
     RunnerDeployment, check, land_checks, organisation, runner,
 };
 use crate::contract::{Deployment, draft, scoped_bot};
-use app::domain::access::principal::Caller;
 use app::domain::checks::check::Command;
 use app::domain::checks::secret::{
     REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, SECRET_VALUE_LIMIT, SecretName,
     SecretValue,
 };
-use app::domain::source::path::Path;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::{
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::path::Path;
+use app::port::driven::checks::job_secrets::JobSecrets;
+use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::checks::job_secrets::JobSecrets;
-use app::port::driving::access::AccessError;
+use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runs::{Runs, StartRun};
 use app::port::driving::checks::secrets::{Secrets, SecretsError};
+use app::port::driving::organisation::AccessError;
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::secrets::{JobSecretVault, SecretsService};
 

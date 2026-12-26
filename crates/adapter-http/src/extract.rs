@@ -5,12 +5,12 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use app::domain::access::credential::{Credential, Presentation};
-use app::domain::access::principal::{Caller, PrincipalId};
-use app::domain::access::spiffe::SpiffeId;
 use app::domain::checks::job_token::JobToken;
-use app::domain::source::path::{Path, Prefix};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::credential::{Credential, Presentation};
+use app::domain::organisation::principal::{Caller, PrincipalId};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::organisation::spiffe::SpiffeId;
+use app::domain::store::path::{Path, Prefix};
 use axum::body::{Bytes, HttpBody};
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::request::Parts;

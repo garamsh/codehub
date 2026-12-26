@@ -3,14 +3,14 @@
 use std::fmt;
 
 use crate::domain::checks::check::{CheckDefinition, CheckId, CheckKey, CheckScope};
+use crate::domain::checks::revert::Revert;
 use crate::domain::checks::runner::RegistrationId;
-use crate::domain::source::address::Address;
-use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, Prefix};
-use crate::domain::source::revert::Revert;
-use crate::domain::source::tree::Tree;
-use crate::domain::tenancy::name::OrganisationName;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::OrganisationName;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::file::File;
+use crate::domain::store::path::{Path, Prefix};
+use crate::domain::store::tree::Tree;
 
 /// The most output a job keeps, in bytes: the tail of what the runner reported.
 pub const OUTPUT_LIMIT: usize = 65_536;

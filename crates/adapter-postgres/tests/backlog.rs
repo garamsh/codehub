@@ -7,19 +7,19 @@ pub mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use adapter_postgres::{Database, PostgresBacklog};
-use app::domain::access::principal::Caller;
 use app::domain::checks::check::{Command, Timeout};
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::domain::checks::run::NewRun;
 use app::domain::checks::runner::RegistrationId;
-use app::domain::source::draft::Instance;
-use app::domain::source::path::Prefix;
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::path::Prefix;
+use app::domain::workspaces::draft::Instance;
 use app::port::driven::checks::backlog::Backlog;
 use app::port::driven::checks::job_queue::{JobQueue, Reporter};
 use app::port::driving::checks::runners::{PoolRequest, Runners, Scope};
-use app::port::driving::tenancy::repositories::Repositories;
+use app::port::driving::organisation::repositories::Repositories;
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::runner_deployment::{

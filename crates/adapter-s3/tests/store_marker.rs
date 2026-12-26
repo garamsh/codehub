@@ -7,7 +7,7 @@ use std::hash::BuildHasher;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3StoreMarker, Timeouts};
-use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
+use app::port::driven::organisation::ownership::{Marked, Stamp, StoreMark, StoreMarker};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 #[cfg(test)]

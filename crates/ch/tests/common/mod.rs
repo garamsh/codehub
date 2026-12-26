@@ -19,23 +19,23 @@ use adapter_http::{
 };
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
-use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::principal::Identity;
 use app::domain::checks::check::{CheckDefinition, Command, Timeout};
-use app::domain::source::address::Address;
-use app::domain::source::revert::Revert;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::port::driven::access::identity_verification::IdentityVerification;
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::access::rate_allowance::BucketShape;
+use app::domain::checks::revert::Revert;
+use app::domain::organisation::actor::{Act, ActEntry};
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::principal::Identity;
+use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::CheckPlanning;
-use app::port::driven::source::changeset_log::ChangesetLog;
-use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
-use app::port::driving::access::authentication::Authentication;
-use app::port::driving::access::members::Members;
-use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
-use app::use_case::source::large_files::LargeFileNaming;
-use app::use_case::source::upload::UploadPorts;
+use app::port::driven::ledger::changeset_log::ChangesetLog;
+use app::port::driven::organisation::identity_verification::IdentityVerification;
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::organisation::rate_allowance::BucketShape;
+use app::port::driven::organisation::repository_directory::RepositoryDirectory;
+use app::port::driving::organisation::authentication::Authentication;
+use app::port::driving::organisation::members::Members;
+use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::use_case::store::large_files::LargeFileNaming;
+use app::use_case::store::upload::UploadPorts;
 use serde_json::json;
 use test_support::contract::{Deployment, RealTime};
 use test_support::{MemoryDeployment, Taught};
@@ -406,7 +406,7 @@ impl Server {
                 member,
                 &"app".parse().unwrap(),
                 prefix
-                    .parse::<app::domain::source::path::Path>()
+                    .parse::<app::domain::store::path::Path>()
                     .unwrap()
                     .into(),
                 access,

@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use app::domain::access::principal::PrincipalId;
 use app::domain::checks::job::JobId;
-use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance, Share};
+use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::repository::RepositoryId;
+use app::port::driven::organisation::rate_allowance::{BucketShape, RateAllowance, Share};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};

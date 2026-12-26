@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use app::domain::access::principal::Caller;
+use app::domain::organisation::name::OrganisationName;
+use app::domain::organisation::principal::Caller;
+use app::domain::organisation::timestamp::rfc3339;
 use app::domain::registry::package::{DistTag, PackageName, PackageVersion, TarballDigest};
-use app::domain::tenancy::name::OrganisationName;
-use app::domain::tenancy::timestamp::rfc3339;
 use app::port::driven::registry::package_index::PackageIndexError;
 use app::port::driven::registry::package_tarballs::PackageTarballsError;
 use app::port::driving::registry::packages::{Packages, PackagesError, Packument};

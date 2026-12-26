@@ -4,8 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::registry::image::ImageAction;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driven::registry::registry_token_issuance::{GrantedEntry, RegistryTokenIssuance};
 use app::port::driven::registry::repository_images::{
     NameHeld, RepositoryImages, RepositoryImagesError,

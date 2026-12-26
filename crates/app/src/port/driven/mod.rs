@@ -1,7 +1,9 @@
 //! The driven ports: what the application asks of the outside.
 
-pub mod access;
 pub mod checks;
+pub mod index;
+pub mod ledger;
+pub mod organisation;
 pub mod registry;
-pub mod source;
-pub mod tenancy;
+pub mod store;
+pub mod workspaces;

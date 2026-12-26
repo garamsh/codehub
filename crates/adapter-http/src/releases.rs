@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use app::domain::source::release::{ReleaseName, ReleaseRef};
-use app::port::driving::source::source_control::{Refs, ReleaseChange};
+use app::domain::ledger::release::{ReleaseName, ReleaseRef};
+use app::port::driving::workspaces::source_control::{Refs, ReleaseChange};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;

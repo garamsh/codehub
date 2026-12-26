@@ -8,7 +8,7 @@ pub mod common;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::access::actor::{Act, ActEntry};
+use app::domain::organisation::actor::{Act, ActEntry};
 use axum::http::StatusCode;
 use common::Api;
 use tracing::field::{Field, Visit};

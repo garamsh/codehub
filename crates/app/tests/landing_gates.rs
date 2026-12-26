@@ -3,8 +3,8 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use app::domain::tenancy::repository::RepositoryId;
-use app::use_case::source::landing_gates::LandingGates;
+use app::domain::organisation::repository::RepositoryId;
+use app::use_case::ledger::landing_gates::LandingGates;
 use tokio::task::{JoinSet, yield_now};
 
 fn repository(n: u64) -> RepositoryId {

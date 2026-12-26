@@ -5,8 +5,8 @@ pub mod common;
 
 use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{CacheKey, CacheRef};
-use app::domain::source::address::Address;
-use app::domain::source::path::{Path, Prefix};
+use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::cache_refs::CacheRefs;
 use common::Harness;
 use test_support::contract::{Deployment, cache_refs};

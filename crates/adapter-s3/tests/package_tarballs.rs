@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adapter_s3::{S3PackageTarballs, Timeouts};
+use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::TarballDigest;
-use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use reqwest::StatusCode;
 

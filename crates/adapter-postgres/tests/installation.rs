@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use adapter_memory::MemoryObjectStore;
 use adapter_postgres::{Database, PostgresBackupSchedule, PostgresInstallation};
-use app::port::driven::tenancy::backup_schedule::BackupSchedule;
-use app::port::driven::tenancy::ownership::{Installation, Recorded, Stamp};
-use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
+use app::port::driven::organisation::backup_schedule::BackupSchedule;
+use app::port::driven::organisation::ownership::{Installation, Recorded, Stamp};
+use app::use_case::organisation::ownership::{Claimed, NotOwned, Ownership};
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 use test_support::contract::Deployment;

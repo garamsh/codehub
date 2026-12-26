@@ -2,27 +2,27 @@
 
 use std::fmt;
 
-use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::{Heartbeat, JobId, JobResult, Produced};
 use crate::domain::checks::pool::{Isolation, RunnerStatement};
 use crate::domain::checks::run::{RunId, RunReport};
-use crate::domain::source::encoding::{DecodeError, EncodeError};
-use crate::domain::source::path::{Path, PathError};
-use crate::domain::source::tree::DeriveError;
-use crate::port::driven::access::principal_directory::PrincipalDirectoryError;
+use crate::domain::organisation::principal::Caller;
+use crate::domain::store::encoding::{DecodeError, EncodeError};
+use crate::domain::store::path::{Path, PathError};
+use crate::domain::store::tree::DeriveError;
 use crate::port::driven::checks::cache_refs::CacheRefsError;
 use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::checks::runner_registry::RunnerRegistryError;
-use crate::port::driven::source::changeset_log::ChangesetLogError;
-use crate::port::driven::source::derived_data::DerivedDataError;
-use crate::port::driven::source::draft_store::DraftStoreError;
-use crate::port::driven::source::object_store::ObjectStoreError;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::index::derived_data::DerivedDataError;
+use crate::port::driven::ledger::changeset_log::ChangesetLogError;
+use crate::port::driven::organisation::principal_directory::PrincipalDirectoryError;
+use crate::port::driven::store::object_store::ObjectStoreError;
+use crate::port::driven::workspaces::draft_store::DraftStoreError;
 pub use crate::port::driving::checks::job_files::{Claimed, ClaimedCache, ClaimedFile, ClaimedRun};
 use crate::port::driving::checks::revert::RevertError;
-use crate::port::driving::source::upload::UploadsError;
-pub use crate::port::driving::source::upload::{Upload, UploadAnswer};
+use crate::port::driving::organisation::AccessError;
+use crate::port::driving::store::upload::UploadsError;
+pub use crate::port::driving::store::upload::{Upload, UploadAnswer};
 
 /// What a registered runner asks of the application. Each operation is refused with
 /// [`JobsError::Acting`] where a bot acts for the caller, since no scope names a runner's calls

@@ -5,8 +5,8 @@ use std::fmt;
 
 use crate::domain::checks::check::CheckId;
 use crate::domain::checks::job::JobId;
-use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::repository::RepositoryId;
 
 /// What a check's job's identity token says of it, in the application's terms.
 #[derive(Clone, PartialEq, Eq, Debug)]

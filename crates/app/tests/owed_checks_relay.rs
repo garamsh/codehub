@@ -7,15 +7,15 @@ pub mod common;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::domain::source::address::Address;
+use app::domain::store::address::Address;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::owed_checks::OwedCheck;
-use app::port::driving::source::source_control::{Landing, SourceControl};
+use app::port::driving::workspaces::source_control::{Landing, SourceControl};
 use app::use_case::checks::owed_checks_relay::{OwedChecksRelay, Pass};
 use app::use_case::checks::post_land_checks::PostLandChecks;
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::ledger::landing_attempts::LandingAttempts;
 use common::Harness;
 use test_support::contract::runner_deployment::{
     RunnerDeployment, check, definitions, land_checks, text,

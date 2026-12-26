@@ -4,14 +4,14 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::job::Job;
 use crate::domain::checks::pool::{
     Isolation, Pool, PoolKinds, PoolName, PoolRepositories, PoolRules,
 };
 use crate::domain::checks::run::NewRun;
-use crate::domain::tenancy::name::{Label, OrganisationName};
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::name::{Label, OrganisationName};
+use crate::domain::organisation::principal::PrincipalId;
+use crate::domain::organisation::repository::RepositoryId;
 
 /// A registration: opaque, assigned by the runner registry.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -132,8 +132,8 @@ mod tests {
     use crate::domain::checks::job::JobState;
     use crate::domain::checks::pool::{Isolation, PoolId, PoolKinds, PoolRepositories, PoolRules};
     use crate::domain::checks::run::NewRun;
-    use crate::domain::source::address::Address;
-    use crate::domain::source::path::Prefix;
+    use crate::domain::store::address::Address;
+    use crate::domain::store::path::Prefix;
 
     fn job(organisation: &str, repository: u64, labels: &[&str]) -> Job {
         Job {
@@ -215,7 +215,7 @@ mod tests {
             actor: None,
             scope: None,
             draft: "work".parse().unwrap(),
-            instance: crate::domain::source::draft::Instance::new(1),
+            instance: crate::domain::workspaces::draft::Instance::new(1),
             version: 0,
             base: None,
             command: Command::new("true").unwrap(),

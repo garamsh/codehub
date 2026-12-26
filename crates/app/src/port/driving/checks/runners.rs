@@ -3,16 +3,16 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::domain::access::principal::{Caller, PrincipalId};
-use crate::domain::access::spiffe::SpiffeId;
 use crate::domain::checks::pool::{InstanceRecord, Isolation, Pool, PoolKinds, PoolName};
 use crate::domain::checks::runner::{Registration, RegistrationId};
-use crate::domain::tenancy::name::{Label, OrganisationName, RepositoryName};
-use crate::port::driven::access::principal_directory::PrincipalDirectoryError;
+use crate::domain::organisation::name::{Label, OrganisationName, RepositoryName};
+use crate::domain::organisation::principal::{Caller, PrincipalId};
+use crate::domain::organisation::spiffe::SpiffeId;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::checks::runner_registry::RunnerRegistryError;
-use crate::port::driven::tenancy::repository_directory::DirectoryError;
-use crate::port::driving::access::AccessError;
+use crate::port::driven::organisation::principal_directory::PrincipalDirectoryError;
+use crate::port::driven::organisation::repository_directory::DirectoryError;
+use crate::port::driving::organisation::AccessError;
 
 /// Which pool a registration joins, as the caller says it.
 #[derive(Clone, PartialEq, Eq, Debug)]

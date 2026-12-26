@@ -6,17 +6,17 @@ use crate::contract::runner_deployment::{RunnerDeployment, organisation, runner}
 use crate::contract::{Deployment, draft};
 use app::domain::checks::check::Command;
 use app::domain::checks::run::RunState;
-use app::domain::tenancy::deletion::Retention;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::port::driven::access::authorisation_decision::Action;
-use app::port::driven::access::membership::{Access, Role};
-use app::port::driven::tenancy::directory_changes::ChangeKind;
-use app::port::driven::tenancy::directory_outbox::DirectoryOutbox;
-use app::port::driven::tenancy::repository_directory::DirectoryError;
-use app::port::driving::access::AccessError;
+use app::domain::organisation::deletion::Retention;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::port::driven::organisation::authorisation_decision::Action;
+use app::port::driven::organisation::directory_changes::ChangeKind;
+use app::port::driven::organisation::directory_outbox::DirectoryOutbox;
+use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::organisation::repository_directory::DirectoryError;
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::runs::{Runs, StartRun};
-use app::port::driving::tenancy::repositories::{Repositories, RepositoriesError};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
 
 /// When the scenarios delete.
 const NOW: i64 = 1_000;

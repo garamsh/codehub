@@ -4,22 +4,22 @@
 use std::sync::{Mutex, PoisonError};
 
 use adapter_memory::{MemoryDirectoryChanges, MemoryIdentityVerification, MemoryObjectStore};
-use app::domain::access::credential::Credential;
-use app::domain::source::address::Address;
-use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-use app::domain::tenancy::repository::RepositoryId;
+use app::domain::organisation::credential::Credential;
+use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::observability::{BacklogGauges, MAX_LABEL_SETS, Observed};
-use app::port::driven::access::identity_verification::{
-    IdentityError, IdentityVerification, Verified,
-};
 use app::port::driven::checks::backlog::{
     Backlog, BacklogError, BacklogReading, PoolBacklog, QueueBacklog,
 };
-use app::port::driven::source::object_store::{
-    Grant, Holder, ObjectStore, ObjectStoreError, Written,
-};
-use app::port::driven::tenancy::directory_changes::{
+use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, OrganisationChange, RepositoryChange,
+};
+use app::port::driven::organisation::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
+use app::port::driven::store::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle, PrometheusRecorder};
 

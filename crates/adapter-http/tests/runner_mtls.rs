@@ -6,8 +6,8 @@
 pub mod common;
 
 use adapter_http::{ApiState, RunnerSettings, Workload};
-use app::domain::access::spiffe::SpiffeId;
-use app::use_case::access::administration::Administration;
+use app::domain::organisation::spiffe::SpiffeId;
+use app::use_case::organisation::administration::Administration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};

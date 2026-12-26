@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 
 use crate::domain::checks::job::Job;
-use crate::domain::source::address::Address;
-use crate::domain::source::path::Path;
-use crate::domain::tenancy::repository::RepositoryId;
+use crate::domain::organisation::repository::RepositoryId;
+use crate::domain::store::address::Address;
+use crate::domain::store::path::Path;
 use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
-use crate::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
-use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::use_case::checks::first_parent::advance_forward;
-use crate::use_case::source::ancestry::is_first_parent_ancestor;
+use crate::use_case::index::ancestry::is_first_parent_ancestor;
 
 /// Moves the refs of `repository` over `jobs`, the jobs of `changeset`, once no more of them can
 /// be settled: `last-green` where every blocking job passed, and the `last-green` of each folder
