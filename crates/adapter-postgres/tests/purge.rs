@@ -109,8 +109,8 @@ const ROWS: &str = "
         values ($r, $h, 'a', $h);
     insert into blames (repository, node, origins, lines) values ($r, $h, '{}', '{}');
     insert into owed_checks (repository, changeset, written_at) values ($r, $h, 0);
-    insert into cache_refs (repository, folder, cache_path, tree, changeset)
-        values ($r, '', 'c', $h, $h);
+    insert into cache_refs (repository, folder, check_name, scope, cache_path, tree, changeset)
+        values ($r, '', 'build', array[''::bytea], 'c', $h, $h);
     insert into workspace_cache_refs (repository, instance, cache_path, tree)
         values ($r, 1, 'c', $h);
     insert into public_repositories (repository) values ($r);

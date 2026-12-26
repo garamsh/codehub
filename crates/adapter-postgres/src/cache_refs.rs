@@ -1,4 +1,5 @@
-use app::domain::checks::job::CacheRef;
+use app::domain::checks::check::{CheckId, CheckScope};
+use app::domain::checks::job::{CacheKey, CacheRef};
 use app::domain::source::address::Address;
 use app::domain::source::draft::Instance;
 use app::domain::source::path::{Path, Prefix};
@@ -31,6 +32,29 @@ fn backend(error: impl ToString) -> CacheRefsError {
     CacheRefsError::Backend(error.to_string())
 }
 
+/// The `bytea[]` of a check's scope: each prefix as `conversion::prefix_column` stores a folder,
+/// in order.
+fn scope_column(scope: &CheckScope) -> Vec<Vec<u8>> {
+    scope.prefixes().map(conversion::prefix_column).collect()
+}
+
+/// The scope stored as `prefixes`.
+fn scope(prefixes: &[Vec<u8>]) -> Result<CheckScope, String> {
+    prefixes
+        .iter()
+        .map(|bytes| conversion::prefix(bytes))
+        .collect::<Result<Vec<_>, _>>()
+        .map(CheckScope::new)
+}
+
+/// The cache ref stored as `tree` and `changeset`.
+fn cache_ref(tree: Vec<u8>, changeset: Vec<u8>) -> Result<CacheRef, String> {
+    Ok(CacheRef {
+        tree: conversion::address(tree)?,
+        changeset: conversion::address(changeset)?,
+    })
+}
+
 fn instance_column(instance: Instance) -> Result<i64, CacheRefsError> {
     i64::try_from(instance.get()).map_err(|_| {
         backend(format!(
@@ -44,53 +68,54 @@ impl CacheRefs for PostgresCacheRefs {
     async fn cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
     ) -> Result<Option<CacheRef>, CacheRefsError> {
         let row = self
             .statements
             .query_as::<(Vec<u8>, Vec<u8>)>(
                 "select tree, changeset from cache_refs \
-             where repository = $1 and folder = $2 and cache_path = $3",
+             where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
+             and cache_path = $5",
             )
             .bind(conversion::repository_column(repository).map_err(backend)?)
-            .bind(conversion::prefix_column(folder))
-            .bind(conversion::path_column(path))
+            .bind(conversion::prefix_column(&key.check.folder))
+            .bind(key.check.name.to_string())
+            .bind(scope_column(&key.scope))
+            .bind(conversion::path_column(&key.path))
             .fetch_optional(&self.pool)
             .await
             .map_err(backend)?;
-        row.map(|(tree, changeset)| {
-            Ok::<_, String>(CacheRef {
-                tree: conversion::address(tree)?,
-                changeset: conversion::address(changeset)?,
-            })
-        })
-        .transpose()
-        .map_err(backend)
+        row.map(|(tree, changeset)| cache_ref(tree, changeset))
+            .transpose()
+            .map_err(backend)
     }
 
     async fn advance_cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
         from: Option<Address>,
         to: CacheRef,
     ) -> Result<bool, CacheRefsError> {
         let repository = conversion::repository_column(repository).map_err(backend)?;
-        let folder = conversion::prefix_column(folder);
-        let path = conversion::path_column(path);
+        let folder = conversion::prefix_column(&key.check.folder);
+        let name = key.check.name.to_string();
+        let scope = scope_column(&key.scope);
+        let path = conversion::path_column(&key.path);
         let tree = to.tree.digest().as_slice();
         let changeset = to.changeset.digest().as_slice();
         let moved = match from {
             None => {
                 self.statements
                     .query(
-                        "insert into cache_refs (repository, folder, cache_path, tree, changeset) \
-                     values ($1, $2, $3, $4, $5) on conflict do nothing",
+                        "insert into cache_refs \
+                     (repository, folder, check_name, scope, cache_path, tree, changeset) \
+                     values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing",
                     )
                     .bind(repository)
                     .bind(folder)
+                    .bind(name)
+                    .bind(scope)
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)
@@ -100,11 +125,14 @@ impl CacheRefs for PostgresCacheRefs {
             Some(from) => {
                 self.statements
                     .query(
-                        "update cache_refs set tree = $4, changeset = $5, updated_at = now() \
-                     where repository = $1 and folder = $2 and cache_path = $3 and changeset = $6",
+                        "update cache_refs set tree = $6, changeset = $7, updated_at = now() \
+                     where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
+                     and cache_path = $5 and changeset = $8",
                     )
                     .bind(repository)
                     .bind(folder)
+                    .bind(name)
+                    .bind(scope)
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)
@@ -116,6 +144,46 @@ impl CacheRefs for PostgresCacheRefs {
         .map_err(backend)?
         .rows_affected();
         Ok(moved == 1)
+    }
+
+    async fn folder_cache_refs(
+        &self,
+        repository: RepositoryId,
+        folder: &Prefix,
+        path: &Path,
+    ) -> Result<Vec<(CacheKey, CacheRef)>, CacheRefsError> {
+        let rows = self
+            .statements
+            .query_as::<(String, Vec<Vec<u8>>, Vec<u8>, Vec<u8>)>(
+                "select check_name, scope, tree, changeset from cache_refs \
+             where repository = $1 and folder = $2 and cache_path = $3",
+            )
+            .bind(conversion::repository_column(repository).map_err(backend)?)
+            .bind(conversion::prefix_column(folder))
+            .bind(conversion::path_column(path))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        let mut refs = rows
+            .into_iter()
+            .map(|(name, prefixes, tree, changeset)| {
+                let key = CacheKey {
+                    check: CheckId {
+                        folder: folder.clone(),
+                        name: name
+                            .parse()
+                            .map_err(|error| format!("a stored check name is invalid: {error}"))?,
+                    },
+                    scope: scope(&prefixes)?,
+                    path: path.clone(),
+                };
+                Ok::<_, String>((key, cache_ref(tree, changeset)?))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        // The keys' order, which the database's order of a name or of a scope's bytes is not.
+        refs.sort_by(|(one, _), (other, _)| one.cmp(other));
+        Ok(refs)
     }
 
     async fn workspace_cache_ref(

@@ -32,6 +32,12 @@ async fn seeding_a_cache_needs_read_on_the_whole_repository() {
 }
 
 #[tokio::test]
+async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name() {
+    runs::a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_cache_main_has_no_ref_for_starts_empty_without_a_read_check() {
     runs::a_cache_main_has_no_ref_for_starts_empty_without_a_read_check::<Harness>().await;
 }

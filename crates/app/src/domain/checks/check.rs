@@ -230,6 +230,13 @@ impl CheckScope {
                 }
             }
         }
+        Self::new(prefixes)
+    }
+
+    /// The scope of the prefixes `prefixes`, each that another covers left out.
+    #[must_use]
+    pub fn new(prefixes: impl IntoIterator<Item = Prefix>) -> Self {
+        let mut prefixes: BTreeSet<Prefix> = prefixes.into_iter().collect();
         let covered: Vec<Prefix> = prefixes
             .iter()
             .filter(|prefix| {

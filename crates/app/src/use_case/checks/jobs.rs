@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::domain::access::principal::{Caller, PrincipalId};
+use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{
-    End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
+    CacheKey, End, Heartbeat, Job, JobId, JobResult, Needs, Outcome, Produced, ProducedFile,
     empty_output_tree, output_tail,
 };
 use crate::domain::checks::job_token::{JOB_TOKEN_BYTES, JobToken};
@@ -347,13 +348,19 @@ impl JobsService {
     /// The files `job` is granted, by path from the repository root.
     async fn granted(&self, job: &Job) -> Result<BTreeMap<Path, File>, JobsError> {
         let mut granted = BTreeMap::new();
+        let jobs = self
+            .queue
+            .of_changeset(job.repository, job.changeset)
+            .await?;
+        let scope = scope_of(job, &jobs);
         let caches = job.check.caches.iter().zip(job.cache_prefixes());
         for (declared, prefix) in caches {
-            let Some(cache) = self
-                .cache_refs
-                .cache_ref(job.repository, &job.check.folder, declared)
-                .await?
-            else {
+            let key = CacheKey {
+                check: job.check.id(),
+                scope: scope.clone(),
+                path: declared.clone(),
+            };
+            let Some(cache) = self.cache_refs.cache_ref(job.repository, &key).await? else {
                 continue;
             };
             for (path, file) in
@@ -362,10 +369,6 @@ impl JobsService {
                 granted.insert(joined(&prefix, &path)?, file);
             }
         }
-        let jobs = self
-            .queue
-            .of_changeset(job.repository, job.changeset)
-            .await?;
         let root = self.derived.root(job.repository, job.changeset).await?;
         // A claimed job's needs have passed, so it is ready; a job that is not grants only its
         // caches.
@@ -425,6 +428,11 @@ impl JobsService {
         job: &Job,
         caches: &BTreeMap<Path, File>,
     ) -> Result<(), JobsError> {
+        let jobs = self
+            .queue
+            .of_changeset(job.repository, job.changeset)
+            .await?;
+        let scope = scope_of(job, &jobs);
         let declared = job.check.caches.iter().zip(job.cache_prefixes());
         for (path, prefix) in declared {
             let files = caches
@@ -439,8 +447,11 @@ impl JobsService {
                     derived: &*self.derived,
                 },
                 job.repository,
-                &job.check.folder,
-                path,
+                &CacheKey {
+                    check: job.check.id(),
+                    scope: scope.clone(),
+                    path: path.clone(),
+                },
                 job.changeset,
                 tree,
             )
@@ -448,6 +459,13 @@ impl JobsService {
         }
         Ok(())
     }
+}
+
+/// The scope of `job`'s check, which spans the checks of `jobs`, those of its changeset, that it
+/// needs (ADR 0112).
+fn scope_of(job: &Job, jobs: &[Job]) -> CheckScope {
+    let definitions: Vec<CheckDefinition> = jobs.iter().map(|other| other.check.clone()).collect();
+    CheckScope::of(&job.check, &definitions)
 }
 
 /// A new job token.

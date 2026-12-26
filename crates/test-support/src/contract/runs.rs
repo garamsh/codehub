@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
-    LEASE, RunnerDeployment, check, land_checks, organisation, runner,
+    LEASE, RunnerDeployment, check, land, land_checks, organisation, runner,
 };
 use crate::contract::runners::pool;
-use crate::contract::{IDLE, Repo, draft, sweep};
+use crate::contract::{IDLE, Repo, draft, root_cache_key, sweep};
 use app::domain::access::principal::Caller;
-use app::domain::checks::check::{Command, Timeout};
+use app::domain::checks::check::{CheckId, CheckScope, Command, Timeout};
 use app::domain::checks::job::{
-    CacheRef, Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile, empty_output_tree,
+    CacheKey, CacheRef, Heartbeat, JobId, JobResult, Outcome, Produced, ProducedFile,
+    empty_output_tree,
 };
 use app::domain::checks::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::domain::checks::run::{
@@ -375,7 +376,7 @@ pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeploym
     };
     let set = harness
         .cache_refs()
-        .advance_cache_ref(repo.id, &Prefix::whole(), &path("target"), None, main)
+        .advance_cache_ref(repo.id, &root_cache_key("build", "target"), None, main)
         .await
         .unwrap();
     assert!(set);
@@ -401,6 +402,96 @@ pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeploym
     assert_eq!(
         workspace_cache_ref(&harness, &repo, &bob).await,
         Some(main.tree)
+    );
+}
+
+/// Sets the cache ref kept under `key` to the tree of `tree`, recording `changeset`.
+async fn set_cache_ref<H: RunnerDeployment>(
+    harness: &H,
+    repo: &Repo<'_, H>,
+    key: &CacheKey,
+    tree: &[u8],
+    changeset: Address,
+) {
+    let to = CacheRef {
+        tree: Address::of(tree),
+        changeset,
+    };
+    let set = harness
+        .cache_refs()
+        .advance_cache_ref(repo.id, key, None, to)
+        .await
+        .unwrap();
+    assert!(set);
+}
+
+/// A cache the workspace has no ref for is seeded from the refs of `main`'s root checks: the one
+/// at the latest landing, and of those the one of the check with the smallest name. A check
+/// elsewhere seeds nothing, however late its ref (ADR 0112).
+pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    limited_cache_reader(&harness, &ada, &bob, &repo).await;
+    Admin {
+        harness: &harness,
+        caller: &ada,
+    }
+    .grant(&bob, "docs", Access::Read)
+    .await;
+    let earlier = land(&repo, &ada, "earlier", &[("docs/c", "c")])
+        .await
+        .unwrap();
+    let later = land(&repo, &ada, "later", &[("docs/d", "d")])
+        .await
+        .unwrap();
+    let latest = land(&repo, &ada, "latest", &[("docs/e", "e")])
+        .await
+        .unwrap();
+    // `build` sorts first but its ref is older; `zeta` is as late as `lint` but sorts after it.
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("build", "target"),
+        b"build",
+        earlier,
+    )
+    .await;
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("lint", "target"),
+        b"lint",
+        later,
+    )
+    .await;
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("zeta", "target"),
+        b"zeta",
+        later,
+    )
+    .await;
+    let lib = Prefix::from(path("lib"));
+    let elsewhere = CacheKey {
+        check: CheckId {
+            folder: lib.clone(),
+            name: "a".parse().unwrap(),
+        },
+        scope: CheckScope::new([lib]),
+        path: path("target"),
+    };
+    set_cache_ref(&harness, &repo, &elsewhere, b"lib", latest).await;
+
+    let run = start(&repo, &bob, request(Some("src"), &[])).await.unwrap();
+
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), Address::of(b"lint"))])
     );
 }
 

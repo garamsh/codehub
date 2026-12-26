@@ -2,18 +2,52 @@
 //! removed with the instance (ADR 0051).
 
 use crate::contract::Deployment;
-use app::domain::checks::job::{CacheRef, empty_output_tree};
+use app::domain::checks::check::{CheckId, CheckScope};
+use app::domain::checks::job::{CacheKey, CacheRef, empty_output_tree};
 use app::domain::source::address::Address;
 use app::domain::source::draft::Instance;
 use app::domain::source::path::{Path, Prefix};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
+use app::port::driving::checks::runs::RunsError;
 use app::use_case::checks::cache_refs::{
-    CacheOutcome, move_workspace_cache_refs, remove_workspace_cache_refs, seed_workspace_cache_ref,
+    CacheOutcome, SeedPorts, move_workspace_cache_refs, remove_workspace_cache_refs,
+    seed_workspace_cache_ref,
 };
 
 fn path(text: &str) -> Path {
     text.parse().unwrap()
+}
+
+/// The key of `main`'s cache ref of `cache`, kept by a check of the whole repository's folder
+/// that reads all of it.
+fn main_key(cache: &Path) -> CacheKey {
+    CacheKey {
+        check: CheckId {
+            folder: Prefix::whole(),
+            name: "build".parse().unwrap(),
+        },
+        scope: CheckScope::new([Prefix::whole()]),
+        path: cache.clone(),
+    }
+}
+
+/// The tree of the workspace cache ref of `cache` of `instance`, seeded from `main`'s where the
+/// instance has none.
+async fn seed<H: Deployment>(
+    harness: &H,
+    repository: RepositoryId,
+    instance: Instance,
+    cache: &Path,
+) -> Address {
+    let ports = SeedPorts {
+        refs: &**harness.cache_refs(),
+        log: &**harness.log(),
+        derived: &**harness.derived(),
+    };
+    seed_workspace_cache_ref::<RunsError>(&ports, repository, instance, cache)
+        .await
+        .unwrap()
 }
 
 /// Sets `main`'s cache ref of `cache` in the whole repository's folder to a tree made from `tree`.
@@ -29,7 +63,7 @@ async fn set_main_ref<H: Deployment>(
     };
     let set = harness
         .cache_refs()
-        .advance_cache_ref(repository, &Prefix::whole(), cache, None, main)
+        .advance_cache_ref(repository, &main_key(cache), None, main)
         .await
         .unwrap();
     assert!(set);
@@ -53,12 +87,8 @@ pub async fn seeding_copies_mains_ref_and_leaves_it<H: Deployment>() {
         None
     );
 
-    let seeded = seed_workspace_cache_ref(&**refs, repo.id, instance, &cached)
-        .await
-        .unwrap();
-    let empty = seed_workspace_cache_ref(&**refs, repo.id, instance, &bare)
-        .await
-        .unwrap();
+    let seeded = seed(&harness, repo.id, instance, &cached).await;
+    let empty = seed(&harness, repo.id, instance, &bare).await;
 
     assert_eq!(seeded, main.tree);
     assert_eq!(empty, empty_output_tree());
@@ -70,15 +100,11 @@ pub async fn seeding_copies_mains_ref_and_leaves_it<H: Deployment>() {
         Some(main.tree)
     );
     assert_eq!(
-        refs.cache_ref(repo.id, &Prefix::whole(), &cached)
-            .await
-            .unwrap(),
+        refs.cache_ref(repo.id, &main_key(&cached)).await.unwrap(),
         Some(main)
     );
     assert_eq!(
-        refs.cache_ref(repo.id, &Prefix::whole(), &bare)
-            .await
-            .unwrap(),
+        refs.cache_ref(repo.id, &main_key(&bare)).await.unwrap(),
         None
     );
 }
@@ -92,29 +118,19 @@ pub async fn a_seeded_ref_is_not_seeded_again<H: Deployment>() {
     let instance = Instance::new(1);
     let cached = path("target");
     let main = set_main_ref(&harness, repo.id, &cached, b"first").await;
-    let first = seed_workspace_cache_ref(&**refs, repo.id, instance, &cached)
-        .await
-        .unwrap();
+    let first = seed(&harness, repo.id, instance, &cached).await;
     let later = CacheRef {
         tree: Address::of(b"second"),
         changeset: Address::of(b"later"),
     };
     let moved = refs
-        .advance_cache_ref(
-            repo.id,
-            &Prefix::whole(),
-            &cached,
-            Some(main.changeset),
-            later,
-        )
+        .advance_cache_ref(repo.id, &main_key(&cached), Some(main.changeset), later)
         .await
         .unwrap();
     // Control: `main`'s ref did move.
     assert!(moved);
 
-    let again = seed_workspace_cache_ref(&**refs, repo.id, instance, &cached)
-        .await
-        .unwrap();
+    let again = seed(&harness, repo.id, instance, &cached).await;
 
     assert_eq!(first, main.tree);
     assert_eq!(again, main.tree);
@@ -136,9 +152,7 @@ pub async fn a_move_from_a_stale_tree_leaves_the_newer_tree<H: Deployment>() {
     let instance = Instance::new(1);
     let cached = path("target");
     let main = set_main_ref(&harness, repo.id, &cached, b"main tree").await;
-    let started = seed_workspace_cache_ref(&**refs, repo.id, instance, &cached)
-        .await
-        .unwrap();
+    let started = seed(&harness, repo.id, instance, &cached).await;
     let (newer, stale) = (Address::of(b"newer"), Address::of(b"stale"));
 
     // Two runs started from the same tree; the first to end moves the ref.
@@ -165,9 +179,7 @@ pub async fn a_move_from_a_stale_tree_leaves_the_newer_tree<H: Deployment>() {
         Some(newer)
     );
     assert_eq!(
-        refs.cache_ref(repo.id, &Prefix::whole(), &cached)
-            .await
-            .unwrap(),
+        refs.cache_ref(repo.id, &main_key(&cached)).await.unwrap(),
         Some(main)
     );
     // A ref that does not exist is not created by a move.
@@ -199,9 +211,7 @@ pub async fn removal_removes_only_that_instances_refs<H: Deployment>() {
     let mut seeded = Vec::new();
     for (repository, instance) in [(repo.id, closing), (repo.id, staying), (other.id, closing)] {
         for cache in [&cached, &bare] {
-            seed_workspace_cache_ref(&**refs, repository, instance, cache)
-                .await
-                .unwrap();
+            seed(&harness, repository, instance, cache).await;
             seeded.push((repository, instance, cache.clone()));
         }
     }
@@ -227,9 +237,7 @@ pub async fn removal_removes_only_that_instances_refs<H: Deployment>() {
         assert_eq!(held.is_none(), removed, "{repository} {instance}");
     }
     assert_eq!(
-        refs.cache_ref(repo.id, &Prefix::whole(), &cached)
-            .await
-            .unwrap(),
+        refs.cache_ref(repo.id, &main_key(&cached)).await.unwrap(),
         Some(main)
     );
 }

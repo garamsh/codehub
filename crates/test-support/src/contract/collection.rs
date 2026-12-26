@@ -12,7 +12,7 @@ use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::{Component, Prefix};
+use app::domain::source::path::Component;
 use app::domain::source::tree::{Entry, Tree};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::cache_refs::CacheRefs;
@@ -36,7 +36,7 @@ use chunking::{Chunk, ChunkList, MAX_CHUNK};
 use crate::contract::runner_deployment::{
     RunnerDeployment, Spec, check, land_checks_with, organisation, runner,
 };
-use crate::contract::{Deployment, RealTime, draft};
+use crate::contract::{Deployment, RealTime, draft, root_cache_key};
 
 /// The grace of the sweeps, in seconds.
 const GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -127,8 +127,7 @@ pub async fn nothing_reachable_is_marked<D: Deployment>() {
         .cache_refs()
         .advance_cache_ref(
             repo.id,
-            &Prefix::whole(),
-            &"cache".parse().unwrap(),
+            &root_cache_key("build", "cache"),
             None,
             CacheRef {
                 tree,
@@ -347,8 +346,7 @@ async fn cache_ref<D: Deployment>(
         .cache_refs()
         .advance_cache_ref(
             repository,
-            &Prefix::whole(),
-            &"target".parse().unwrap(),
+            &root_cache_key("build", "target"),
             from,
             CacheRef {
                 tree,

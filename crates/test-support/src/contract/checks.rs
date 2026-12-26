@@ -9,9 +9,10 @@ use crate::contract::runner_deployment::{
 use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
+use app::domain::checks::check::{CheckId, CheckScope};
 use app::domain::checks::job::{
-    CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile, StopReason,
-    empty_output_tree,
+    CacheKey, CacheRef, Heartbeat, Job, JobResult, JobState, Outcome, Produced, ProducedFile,
+    StopReason, empty_output_tree,
 };
 use app::domain::source::address::Address;
 use app::domain::source::file::{File, FileKind};
@@ -1607,7 +1608,7 @@ pub async fn a_pass_with_files_the_store_lacks_is_a_failure<H: RunnerDeployment>
     assert_eq!(job_of(&after, "a:build").state, JobState::Failed);
 }
 
-/// The cache ref of `path` of the check at `folder` in `repo`.
+/// The cache ref of `path` of the one check at `folder` in `repo` that keeps one.
 async fn cache_ref_of<H: RunnerDeployment>(
     harness: &H,
     repo: &crate::contract::Repo<'_, H>,
@@ -1615,11 +1616,13 @@ async fn cache_ref_of<H: RunnerDeployment>(
     path: &str,
 ) -> Option<CacheRef> {
     let folder = Prefix::from(folder.parse::<Path>().unwrap());
-    harness
+    let held = harness
         .cache_refs()
-        .cache_ref(repo.id, &folder, &path.parse().unwrap())
+        .folder_cache_refs(repo.id, &folder, &path.parse().unwrap())
         .await
-        .unwrap()
+        .unwrap();
+    assert!(held.len() <= 1, "{held:?}");
+    held.into_iter().next().map(|(_, cache)| cache)
 }
 
 /// Reports `claimed` as `outcome`, leaving `bytes` in `lib/target`.
@@ -1731,6 +1734,15 @@ pub async fn a_cache_ref_moves_only_from_the_changeset_it_records<H: RunnerDeplo
     let repo = harness.repository(&ada, "acme").await;
     let folder = Prefix::from("lib".parse::<Path>().unwrap());
     let path: Path = "target".parse().unwrap();
+    let key_of = |folder: &Prefix, name: &str, scope: &str, path: &Path| CacheKey {
+        check: CheckId {
+            folder: folder.clone(),
+            name: name.parse().unwrap(),
+        },
+        scope: CheckScope::new([Prefix::from(scope.parse::<Path>().unwrap())]),
+        path: path.clone(),
+    };
+    let key = key_of(&folder, "build", "lib/src", &path);
     let to = |tree: &[u8], changeset: &[u8]| CacheRef {
         tree: Address::of(tree),
         changeset: Address::of(changeset),
@@ -1739,35 +1751,105 @@ pub async fn a_cache_ref_moves_only_from_the_changeset_it_records<H: RunnerDeplo
 
     let first = to(b"t1", b"c1");
     let set = refs
-        .advance_cache_ref(repo.id, &folder, &path, None, first)
+        .advance_cache_ref(repo.id, &key, None, first)
         .await
         .unwrap();
     assert!(set);
     // Control: moving from the changeset it records succeeds.
     let second = to(b"t2", b"c2");
     let moved = refs
-        .advance_cache_ref(repo.id, &folder, &path, Some(first.changeset), second)
+        .advance_cache_ref(repo.id, &key, Some(first.changeset), second)
         .await
         .unwrap();
     assert!(moved);
     // Moving from one it does not record, or from none, does not.
     let third = to(b"t3", b"c3");
     let stale = refs
-        .advance_cache_ref(repo.id, &folder, &path, Some(first.changeset), third)
+        .advance_cache_ref(repo.id, &key, Some(first.changeset), third)
         .await
         .unwrap();
     assert!(!stale);
     let blind = refs
-        .advance_cache_ref(repo.id, &folder, &path, None, third)
+        .advance_cache_ref(repo.id, &key, None, third)
         .await
         .unwrap();
     assert!(!blind);
-    let held = refs.cache_ref(repo.id, &folder, &path).await.unwrap();
+    let held = refs.cache_ref(repo.id, &key).await.unwrap();
     assert_eq!(held, Some(second));
-    // The ref is of its folder and path.
+    // The ref is of its folder, check, scope and path.
     let other = Prefix::from("app".parse::<Path>().unwrap());
-    let elsewhere = refs.cache_ref(repo.id, &other, &path).await.unwrap();
-    assert_eq!(elsewhere, None);
+    let others = [
+        key_of(&other, "build", "lib/src", &path),
+        key_of(&folder, "test", "lib/src", &path),
+        key_of(&folder, "build", "lib", &path),
+        key_of(&folder, "build", "lib/src", &"out".parse().unwrap()),
+    ];
+    for elsewhere in &others {
+        let held = refs.cache_ref(repo.id, elsewhere).await.unwrap();
+        assert_eq!(held, None, "{elsewhere:?}");
+    }
+    // The folder's refs of the path are those of every check and scope there.
+    let lint = key_of(&folder, "lint", "lib", &path);
+    let set = refs
+        .advance_cache_ref(repo.id, &lint, None, first)
+        .await
+        .unwrap();
+    assert!(set);
+    let listed = refs
+        .folder_cache_refs(repo.id, &folder, &path)
+        .await
+        .unwrap();
+    assert_eq!(listed, vec![(key, second), (lint, first)]);
+    let none = refs
+        .folder_cache_refs(repo.id, &other, &path)
+        .await
+        .unwrap();
+    assert_eq!(none, Vec::new());
+}
+
+/// A check starts from no other check's cache: a renamed check, and the same check once its
+/// inputs narrow its scope, start from an empty one (ADR 0112).
+pub async fn a_renamed_or_narrowed_check_starts_from_an_empty_cache<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let build: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/**"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "first", build, &[("lib/src/a", "1\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    report_caching(&harness, &repo, &bot, &claimed, Outcome::Passed, b"one\n").await;
+    // Control: the same check at a later landing starts from its cache.
+    land(&repo, &ada, "second", &[("lib/src/a", "2\n")])
+        .await
+        .unwrap();
+    let claimed = harness.jobs().claim(&bot, 2).await.unwrap().unwrap();
+    assert_eq!(granted(&claimed), ["lib/src/a", "lib/target/out"]);
+    report_caching(&harness, &repo, &bot, &claimed, Outcome::Passed, b"two\n").await;
+
+    let renamed: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("compile").reading(&["src/**"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "renamed", renamed, &[("lib/src/a", "3\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 3).await.unwrap().unwrap();
+    assert_eq!(claimed.job.check.name.to_string(), "compile");
+    assert_eq!(granted(&claimed), ["lib/src/a"], "no cache of `build`");
+    report_caching(&harness, &repo, &bot, &claimed, Outcome::Passed, b"three\n").await;
+
+    let narrowed: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("compile").reading(&["src/a"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "narrowed", narrowed, &[("lib/src/a", "4\n")]).await;
+    let claimed = harness.jobs().claim(&bot, 4).await.unwrap().unwrap();
+    assert_eq!(
+        granted(&claimed),
+        ["lib/src/a"],
+        "no cache of the wider scope"
+    );
 }
 
 /// The address of the tree of the directory `name` in the tree at `address`.

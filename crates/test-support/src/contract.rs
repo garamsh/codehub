@@ -41,10 +41,12 @@ use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackag
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
+use app::domain::checks::check::{CheckId, CheckScope};
+use app::domain::checks::job::CacheKey;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
-use app::domain::source::path::Path;
+use app::domain::source::path::{Path, Prefix};
 use app::domain::source::tree::Entry;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
@@ -513,6 +515,19 @@ impl Delivery for HeldRelay {
 /// The draft name `name`.
 pub fn draft(name: &str) -> DraftName {
     name.parse().unwrap()
+}
+
+/// The key of the cache ref of `cache` kept by the check `name` of the whole repository's folder,
+/// whose scope is the whole repository.
+pub fn root_cache_key(name: &str, cache: &str) -> CacheKey {
+    CacheKey {
+        check: CheckId {
+            folder: Prefix::whole(),
+            name: name.parse().unwrap(),
+        },
+        scope: CheckScope::new([Prefix::whole()]),
+        path: cache.parse().unwrap(),
+    }
 }
 
 impl<H: Deployment> Repo<'_, H> {

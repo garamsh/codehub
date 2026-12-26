@@ -27,7 +27,7 @@ use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::runs::{OutputFile, Runs, RunsError, StartRun, StreamDownloads};
 use crate::use_case::access::{readable_repository, require, require_paths};
-use crate::use_case::checks::cache_refs::create_workspace_cache_ref;
+use crate::use_case::checks::cache_refs::{SeedPorts, create_workspace_cache_ref, main_cache_ref};
 use crate::use_case::checks::jobs::walk_tree;
 use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::source::list_files::files_under;
@@ -130,8 +130,8 @@ impl RunsService {
             })
     }
 
-    /// The tree each of `caches` starts from. A ref the workspace lacks is seeded from `main`'s,
-    /// which needs read on every file of `main`; where `main` has none either, it starts empty
+    /// The tree each of `caches` starts from. A ref the workspace lacks is seeded from `main`'s
+    /// (`main_cache_ref`), which needs read on every file of `main`; where `main` has none either, it starts empty
     /// and nothing is asked.
     async fn cache_trees(
         &self,
@@ -154,10 +154,12 @@ impl RunsService {
                 trees.insert(path.clone(), held);
                 continue;
             }
-            let seed = self
-                .adapters
-                .cache_refs
-                .cache_ref(repository, &Prefix::whole(), path)
+            let ports = SeedPorts {
+                refs: &*self.adapters.cache_refs,
+                log: &*self.adapters.log,
+                derived: &*self.adapters.derived,
+            };
+            let seed = main_cache_ref::<RunsError>(&ports, repository, path)
                 .await?
                 .map(|main| main.tree);
             seeds.insert(path.clone(), seed);

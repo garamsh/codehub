@@ -203,6 +203,11 @@ async fn a_cache_ref_moves_only_from_the_changeset_it_records() {
 }
 
 #[tokio::test]
+async fn a_renamed_or_narrowed_check_starts_from_an_empty_cache() {
+    checks::a_renamed_or_narrowed_check_starts_from_an_empty_cache::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_claim_reads_only_the_trees_its_inputs_reach() {
     checks::a_claim_reads_only_the_trees_its_inputs_reach::<Harness>().await;
 }

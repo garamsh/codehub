@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::Mutex;
 
-use app::domain::checks::job::CacheRef;
+use app::domain::checks::job::{CacheKey, CacheRef};
 use app::domain::source::address::Address;
 use app::domain::source::draft::Instance;
 use app::domain::source::path::{Path, Prefix};
@@ -14,7 +14,7 @@ use crate::lock;
 /// The cache refs in memory.
 #[derive(Default)]
 pub struct MemoryCacheRefs {
-    refs: Mutex<BTreeMap<(RepositoryId, Prefix, Path), CacheRef>>,
+    refs: Mutex<BTreeMap<(RepositoryId, CacheKey), CacheRef>>,
     workspace_refs: Mutex<BTreeMap<(RepositoryId, Instance, Path), Address>>,
 }
 
@@ -23,29 +23,40 @@ impl CacheRefs for MemoryCacheRefs {
     async fn cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
     ) -> Result<Option<CacheRef>, CacheRefsError> {
-        Ok(lock(&self.refs)
-            .get(&(repository, folder.clone(), path.clone()))
-            .copied())
+        Ok(lock(&self.refs).get(&(repository, key.clone())).copied())
     }
 
     async fn advance_cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
         from: Option<Address>,
         to: CacheRef,
     ) -> Result<bool, CacheRefsError> {
         let mut held = lock(&self.refs);
-        let key = (repository, folder.clone(), path.clone());
+        let key = (repository, key.clone());
         if held.get(&key).map(|held| held.changeset) != from {
             return Ok(false);
         }
         held.insert(key, to);
         Ok(true)
+    }
+
+    async fn folder_cache_refs(
+        &self,
+        repository: RepositoryId,
+        folder: &Prefix,
+        path: &Path,
+    ) -> Result<Vec<(CacheKey, CacheRef)>, CacheRefsError> {
+        Ok(lock(&self.refs)
+            .iter()
+            .filter(|((of, key), _)| {
+                *of == repository && key.check.folder == *folder && key.path == *path
+            })
+            .map(|((_, key), cache)| (key.clone(), *cache))
+            .collect())
     }
 
     async fn workspace_cache_ref(
@@ -106,7 +117,7 @@ impl CacheRefs for MemoryCacheRefs {
     async fn trees(&self, repository: RepositoryId) -> Result<Vec<Address>, CacheRefsError> {
         let mut trees: Vec<Address> = lock(&self.refs)
             .iter()
-            .filter(|((of, _, _), _)| *of == repository)
+            .filter(|((of, _), _)| *of == repository)
             .map(|(_, cache)| cache.tree)
             .collect();
         trees.extend(

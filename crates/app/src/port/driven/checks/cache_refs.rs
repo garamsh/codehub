@@ -1,10 +1,10 @@
-//! The cache refs: for each cache path of a check, the tree a passing run left there and the
-//! changeset that run belongs to (ADR 0049); and for each cache path of a workspace instance, the
+//! The cache refs: for each cache path of a check and the check's scope, the tree a passing run
+//! left there and the changeset that run belongs to (ADR 0049, ADR 0112); and for each cache path of a workspace instance, the
 //! tree its latest run left (ADR 0051).
 
 use std::fmt;
 
-use crate::domain::checks::job::CacheRef;
+use crate::domain::checks::job::{CacheKey, CacheRef};
 use crate::domain::source::address::Address;
 use crate::domain::source::draft::Instance;
 use crate::domain::source::path::{Path, Prefix};
@@ -13,8 +13,7 @@ use crate::domain::tenancy::repository::RepositoryId;
 /// Holds the cache refs.
 #[async_trait::async_trait]
 pub trait CacheRefs: Send + Sync {
-    /// The cache ref of `path`, which is relative to `folder`, in `repository`; `None` where it
-    /// has none.
+    /// The cache ref kept under `key` in `repository`; `None` where there is none.
     ///
     /// # Errors
     ///
@@ -22,13 +21,12 @@ pub trait CacheRefs: Send + Sync {
     async fn cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
     ) -> Result<Option<CacheRef>, CacheRefsError>;
 
-    /// Sets the cache ref of `path`, which is relative to `folder`, in `repository` to `to`,
-    /// where it records `from` as its changeset, or none where `from` is `None`. Returns whether
-    /// it did; `false` where the ref moved, which leaves it as it is.
+    /// Sets the cache ref kept under `key` in `repository` to `to`, where it records `from` as
+    /// its changeset, or none where `from` is `None`. Returns whether it did; `false` where the
+    /// ref moved, which leaves it as it is.
     ///
     /// # Errors
     ///
@@ -36,11 +34,23 @@ pub trait CacheRefs: Send + Sync {
     async fn advance_cache_ref(
         &self,
         repository: RepositoryId,
-        folder: &Prefix,
-        path: &Path,
+        key: &CacheKey,
         from: Option<Address>,
         to: CacheRef,
     ) -> Result<bool, CacheRefsError>;
+
+    /// Every cache ref in `repository` of a check of `folder` for the cache path `path`, whatever
+    /// the check's name and scope, each with the key it is kept under, in the order of the keys.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheRefsError::Backend`] where the store fails.
+    async fn folder_cache_refs(
+        &self,
+        repository: RepositoryId,
+        folder: &Prefix,
+        path: &Path,
+    ) -> Result<Vec<(CacheKey, CacheRef)>, CacheRefsError>;
 
     /// The tree of the workspace cache ref of `path`, which is relative to the repository root, of
     /// `instance` in `repository`; `None` where it has none.
