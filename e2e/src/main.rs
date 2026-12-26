@@ -5,6 +5,7 @@
 //!
 //! - `e2e-stack <stack> -- <command>...` runs `command` around one of the stacks below.
 //! - `e2e-stack keys <dir>` writes the keys alone into `dir`, a directory that exists.
+//! - `e2e-stack secret <file>` writes a throwaway password into `file`, which does not exist yet.
 //!
 //! The stacks, named by the variables of `dev/test.env` and the Makefile:
 //! - `registry`: zot, and the zot that serves SPIFFE mTLS, the `registry` profile of
@@ -29,8 +30,8 @@ use tokio::process::Command;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// How the harness is called.
-const USAGE: &str =
-    "usage: e2e-stack <registry|garam|pg-modes> -- <command>..., or e2e-stack keys <dir>";
+const USAGE: &str = "usage: e2e-stack <registry|garam|pg-modes> -- <command>..., e2e-stack keys <dir>, \
+     or e2e-stack secret <file>";
 
 /// The exit code after an interrupt, as a shell reports one.
 const INTERRUPTED: u8 = 130;
@@ -64,6 +65,11 @@ async fn harness() -> Result<ExitCode, Box<dyn Error>> {
     if name == "keys" {
         let dir = rest.first().ok_or(USAGE)?;
         keys::write_keys(Path::new(dir))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if name == "secret" {
+        let file = rest.first().ok_or(USAGE)?;
+        keys::write_secret(Path::new(file))?;
         return Ok(ExitCode::SUCCESS);
     }
     let command = match rest.split_first() {

@@ -4,7 +4,7 @@
 # loadtest/. Each scenario passes where no acknowledged landing is lost and landings succeed
 # again within its stated time. The steps are straight-line; every wait is a `kubectl wait`.
 #
-# Needs kind, kubectl, helm, docker, openssl, aws, crane and cargo, and the images codehub/server:dev
+# Needs kind, kubectl, helm, docker, aws, crane and cargo, and the images codehub/server:dev
 # (`make images`) and the loadtest binary (`cargo build -p loadtest`); a run also reaches the
 # network (ADR 0057). It refuses to start where a cluster of its name exists, and deletes only the
 # one it made. KEEP_CLUSTER=1 leaves the cluster up. SCENARIOS lists the ones to run, all five by
@@ -68,8 +68,12 @@ server="http://$node:30080"
 realm="http://${node//./-}.nip.io:30080/v1/registry/token"
 
 say "secrets"
-openssl rand -hex 16 | tr -d '\n' >"$work/rustfs-password"
-openssl rand -hex 16 | tr -d '\n' >"$work/pg-password"
+# The passwords, the registry's signing key (ES256, PKCS#8), its id and the JWKS the registry trusts
+# it by are made by the check environment's own harness (e2e-stack, which `make e2e` runs the tests
+# under).
+stack() { (cd "$root" && cargo run --locked -q -p e2e --bin e2e-stack -- "$@"); }
+stack secret "$work/rustfs-password"
+stack secret "$work/pg-password"
 k create secret generic rustfs-credentials --from-literal=RUSTFS_ACCESS_KEY=codehub --from-file=RUSTFS_SECRET_KEY="$work/rustfs-password"
 k create secret generic pg-app-user --type=kubernetes.io/basic-auth --from-literal=username=codehub --from-file=password="$work/pg-password"
 pg_password=$(cat "$work/pg-password")
@@ -79,10 +83,8 @@ printf 'postgres://codehub:%s@pg-restored-rw:5432/codehub' "$pg_password" >"$wor
 k create secret generic pg-url-direct --from-file=url="$work/url-direct"
 k create secret generic pg-url-pooler --from-file=url="$work/url-pooler"
 k create secret generic pg-url-restored --from-file=url="$work/url-restored"
-# The registry's signing key (ES256, PKCS#8), its id and the JWKS the registry trusts it by are the
-# check environment's own (the e2e harness e2e-stack, which `make e2e` runs the tests under).
 mkdir "$work/keys"
-(cd "$root" && cargo run --locked -q -p e2e --bin e2e-stack -- keys "$work/keys")
+stack keys "$work/keys"
 registry_kid=$(cat "$work/keys/registry.kid")
 k create secret generic registry-key --from-file=signing.pem="$work/keys/registry.pem" --from-file=jwks.json="$work/keys/registry-jwks.json"
 
