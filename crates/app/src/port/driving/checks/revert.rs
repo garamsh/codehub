@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::source::changeset_log::ChangesetLogError;
 use crate::port::driven::source::derived_data::DerivedDataError;
@@ -22,8 +23,8 @@ pub enum QueueChecksError {
     Derived(DerivedDataError),
     /// The object store failed.
     Objects(ObjectStoreError),
-    /// The job queue refused or failed.
-    Queue(JobQueueError),
+    /// The check planning refused or failed.
+    Planning(CheckPlanningError),
     /// The changeset log failed.
     Log(ChangesetLogError),
 }
@@ -35,7 +36,7 @@ impl fmt::Display for QueueChecksError {
             Self::NoRepository(repository) => write!(f, "no repository {repository}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
-            Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
         }
     }
@@ -48,7 +49,7 @@ impl std::error::Error for QueueChecksError {
             Self::NoRepository(_) => None,
             Self::Derived(error) => Some(error),
             Self::Objects(error) => Some(error),
-            Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::Log(error) => Some(error),
         }
     }
@@ -72,9 +73,9 @@ impl From<ObjectStoreError> for QueueChecksError {
     }
 }
 
-impl From<JobQueueError> for QueueChecksError {
-    fn from(error: JobQueueError) -> Self {
-        Self::Queue(error)
+impl From<CheckPlanningError> for QueueChecksError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 
@@ -90,6 +91,8 @@ impl From<ChangesetLogError> for QueueChecksError {
 pub enum RevertError {
     /// The job queue refused or failed.
     Queue(JobQueueError),
+    /// The check planning refused or failed.
+    Planning(CheckPlanningError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// Derived data failed.
@@ -106,7 +109,7 @@ pub enum RevertError {
         /// Why the revert failed.
         error: Box<RevertError>,
         /// Why the failure could not be recorded.
-        recording: JobQueueError,
+        recording: CheckPlanningError,
     },
 }
 
@@ -114,6 +117,7 @@ impl fmt::Display for RevertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Land(error) => write!(f, "revert not landed: {error}"),
@@ -129,6 +133,7 @@ impl std::error::Error for RevertError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::Log(error) => Some(error),
             Self::Derived(error) => Some(error),
             Self::Land(error) => Some(error),
@@ -141,6 +146,12 @@ impl std::error::Error for RevertError {
 impl From<JobQueueError> for RevertError {
     fn from(error: JobQueueError) -> Self {
         Self::Queue(error)
+    }
+}
+
+impl From<CheckPlanningError> for RevertError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 

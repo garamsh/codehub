@@ -26,12 +26,12 @@ use adapter_oidc::OidcIdentityVerification;
 use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
-    PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
-    PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
-    PostgresDraftStore, PostgresInstallation, PostgresJobQueue, PostgresJobSecrets,
-    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
-    PostgresRateAllowance, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
+    PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox,
+    PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation, PostgresJobQueue,
+    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
+    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::access::spiffe::SpiffeGrants;
@@ -1039,6 +1039,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             log: Arc::new(PostgresChangesetLog::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
+            planning: Arc::new(PostgresCheckPlanning::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
         },
@@ -1316,6 +1317,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         authorisation,
         membership: Arc::new(PostgresMembership::new(&database)),
         queue: Arc::new(PostgresJobQueue::new(&database)),
+        planning: Arc::new(PostgresCheckPlanning::new(&database)),
         cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
         releases: Arc::new(PostgresReleaseRefs::new(&database)),
         registry: Arc::new(PostgresRunnerRegistry::new(&database)),

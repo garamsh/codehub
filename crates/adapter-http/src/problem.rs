@@ -6,6 +6,7 @@ use app::port::driven::access::authorisation_decision::AuthorisationError;
 use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driven::access::membership::{Access, MembershipError};
 use app::port::driven::access::principal_directory::PrincipalDirectoryError;
+use app::port::driven::checks::check_planning::CheckPlanningError;
 use app::port::driven::checks::job_queue::JobQueueError;
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driven::source::changeset_log::ChangesetLogError;
@@ -688,6 +689,17 @@ impl From<JobQueueError> for Problem {
     }
 }
 
+impl From<CheckPlanningError> for Problem {
+    fn from(error: CheckPlanningError) -> Self {
+        match error {
+            CheckPlanningError::NotFound(id) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no job {id}"))
+            }
+            CheckPlanningError::Backend(_) => Self::failed(&error),
+        }
+    }
+}
+
 impl From<RunnersError> for Problem {
     fn from(error: RunnersError) -> Self {
         match error {
@@ -716,6 +728,7 @@ impl From<JobsError> for Problem {
                 Self::bad_request("the report names an object the store does not hold")
             }
             JobsError::Queue(error) => error.into(),
+            JobsError::Planning(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
             JobsError::Drafts(error) => error.into(),
@@ -757,6 +770,7 @@ impl From<ChecksError> for Problem {
         match error {
             ChecksError::Access(error) => error.into(),
             ChecksError::Queue(error) => error.into(),
+            ChecksError::Planning(error) => error.into(),
             ChecksError::Log(error) => error.into(),
             ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
@@ -772,7 +786,7 @@ impl From<PlanError> for Problem {
             PlanError::Drafts(error) => error.into(),
             PlanError::Derived(error) => error.into(),
             PlanError::Objects(error) => error.into(),
-            PlanError::Queue(error) => error.into(),
+            PlanError::Planning(error) => error.into(),
             PlanError::Log(error) => error.into(),
             PlanError::Definitions { file, reason } => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,

@@ -13,7 +13,7 @@ use app::domain::source::changeset::Changeset;
 use app::domain::source::path::Prefix;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::checks::job_queue::JobQueue;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
 use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use common::Harness;
@@ -114,7 +114,7 @@ async fn the_migration_keeps_one_job_of_a_check_queued_twice_the_one_holding_the
     let harness = Harness::new().await;
     let (repository, first, _) = two_changesets(&harness).await;
     let queued = harness
-        .queue
+        .planning
         .record_failed(
             NewJob {
                 organisation: "acme".parse().unwrap(),
@@ -147,7 +147,11 @@ async fn the_migration_keeps_one_job_of_a_check_queued_twice_the_one_holding_the
         .await
         .unwrap();
 
-    let kept = harness.queue.of_changeset(repository, first).await.unwrap();
+    let kept = harness
+        .planning
+        .of_changeset(repository, first)
+        .await
+        .unwrap();
     assert_eq!(kept.len(), 1);
     assert_ne!(kept[0].id, queued.id);
 }

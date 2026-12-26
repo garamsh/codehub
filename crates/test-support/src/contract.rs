@@ -11,12 +11,14 @@ pub mod access;
 pub mod actors;
 pub mod blame;
 pub mod cache_refs;
+pub mod check_planning;
 pub mod checks;
 pub mod collection;
 pub mod deletion;
 pub mod history;
 pub mod identity_tokens;
 pub mod job_api;
+pub mod job_queue;
 pub mod landing;
 pub mod ledger;
 mod merged;
@@ -63,6 +65,7 @@ use app::port::driven::access::membership::Membership;
 use app::port::driven::access::principal_directory::PrincipalDirectory;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
@@ -139,6 +142,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Registry: RunnerRegistry + 'static;
     /// The job queue.
     type Queue: JobQueue + 'static;
+    /// The check planning, over the job queue's jobs.
+    type Planning: CheckPlanning + 'static;
     /// The cache refs.
     type CacheRefs: CacheRefs + 'static;
     /// The release refs.
@@ -187,6 +192,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn registry(&self) -> &Arc<Self::Registry>;
     /// The job queue.
     fn queue(&self) -> &Arc<Self::Queue>;
+    /// The check planning, over the job queue's jobs.
+    fn planning(&self) -> &Arc<Self::Planning>;
     /// The cache refs.
     fn cache_refs(&self) -> &Arc<Self::CacheRefs>;
     /// The release refs.
@@ -253,6 +260,7 @@ pub trait Deployment: Sized + Send + Sync {
             authorisation: self.authorisation().clone(),
             membership: self.membership().clone(),
             queue: self.queue().clone(),
+            planning: self.planning().clone(),
             cache_refs: self.cache_refs().clone(),
             releases: self.releases().clone(),
             registry: self.registry().clone(),
