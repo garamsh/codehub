@@ -73,6 +73,10 @@ async fn answer(
         ("POST", "/v1/job/7/uploads") => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let files = request["files"].as_array().unwrap();
+            // As the job API takes at most 1,000 contents in one request for grants.
+            if files.len() > 1000 {
+                return (StatusCode::BAD_REQUEST, Vec::new());
+            }
             let (held, granted): (Vec<&Value>, Vec<&Value>) = files
                 .iter()
                 .partition(|file| stub.held.iter().any(|held| file["address"] == *held));
@@ -384,6 +388,23 @@ async fn an_acceptance_and_a_report_that_take_12_seconds_are_waited_for() {
     assert_eq!(agent(&settings, QUICK).await, Ok(0));
     assert_eq!(requests(&stub, "POST", "/v1/job/7/uploads/accept").len(), 1);
     assert_eq!(requests(&stub, "POST", "/v1/job/7/result").len(), 1);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A job that leaves more objects than one request for grants takes asks for them in batches,
+/// each uploaded and accepted before the next, and reports.
+#[tokio::test]
+async fn a_job_that_leaves_more_objects_than_one_request_takes_uploads_them_in_batches() {
+    let (stub, settings, directory) = serve(
+        "batches",
+        "mkdir out; i=0; while [ $i -lt 1001 ]; do echo $i > out/$i; i=$((i+1)); done",
+    )
+    .await;
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    let grants = requests(&stub, "POST", "/v1/job/7/uploads");
+    assert!(grants.len() >= 2, "{} requests for grants", grants.len());
+    assert_eq!(requests(&stub, "PUT", "/stored").len(), 1001);
+    assert_eq!(reported(&stub)["outputs"].as_array().unwrap().len(), 1001);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

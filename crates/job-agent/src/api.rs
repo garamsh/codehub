@@ -33,11 +33,22 @@ const ENDING_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long one upload to the object store may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How many uploads one acceptance names at most, as the job API takes.
-const ACCEPT_LIMIT: usize = 1000;
+/// How many objects one batch of uploads names at most: one request for grants, their uploads and
+/// one acceptance, which the server reads within its request limit.
+const BATCH_LIMIT: usize = 200;
 
-/// How many bytes the uploads of one acceptance hold at most, as the job API takes.
-const ACCEPT_BYTES: u64 = 256 << 20;
+/// How many bytes the objects of one batch hold at most; an object larger is a batch of its own.
+const BATCH_BYTES: u64 = 32 << 20;
+
+/// How a call of the job API is made again where it failed in a way another attempt may not.
+#[derive(Clone, Copy)]
+enum Call {
+    /// Within the retry window, each attempt taking at most [`CALL_TIMEOUT`].
+    Brief,
+    /// An acceptance or a report: within the retry window, each attempt taking at most
+    /// [`ENDING_TIMEOUT`].
+    Ending,
+}
 
 /// Why a call of the job API failed.
 #[derive(Debug)]
@@ -114,28 +125,34 @@ impl JobApi {
         }
     }
 
-    /// One call of `path`, answered with a success, each attempt taking at most `timeout`.
+    /// One call of `path`, answered with a success, made again as `call` says.
     async fn call(
         &self,
         method: Method,
         path: &str,
-        timeout: Duration,
+        call: Call,
         body: Option<&impl Serialize>,
     ) -> Result<Response, ApiError> {
         let url = format!("{}{path}", self.server);
-        self.retry
-            .call(transient, || {
-                let mut request = self
-                    .http
-                    .request(method.clone(), &url)
-                    .bearer_auth(&self.token)
-                    .timeout(timeout);
-                if let Some(body) = body {
-                    request = request.json(body);
-                }
-                send(request)
-            })
-            .await
+        let timeout = match call {
+            Call::Brief => CALL_TIMEOUT,
+            Call::Ending => ENDING_TIMEOUT,
+        };
+        let attempt = || {
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .bearer_auth(&self.token)
+                .timeout(timeout);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            send(request)
+        };
+        match call {
+            Call::Brief => self.retry.call(transient, attempt).await,
+            Call::Ending => self.retry.call(transient, attempt).await,
+        }
     }
 
     pub(crate) async fn describe(&self) -> Result<Job, ApiError> {
@@ -143,7 +160,7 @@ impl JobApi {
             .call(
                 Method::GET,
                 &describe_path(self.job.value()),
-                CALL_TIMEOUT,
+                Call::Brief,
                 None::<&()>,
             )
             .await?
@@ -160,7 +177,7 @@ impl JobApi {
             .call(
                 Method::GET,
                 &secrets_path(self.job.value()),
-                CALL_TIMEOUT,
+                Call::Brief,
                 None::<&()>,
             )
             .await;
@@ -202,19 +219,18 @@ impl JobApi {
     }
 
     /// Uploads the objects among `objects` that the job neither holds nor was sent, each once, and
-    /// has the server accept them (ADR 0113), at most [`ACCEPT_LIMIT`] uploads and
-    /// [`ACCEPT_BYTES`] at a time.
-    async fn upload(&self, objects: &[(Address, Cow<'_, [u8]>)]) -> Result<(), ApiError> {
-        let mut seen = HashSet::new();
-        let objects: Vec<&(Address, Cow<'_, [u8]>)> = objects
-            .iter()
-            .filter(|(address, _)| seen.insert(address.to_string()))
-            .collect();
-        if objects.is_empty() {
-            return Ok(());
+    /// has the server accept them (ADR 0113), one batch at a time ([`batches`]).
+    async fn upload(&self, objects: &[Object<'_>]) -> Result<(), ApiError> {
+        for batch in batches(objects) {
+            self.upload_batch(&batch).await?;
         }
+        Ok(())
+    }
+
+    /// Asks for grants for `batch`, uploads what is granted and has the server accept it.
+    async fn upload_batch(&self, batch: &[&Object<'_>]) -> Result<(), ApiError> {
         let request = JobUploads {
-            files: objects
+            files: batch
                 .iter()
                 .map(|(address, bytes)| Upload {
                     address: address.to_string(),
@@ -226,30 +242,23 @@ impl JobApi {
             .call(
                 Method::POST,
                 &uploads_path(self.job.value()),
-                CALL_TIMEOUT,
+                Call::Brief,
                 Some(&request),
             )
             .await?
             .json()
             .await
             .map_err(|error| ApiError::Malformed(error.to_string()))?;
-        let mut batch: Vec<(String, String)> = Vec::new();
-        let mut bytes_of_batch = 0_u64;
+        let mut uploads = Vec::new();
         for grant in granted.grants {
             let wanted = address(&grant.address)?;
-            let Some((_, bytes)) = objects.iter().find(|(address, _)| *address == wanted) else {
+            let Some((_, bytes)) = batch.iter().find(|(address, _)| *address == wanted) else {
                 continue;
             };
-            let size = bytes.len() as u64;
-            if batch.len() == ACCEPT_LIMIT || bytes_of_batch.saturating_add(size) > ACCEPT_BYTES {
-                self.accept(std::mem::take(&mut batch)).await?;
-                bytes_of_batch = 0;
-            }
             self.put(&grant.grant, bytes).await?;
-            batch.push((grant.upload, grant.address));
-            bytes_of_batch = bytes_of_batch.saturating_add(size);
+            uploads.push((grant.upload, grant.address));
         }
-        self.accept(batch).await
+        self.accept(uploads).await
     }
 
     /// Has the server accept `uploads`, each an upload's id with its object's address.
@@ -268,7 +277,7 @@ impl JobApi {
             .call(
                 Method::POST,
                 &accept_path(self.job.value()),
-                ENDING_TIMEOUT,
+                Call::Ending,
                 Some(&request),
             )
             .await?
@@ -326,7 +335,7 @@ impl JobApi {
                 outputs,
                 caches,
             };
-            self.call(Method::POST, &path, ENDING_TIMEOUT, Some(&body))
+            self.call(Method::POST, &path, Call::Ending, Some(&body))
                 .await?;
         } else {
             let run = run.unwrap_or_default();
@@ -344,11 +353,41 @@ impl JobApi {
                 changes: run.changes.iter().map(change_of).collect(),
                 refused: run.refused,
             };
-            self.call(Method::POST, &path, ENDING_TIMEOUT, Some(&body))
+            self.call(Method::POST, &path, Call::Ending, Some(&body))
                 .await?;
         }
         Ok(())
     }
+}
+
+/// An object a report names, with its bytes.
+type Object<'a> = (Address, Cow<'a, [u8]>);
+
+/// `objects` once each by address, in batches of at most [`BATCH_LIMIT`] objects and
+/// [`BATCH_BYTES`]; an object larger than that is a batch of its own.
+fn batches<'o, 'a>(objects: &'o [Object<'a>]) -> Vec<Vec<&'o Object<'a>>> {
+    let mut seen = HashSet::new();
+    let mut batches: Vec<Vec<&Object<'a>>> = Vec::new();
+    let mut bytes = 0_u64;
+    for object in objects {
+        if !seen.insert(object.0.to_string()) {
+            continue;
+        }
+        let size = object.1.len() as u64;
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < BATCH_LIMIT && bytes.saturating_add(size) <= BATCH_BYTES =>
+            {
+                bytes = bytes.saturating_add(size);
+                batch.push(object);
+            }
+            Some(_) | None => {
+                bytes = size;
+                batches.push(vec![object]);
+            }
+        }
+    }
+    batches
 }
 
 fn produced_of(files: &[ProducedFile]) -> Vec<WireProduced> {
@@ -392,10 +431,7 @@ fn change_of(change: &Change) -> RunChange {
 }
 
 /// Every object a report names, with its bytes: a chunked file's chunks and their list.
-fn objects_of<'a>(
-    produced: &'a Produced,
-    run: Option<&'a RunOutcome>,
-) -> Vec<(Address, Cow<'a, [u8]>)> {
+fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<Object<'a>> {
     let changed = run
         .iter()
         .flat_map(|run| &run.changes)
@@ -403,7 +439,7 @@ fn objects_of<'a>(
             Change::Written(file) => Some(file),
             Change::Deleted(_) => None,
         });
-    let mut objects: Vec<(Address, Cow<'a, [u8]>)> = produced
+    let mut objects: Vec<Object<'a>> = produced
         .outputs
         .iter()
         .chain(&produced.caches)
