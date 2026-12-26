@@ -13,6 +13,7 @@ use adapter_memory::{
 use app::domain::access::principal::PrincipalId;
 use app::domain::registry::package::TarballDigest;
 use app::domain::source::address::Address;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::deletion::{Deletion, Retention};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -28,7 +29,7 @@ use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarke
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::tenancy::ownership::{Claimed, Ownership};
-use app::use_case::tenancy::purge::{Purged, Purger};
+use app::use_case::tenancy::purge::{Purged, Purger, late_wait};
 
 /// A time after every claim these tests make has lapsed or been recorded.
 const LATER: i64 = i64::MAX / 2;
@@ -58,6 +59,7 @@ async fn an_import_still_making_progress_is_not_claimed() {
     let due = DueBefore {
         deletion: LATER,
         import_progress: 0,
+        looked: 0,
     };
 
     let claimed = directory.purge().claim(due, NOW, LEASE).await.unwrap();
@@ -72,6 +74,7 @@ async fn claiming_an_abandoned_import_ends_it() {
     let due = DueBefore {
         deletion: 0,
         import_progress: LATER,
+        looked: 0,
     };
 
     let claimed = directory.purge().claim(due, NOW, LEASE).await.unwrap();
@@ -82,6 +85,7 @@ async fn claiming_an_abandoned_import_ends_it() {
             repository: id,
             organisation,
             name,
+            looked: false,
         })
     );
     assert!(directory.record_import_progress(id).await.is_err());
@@ -109,6 +113,7 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
 
     directory.purge().claim(due, NOW, LEASE).await.unwrap();
@@ -255,6 +260,15 @@ impl DirectoryPurge for Connection {
         self.directory.remove_rows(repository, token).await
     }
 
+    async fn record_look(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+        now: i64,
+    ) -> Result<(), DirectoryPurgeError> {
+        self.directory.record_look(repository, token, now).await
+    }
+
     async fn remove_repository(
         &self,
         repository: RepositoryId,
@@ -274,12 +288,33 @@ impl DirectoryPurge for Connection {
     }
 }
 
+/// How long the deployment's grants last.
+const GRANT_EXPIRY: Duration = Duration::from_secs(900);
+
 /// One process that purges.
 #[cfg(test)]
 struct Worker {
     registry: Arc<Registry>,
     connection: Arc<Connection>,
     purger: Purger<Clock>,
+}
+
+#[cfg(test)]
+impl Worker {
+    /// A pass, and where it was a repository's first look, the pass of its second once that is due.
+    async fn purge(&self) -> Purged {
+        match self.purger.pass().await {
+            Purged::Looked => {
+                tokio::time::advance(late_wait(GRANT_EXPIRY)).await;
+                self.purger.pass().await
+            }
+            purged @ (Purged::Idle
+            | Purged::Unavailable
+            | Purged::Removed
+            | Purged::Failed
+            | Purged::Refused) => purged,
+        }
+    }
 }
 
 /// A deleted `acme/api` past its retention, its objects and its image `old`.
@@ -354,11 +389,13 @@ impl Deployment {
             purger: Purger {
                 directory: connection.clone(),
                 objects: self.objects.clone(),
+                incoming: self.objects.clone(),
                 ownership: Arc::new(self.ownership()),
                 tarballs: self.tarballs.clone(),
                 images: Some(registry.clone()),
                 retention: Retention::new(0),
                 abandoned_import: Duration::from_secs(1),
+                grant_expiry: GRANT_EXPIRY,
                 environment: clock,
             },
             registry,
@@ -403,7 +440,7 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
     }
     let worker = deployment.worker(Answer::Removes);
 
-    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert_eq!(worker.purge().await, Purged::Removed);
 
     for bytes in [&chunk, &list] {
         let address = Address::of(bytes);
@@ -412,6 +449,48 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
     }
     assert!(deployment.images().is_empty());
     assert_eq!(worker.purger.pass().await, Purged::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_removes_the_uploads_and_what_arrives_before_its_second_look_then_frees_the_name() {
+    let deployment = Deployment::new().await;
+    let purged = deployment.repository;
+    let other = RepositoryId::new(purged.value() + 1);
+    let objects = &deployment.objects;
+    let (early, late) = (UploadId::from_bytes([1; 16]), UploadId::from_bytes([2; 16]));
+    for repository in [purged, other] {
+        objects.arrive(repository, early, b"early".to_vec());
+    }
+    let worker = deployment.worker(Answer::Removes);
+    let (organisation, name) = names();
+
+    assert_eq!(worker.purger.pass().await, Purged::Looked);
+    assert!(objects.uploads(purged).is_empty());
+    assert_eq!(objects.uploads(other), [early]);
+    assert!(deployment.images().is_empty());
+    let reused = deployment.directory.create_repository(&organisation, &name);
+    assert!(reused.await.is_err());
+
+    // Under a grant that still stood, and by a put that was under way, at the first look.
+    objects.arrive(purged, late, b"late".to_vec());
+    let put = objects.put(purged, b"late".to_vec()).await.unwrap();
+    tokio::time::advance(late_wait(GRANT_EXPIRY) - Duration::from_secs(1)).await;
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
+    assert_eq!(objects.uploads(purged), [late]);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert!(objects.uploads(purged).is_empty());
+    assert!(!objects.exists(purged, put).await.unwrap());
+    assert_eq!(objects.uploads(other), [early]);
+    deployment.reuse_the_name().await;
+}
+
+#[test]
+fn the_second_look_waits_an_hour_or_a_grants_lifetime_whichever_is_longer() {
+    let hour = Duration::from_secs(60 * 60);
+    assert_eq!(late_wait(Duration::from_secs(900)), hour);
+    assert_eq!(late_wait(2 * hour), 2 * hour);
 }
 
 /// The repository's objects and images are left where the store is not this installation's, and
@@ -479,7 +558,7 @@ async fn a_purge_in_a_store_holding_objects_and_no_mark_removes_nothing_until_it
     // The operator's claim; the refused pass claimed nothing, so the next purges at once.
     assert_eq!(deployment.ownership().claim().await, Ok(Claimed::Marked));
     let worker = deployment.worker(Answer::Removes);
-    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert_eq!(worker.purge().await, Purged::Removed);
     assert!(deployment.images().is_empty());
 }
 
@@ -496,7 +575,7 @@ async fn stamp(deployment: &Deployment) -> Stamp {
 async fn a_pass_with_nothing_due_still_writes_the_mark_again() {
     let deployment = Deployment::new().await;
     let worker = deployment.worker(Answer::Removes);
-    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert_eq!(worker.purge().await, Purged::Removed);
 
     let before = stamp(&deployment).await;
     assert_eq!(worker.purger.pass().await, Purged::Idle);
@@ -532,7 +611,7 @@ async fn a_database_restored_to_an_earlier_point_purges_nothing_until_it_takes_t
         Ok(Claimed::TakenOver)
     );
     assert_eq!(
-        deployment.worker(Answer::Removes).purger.pass().await,
+        deployment.worker(Answer::Removes).purge().await,
         Purged::Removed
     );
     assert!(deployment.images().is_empty());
@@ -555,7 +634,7 @@ async fn a_purge_removes_the_repositorys_tarballs_and_keeps_the_same_ones_of_ano
     }
     let worker = deployment.worker(Answer::Removes);
 
-    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert_eq!(worker.purge().await, Purged::Removed);
 
     assert_eq!(tarballs.count(purged), 0);
     assert_eq!(tarballs.count(other), 2);
@@ -586,7 +665,7 @@ async fn a_registry_that_fails_keeps_the_name_held_and_the_next_turn_frees_it() 
     *worker.registry.answer.lock().unwrap() = Answer::Removes;
     assert_eq!(worker.purger.pass().await, Purged::Idle);
     tokio::time::advance(Duration::from_secs(300)).await;
-    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert_eq!(worker.purge().await, Purged::Removed);
     deployment.reuse_the_name().await;
 }
 
@@ -600,7 +679,7 @@ async fn a_worker_stopped_past_its_lease_removes_no_image_of_the_names_next_repo
     assert!(running.await.is_err());
     tokio::time::advance(Duration::from_secs(300)).await;
     let next = deployment.worker(Answer::Removes);
-    assert_eq!(next.purger.pass().await, Purged::Removed);
+    assert_eq!(next.purge().await, Purged::Removed);
     deployment.reuse_the_name().await;
 
     assert_eq!(pass.await, Purged::Failed);
@@ -621,7 +700,7 @@ async fn a_worker_whose_clocks_stood_still_past_its_lease_removes_no_image_of_th
     assert!(running.await.is_err());
     clock.stand_still(Duration::from_secs(300)).await;
     let next = deployment.worker(Answer::Removes);
-    assert_eq!(next.purger.pass().await, Purged::Removed);
+    assert_eq!(next.purge().await, Purged::Removed);
     deployment.reuse_the_name().await;
 
     assert_eq!(pass.await, Purged::Failed);
@@ -637,6 +716,7 @@ async fn a_renewal_holds_the_claim_by_the_directorys_clock_and_not_the_workers()
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let behind = deployment.worker(Answer::Removes);
     let claim = behind
@@ -666,6 +746,7 @@ async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
     let due = DueBefore {
         deletion: 0,
         import_progress: 0,
+        looked: 0,
     };
     let claim = |now| stopped.connection.claim(due, now, LEASE);
     let earlier = claim(NOW).await.unwrap().unwrap();
@@ -696,7 +777,7 @@ async fn a_worker_whose_renewal_goes_unanswered_stops_before_its_lease_lapses() 
     silent.connection.silent.store(true, Ordering::Relaxed);
     let next = deployment.worker(Answer::Removes);
     let reuse = async {
-        while next.purger.pass().await != Purged::Removed {
+        while next.purge().await != Purged::Removed {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         deployment.reuse_the_name().await;

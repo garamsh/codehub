@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::source::address::Address;
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::incoming_uploads::{IncomingUploads, IncomingUploadsError};
 use app::port::driven::source::object_store::{
     Grant, GrantMethod, Holder, ObjectStore, ObjectStoreError, Written,
 };
@@ -19,12 +21,17 @@ const GRANT_LIFETIME: i64 = 900;
 
 /// An object store in memory. Its grants are `memory://` URLs no client can reach, whose host
 /// names the holder they were given to, `client` or `job`, as a store's two addresses would: a test
-/// that stands in for the client puts the bytes with [`ObjectStore::put`].
+/// that stands in for the client puts the bytes with [`ObjectStore::put`], or with
+/// [`MemoryObjectStore::arrive`] for an upload to its own key.
 #[derive(Default)]
 pub struct MemoryObjectStore {
     objects: Arc<Mutex<BTreeMap<(RepositoryId, Address), Held>>>,
+    incoming: Arc<Mutex<Uploads>>,
     mark: Arc<Mutex<Option<(Slot, u64)>>>,
 }
+
+/// The uploads not yet accepted, each under its own key.
+type Uploads = BTreeMap<(RepositoryId, UploadId), Vec<u8>>;
 
 /// An object and when it was last written, in seconds since 1970-01-01T00:00:00Z.
 struct Held {
@@ -39,8 +46,25 @@ impl MemoryObjectStore {
     pub fn marker(&self) -> MemoryStoreMarker {
         MemoryStoreMarker {
             objects: Arc::clone(&self.objects),
+            incoming: Arc::clone(&self.incoming),
             mark: Arc::clone(&self.mark),
         }
+    }
+
+    /// Stores `bytes` under `upload`'s own key, as a client's upload under its grant would. Unlike
+    /// a store, it does not check them against the grant.
+    pub fn arrive(&self, repository: RepositoryId, upload: UploadId, bytes: Vec<u8>) {
+        lock(&self.incoming).insert((repository, upload), bytes);
+    }
+
+    /// The uploads `repository` holds under their own keys.
+    #[must_use]
+    pub fn uploads(&self, repository: RepositoryId) -> Vec<UploadId> {
+        lock(&self.incoming)
+            .keys()
+            .filter(|(of, _)| *of == repository)
+            .map(|(_, upload)| *upload)
+            .collect()
     }
 
     /// Says that `repository`'s object at `address` was last written at `written_at`, as a store
@@ -68,12 +92,21 @@ fn grant(
     headers: Vec<(String, String)>,
     holder: Holder,
 ) -> Grant {
+    signed(format!("{repository}/{address}"), method, headers, holder)
+}
+
+fn signed(
+    path: String,
+    method: GrantMethod,
+    headers: Vec<(String, String)>,
+    holder: Holder,
+) -> Grant {
     let host = match holder {
         Holder::Client => "client",
         Holder::Job => "job",
     };
     Grant {
-        url: format!("memory://{host}/{repository}/{address}"),
+        url: format!("memory://{host}/{path}"),
         method,
         headers,
         expires_at: now().saturating_add(GRANT_LIFETIME),
@@ -198,6 +231,52 @@ impl ObjectStore for MemoryObjectStore {
     }
 }
 
+#[async_trait::async_trait]
+impl IncomingUploads for MemoryObjectStore {
+    async fn grant(
+        &self,
+        repository: RepositoryId,
+        upload: UploadId,
+        _address: Address,
+        size: u64,
+        holder: Holder,
+    ) -> Result<Grant, IncomingUploadsError> {
+        Ok(signed(
+            format!("incoming/{repository}/{upload}"),
+            GrantMethod::Put,
+            vec![("content-length".to_owned(), size.to_string())],
+            holder,
+        ))
+    }
+
+    async fn read(
+        &self,
+        repository: RepositoryId,
+        upload: UploadId,
+    ) -> Result<Option<Vec<u8>>, IncomingUploadsError> {
+        Ok(lock(&self.incoming).get(&(repository, upload)).cloned())
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        uploads: &[UploadId],
+    ) -> Result<(), IncomingUploadsError> {
+        let mut incoming = lock(&self.incoming);
+        for upload in uploads {
+            incoming.remove(&(repository, *upload));
+        }
+        Ok(())
+    }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, IncomingUploadsError> {
+        let mut incoming = lock(&self.incoming);
+        let held = incoming.len();
+        incoming.retain(|(owner, _), _| *owner != repository);
+        Ok(u64::try_from(held.saturating_sub(incoming.len())).unwrap_or(u64::MAX))
+    }
+}
+
 /// What is where a store's mark goes.
 enum Slot {
     Mark(StoreMark),
@@ -209,6 +288,7 @@ enum Slot {
 #[derive(Clone)]
 pub struct MemoryStoreMarker {
     objects: Arc<Mutex<BTreeMap<(RepositoryId, Address), Held>>>,
+    incoming: Arc<Mutex<Uploads>>,
     mark: Arc<Mutex<Option<(Slot, u64)>>>,
 }
 
@@ -263,6 +343,6 @@ impl StoreMarker for MemoryStoreMarker {
     }
 
     async fn holds_objects(&self) -> Result<bool, OwnershipError> {
-        Ok(!lock(&self.objects).is_empty())
+        Ok(!lock(&self.objects).is_empty() || !lock(&self.incoming).is_empty())
     }
 }

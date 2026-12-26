@@ -89,6 +89,8 @@ pub(crate) struct PurgeLease {
     pub(crate) until: i64,
     /// None where only the claim of one of the organisation's repositories ended its undeletion.
     pub(crate) token: Option<ClaimToken>,
+    /// When a repository's first look ended, once it has.
+    pub(crate) looked: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
