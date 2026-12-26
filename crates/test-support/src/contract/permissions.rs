@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::contract::{Deployment, Repo, draft};
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
@@ -568,7 +568,7 @@ struct KnowsNoPropose(Arc<dyn AuthorisationDecision>);
 impl AuthorisationDecision for KnowsNoPropose {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -601,6 +601,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         releases: assembly.releases.clone(),
         directory: assembly.directory.clone(),
         authorisation: Arc::new(KnowsNoPropose(assembly.authorisation.clone())),
+        definitions: assembly.definitions.clone(),
     };
     let content = repo.upload_for(&bob, &draft("fix"), "b\n").await;
     let change = Change::File(File {

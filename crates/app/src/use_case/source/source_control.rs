@@ -2,7 +2,7 @@
 //! history use cases over the driven ports it is given. Each operation first checks, through the
 //! authorisation decision, that the caller may do what it asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::access::principal::Caller;
+use crate::domain::checks::check::CheckScope;
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::draft::{Draft, DraftId, Edit, Precondition};
@@ -26,6 +27,7 @@ use crate::port::driven::access::authorisation_decision::{
 };
 use crate::port::driven::access::membership::Access;
 use crate::port::driven::checks::cache_refs::CacheRefs;
+use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
@@ -49,11 +51,13 @@ use crate::use_case::access::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
 };
+use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
+use crate::use_case::checks::visibility::Reader;
 use crate::use_case::source::blame::file_blame;
 use crate::use_case::source::close::{CloseError, close};
 use crate::use_case::source::history::history;
 use crate::use_case::source::kept_objects::KeptObjects;
-use crate::use_case::source::land::land;
+use crate::use_case::source::land::{LandingJudge, land_judged};
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::landing_gates::LandingGates;
 use crate::use_case::source::list_files::files_under;
@@ -90,6 +94,9 @@ pub struct SourceControlAdapters {
     pub directory: Arc<dyn RepositoryDirectory>,
     /// Says what callers may do.
     pub authorisation: Arc<dyn AuthorisationDecision>,
+    /// Reads the check definitions, whose scope a landing that changes them asks to read
+    /// (ADR 0112).
+    pub definitions: Arc<dyn CheckDefinitions>,
 }
 
 /// Why the post-land checks of a landing failed after it landed.
@@ -162,6 +169,116 @@ impl AfterLanding for NoAfterLanding {
     }
 }
 
+/// Judges a landing that changes a check file by the checks it adds or whose definition it
+/// changes (ADR 0112): their author must read the scope of each, so that no check is defined to
+/// print what its author may not read. A check whose definition stays is not asked about, though
+/// a need's change widens its scope, so the owner of a needed check is not held by who needs it.
+///
+/// The definitions are read file by file, so a check file that cannot be parsed, on `main` or in
+/// the landing, keeps no other file's changed checks from being judged, and a landing that fixes
+/// it is judged by what it changes. A file that cannot be parsed defines no check that runs and
+/// asks nothing; the landing that brings it is reverted once it lands.
+struct ChangedCheckScopes<'a> {
+    objects: &'a dyn ObjectStore,
+    derived: &'a dyn DerivedData,
+    definitions: &'a dyn CheckDefinitions,
+    reader: Reader<'a>,
+    repository: RepositoryId,
+}
+
+impl LandingJudge for ChangedCheckScopes<'_> {
+    /// Refuses with [`AccessError::PathsDenied`] the prefixes of a changed check's own inputs its
+    /// author may not read, and with [`AccessError::Denied`], naming nothing, where the scope it
+    /// may not read is the whole repository or comes of a check it needs.
+    async fn judge(
+        &self,
+        main: Option<Address>,
+        changes: &BTreeMap<Path, Change>,
+    ) -> Result<(), LandError> {
+        let file = self.definitions.file();
+        let folders: BTreeSet<Prefix> = changes
+            .keys()
+            .filter_map(|path| path.components().strip_suffix(file.components()))
+            .map(|folder| Prefix::new(folder.to_vec()))
+            .collect();
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let before = match main {
+            Some(main) => {
+                let root = self.derived.root(self.repository, main).await?;
+                tree_files(self.derived, self.repository, root).await?
+            }
+            None => BTreeMap::new(),
+        };
+        let mut after = before.clone();
+        for (path, change) in changes {
+            match change {
+                Change::File(staged_file) => after.insert(path.clone(), *staged_file),
+                Change::Deletion => after.remove(path),
+            };
+        }
+        let old = definitions_by_folder(
+            self.objects,
+            self.definitions,
+            self.repository,
+            &before,
+            Some(&folders),
+        )
+        .await?;
+        let new = definitions_by_folder(
+            self.objects,
+            self.definitions,
+            self.repository,
+            &after,
+            None,
+        )
+        .await?;
+        let every: Vec<_> = new.values().flatten().cloned().collect();
+        let mut own = BTreeSet::new();
+        let mut widened = BTreeSet::new();
+        for folder in &folders {
+            let was = old.get(folder);
+            for check in new.get(folder).into_iter().flatten() {
+                if was.is_some_and(|was| was.contains(check)) {
+                    continue;
+                }
+                own.extend(CheckScope::of(check, &[]).prefixes().cloned());
+                widened.extend(CheckScope::of(check, &every).prefixes().cloned());
+            }
+        }
+        if widened.is_empty() {
+            return Ok(());
+        }
+        let everything: BTreeSet<Path> = after.keys().cloned().collect();
+        let readable = self
+            .reader
+            .read([], own.iter().chain(&widened).cloned(), Some(&everything))
+            .await?;
+        let denied: Vec<&Prefix> = own
+            .iter()
+            .filter(|prefix| !readable.prefix(prefix))
+            .collect();
+        if denied.iter().any(|prefix| prefix.components().is_empty()) {
+            return Err(AccessError::Denied(Action::Read).into());
+        }
+        if !denied.is_empty() {
+            return Err(AccessError::PathsDenied {
+                access: Access::Read,
+                paths: denied
+                    .into_iter()
+                    .filter_map(|prefix| Path::new(prefix.components().to_vec()).ok())
+                    .collect(),
+            }
+            .into());
+        }
+        if widened.iter().any(|prefix| !readable.prefix(prefix)) {
+            return Err(AccessError::Denied(Action::Read).into());
+        }
+        Ok(())
+    }
+}
+
 /// Source control over the driven ports the composition site passes to it, running `P` after
 /// each landing.
 pub struct SourceControlService<P = NoAfterLanding> {
@@ -176,6 +293,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     releases: Arc<dyn ReleaseRefs>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
+    definitions: Arc<dyn CheckDefinitions>,
     /// The collection marks a snapshot's files are kept from collection by (ADR 0083).
     marks: Arc<dyn CollectionMarks>,
     max_upload_size: u64,
@@ -208,6 +326,7 @@ impl SourceControlService {
             releases,
             directory,
             authorisation,
+            definitions,
         } = adapters;
         Self {
             objects,
@@ -221,6 +340,7 @@ impl SourceControlService {
             releases,
             directory,
             authorisation,
+            definitions,
             marks: Arc::new(Unmarked),
             max_upload_size,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
@@ -302,6 +422,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            definitions,
             marks,
             max_upload_size,
             max_file_size,
@@ -323,6 +444,7 @@ impl<P> SourceControlService<P> {
             releases,
             directory,
             authorisation,
+            definitions,
             marks,
             max_upload_size,
             max_file_size,
@@ -342,13 +464,7 @@ impl<P> SourceControlService<P> {
         caller: &Caller,
         repository: RepositoryId,
     ) -> Result<(OrganisationName, RepositoryName), AccessError> {
-        readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await
+        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await
     }
 
     /// Requires `access` for `caller` on `path` in `repository`.
@@ -362,7 +478,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -382,7 +498,7 @@ impl<P> SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -420,7 +536,7 @@ impl<P> SourceControlService<P> {
             derived: &*self.derived,
             log: &*self.log,
             authorisation: &*self.authorisation,
-            caller: caller.principal(),
+            caller,
             organisation: &organisation,
             name: &name,
         };
@@ -446,7 +562,7 @@ impl<P> SourceControlService<P> {
         require_draft_paths(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -470,7 +586,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -489,7 +605,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::Release,
             &Resource::Repository {
                 organisation,
@@ -510,7 +626,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::Propose,
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -553,7 +669,7 @@ impl<P> SourceControlService<P> {
             .map_err(WorkspaceError::from)?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             organisation,
             name,
             repository,
@@ -666,7 +782,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation: organisation.clone(),
                 name: name.clone(),
@@ -715,7 +831,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -741,7 +857,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -854,7 +970,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         changed.retain(|one| path.is_none_or(|wanted| one.path == wanted));
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -883,7 +999,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .map_err(ListFilesError::from)?;
         let readable = allowed_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -930,7 +1046,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .map_err(LandError::from)?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -961,7 +1077,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 .await;
             let passed = Instant::now();
             observability::landing_gate_waited(passed - reached);
-            let landed = land(
+            let judge = ChangedCheckScopes {
+                objects: &*self.objects,
+                derived: &*self.derived,
+                definitions: &*self.definitions,
+                reader: Reader::new(
+                    &*self.authorisation,
+                    caller,
+                    &organisation,
+                    &name,
+                    repository,
+                ),
+                repository,
+            };
+            let landed = land_judged(
                 &*self.objects,
                 &*self.log,
                 &*self.derived,
@@ -970,6 +1099,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 staged,
                 landing,
                 self.attempts,
+                &judge,
             )
             .await;
             drop(one_at_a_time);
@@ -1059,7 +1189,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let mut releases = releases.map_err(ReleaseError::from)?;
         let readable = allowed_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -1131,7 +1261,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         // puts forward.
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &repository_name,
             repository,

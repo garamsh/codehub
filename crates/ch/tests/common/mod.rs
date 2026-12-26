@@ -166,6 +166,7 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             body_bytes: 1 << 20,
         },
         npm: None,
+        public_url: None,
     });
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));

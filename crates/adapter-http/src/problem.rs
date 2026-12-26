@@ -649,7 +649,6 @@ impl From<ProposalError> for Problem {
 impl From<SecretsError> for Problem {
     fn from(error: SecretsError) -> Self {
         match error {
-            SecretsError::Acting => Self::forbidden(error.to_string()),
             SecretsError::Access(error) => error.into(),
             SecretsError::Full => Self::conflict(error.to_string()),
             SecretsError::Disabled => Self::new(
@@ -726,6 +725,7 @@ impl From<RunnersError> for Problem {
 impl From<JobsError> for Problem {
     fn from(error: JobsError) -> Self {
         match error {
+            JobsError::Acting => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::NotRegistered => Self::new(
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
@@ -774,6 +774,7 @@ impl From<ChecksError> for Problem {
             ChecksError::Log(error) => error.into(),
             ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
+            ChecksError::Derived(error) => error.into(),
         }
     }
 }
@@ -791,6 +792,9 @@ impl From<PlanError> for Problem {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("{file}: {reason}"),
             ),
+            hidden @ PlanError::HiddenDefinitions => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, hidden.to_string())
+            }
         }
     }
 }

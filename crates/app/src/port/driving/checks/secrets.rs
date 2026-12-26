@@ -10,16 +10,16 @@ use crate::port::driven::checks::job_secrets::JobSecretsError;
 use crate::port::driven::checks::secret_sealer::SealerError;
 use crate::port::driving::access::AccessError;
 
-/// Administers job secrets. Each operation refuses a caller a bot acts for before asking anything,
-/// then asks `read` on the repository, answering a repository the caller may not read as not
-/// found, and then `secrets` on it.
+/// Administers job secrets. Each operation asks `read` on the repository, answering a repository
+/// the caller may not read as not found, and then `secrets` on it; a bot's token must name each in
+/// its scope (ADR 0102).
 #[async_trait::async_trait]
 pub trait Secrets: Send + Sync {
     /// Seals `value` and keeps it as `repository`'s secret `name`, replacing the one held.
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::Access`] as the trait says;
     /// [`SecretsError::Disabled`] where no key is configured; [`SecretsError::Full`] where the
     /// repository would hold more secrets, or more bytes of them, than it may;
     /// [`SecretsError::Sealer`] and [`SecretsError::Store`].
@@ -35,7 +35,7 @@ pub trait Secrets: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::Access`] as the trait says;
     /// [`SecretsError::NotFound`] where it holds none of that name; [`SecretsError::Store`].
     async fn remove(
         &self,
@@ -48,7 +48,7 @@ pub trait Secrets: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::Access`] as the trait says;
     /// [`SecretsError::Store`].
     async fn list(
         &self,
@@ -60,9 +60,6 @@ pub trait Secrets: Send + Sync {
 /// Why a job secret was not set, removed or listed. No variant carries a value.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SecretsError {
-    /// A bot acts for the caller. Until a bot token's scopes are checked, a bot would act with
-    /// all its principal's grants, so it administers no job secrets (issue #474).
-    Acting,
     /// The repository could not be read, or `secrets` was denied on it.
     Access(AccessError),
     /// No key to seal with is configured, so secrets cannot be set (issue #447 item 23).
@@ -80,7 +77,6 @@ pub enum SecretsError {
 impl fmt::Display for SecretsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Acting => f.write_str("a bot does not administer job secrets"),
             Self::Access(error) => write!(f, "{error}"),
             Self::Disabled => f.write_str("no key to seal job secrets with is configured"),
             Self::Full => write!(f, "{}", JobSecretsError::Full),
@@ -97,7 +93,7 @@ impl std::error::Error for SecretsError {
             Self::Access(error) => Some(error),
             Self::Sealer(error) => Some(error),
             Self::Store(error) => Some(error),
-            Self::Acting | Self::Disabled | Self::Full | Self::NotFound(_) => None,
+            Self::Disabled | Self::Full | Self::NotFound(_) => None,
         }
     }
 }

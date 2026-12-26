@@ -103,6 +103,7 @@ pub fn state(stores: &MemoryDeployment<Taught>, administration: Administration) 
             publish_limit: NPM_PUBLISH_LIMIT,
             publishing: Publishing::new(NPM_PUBLISH_CONCURRENCY),
         })),
+        public_url: Some(NPM_URL.to_owned()),
     }
 }
 

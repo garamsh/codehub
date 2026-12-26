@@ -45,6 +45,11 @@ async fn landing_removes_the_draft() {
 }
 
 #[tokio::test]
+async fn a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload() {
+    scoping::a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload::<Harness>().await;
+}
+
+#[tokio::test]
 async fn an_upload_grant_above_the_maximum_size_is_refused() {
     scoping::an_upload_grant_above_the_maximum_size_is_refused::<Harness>().await;
 }

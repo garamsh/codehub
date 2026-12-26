@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::access::principal::Principal;
+use crate::domain::access::principal::Caller;
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::diff::{self, ContentDiff, Side};
@@ -300,7 +300,7 @@ pub(crate) struct Recording<'a> {
     pub(crate) derived: &'a dyn DerivedData,
     pub(crate) log: &'a dyn ChangesetLog,
     pub(crate) authorisation: &'a dyn AuthorisationDecision,
-    pub(crate) caller: &'a Principal,
+    pub(crate) caller: &'a Caller,
     pub(crate) organisation: &'a OrganisationName,
     pub(crate) name: &'a RepositoryName,
 }

@@ -10,8 +10,8 @@ use futures_util::future::join;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use app::domain::access::principal::{Caller, Principal};
+use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft, scoped_bot};
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Changeset;
 use app::domain::source::merge::FileConflict;
@@ -23,6 +23,7 @@ use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
 use app::port::driven::source::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driving::access::AccessError;
 use app::port::driving::source::source_control::{LandError, Landing, PathConflict};
 use app::port::driving::source::source_control::{SourceControl, SourceControlError};
 use app::use_case::source::landing_attempts::LandingAttempts;
@@ -62,6 +63,47 @@ pub async fn drafts_changing_disjoint_paths_from_one_base_both_land<H: Deploymen
     );
     assert_eq!(repo.read("a").await.as_deref(), Some("a1\n"));
     assert_eq!(repo.read("b").await.as_deref(), Some("b1\n"));
+}
+
+/// A bot whose token's scope names `codehub:repo.read` alone lands no draft, one that changes no
+/// path included, and snapshots nothing into one, and `main` and the draft stay as they were; its
+/// owner snapshots into and lands the same draft (ADR 0102).
+pub async fn a_bot_whose_scope_names_no_write_lands_no_draft_that_changes_nothing<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let seeded = seed(&repo, &ada, &[("a", "a0\n")]).await;
+    let empty = draft("empty");
+    let source_control = harness.source_control();
+    source_control
+        .open_workspace(&ada, repo.id, &empty)
+        .await
+        .unwrap();
+    let reader = scoped_bot(&ada, "codehub:repo.read");
+    let denied = AccessError::Denied(Action::Write);
+
+    let snapshot = source_control
+        .snapshot(&reader, repo.id, &empty, BTreeMap::new(), Vec::new())
+        .await;
+    assert_eq!(snapshot, Err(SourceControlError::Access(denied.clone())));
+    let landed = repo.land(&reader, &empty, "bot").await;
+    assert_eq!(
+        landed,
+        Err(SourceControlError::Land(LandError::Access(denied)))
+    );
+    assert_eq!(repo.main().await, Some(seeded));
+    source_control
+        .workspace(&ada, repo.id, &empty)
+        .await
+        .unwrap();
+
+    // The control: the owner snapshots into and lands the same draft.
+    source_control
+        .snapshot(&ada, repo.id, &empty, BTreeMap::new(), Vec::new())
+        .await
+        .unwrap();
+    let landed = repo.land(&ada, &empty, "owner").await.unwrap();
+    assert_eq!(repo.main().await, Some(landed));
 }
 
 /// Drafts changing different lines of one file all land.
@@ -278,7 +320,7 @@ struct CountsDecisions {
 impl AuthorisationDecision for CountsDecisions {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -311,6 +353,7 @@ async fn land_through<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: authorisation.clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )
@@ -639,6 +682,7 @@ async fn most_landing_at_once<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
@@ -696,6 +740,7 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     )

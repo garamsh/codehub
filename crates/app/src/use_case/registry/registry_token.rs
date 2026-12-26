@@ -14,6 +14,7 @@ use crate::port::driven::tenancy::repository_directory::{DirectoryError, Reposit
 use crate::port::driving::registry::registry_token::{
     MAX_SCOPES, RegistryToken, RegistryTokenError, RegistryTokenGrant, RegistryTokenRequest,
 };
+use crate::use_case::access::decide_all;
 
 /// How long a token lasts, in seconds.
 const LIFETIME: i64 = 300;
@@ -88,8 +89,7 @@ impl RegistryTokenService {
         if resources.is_empty() {
             return Ok(Vec::new());
         }
-        self.authorisation
-            .decide_all(caller.principal(), action, resources)
+        decide_all(&*self.authorisation, caller, action, resources)
             .await
             .map_err(RegistryTokenError::Authorisation)
     }
@@ -157,6 +157,12 @@ impl RegistryToken for RegistryTokenService {
             })
             .collect();
         let issued_at = (self.now)();
+        // A token issued on a bot's call lives no longer than the bot's token has left (ADR 0102).
+        let expires_at = caller
+            .act()
+            .and_then(|act| act.delegation())
+            .and_then(|delegation| i64::try_from(delegation.expires_at()).ok())
+            .map_or(issued_at + LIFETIME, |bots| bots.min(issued_at + LIFETIME));
         let issued = self
             .issuance
             .issue(
@@ -164,7 +170,7 @@ impl RegistryToken for RegistryTokenService {
                 &self.service,
                 &entries,
                 issued_at,
-                issued_at + LIFETIME,
+                expires_at,
             )
             .await
             .map_err(RegistryTokenError::Issuance)?;

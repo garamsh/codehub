@@ -185,6 +185,7 @@ impl Assembly {
                 releases: Arc::clone(&self.releases),
                 directory: Arc::clone(&self.directory),
                 authorisation: Arc::clone(&self.authorisation),
+                definitions: Arc::clone(&self.definitions),
             },
             self.max_upload_size,
         )

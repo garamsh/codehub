@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use app::domain::access::principal::{Caller, Principal};
+use app::domain::access::credential::Presentation;
+use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::file::{File, FileKind};
@@ -206,7 +207,10 @@ pub async fn an_invalid_credential_is_rejected<H: Deployment>() {
     let unknown = H::credential("mallory");
 
     assert_eq!(
-        authentication.authenticate(&unknown).await.err(),
+        authentication
+            .authenticate(&Presentation::bearer(unknown.clone()))
+            .await
+            .err(),
         Some(AuthenticationError::Identity(IdentityError::Rejected))
     );
 
@@ -214,7 +218,10 @@ pub async fn an_invalid_credential_is_rejected<H: Deployment>() {
     harness
         .identity()
         .register(&unknown, H::identity_of("mallory"));
-    let caller = authentication.authenticate(&unknown).await.unwrap();
+    let caller = authentication
+        .authenticate(&Presentation::bearer(unknown))
+        .await
+        .unwrap();
     assert_eq!(caller.principal().identity(), &H::identity_of("mallory"));
 }
 
@@ -518,7 +525,7 @@ struct Down;
 impl AuthorisationDecision for Down {
     async fn decide(
         &self,
-        _subject: &Principal,
+        _subject: &Caller,
         _action: Action,
         _resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -549,6 +556,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::new(Down),
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
@@ -581,7 +589,7 @@ pub(super) struct CountsCalls {
 impl AuthorisationDecision for CountsCalls {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -593,7 +601,7 @@ impl AuthorisationDecision for CountsCalls {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
@@ -632,6 +640,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             releases: harness.releases().clone(),
             directory: harness.directory().clone(),
             authorisation: Arc::clone(&counted) as Arc<dyn AuthorisationDecision>,
+            definitions: harness.definitions().clone(),
         },
         MAX_UPLOAD_SIZE,
     );
@@ -671,7 +680,7 @@ async fn decision_on_repository<H: Deployment>(
     };
     harness
         .authorisation()
-        .decide(subject.principal(), action, &resource)
+        .decide(subject, action, &resource)
         .await
         .unwrap()
 }
@@ -736,7 +745,7 @@ pub async fn a_member_holding_run_is_allowed_run_and_one_holding_write_is_not<H:
         assert_eq!(
             harness
                 .authorisation()
-                .decide(caller.principal(), Action::Run, &resource)
+                .decide(caller, Action::Run, &resource)
                 .await,
             Ok(Decision::Deny)
         );
@@ -847,7 +856,7 @@ pub async fn an_image_grant_allows_its_own_action_and_no_other<H: Deployment>() 
             assert_eq!(
                 harness
                     .authorisation()
-                    .decide(caller.principal(), action, &resource)
+                    .decide(caller, action, &resource)
                     .await,
                 Ok(Decision::Deny)
             );

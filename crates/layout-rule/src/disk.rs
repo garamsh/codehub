@@ -8,6 +8,47 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The two questions [`taken`] asks of a filesystem, so that a caller can ask them of another one,
+/// as a test asks them of one that folds names.
+pub trait Names {
+    /// Whether `path` resolves to an entry, a link at its end not followed.
+    ///
+    /// # Errors
+    ///
+    /// Where the path cannot be looked at.
+    fn resolves(&self, path: &Path) -> io::Result<bool>;
+
+    /// Whether the folder `folder` lists an entry of exactly the name `name`.
+    ///
+    /// # Errors
+    ///
+    /// Where the folder cannot be listed.
+    fn lists(&self, folder: &Path, name: &OsStr) -> io::Result<bool>;
+}
+
+/// The filesystem itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Disk;
+
+impl Names for Disk {
+    fn resolves(&self, path: &Path) -> io::Result<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lists(&self, folder: &Path, name: &OsStr) -> io::Result<bool> {
+        for entry in fs::read_dir(folder)? {
+            if entry?.file_name() == name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// Whether the filesystem under `root` takes `path`, relative to it, or a folder above it, for an
 /// entry it already holds under another name: equal but for case or Unicode form, on a filesystem
 /// that folds them. Such an entry is held back.
@@ -21,44 +62,31 @@ use std::path::{Path, PathBuf};
 ///
 /// Where a path cannot be looked at or a folder listed.
 pub fn taken(root: &Path, path: &Path, known: impl Fn(&Path) -> bool) -> io::Result<bool> {
-    judge(
-        path,
-        known,
-        |relative| match fs::symlink_metadata(root.join(relative)) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        },
-        |folder, name| {
-            for entry in fs::read_dir(root.join(folder))? {
-                if entry?.file_name() == name {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        },
-    )
+    taken_on(&Disk, root, path, known)
 }
 
-/// [`taken`], over a filesystem `resolves` and `lists` stand for: whether a relative path resolves
-/// to an entry, and whether a folder lists an entry of exactly a name.
-fn judge(
+/// [`taken`], asked of the filesystem `names`.
+///
+/// # Errors
+///
+/// Where `names` cannot answer.
+pub fn taken_on(
+    names: &(impl Names + ?Sized),
+    root: &Path,
     path: &Path,
     known: impl Fn(&Path) -> bool,
-    resolves: impl Fn(&Path) -> io::Result<bool>,
-    lists: impl Fn(&Path, &OsStr) -> io::Result<bool>,
 ) -> io::Result<bool> {
     let mut relative = PathBuf::new();
     for part in path.components() {
-        let folder = relative.clone();
+        let folder = root.join(&relative);
         relative.push(part);
         if known(&relative) {
             continue;
         }
-        if !resolves(&relative)? {
+        if !names.resolves(&root.join(&relative))? {
             return Ok(false);
         }
-        if !lists(&folder, part.as_os_str())? {
+        if !names.lists(&folder, part.as_os_str())? {
             return Ok(true);
         }
     }
@@ -84,48 +112,60 @@ mod tests {
     }
 
     /// A filesystem that folds case, holding `held` under the names given.
-    fn folding(
-        held: &[&str],
-    ) -> (
-        impl Fn(&Path) -> io::Result<bool>,
-        impl Fn(&Path, &OsStr) -> io::Result<bool>,
-    ) {
-        let lower: Vec<String> = held.iter().map(|path| path.to_lowercase()).collect();
-        let exact: Vec<String> = held.iter().map(|path| (*path).to_owned()).collect();
-        let resolves = move |path: &Path| {
+    struct Folding(Vec<String>);
+
+    impl Folding {
+        fn new(held: &[&str]) -> Self {
+            Self(held.iter().map(|path| (*path).to_owned()).collect())
+        }
+    }
+
+    impl Names for Folding {
+        fn resolves(&self, path: &Path) -> io::Result<bool> {
             let wanted = path.to_string_lossy().to_lowercase();
-            Ok(lower.contains(&wanted))
-        };
-        let lists = move |folder: &Path, name: &OsStr| {
+            Ok(self.0.iter().any(|held| held.to_lowercase() == wanted))
+        }
+
+        fn lists(&self, folder: &Path, name: &OsStr) -> io::Result<bool> {
             let wanted = folder.join(name);
-            Ok(exact.iter().any(|held| Path::new(held) == wanted))
-        };
-        (resolves, lists)
+            Ok(self.0.iter().any(|held| Path::new(held) == wanted))
+        }
+    }
+
+    /// Counts the paths it is asked to resolve.
+    struct Counted<'a>(&'a Folding, Cell<u32>);
+
+    impl Names for Counted<'_> {
+        fn resolves(&self, path: &Path) -> io::Result<bool> {
+            self.1.set(self.1.get() + 1);
+            self.0.resolves(path)
+        }
+
+        fn lists(&self, folder: &Path, name: &OsStr) -> io::Result<bool> {
+            self.0.lists(folder, name)
+        }
     }
 
     #[test]
     fn a_name_a_folding_filesystem_takes_for_one_it_holds_is_taken() {
-        let (resolves, lists) = folding(&["README", "src", "src/Main.rs"]);
-        assert!(judge(Path::new("readme"), |_| false, &resolves, &lists).unwrap());
-        assert!(judge(Path::new("SRC/x.rs"), |_| false, &resolves, &lists).unwrap());
-        assert!(judge(Path::new("src/main.rs"), |_| false, &resolves, &lists).unwrap());
+        let folding = Folding::new(&["README", "src", "src/Main.rs"]);
+        let taken = |path: &str| taken_on(&folding, Path::new(""), Path::new(path), |_| false);
+        assert!(taken("readme").unwrap());
+        assert!(taken("SRC/x.rs").unwrap());
+        assert!(taken("src/main.rs").unwrap());
         // The names as held, and a name it does not hold in any case, are not taken.
-        assert!(!judge(Path::new("README"), |_| false, &resolves, &lists).unwrap());
-        assert!(!judge(Path::new("src/Main.rs"), |_| false, &resolves, &lists).unwrap());
-        assert!(!judge(Path::new("src/other.rs"), |_| false, &resolves, &lists).unwrap());
+        assert!(!taken("README").unwrap());
+        assert!(!taken("src/Main.rs").unwrap());
+        assert!(!taken("src/other.rs").unwrap());
     }
 
     #[test]
     fn a_path_known_is_not_looked_at() {
-        let (resolves, lists) = folding(&["src", "src/a"]);
-        let looked = Cell::new(0);
-        let counted = |path: &Path| {
-            looked.set(looked.get() + 1);
-            resolves(path)
-        };
+        let folding = Folding::new(&["src", "src/a"]);
+        let counted = Counted(&folding, Cell::new(0));
         let known = |path: &Path| path == Path::new("src");
-        assert!(!judge(Path::new("src/a"), known, counted, &lists).unwrap());
-        assert_eq!(looked.get(), 1, "only `src/a` is looked at");
+        assert!(!taken_on(&counted, Path::new(""), Path::new("src/a"), known).unwrap());
+        assert_eq!(counted.1.get(), 1, "only `src/a` is looked at");
     }
 
     #[test]

@@ -8,7 +8,6 @@ use super::changeset::{Change, Changeset};
 use super::file::File;
 use super::path::Path;
 use crate::domain::checks::job::JobState;
-use crate::domain::tenancy::name::CheckName;
 
 /// The author of a changeset the server makes itself. No principal's text equals it, since a
 /// principal's text holds a space.
@@ -69,24 +68,22 @@ pub fn inverse(
     delta
 }
 
-/// The message of the changeset that reverts `changeset` because `check` ended in `state`; `None`
-/// where `state` is not a failure or a timeout, which revert nothing.
+/// The message of the changeset that reverts `changeset` because a check of it ended in `state`;
+/// `None` where `state` is not a failure or a timeout, which revert nothing. It names the reverted
+/// changeset alone: the check is in the revert's record, which only who may read its file is shown
+/// (ADR 0112).
 #[must_use]
-pub fn message(changeset: Address, check: &CheckName, state: JobState) -> Option<String> {
-    let outcome = match state {
-        JobState::Failed => "failed",
-        JobState::TimedOut => "timed out",
+pub fn message(changeset: Address, state: JobState) -> Option<String> {
+    match state {
+        JobState::Failed | JobState::TimedOut => Some(format!("Revert {changeset}")),
         JobState::Waiting
         | JobState::Queued
         | JobState::Running { .. }
         | JobState::Passed
         | JobState::Cancelled
         | JobState::Skipped
-        | JobState::Cached => {
-            return None;
-        }
-    };
-    Some(format!("Revert {changeset}: check {check} {outcome}"))
+        | JobState::Cached => None,
+    }
 }
 
 /// Whether `changeset` is one the server made to revert another, which is never reverted
@@ -196,23 +193,18 @@ mod tests {
     }
 
     #[test]
-    fn names_the_reverted_changeset_and_the_check_that_failed_or_timed_out() {
+    fn names_the_reverted_changeset_alone_for_a_check_that_failed_or_timed_out() {
         let id = Address::of(b"c");
-        let name: CheckName = "unit".parse().unwrap();
+        assert_eq!(message(id, JobState::Failed), Some(format!("Revert {id}")));
         assert_eq!(
-            message(id, &name, JobState::Failed),
-            Some(format!("Revert {id}: check unit failed"))
-        );
-        assert_eq!(
-            message(id, &name, JobState::TimedOut),
-            Some(format!("Revert {id}: check unit timed out"))
+            message(id, JobState::TimedOut),
+            Some(format!("Revert {id}"))
         );
     }
 
     #[test]
     fn gives_no_message_for_a_check_that_neither_failed_nor_timed_out() {
         let id = Address::of(b"c");
-        let name: CheckName = "unit".parse().unwrap();
         for state in [
             JobState::Waiting,
             JobState::Queued,
@@ -225,7 +217,7 @@ mod tests {
             JobState::Skipped,
             JobState::Cached,
         ] {
-            assert_eq!(message(id, &name, state), None, "{state:?}");
+            assert_eq!(message(id, state), None, "{state:?}");
         }
     }
 

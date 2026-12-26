@@ -27,6 +27,11 @@ async fn an_unreadable_checks_file_gives_one_failed_blocking_job() {
 }
 
 #[tokio::test]
+async fn a_bot_acting_for_a_runner_claims_and_reports_no_job() {
+    checks::a_bot_acting_for_a_runner_claims_and_reports_no_job::<Harness>().await;
+}
+
+#[tokio::test]
 async fn last_green_moves_once_every_blocking_check_passed() {
     checks::last_green_moves_once_every_blocking_check_passed::<Harness>().await;
 }
@@ -221,6 +226,11 @@ async fn a_cache_ref_advances_only_on_a_pass_at_a_later_landing() {
 #[tokio::test]
 async fn a_cache_ref_moves_only_from_the_changeset_it_records() {
     checks::a_cache_ref_moves_only_from_the_changeset_it_records::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_file_made_executable_runs_its_checks_again() {
+    checks::a_file_made_executable_runs_its_checks_again::<Harness>().await;
 }
 
 #[tokio::test]

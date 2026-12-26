@@ -1,10 +1,11 @@
 //! Organisations, repositories, staging and object grants through the driving ports.
 
-use crate::contract::{Deployment, MAX_UPLOAD_SIZE, draft};
+use crate::contract::{Deployment, MAX_UPLOAD_SIZE, draft, scoped_bot};
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
+use app::domain::source::upload::UploadId;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driven::access::authorisation_decision::Action;
 use app::port::driven::access::membership::Role;
@@ -331,6 +332,44 @@ pub async fn landing_removes_the_draft<H: Deployment>() {
     // Control: another principal's draft of the same name was not removed with it.
     assert!(repo.land(&bob, &work, "bob's").await.is_ok());
     assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
+}
+
+/// A bot whose scope names no write is granted no upload and has none accepted, as it may not
+/// work in a draft (ADR 0102, ADR 0105); its owner is granted the same content.
+pub async fn a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let source_control = harness.source_control();
+    let reader = scoped_bot(&ada, "codehub:repo.read");
+    let denied = Err(SourceControlError::Access(AccessError::Denied(
+        Action::Write,
+    )));
+    let contents = vec![Upload {
+        address: Address::of(b"bot"),
+        size: 3,
+    }];
+
+    let granted = source_control
+        .request_uploads(&reader, repo.id, &draft("work"), contents.clone(), 0)
+        .await;
+    assert_eq!(granted.map(|_| ()), denied);
+    let accepted = source_control
+        .accept_uploads(
+            &reader,
+            repo.id,
+            &draft("work"),
+            vec![UploadId::from_bytes([7; 16])],
+            0,
+        )
+        .await;
+    assert_eq!(accepted.map(|_| ()), denied);
+    // The control: the owner is granted the same content for the same draft.
+    let answers = source_control
+        .request_uploads(&ada, repo.id, &draft("work"), contents, 0)
+        .await
+        .unwrap();
+    assert!(matches!(answers[..], [UploadAnswer::Granted { .. }]));
 }
 
 /// An upload grant above the maximum size is refused.

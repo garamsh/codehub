@@ -105,6 +105,7 @@ pub async fn a_second_blame_query_computes_nothing_new<H: Deployment>() {
             releases: assembly.releases,
             directory: assembly.directory,
             authorisation: assembly.authorisation,
+            definitions: assembly.definitions.clone(),
         },
         assembly.max_upload_size,
     );

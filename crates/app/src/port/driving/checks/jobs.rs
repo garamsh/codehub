@@ -24,7 +24,9 @@ use crate::port::driving::source::upload::UploadsError;
 pub use crate::port::driving::source::upload::{Upload, UploadAnswer};
 
 /// What a registered runner asks of the application. Each operation is refused with
-/// [`JobsError::NotRegistered`] where the caller is not registered as a runner. Each takes `now`,
+/// [`JobsError::Acting`] where a bot acts for the caller, since no scope names a runner's calls
+/// (ADR 0102), and with [`JobsError::NotRegistered`] where the caller is not registered as a
+/// runner. Each takes `now`,
 /// in seconds since 1970-01-01T00:00:00Z.
 #[async_trait::async_trait]
 pub trait Jobs: Send + Sync {
@@ -153,6 +155,9 @@ pub trait Jobs: Send + Sync {
 /// Why a runner's call was refused or failed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum JobsError {
+    /// A bot acts for the caller. No scope names a runner's calls, so a bot's token takes no job
+    /// and reports none, as it administers no members (ADR 0102).
+    Acting,
     /// The caller is not registered as a runner.
     NotRegistered,
     /// The runner states a weaker isolation than every pool it is registered in asks for.
@@ -204,6 +209,7 @@ pub enum JobsError {
 impl fmt::Display for JobsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Acting => f.write_str("a bot does not act as a runner"),
             Self::NotRegistered => f.write_str("the caller is not a registered runner"),
             Self::BelowIsolation(isolation) => write!(
                 f,
@@ -247,6 +253,7 @@ impl std::error::Error for JobsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::BelowIsolation(_)
+            | Self::Acting
             | Self::NotRegistered
             | Self::TokenRefused
             | Self::Unstored
