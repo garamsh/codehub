@@ -10,6 +10,8 @@ use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::{Change, Changeset};
 use crate::domain::source::draft::{Draft, Instance};
+use crate::domain::source::file::File;
+use crate::domain::source::path::{Path, Prefix};
 use crate::domain::source::revert::{self, AUTHOR, Revert};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
@@ -23,12 +25,12 @@ use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
-use crate::port::driving::source::source_control::{LandError, Landing};
+use crate::port::driving::source::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
     DefinitionsError, Files, Resolved, Unreadable, read_definitions, resolve, tree_files,
 };
-use crate::use_case::source::land::land;
+use crate::use_case::source::land::{LandingJudge, land_judged};
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::read_file::file_at;
 use crate::use_case::source::source_control::{AfterLanding, AfterLandingError};
@@ -554,7 +556,14 @@ impl PostLandChecks {
             actor: None,
         };
         let landing = Landing { message, timestamp };
-        match land(
+        let judge = RevertedChecks {
+            objects: &*adapters.objects,
+            derived: &*adapters.derived,
+            definitions: &*adapters.definitions,
+            repository,
+            parent: parent_root,
+        };
+        match land_judged(
             &*adapters.objects,
             &*adapters.log,
             &*adapters.derived,
@@ -563,6 +572,7 @@ impl PostLandChecks {
             staged,
             landing,
             self.attempts,
+            &judge,
         )
         .await
         {
@@ -571,6 +581,82 @@ impl PostLandChecks {
                 Ok(Revert::Conflicted(conflicts.into_keys().collect()))
             }
             Err(error) => Err(RevertError::Land(error)),
+        }
+    }
+}
+
+/// Judges a revert by the checks its merged check files define (ADR 0112). A revert is a 3-way
+/// merge, and no landing of its author's is judged for what the merge makes: the reverted
+/// changeset's lines can leave text of a later landing standing as a check that neither `main`
+/// nor the reverted changeset's parent defined. A check file that defines one conflicts, so the
+/// revert lands nothing and is recorded as conflicting.
+struct RevertedChecks<'a> {
+    objects: &'a dyn ObjectStore,
+    derived: &'a dyn DerivedData,
+    definitions: &'a dyn CheckDefinitions,
+    repository: RepositoryId,
+    /// The root of the reverted changeset's first parent, none where it has none.
+    parent: Option<Address>,
+}
+
+impl RevertedChecks<'_> {
+    /// The checks the check file `file` of `folder` defines, none where there is no file or it
+    /// cannot be parsed, since such a file defines no check that runs.
+    async fn defined(
+        &self,
+        folder: &Prefix,
+        file: Option<File>,
+    ) -> Result<Vec<CheckDefinition>, LandError> {
+        let Some(file) = file else {
+            return Ok(Vec::new());
+        };
+        let bytes = self.objects.get(self.repository, file.content).await?;
+        Ok(self.definitions.parse(folder, &bytes).unwrap_or_default())
+    }
+}
+
+impl LandingJudge for RevertedChecks<'_> {
+    /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check
+    /// files of `changes` that define a check the file defined neither on `main` nor in the
+    /// reverted changeset's parent.
+    async fn judge(
+        &self,
+        main: Option<Address>,
+        changes: &BTreeMap<Path, Change>,
+    ) -> Result<(), LandError> {
+        let name = self.definitions.file();
+        let main = match main {
+            Some(main) => Some(self.derived.root(self.repository, main).await?),
+            None => None,
+        };
+        let mut conflicts = BTreeMap::new();
+        for (path, change) in changes {
+            let Some(folder) = path.components().strip_suffix(name.components()) else {
+                continue;
+            };
+            let Change::File(merged) = change else {
+                continue;
+            };
+            let folder = Prefix::new(folder.to_vec());
+            let merged = self.defined(&folder, Some(*merged)).await?;
+            if merged.is_empty() {
+                continue;
+            }
+            let on_main = file_at(self.derived, self.repository, main, path).await?;
+            let on_main = self.defined(&folder, on_main).await?;
+            let before = file_at(self.derived, self.repository, self.parent, path).await?;
+            let before = self.defined(&folder, before).await?;
+            if merged
+                .iter()
+                .any(|check| !on_main.contains(check) && !before.contains(check))
+            {
+                conflicts.insert(path.clone(), PathConflict::UnjudgedCheck);
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(LandError::Conflicts(conflicts))
         }
     }
 }

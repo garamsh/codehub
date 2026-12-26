@@ -50,3 +50,9 @@ async fn a_check_file_that_cannot_be_parsed_leaves_the_other_files_judged() {
     partial_reader::a_check_file_that_cannot_be_parsed_leaves_the_other_files_judged::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_revert_that_would_define_a_check_no_landing_judged_conflicts() {
+    partial_reader::a_revert_that_would_define_a_check_no_landing_judged_conflicts::<Harness>()
+        .await;
+}
