@@ -166,9 +166,10 @@ impl Sealer {
             Self::Transit { transit, key } if form == TRANSIT_FORM => {
                 let ciphertext = std::str::from_utf8(rest).map_err(|_| Unsealed::Unopened)?;
                 let plaintext = transit
-                    .decrypt(key, ciphertext)
+                    .open(key, ciphertext)
                     .await
-                    .map_err(|error| Unsealed::Unavailable(error.to_string()))?;
+                    .map_err(|error| Unsealed::Unavailable(error.to_string()))?
+                    .ok_or(Unsealed::Unopened)?;
                 plaintext
                     .strip_prefix(named(name, b"").as_slice())
                     .map(<[u8]>::to_vec)
