@@ -66,8 +66,9 @@ pub(crate) fn identify_file(path: &Path) -> Result<Identity, Failure> {
 /// How many uploads one acceptance names at most, as the server takes.
 const ACCEPT_LIMIT: usize = 1000;
 
-/// How many bytes the uploads of one acceptance hold at most, as the server takes.
-const ACCEPT_BYTES: u64 = 256 << 20;
+/// How many bytes one batch sends at most: its grants last 15 minutes, which a slow link sends
+/// this much in, where the 256 MiB the server takes would outlast them.
+const BATCH_BYTES: u64 = 64 << 20;
 
 /// Where an object's bytes are read from when it is sent.
 enum Source {
@@ -254,32 +255,18 @@ impl<'a> Store<'a> {
     }
 
     /// Sends what was added and is not held: asks for grants, uploads under them and has the
-    /// server accept the uploads, at most [`ACCEPT_LIMIT`] objects and [`ACCEPT_BYTES`] at a time,
-    /// so that a snapshot of many files makes few acceptances. Each object is kept in the cache.
+    /// server accept the uploads, a batch at a time ([`batches`]), so that a snapshot of many files
+    /// makes few acceptances. Each object is kept in the cache.
     ///
     /// # Errors
     ///
     /// Fails where a file no longer holds what was added, a call or an upload fails, or the server
     /// does not accept an upload.
     pub(crate) async fn send(&mut self) -> Result<(), Failure> {
-        let mut seen = BTreeSet::new();
-        let pending: Vec<Pending> = std::mem::take(&mut self.pending)
-            .into_iter()
-            .filter(|object| seen.insert(object.address.clone()))
-            .collect();
-        let mut batch = Vec::new();
-        let mut bytes = 0_u64;
-        for object in pending {
-            if !batch.is_empty()
-                && (batch.len() == ACCEPT_LIMIT || bytes.saturating_add(object.size) > ACCEPT_BYTES)
-            {
-                self.send_batch(std::mem::take(&mut batch)).await?;
-                bytes = 0;
-            }
-            bytes = bytes.saturating_add(object.size);
-            batch.push(object);
+        for batch in batches(std::mem::take(&mut self.pending)) {
+            self.send_batch(batch).await?;
         }
-        self.send_batch(batch).await
+        Ok(())
     }
 
     async fn send_batch(&self, batch: Vec<Pending>) -> Result<(), Failure> {
@@ -333,6 +320,33 @@ impl<'a> Store<'a> {
             None => Ok(()),
         }
     }
+}
+
+/// `pending` once each by address, in batches of at most [`ACCEPT_LIMIT`] objects and
+/// [`BATCH_BYTES`]; an object larger than that is a batch of its own.
+fn batches(pending: Vec<Pending>) -> Vec<Vec<Pending>> {
+    let mut seen = BTreeSet::new();
+    let mut batches: Vec<Vec<Pending>> = Vec::new();
+    let mut bytes = 0_u64;
+    for object in pending {
+        if !seen.insert(object.address.clone()) {
+            continue;
+        }
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < ACCEPT_LIMIT
+                    && bytes.saturating_add(object.size) <= BATCH_BYTES =>
+            {
+                bytes = bytes.saturating_add(object.size);
+                batch.push(object);
+            }
+            Some(_) | None => {
+                bytes = object.size;
+                batches.push(vec![object]);
+            }
+        }
+    }
+    batches
 }
 
 /// Where a file's content can be downloaded.
@@ -493,4 +507,55 @@ pub(crate) async fn receive_link(
 
 fn failure(path: &Path, error: &io::Error) -> Failure {
     Failure::Other(format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(name: &str, size: u64) -> Pending {
+        Pending {
+            address: name.to_owned(),
+            size,
+            source: Source::Bytes(Vec::new()),
+        }
+    }
+
+    fn sizes(batches: &[Vec<Pending>]) -> Vec<Vec<u64>> {
+        batches
+            .iter()
+            .map(|batch| batch.iter().map(|object| object.size).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_holds_at_most_64_mib_once_each() {
+        let mib = 1 << 20;
+        let objects = vec![
+            pending("a", 40 * mib),
+            pending("b", 20 * mib),
+            pending("a", 40 * mib),
+            pending("c", 10 * mib),
+            pending("d", 100 * mib),
+            pending("e", mib),
+        ];
+        assert_eq!(
+            sizes(&batches(objects)),
+            [
+                vec![40 * mib, 20 * mib],
+                vec![10 * mib],
+                vec![100 * mib],
+                vec![mib]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_batch_names_at_most_a_thousand_objects() {
+        let objects = (0..1001)
+            .map(|index| pending(&index.to_string(), 1))
+            .collect();
+        let lengths: Vec<usize> = batches(objects).iter().map(Vec::len).collect();
+        assert_eq!(lengths, [1000, 1]);
+    }
 }
