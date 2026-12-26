@@ -407,6 +407,10 @@ async fn refuses_a_bot_token_breaking_each_rule_of_adr_0102_and_verifies_it_keep
         ("codehub's audience in an array", json!({"aud": [AUDIENCE]})),
         ("601 seconds", json!({"exp": issued + 601})),
         ("no iat", json!({"iat": null})),
+        (
+            "issued ten minutes ahead",
+            json!({"iat": issued + 600, "exp": issued + 1200}),
+        ),
         ("no scope", json!({"scope": null})),
         ("no cnf", json!({"cnf": null})),
         ("a cnf naming no key", json!({"cnf": {}})),
@@ -463,6 +467,32 @@ async fn refuses_the_old_service_token_with_act_and_no_scope_or_cnf_for_an_hour(
             .await
             .unwrap(),
         Verified::identity(Identity::new(&stub.issuer, BOT).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_token_naming_a_bots_run_without_act_and_verifies_it_naming_none() {
+    let key = TestKey::generate("k1");
+    let stub = Stub::start(key_set(&[&key]), None).await;
+    let verifier = stub.verifier();
+    let own = stub.claims("ada");
+    let mut run = own.clone();
+    run["bot_run"] = json!("run-7");
+    let mut null_run = own.clone();
+    null_run["bot_run"] = Value::Null;
+
+    assert_eq!(
+        verifier.verify(&credential(&key.sign(&run))).await,
+        Err(IdentityError::Rejected)
+    );
+    assert_eq!(
+        verifier.verify(&credential(&key.sign(&null_run))).await,
+        Err(IdentityError::Rejected)
+    );
+    // The control: the same token naming no run is the principal's own call.
+    assert_eq!(
+        verifier.verify(&credential(&key.sign(&own))).await.unwrap(),
+        Verified::identity(Identity::new(&stub.issuer, "ada").unwrap())
     );
 }
 

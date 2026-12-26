@@ -8,6 +8,12 @@ use std::fmt;
 /// The longest a token with `act` may live, from its `iat` to its `exp`, in seconds (ADR 0102).
 pub const MAX_ACTING_LIFETIME: u64 = 600;
 
+/// How far a token's times may be from the verifier's clock, in seconds: the JWT verifier takes a
+/// token this long past its `exp`, and a token with `act` is refused when its `iat` is more than
+/// this ahead of now, since it would otherwise be taken for longer than [`MAX_ACTING_LIFETIME`]
+/// (ADR 0102).
+pub const CLOCK_SKEW: u64 = 60;
+
 /// The actions a token's `scope` names: its space-separated values, each the name of an action in
 /// the `grn` profile, such as `codehub:repo.read` (ADR 0102).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -108,6 +114,9 @@ pub enum Refusal {
     Audience,
     /// `iat` or `exp` is absent, or `exp` is more than [`MAX_ACTING_LIFETIME`] after `iat`.
     Lifetime,
+    /// `iat` is more than [`CLOCK_SKEW`] ahead of now, so the token would be taken for longer
+    /// than [`MAX_ACTING_LIFETIME`].
+    IssuedAhead,
     /// `scope` is absent.
     Scope,
     /// `cnf` is absent.
@@ -119,6 +128,7 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::Audience => "a token with act names an audience other than codehub's alone",
             Self::Lifetime => "a token with act lives longer than 600 seconds or states no iat",
+            Self::IssuedAhead => "a token with act is issued more than 60 seconds ahead of now",
             Self::Scope => "a token with act carries no scope",
             Self::Unbound => "a token with act is bound to no key",
         })
@@ -128,14 +138,15 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 impl TokenTerms {
-    /// What a token with `act` delegates, once its terms meet ADR 0102's rules: `aud` codehub's
-    /// one audience alone, `exp` at most 600 seconds after a present `iat`, a `scope` and a `cnf`.
+    /// What a token with `act` delegates at `now`, in seconds since the Unix epoch, once its terms
+    /// meet ADR 0102's rules: `aud` codehub's one audience alone, `exp` at most 600 seconds after
+    /// a present `iat`, that `iat` at most [`CLOCK_SKEW`] ahead of `now`, a `scope` and a `cnf`.
     /// Whether the `cnf` is proved is the request's to show, not the token's.
     ///
     /// # Errors
     ///
     /// The [`Refusal`] of the first rule the terms break, in the order above.
-    pub fn delegation(&self) -> Result<Delegation, Refusal> {
+    pub fn delegation(&self, now: u64) -> Result<Delegation, Refusal> {
         if !self.sole_audience {
             return Err(Refusal::Audience);
         }
@@ -144,6 +155,9 @@ impl TokenTerms {
         };
         if expires_at.saturating_sub(issued_at) > MAX_ACTING_LIFETIME {
             return Err(Refusal::Lifetime);
+        }
+        if issued_at > now.saturating_add(CLOCK_SKEW) {
+            return Err(Refusal::IssuedAhead);
         }
         let scope = self.scope.clone().ok_or(Refusal::Scope)?;
         if self.binding.is_none() {
@@ -173,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_bots_token_delegates_its_scope_until_it_expires() {
-        let delegation = bots().delegation().unwrap();
+        let delegation = bots().delegation(IAT).unwrap();
 
         assert!(delegation.scope().names("codehub:repo.read"));
         assert!(delegation.scope().names("codehub:repo.write"));
@@ -184,33 +198,45 @@ mod tests {
     #[test]
     fn refuses_each_broken_rule_and_accepts_the_same_token_without_it() {
         let control = bots();
-        assert!(control.delegation().is_ok());
+        assert!(control.delegation(IAT).is_ok());
 
         let shared = TokenTerms {
             sole_audience: false,
             ..bots()
         };
-        assert_eq!(shared.delegation(), Err(Refusal::Audience));
+        assert_eq!(shared.delegation(IAT), Err(Refusal::Audience));
         let long = TokenTerms {
             expires_at: Some(IAT + MAX_ACTING_LIFETIME + 1),
             ..bots()
         };
-        assert_eq!(long.delegation(), Err(Refusal::Lifetime));
+        assert_eq!(long.delegation(IAT), Err(Refusal::Lifetime));
         let undated = TokenTerms {
             issued_at: None,
             ..bots()
         };
-        assert_eq!(undated.delegation(), Err(Refusal::Lifetime));
+        assert_eq!(undated.delegation(IAT), Err(Refusal::Lifetime));
+        let ahead = TokenTerms {
+            issued_at: Some(IAT + CLOCK_SKEW + 1),
+            expires_at: Some(IAT + CLOCK_SKEW + 1 + MAX_ACTING_LIFETIME),
+            ..bots()
+        };
+        assert_eq!(ahead.delegation(IAT), Err(Refusal::IssuedAhead));
+        let skewed = TokenTerms {
+            issued_at: Some(IAT + CLOCK_SKEW),
+            expires_at: Some(IAT + CLOCK_SKEW + MAX_ACTING_LIFETIME),
+            ..bots()
+        };
+        assert!(skewed.delegation(IAT).is_ok());
         let unscoped = TokenTerms {
             scope: None,
             ..bots()
         };
-        assert_eq!(unscoped.delegation(), Err(Refusal::Scope));
+        assert_eq!(unscoped.delegation(IAT), Err(Refusal::Scope));
         let unbound = TokenTerms {
             binding: None,
             ..bots()
         };
-        assert_eq!(unbound.delegation(), Err(Refusal::Unbound));
+        assert_eq!(unbound.delegation(IAT), Err(Refusal::Unbound));
     }
 
     #[test]
@@ -223,13 +249,13 @@ mod tests {
             binding: None,
         };
 
-        assert_eq!(service.delegation(), Err(Refusal::Lifetime));
+        assert_eq!(service.delegation(IAT), Err(Refusal::Lifetime));
         assert_eq!(
             TokenTerms {
                 expires_at: Some(IAT + 600),
                 ..service
             }
-            .delegation(),
+            .delegation(IAT),
             Err(Refusal::Scope)
         );
     }

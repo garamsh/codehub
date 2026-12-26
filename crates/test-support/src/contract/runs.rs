@@ -757,6 +757,30 @@ pub async fn a_bots_run_writes_back_only_where_its_scope_names_write<H: RunnerDe
     assert_eq!(kept.actors(), [writer.actor().cloned()]);
 }
 
+/// Cancelling a run asks `run` as starting one does: a bot whose scope names `read` alone cancels
+/// none of its owner's runs, and the run stays queued; one whose scope also names `run` cancels it
+/// (ADR 0102).
+pub async fn a_bot_cancels_a_run_only_where_its_scope_names_run<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
+    let runs = harness.assembly().runs();
+    let run = start(&repo, &ada, request(None, &[])).await.unwrap();
+
+    let reader = scoped_bot(&ada, "codehub:repo.read");
+    assert_eq!(
+        runs.cancel(&reader, repo.id, run.id).await,
+        Err(RunsError::Access(AccessError::Denied(Action::Run)))
+    );
+    assert_eq!(runs.get(&ada, repo.id, run.id).await, Ok(run.clone()));
+
+    // The control: the same bot with `run` in its scope.
+    let runner = scoped_bot(&ada, "codehub:repo.read codehub:repo.run");
+    let cancelled = runs.cancel(&runner, repo.id, run.id).await.unwrap();
+    assert_eq!(cancelled.state, RunState::Cancelled);
+}
+
 /// A run that changed nothing is written, with no paths, whatever became of the workspace.
 pub async fn a_run_that_changed_nothing_is_written_though_the_workspace_moved<
     H: RunnerDeployment,
