@@ -6,6 +6,10 @@
 //!
 //! Every removal is safe to repeat: a purge stopped between two of them is claimed again once its
 //! lease lapses and finishes then.
+//!
+//! A repository is purged in two looks (ADR 0113): the first removes what it holds and records
+//! when, and the second, once [`DueBefore::looked`] has reached that time, removes what came late
+//! and then its own row.
 
 use std::fmt;
 
@@ -23,6 +27,8 @@ pub enum Condemned {
         organisation: OrganisationName,
         /// Its name, which its images are named under.
         name: RepositoryName,
+        /// Whether its first look is recorded, so that this claim is its second.
+        looked: bool,
     },
     /// A deleted organisation whose last repository is purged.
     Organisation(OrganisationName),
@@ -35,6 +41,7 @@ impl fmt::Display for Condemned {
                 repository,
                 organisation,
                 name,
+                ..
             } => write!(f, "repository {repository} ({organisation}/{name})"),
             Self::Organisation(organisation) => write!(f, "organisation {organisation}"),
         }
@@ -76,6 +83,8 @@ pub struct DueBefore {
     pub deletion: i64,
     /// The latest time of the last progress of an import that is abandoned.
     pub import_progress: i64,
+    /// The latest time of a repository's first look after which its second is due.
+    pub looked: i64,
 }
 
 /// Claims and removes deletions and abandoned imports. Once something has been claimed it can no
@@ -85,7 +94,8 @@ pub struct DueBefore {
 /// A repository still hidden by its import (ADR 0071) is due once its organisation's deletion is,
 /// since it can no longer be revealed, or once its import has recorded no progress since
 /// [`DueBefore::import_progress`]. A claim ends the import: it can record no further progress and
-/// its repository is not revealed.
+/// its repository is not revealed. A repository whose first look is recorded is due once that look
+/// is no later than [`DueBefore::looked`].
 #[async_trait::async_trait]
 pub trait DirectoryPurge: Send + Sync {
     /// Claims until `now + lease` one repository that is `due` and that no claim holds at `now`,
@@ -126,6 +136,21 @@ pub trait DirectoryPurge: Send + Sync {
         repository: RepositoryId,
         token: ClaimToken,
     ) -> Result<u64, DirectoryPurgeError>;
+
+    /// Records that the first look at `repository` ended at `now`, and gives the claim up, so that
+    /// the repository is claimed again once [`DueBefore::looked`] has reached `now`. `token` is the
+    /// claim's on it.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryPurgeError::Backend`] where the look could not be recorded, and
+    /// [`DirectoryPurgeError::Lost`] as [`Self::remove_rows`] answers it.
+    async fn record_look(
+        &self,
+        repository: RepositoryId,
+        token: ClaimToken,
+        now: i64,
+    ) -> Result<(), DirectoryPurgeError>;
 
     /// Removes the repository's own row, which frees its name. `token` is the claim's on it.
     ///

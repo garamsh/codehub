@@ -37,6 +37,7 @@ pub mod runners;
 pub mod runs;
 pub mod scoping;
 pub mod secrets;
+pub mod uploads;
 pub mod workspace;
 
 use std::future::Future;
@@ -72,6 +73,7 @@ use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::collection_marks::CollectionMarks;
+use app::port::driven::source::content_holds::ContentHolds;
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::draft_store::DraftStore;
 use app::port::driven::source::object_store::ObjectStore;
@@ -154,6 +156,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Packages: PackageIndex + 'static;
     /// The collection marks.
     type Marks: CollectionMarks + 'static;
+    /// The grants and holds of uploads.
+    type Holds: ContentHolds + 'static;
     /// The job secrets.
     type Secrets: JobSecrets + 'static;
 
@@ -219,6 +223,8 @@ pub trait Deployment: Sized + Send + Sync {
     }
     /// The collection marks.
     fn marks(&self) -> &Arc<Self::Marks>;
+    /// The grants and holds of uploads.
+    fn holds(&self) -> &Arc<Self::Holds>;
     /// The job secrets.
     fn job_secrets(&self) -> &Arc<Self::Secrets>;
 

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresCheckPlanning, PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox,
-    PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets, PostgresMembership,
-    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCheckPlanning, PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData,
+    PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets,
+    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -48,6 +48,8 @@ pub struct Harness {
     pub principals: Arc<PostgresPrincipalDirectory>,
     /// The collection marks.
     pub marks: Arc<PostgresCollectionMarks>,
+    /// The grants and holds of uploads.
+    pub holds: Arc<PostgresContentHolds>,
     /// The job secrets.
     pub job_secrets: Arc<PostgresJobSecrets>,
     /// Organisation membership and grants.
@@ -105,6 +107,7 @@ impl Harness {
             identity: Arc::new(MemoryIdentityVerification::default()),
             principals: Arc::new(PostgresPrincipalDirectory::new(&database)),
             marks: Arc::new(PostgresCollectionMarks::new(&database)),
+            holds: Arc::new(PostgresContentHolds::new(&database)),
             job_secrets: Arc::new(PostgresJobSecrets::new(&database)),
             membership: Arc::new(PostgresMembership::new(&database)),
             authorisation: Arc::new(PostgresAuthorisationDecision::new(&database)),
@@ -149,6 +152,7 @@ impl Deployment for Harness {
     type Principals = PostgresPrincipalDirectory;
     type Packages = PostgresPackageIndex;
     type Marks = PostgresCollectionMarks;
+    type Holds = PostgresContentHolds;
     type Secrets = PostgresJobSecrets;
 
     async fn start() -> Self {
@@ -197,6 +201,10 @@ impl Deployment for Harness {
 
     fn marks(&self) -> &Arc<PostgresCollectionMarks> {
         &self.marks
+    }
+
+    fn holds(&self) -> &Arc<PostgresContentHolds> {
+        &self.holds
     }
 
     fn job_secrets(&self) -> &Arc<PostgresJobSecrets> {

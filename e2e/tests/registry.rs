@@ -633,6 +633,11 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while alice.ch(&["repo", "create", "acme/app"]).await.code != Some(0) {
         assert!(Instant::now() < deadline, "acme/app was not purged");
+        // The second look is due at once, as the deletion is past its retention.
+        sqlx::query("update repositories set purge_looked_at = 0 where purge_looked_at > 0")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     grant("acme/app", &bob, &["--image-pull", "--image-push"]).await;

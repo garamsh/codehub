@@ -27,11 +27,11 @@ use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
-    PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge,
-    PostgresDraftStore, PostgresInstallation, PostgresJobQueue, PostgresJobSecrets,
-    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
-    PostgresRateAllowance, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox,
+    PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation, PostgresJobQueue,
+    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
+    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::access::spiffe::SpiffeGrants;
@@ -46,6 +46,7 @@ use app::port::driven::checks::backlog::Backlog;
 use app::port::driven::checks::secret_sealer::SecretSealer;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
+use app::port::driven::source::incoming_uploads::IncomingUploads;
 use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::bundle_store::BundleStoreError;
 use app::port::driven::tenancy::directory_changes::DirectoryChanges;
@@ -61,6 +62,7 @@ use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::collection::{CollectionPorts, Collections};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::source::upload::{SweepPorts, UploadSweep};
 use app::use_case::tenancy::backups::Backups;
 use app::use_case::tenancy::export_bundle::ExportError;
 use app::use_case::tenancy::import_bundle::ImportError;
@@ -861,27 +863,51 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
     Box::pin(async move { relay.run().await })
 }
 
-/// The purge of what is past its retention, as a background task.
-fn purging(
-    database: &Database,
+/// The stores a purge removes from, beside the rows.
+struct Purged {
     objects: Arc<dyn ObjectStore>,
-    ownership: Arc<Ownership>,
+    incoming: Arc<dyn IncomingUploads>,
     tarballs: Arc<dyn PackageTarballs>,
     images: Option<Arc<dyn RepositoryImages>>,
+}
+
+/// The purge of what is past its retention, as a background task. A repository's second look waits
+/// on grants lasting `grant_expiry`.
+fn purging(
+    database: &Database,
+    stores: Purged,
+    ownership: Arc<Ownership>,
     retention: Retention,
+    grant_expiry: Duration,
     purge: &PurgeOptions,
 ) -> Background {
     let purger = Purger {
         directory: Arc::new(PostgresDirectoryPurge::new(database)),
-        objects,
+        objects: stores.objects,
+        incoming: stores.incoming,
         ownership,
-        tarballs,
-        images,
+        tarballs: stores.tarballs,
+        images: stores.images,
         retention,
         abandoned_import: purge.abandoned_import(),
+        grant_expiry,
         environment: Arc::new(ServerEnvironment::new("purge")),
     };
     Box::pin(async move { purger.run().await })
+}
+
+/// The sweep of abandoned uploads and of holds without a holder (ADR 0113), as a background task.
+fn sweeping_uploads(database: &Database, incoming: Arc<dyn IncomingUploads>) -> Background {
+    let sweep = UploadSweep {
+        ports: SweepPorts {
+            incoming,
+            holds: Arc::new(PostgresContentHolds::new(database)),
+            drafts: Arc::new(PostgresDraftStore::new(database)),
+            queue: Arc::new(PostgresJobQueue::new(database)),
+        },
+        environment: Arc::new(ServerEnvironment::new("upload sweep")),
+    };
+    Box::pin(async move { sweep.run().await })
 }
 
 /// The scheduled backups, as a background task.
@@ -929,6 +955,7 @@ fn collecting(
         ports: CollectionPorts {
             objects,
             marks: Arc::new(PostgresCollectionMarks::new(database)),
+            holds: Arc::new(PostgresContentHolds::new(database)),
             log: Arc::new(PostgresChangesetLog::new(database)),
             drafts: Arc::new(PostgresDraftStore::new(database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(database)),
@@ -1039,16 +1066,23 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             &options.collection,
         ));
     }
+    let incoming: Arc<dyn IncomingUploads> =
+        Arc::new(object_store(&options.objects, &options.object_timeouts)?);
+    background.push(sweeping_uploads(&database, Arc::clone(&incoming)));
     background.push(purging(
         &database,
-        objects,
+        Purged {
+            objects,
+            incoming,
+            tarballs: Arc::new(package_tarballs(
+                &options.objects,
+                &options.object_timeouts,
+            )?),
+            images,
+        },
         ownership,
-        Arc::new(package_tarballs(
-            &options.objects,
-            &options.object_timeouts,
-        )?),
-        images,
         Retention::new(options.retention.deletion_retention_seconds),
+        Duration::from_secs(options.objects.grant_expiry_seconds),
         &options.purge,
     ));
     background.extend(options.expiry.idle().map(|idle| expiring(&database, idle)));
@@ -1206,16 +1240,24 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let tarballs: Arc<dyn PackageTarballs> =
         Arc::new(package_tarballs(object_options, &overload.objects)?);
     let ownership = ownership(&database, object_options, &overload.objects)?;
+    let incoming: Arc<dyn IncomingUploads> = Arc::new(store()?);
+    let uploads = purge
+        .as_ref()
+        .map(|_| sweeping_uploads(&database, Arc::clone(&incoming)));
     let (purge, purge_svid) = purge.map_or((None, None), |(options, removal)| {
         let (images, svid) =
             removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
         let purge = purging(
             &database,
-            objects.clone(),
+            Purged {
+                objects: objects.clone(),
+                incoming: Arc::clone(&incoming),
+                tarballs: Arc::clone(&tarballs),
+                images,
+            },
             Arc::clone(&ownership),
-            Arc::clone(&tarballs),
-            images,
             retention,
+            Duration::from_secs(object_options.grant_expiry_seconds),
             options,
         );
         (Some(purge), svid)
@@ -1359,6 +1401,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             let mut background = vec![marked, delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
+            background.extend(uploads);
             background.extend(purge);
             background.extend(purge_svid.map(mtls::reloading));
             background.extend(backups);

@@ -13,11 +13,12 @@
 //! own, and answers a claimed one as missing; so an object referenced after a sweep read the live
 //! set is never deleted, since the claim and the removal of the mark cannot both succeed.
 //!
-//! What is live is what any changeset the log holds references, on a ref or not, what the open
-//! workspaces stage, what the cache refs hold, and what the jobs and runs left; trees in the object
-//! store are followed to their files, and chunked files to their chunks (ADR 0082). The roots are
-//! read from the most fleeting to the most lasting, so that a reference moving from one to another
-//! meanwhile, as a workspace's files do when it lands, is read in one of them.
+//! What is live is what any changeset the log holds references, on a ref or not, what a draft or a
+//! job holds by an accepted upload (ADR 0113), what the open workspaces stage, what the cache refs
+//! hold, and what the jobs and runs left; trees in the object store are followed to their files,
+//! and chunked files to their chunks (ADR 0082). The roots are read from the most fleeting to the
+//! most lasting, so that a reference moving from one to another meanwhile, as an accepted upload
+//! does when it is recorded and a workspace's files do when it lands, is read in one of them.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -40,6 +41,7 @@ use crate::port::driven::source::collection_marks::CollectionMarks;
 use crate::port::driven::source::collection_schedule::{
     CollectionClaim, CollectionSchedule, Standing,
 };
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::draft_store::DraftStore;
 use crate::port::driven::source::object_store::ObjectStore;
 use crate::use_case::environment::BackgroundEnvironment;
@@ -128,6 +130,8 @@ pub struct CollectionPorts {
     pub objects: Arc<dyn ObjectStore>,
     /// The marks.
     pub marks: Arc<dyn CollectionMarks>,
+    /// What drafts and jobs hold by their accepted uploads.
+    pub holds: Arc<dyn ContentHolds>,
     /// The changesets.
     pub log: Arc<dyn ChangesetLog>,
     /// The open workspaces.
@@ -217,6 +221,9 @@ impl Collect<'_> {
     async fn live(&self, repository: RepositoryId) -> Result<BTreeSet<Address>, CollectError> {
         let ports = self.ports;
         let mut reached = Reached::default();
+        reached
+            .objects
+            .extend(ports.holds.holds(repository).await.map_err(failed)?);
         for file in ports.drafts.staged(repository).await.map_err(failed)? {
             reached.file(file);
         }
