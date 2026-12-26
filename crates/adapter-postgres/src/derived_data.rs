@@ -223,7 +223,7 @@ impl DerivedData for PostgresDerivedData {
             self.database.statements.query(
                 "insert into file_version_entries (repository, changeset, path, node) \
                  select $1, $2, path, node from unnest($3::bytea[], $4::bytea[]) as t (path, node) \
-                 on conflict (repository, changeset, path) do update set node = excluded.node",
+                 on conflict (repository, changeset, path) do nothing",
             )
             .bind(repository)
             .bind(changeset.digest().as_slice())
