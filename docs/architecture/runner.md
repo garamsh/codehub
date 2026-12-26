@@ -101,7 +101,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
   - reserve and record a commit's revert;
   - hold a workspace's runs: queue one, take its result with its changes, output streams and output tree, answer it to its principal, and list the runs of a workspace instance not yet ended (ADR 0051, ADR 0075).
   Adapters: PostgreSQL, where claims never hand one job out twice, and in-memory.
-- **Cache refs** (server side): read the cache ref of a (repository, folder, cache path), and move it by compare-and-swap from the commit it records; read, move by compare-and-swap from the tree it holds, and remove a workspace's cache ref of (repository, workspace instance, cache path) (ADR 0051). That a ref moves only to a later landing on `main`'s first-parent line is the rule of the use case, not of the port. Adapters: PostgreSQL and in-memory.
+- **Cache refs** (server side): read the cache ref of a (repository, check, the check's scope, cache path), with its tree, changeset and declared digest, list those of a folder's checks for a cache path, and move one by compare-and-swap from the commit it records; read, move by compare-and-swap from the tree it holds, and remove a workspace's cache ref of (repository, workspace instance, cache path) (ADR 0051). That a ref moves only to a later landing on `main`'s first-parent line is the rule of the use case, not of the port. Adapters: PostgreSQL and in-memory.
 - **Job source** (runner side): the claim, heartbeat and result conversation. Adapters: HTTP, and a test double.
 - **Executor driver** (runner side): see `execution.md`.
 

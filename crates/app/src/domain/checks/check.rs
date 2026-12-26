@@ -231,6 +231,13 @@ impl CheckScope {
                 }
             }
         }
+        Self::new(prefixes)
+    }
+
+    /// The scope of the prefixes `prefixes`, each that another covers left out.
+    #[must_use]
+    pub fn new(prefixes: impl IntoIterator<Item = Prefix>) -> Self {
+        let mut prefixes: BTreeSet<Prefix> = prefixes.into_iter().collect();
         let covered: Vec<Prefix> = prefixes
             .iter()
             .filter(|prefix| {
@@ -250,6 +257,17 @@ impl CheckScope {
     /// The prefixes of the scope, none covering another, in order.
     pub fn prefixes(&self) -> impl Iterator<Item = &Prefix> {
         self.0.iter()
+    }
+
+    /// Whether every prefix of `other` lies under one of this scope's, so that one who may read
+    /// this scope may read `other`.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        other.0.iter().all(|prefix| {
+            self.0
+                .iter()
+                .any(|own| prefix.components().starts_with(own.components()))
+        })
     }
 }
 
@@ -595,6 +613,26 @@ impl CheckDefinition {
             .any(|pattern| pattern.may_select_below(&self.folder, directory))
     }
 
+    /// The digest a cache ref of this check is kept with (ADR 0112): of its own input patterns
+    /// and the checks it needs, each sorted with repeats left out, so that only the order they
+    /// are written in leaves it as it was. A cache kept with another counts as absent. A needed
+    /// check's own inputs are not in it; they reach the cache through the scope alone.
+    #[must_use]
+    pub fn declared_digest(&self) -> Address {
+        let inputs: BTreeSet<String> = self.inputs.iter().map(ToString::to_string).collect();
+        let needs: BTreeSet<String> = self.needed().map(|need| need.to_string()).collect();
+        let mut bytes = KeyBytes(Vec::new());
+        bytes.count(inputs.len());
+        for input in &inputs {
+            bytes.text(input);
+        }
+        bytes.count(needs.len());
+        for need in &needs {
+            bytes.text(need);
+        }
+        Address::of(&bytes.0)
+    }
+
     /// The checks this one needs, each named by folder and name.
     pub fn needed(&self) -> impl Iterator<Item = CheckId> + '_ {
         self.needs.iter().map(|need| match need {
@@ -805,6 +843,52 @@ mod tests {
         );
         // A check without inputs has its folder.
         assert_eq!(prefixes(&CheckScope::of(&lone, &definitions)), ["docs"]);
+    }
+
+    #[test]
+    fn a_scope_covers_one_whose_every_prefix_lies_under_one_of_its_own() {
+        let scope = |prefixes: &[&str]| {
+            CheckScope::new(prefixes.iter().map(|prefix| {
+                if prefix.is_empty() {
+                    Prefix::whole()
+                } else {
+                    Prefix::from(prefix.parse::<Path>().unwrap())
+                }
+            }))
+        };
+
+        assert!(scope(&["a"]).covers(&scope(&["a/src", "a"])));
+        assert!(scope(&["a", "b"]).covers(&scope(&["b/x"])));
+        assert!(scope(&[""]).covers(&scope(&["a", "b"])));
+        assert!(!scope(&["a/sub", "a/src"]).covers(&scope(&["a/sub", "b"])));
+        // By whole components: `ab` is not under `a`.
+        assert!(!scope(&["a"]).covers(&scope(&["ab"])));
+        assert!(!scope(&["a"]).covers(&scope(&[""])));
+    }
+
+    #[test]
+    fn the_declared_digest_keeps_to_the_inputs_and_needs_not_their_order_or_repeats() {
+        let with = |inputs: &[&str], needs: &[&str]| {
+            let mut check = named("app", "build", needs);
+            check.inputs = inputs.iter().map(|input| input.parse().unwrap()).collect();
+            check.declared_digest()
+        };
+        let declared = with(&["src/**", "//lib/x"], &["lint", "//lib:gen"]);
+
+        assert_eq!(
+            with(&["//lib/x", "src/**", "src/**"], &["//lib:gen", "lint"]),
+            declared
+        );
+        // A sibling is the check of the same folder, however it is written.
+        assert_eq!(
+            with(&["src/**", "//lib/x"], &["//app:lint", "//lib:gen"]),
+            declared
+        );
+        assert_ne!(
+            with(&["src/*.rs", "//lib/x"], &["lint", "//lib:gen"]),
+            declared
+        );
+        assert_ne!(with(&["src/**", "//lib/x"], &["lint"]), declared);
     }
 
     #[test]
