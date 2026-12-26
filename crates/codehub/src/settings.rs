@@ -1644,7 +1644,7 @@ fn select_authzen_signer(client: &AuthzenClientOptions) -> Result<SignerMode, Er
 }
 
 /// The Transit signer of `key`, with the settings every Transit key shares.
-fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
+pub(crate) fn select_transit(transit: &TransitOptions, key: &str) -> Result<SignerMode, Error> {
     let (settings, ca) = transit_session(transit)?;
     Ok(SignerMode::Transit {
         settings,
@@ -2180,7 +2180,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 103, "{all:?}");
+        assert_eq!(all.len(), 105, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2218,8 +2218,10 @@ mod tests {
         let registry_settings = [
             "registry-issuer",
             "registry-service",
+            "registry-signer",
             "registry-key-file",
             "registry-key-id",
+            "registry-transit-key",
         ];
         let purge = [
             "abandoned-import-days",

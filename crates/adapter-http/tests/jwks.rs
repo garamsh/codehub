@@ -111,3 +111,40 @@ async fn serves_only_its_exact_path() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// The status and JSON body of a GET of `uri` from the registry's JWKS router of `signer`.
+#[cfg(test)]
+async fn get_registry(signer: Arc<dyn Signer>, uri: &str) -> (StatusCode, Value) {
+    let router = adapter_http::registry_jwks_router(signer);
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn serves_the_registry_keys_at_their_own_path_and_not_at_the_public_one() {
+    let signer = file_signer();
+    let expected = serde_json::to_value(signer.public_keys().await.unwrap()).unwrap();
+
+    let (status, body) = get_registry(Arc::clone(&signer), "/registry/jwks.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, expected);
+    // The keys garam reads are another set: the registry's are not added to them.
+    assert_eq!(
+        get_registry(signer, "/.well-known/jwks.json").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_registry(Arc::new(Unreadable), "/registry/jwks.json")
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}

@@ -282,6 +282,11 @@ routes! {
     "/.well-known/jwks.json" => get(jwks::keys);
 }
 
+routes! {
+    REGISTRY_JWKS_ROUTES, registry_jwks_routed, Arc<dyn Signer>;
+    "/registry/jwks.json" => get(jwks::keys);
+}
+
 /// Serves the codehub API's document from `api-spec` (ADR 0090); the job API's document is
 /// published there and not served.
 async fn openapi() -> impl IntoResponse {
@@ -433,4 +438,12 @@ pub fn metrics_router(scrape: Arc<dyn Scrape>) -> Router {
 /// (ADR 0068).
 pub fn jwks_router(signer: Arc<dyn Signer>) -> Router {
     jwks_routed().with_state(signer)
+}
+
+/// The router of `/registry/jwks.json` over the registry tokens' `signer`, to merge into the
+/// router of a role that issues them: the image registry reads the keys it verifies them with
+/// there, inside the cluster. It is outside `/v1`, needs no token, and no public route names it
+/// (ADR 0068).
+pub fn registry_jwks_router(signer: Arc<dyn Signer>) -> Router {
+    registry_jwks_routed().with_state(signer)
 }

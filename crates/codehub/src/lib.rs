@@ -84,6 +84,7 @@ pub use npm::{NpmError, NpmOptions};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
+use registry::Signing;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
@@ -955,6 +956,10 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         .image_removal
         .configure(
             &options.registry,
+            Signing {
+                transit: &options.authzen.transit,
+                timeout: options.timing.authzen_timeout(),
+            },
             &options.objects,
             &options.spiffe,
             timeouts.connect,
@@ -1100,6 +1105,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .transpose()
         .map_err(Error::Npm)?
         .flatten();
+    let signing = Signing {
+        transit: &serving.client.transit,
+        timeout: timing.authzen_timeout(),
+    };
     let purge = purge
         .zip(registry)
         .map(|((purge, removal, spiffe), tokens)| {
@@ -1107,6 +1116,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             removal
                 .configure(
                     tokens,
+                    signing,
                     object_options,
                     spiffe,
                     timeouts.connect,
@@ -1117,7 +1127,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         .transpose()
         .map_err(Error::Registry)?;
     let registry = registry
-        .map(RegistryOptions::configure)
+        .map(|registry| registry.configure(signing))
         .transpose()
         .map_err(Error::Registry)?
         .flatten();
@@ -1269,6 +1279,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
     // proof names (ADR 0102).
     let public_url = npm.as_ref().map(|registry| registry.public_url.clone());
+    let registry_signer = registry
+        .as_ref()
+        .map(|registry| Arc::clone(&registry.signer));
     let vault = JobSecretVault {
         store: Arc::new(PostgresJobSecrets::new(&database)),
         sealer,
@@ -1349,6 +1362,13 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let router = match signer {
         Some(signer) if routes != Routes::RunnerApi => {
             router.merge(adapter_http::jwks_router(signer))
+        }
+        _ => router,
+    };
+    // And the keys the image registry verifies the registry's tokens with.
+    let router = match registry_signer {
+        Some(signer) if routes != Routes::RunnerApi => {
+            router.merge(adapter_http::registry_jwks_router(signer))
         }
         _ => router,
     };
