@@ -20,6 +20,7 @@ use crate::services::{self, Bucket, Database, Replica};
 use crate::stats::{
     EndToEnd, ExternalCalls, Kind, Rate, Recorder, Report, RoundTrips, ratio, succeeded,
 };
+use crate::tokens::Tokens;
 
 /// How many `codehub` processes a scenario starts; agents are spread over them round robin.
 const REPLICAS: usize = 2;
@@ -236,14 +237,15 @@ fn oidc_settings() -> Result<Vec<(&'static str, String)>, Failure> {
     ])
 }
 
-/// The settings of the external mode, with the introspection endpoint at `introspection` and the
-/// decision point at `decisions`.
+/// The settings of the external mode, with the introspection endpoint at `introspection`, the
+/// decision point at `decisions` and its client's tokens from `tokens`.
 fn external_settings(
     introspection: &str,
     decisions: &str,
+    tokens: &Tokens,
 ) -> Result<Vec<(&'static str, String)>, Failure> {
     let issuer = services::env("CODEHUB_TEST_KEYCLOAK_ISSUER")?;
-    Ok(vec![
+    let mut settings = vec![
         ("CODEHUB_IDENTITY", "introspection".to_owned()),
         ("CODEHUB_INTROSPECTION_ENDPOINT", introspection.to_owned()),
         (
@@ -261,19 +263,9 @@ fn external_settings(
         ),
         ("CODEHUB_AUTHORISATION", "authzen".to_owned()),
         ("CODEHUB_AUTHZEN_URL", decisions.to_owned()),
-        (
-            "CODEHUB_AUTHZEN_TOKEN_ENDPOINT",
-            format!("{issuer}/protocol/openid-connect/token"),
-        ),
-        (
-            "CODEHUB_AUTHZEN_CLIENT_ID",
-            services::env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID")?,
-        ),
-        (
-            "CODEHUB_AUTHZEN_CLIENT_SECRET",
-            services::env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET")?,
-        ),
-    ])
+    ];
+    settings.extend(tokens.settings());
+    Ok(settings)
 }
 
 /// The origin of `url` and its path: `http://host:port` and `/path`.
@@ -308,13 +300,14 @@ async fn measure(
         let (cerbos_origin, _) = split_origin(&services::env("CODEHUB_TEST_AUTHZEN_URL")?)?;
         let introspection = Proxy::start(&keycloak_origin).await?;
         let decisions = Proxy::start(&cerbos_origin).await?;
+        let tokens = Tokens::start().await?;
         let endpoint = format!(
             "{}{issuer_path}/protocol/openid-connect/token/introspect",
             introspection.origin
         );
         (
-            external_settings(&endpoint, &decisions.origin)?,
-            Some((introspection, decisions)),
+            external_settings(&endpoint, &decisions.origin, &tokens)?,
+            Some((introspection, decisions, tokens)),
         )
     } else {
         (oidc_settings()?, None)
@@ -358,7 +351,7 @@ async fn measure(
 
     let before = proxies
         .as_ref()
-        .map(|(introspection, decisions)| (introspection.count(), decisions.count()));
+        .map(|(introspection, decisions, _)| (introspection.count(), decisions.count()));
     let requests_before = context.api.requests();
     let round_trips_before = relay.as_ref().map_or(0, Relay::round_trips);
     let sampler = Sampler::start().await?;
@@ -410,7 +403,7 @@ async fn measure(
             ),
         });
     }
-    if let (Some((introspection, decisions)), Some((introspection_before, decisions_before))) =
+    if let (Some((introspection, decisions, _)), Some((introspection_before, decisions_before))) =
         (proxies, before)
     {
         report.external_calls = Some(ExternalCalls::new(

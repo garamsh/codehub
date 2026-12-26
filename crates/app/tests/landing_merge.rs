@@ -1,5 +1,6 @@
-//! A landing that merges with what `main` gained keeps what only the landing changed, and stores
-//! the merge as chunks where it outgrows one blob (ADR 0082).
+//! A landing that merges with what `main` gained keeps what only the landing changed, stores the
+//! merge as chunks where it outgrows one blob (ADR 0082), and keeps the merge from collection
+//! (ADR 0083).
 
 pub mod common;
 
@@ -8,8 +9,10 @@ use app::domain::source::file::File;
 use app::domain::source::path::Component;
 use app::domain::source::tree::Entry;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::collection_marks::CollectionMarks;
 use app::port::driven::source::derived_data::DerivedData;
-use app::port::driven::source::object_store::ObjectStore;
+use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use app::port::driving::source::source_control::{LandError, SourceControlError};
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use common::Harness;
 use test_support::contract::{Deployment, Repo, draft};
@@ -35,6 +38,39 @@ async fn a_merged_landing_keeps_the_paths_only_it_changed() {
     assert_eq!(repo.read("new").await.as_deref(), Some("n\n"));
     // Control: a path neither side touched stays.
     assert_eq!(repo.read("kept").await.as_deref(), Some("x\n"));
+}
+
+#[tokio::test]
+async fn a_merge_is_not_written_over_an_object_a_sweep_has_claimed_and_unmarks_one_it_has_not() {
+    let harness = Harness::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let seed = draft("seed");
+    repo.stage(&ada, &seed, &[("f", "1\n2\n3\n")]).await;
+    repo.land(&ada, &seed, "seed").await.unwrap();
+    let (first, second) = (draft("first"), draft("second"));
+    repo.stage(&ada, &first, &[("f", "1\n2\nthree\n")]).await;
+    repo.stage(&ada, &second, &[("f", "one\n2\n3\n")]).await;
+    repo.land(&ada, &first, "first").await.unwrap();
+    let merged = Address::of(b"one\n2\nthree\n");
+    let marks = harness.marks();
+    marks.mark(repo.id, &[merged], 0).await.unwrap();
+    assert_eq!(marks.claim(repo.id, &[merged]).await.unwrap(), vec![merged]);
+
+    let refused = repo.land(&ada, &second, "second").await;
+
+    assert_eq!(
+        refused,
+        Err(SourceControlError::Land(LandError::Objects(
+            ObjectStoreError::Backend(format!("object {merged} is being collected; try again"))
+        )))
+    );
+    // Control: under a mark no sweep has claimed, the merge is written and the mark removed.
+    marks.unmark(repo.id, &[merged]).await.unwrap();
+    marks.mark(repo.id, &[merged], 0).await.unwrap();
+    repo.land(&ada, &second, "second").await.unwrap();
+    assert_eq!(repo.read("f").await.as_deref(), Some("one\n2\nthree\n"));
+    assert!(marks.marks(repo.id).await.unwrap().is_empty());
 }
 
 #[tokio::test]

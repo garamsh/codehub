@@ -37,8 +37,8 @@ const DEFAULT_ACCEPT_BURST: NonZeroU32 = NonZeroU32::MIN.saturating_add(99);
 /// The default of `--max-body-size`, one mebibyte.
 const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 1024 - 1);
 
-/// The default of `--max-in-flight`.
-const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+/// The default of `--max-in-flight`, and of the login module's `--login-max-in-flight`.
+pub(crate) const DEFAULT_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
 
 /// What the rate limit counts over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]

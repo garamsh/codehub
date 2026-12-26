@@ -354,6 +354,33 @@ fn serves_the_npm_registries_where_the_public_url_is_given() {
 }
 
 #[test]
+fn refuses_the_runners_client_credentials_values_by_name_and_a_runner_without_an_svid() {
+    // The control: a runner naming itself by its SVID renders.
+    assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
+    for (set, what) in [
+        (
+            "runner.tokenEndpoint=\"https://idp.example.com/token\"",
+            "runner.tokenEndpoint is no longer a value",
+        ),
+        (
+            "runner.clientId=\"runner\"",
+            "runner.clientId is no longer a value",
+        ),
+        (
+            "runner.clientSecretSecret={\"name\":\"runner\"}",
+            "runner.clientSecretSecret is no longer a value",
+        ),
+        (
+            "runner.spiffe.enabled=false",
+            "runner.spiffe.enabled is required",
+        ),
+    ] {
+        let refusal = helm(&["-f", RUNNER_SPIFFE, "--set-json", set]).unwrap_err();
+        assert!(refusal.contains(what), "{set}: {refusal}");
+    }
+}
+
+#[test]
 fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
     // The control: the values render.
     assert!(helm(&[]).is_ok());
@@ -374,17 +401,27 @@ fn refuses_to_render_a_route_without_parent_refs_or_hostnames() {
 }
 
 /// The values that render the runner Deployment and its KEDA scaler for the pool `builders` of
-/// `acme`, with runners of four jobs each.
+/// `acme`, with runners of four jobs each naming themselves by their SVIDs.
 #[cfg(test)]
-const KEDA: [&str; 18] = [
+const KEDA: [&str; 28] = [
     "--set",
     "runner.enabled=true",
     "--set",
-    "runner.tokenEndpoint=https://idp.example.com/token",
+    "runnerApi.mtls.enabled=true",
     "--set",
-    "runner.clientId=runner",
+    "runnerApi.mtls.trustDomain=example.org",
     "--set",
-    "runner.clientSecretSecret.name=runner",
+    "runnerApi.mtls.svidSecret.name=runner-api-svid",
+    "--set",
+    "runnerApi.mtls.bundleConfigMap.name=spiffe-bundle",
+    "--set",
+    "runner.spiffe.enabled=true",
+    "--set",
+    "runner.spiffe.svidSecret.name=runner-svid",
+    "--set",
+    "runner.spiffe.bundleConfigMap.name=spiffe-bundle",
+    "--set",
+    "runner.spiffe.serverSpiffeId=spiffe://example.org/codehub/runner-api",
     "--set",
     "runner.maxJobs=4",
     "--set",
@@ -1199,6 +1236,81 @@ fn a_host_runner_has_no_job_namespace_role_or_service_account_token_of_its_own()
     assert!(runner["serviceAccountName"].is_null());
 }
 
+/// The values that turn the login role on.
+#[cfg(test)]
+const LOGIN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/login.yaml"
+);
+
+/// The `env` entries of the first container of `pod`, by name.
+#[cfg(test)]
+fn env<'a>(pod: &'a Value, name: &str) -> Option<&'a Value> {
+    pod["containers"][0]["env"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["name"] == name)
+}
+
+#[test]
+fn runs_the_login_role_only_where_it_is_on_with_its_own_key_and_database_user() {
+    let off = render(&[]);
+    assert!(
+        off.iter().all(|o| o["metadata"]["name"] != "codehub-login"),
+        "the login role renders while it is off"
+    );
+    assert_eq!(
+        env(pod(&off, "Job", "codehub-migrate"), "CODEHUB_LOGIN_ISSUER"),
+        None
+    );
+
+    let objects = render(&["-f", LOGIN]);
+    let login = pod(&objects, "Deployment", "codehub-login");
+    let container = &login["containers"][0];
+    assert_eq!(container["args"][0], "login");
+    assert!(
+        container["envFrom"].is_null(),
+        "the login role reads the core's configuration"
+    );
+    assert_eq!(
+        env(login, "CODEHUB_LOGIN_ISSUER").and_then(|entry| entry["value"].as_str()),
+        Some("https://login.example.com")
+    );
+    assert_eq!(
+        env(login, "CODEHUB_LOGIN_POSTGRES_URL")
+            .and_then(|entry| entry["valueFrom"]["secretKeyRef"]["name"].as_str()),
+        Some("login-pg")
+    );
+    assert_eq!(env(login, "CODEHUB_POSTGRES_URL"), None);
+    assert_eq!(container["readinessProbe"]["httpGet"]["path"], "/readyz");
+    assert!(
+        mounts(login).contains(&(
+            "login-key".to_owned(),
+            true,
+            "/etc/codehub/login".to_owned()
+        )),
+        "{:?}",
+        mounts(login)
+    );
+    assert_eq!(service_port(&objects, "codehub-login"), 8090);
+    for role in ["api", "runner-api", "worker"] {
+        let pod = pod(&objects, "Deployment", &format!("codehub-{role}"));
+        assert!(
+            mounts(pod).iter().all(|(name, _, _)| name != "login-key"),
+            "{role} mounts the login key"
+        );
+    }
+    assert_eq!(
+        env(
+            pod(&objects, "Job", "codehub-migrate"),
+            "CODEHUB_LOGIN_ISSUER"
+        )
+        .and_then(|entry| entry["value"].as_str()),
+        Some("https://login.example.com")
+    );
+}
+
 /// Runner-api's mTLS port and a host runner presenting its SVID (ADR 0093).
 #[cfg(test)]
 const RUNNER_SPIFFE: &str = concat!(
@@ -1304,7 +1416,6 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
         variable(env, "CODEHUB_RUNNER_SPIFFE_CERTIFICATE"),
         Some("/etc/codehub/spiffe/svid/svid.pem")
     );
-    assert_eq!(variable(env, "CODEHUB_RUNNER_TOKEN_ENDPOINT"), None);
     assert!(
         mounts(runner).contains(&(
             "spiffe-svid".to_owned(),
@@ -1314,6 +1425,15 @@ fn serves_runners_over_spiffe_mtls_on_a_port_of_its_own_with_the_svids_mounted()
         "{:?}",
         mounts(runner)
     );
+}
+
+#[test]
+fn refuses_the_login_role_without_its_issuer() {
+    assert!(helm(&["-f", LOGIN]).is_ok());
+
+    let refused = helm(&["-f", LOGIN, "--set", "login.issuer="]).unwrap_err();
+
+    assert!(refused.contains("login.issuer is required"), "{refused}");
 }
 
 #[test]

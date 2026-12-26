@@ -186,7 +186,24 @@ The output below was produced on 2026-11-12 from the commit `ccd033a216e799dd232
 
 ### Run `codehub` federated
 
-Stop the standalone `codehub` first if it still runs, then create a separate database and start the server from the repository root:
+Stop the standalone `codehub` first if it still runs, then create a separate database and start the server from the repository root.
+
+`codehub` authenticates to the decision point by `private_key_jwt` alone and holds no shared secret (ADR 0124), and the services of `compose.yaml` hold no token endpoint for it. This run takes its tokens from `token-endpoint`, an example of the e2e package: the endpoint the tests start (`crates/test-support/src/token_endpoint.rs`), verifying assertions the same way, listening on `127.0.0.1` alone. It is for development; in production `codehub` uses the token endpoint of your identity provider. Start it in a terminal of its own, from the repository root, with a key file that does not exist yet; it writes its key there, readable by you alone, prints the settings `codehub` needs as `export` lines, and stays in the foreground until Ctrl-C, which removes the key file. The output below was produced on 2026-12-26 from the commit `0c8350b6a4973945174583e0b6a65d5a34fff424` plus this file's change; the port and the directory differ in yours:
+
+```sh
+cargo build --locked -p e2e --example token-endpoint
+```
+
+```console
+$ target/debug/examples/token-endpoint "$(mktemp -d)/authzen.pem"
+export CODEHUB_AUTHZEN_TOKEN_ENDPOINT='http://127.0.0.1:43303/token'
+export CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION='private-key-jwt'
+export CODEHUB_AUTHZEN_CLIENT_ID='codehub-{organisation}'
+export CODEHUB_AUTHZEN_KEY_FILE='/tmp/tmp.4Fg707PhaR/authzen.pem'
+export CODEHUB_AUTHZEN_ISSUER='http://127.0.0.1:43303'
+```
+
+Then, in the terminal that runs `codehub`, paste those five lines where the commands below say so.
 
 ```sh
 docker compose --env-file dev/test.env exec postgres createdb -U codehub federated
@@ -206,9 +223,7 @@ export CODEHUB_INTROSPECTION_ISSUER=$CODEHUB_TEST_KEYCLOAK_ISSUER
 export CODEHUB_INTROSPECTION_AUDIENCE=$CODEHUB_TEST_KEYCLOAK_AUDIENCE
 export CODEHUB_AUTHORISATION=authzen
 export CODEHUB_AUTHZEN_URL=$CODEHUB_TEST_AUTHZEN_URL
-export CODEHUB_AUTHZEN_TOKEN_ENDPOINT=$CODEHUB_TEST_KEYCLOAK_ISSUER/protocol/openid-connect/token
-export CODEHUB_AUTHZEN_CLIENT_ID=$CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID
-export CODEHUB_AUTHZEN_CLIENT_SECRET=$CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET
+# Here, the five export lines token-endpoint printed.
 target/debug/codehub
 ```
 
@@ -218,7 +233,7 @@ The first line of output is the same as in the standalone run:
 codehub listening on 127.0.0.1:8080
 ```
 
-The audience is `codehub`: Keycloak puts it in the `aud` claim of the tokens of the client `codehub-test`, and introspection accepts only tokens issued for it. The `codehub-authzen` client is the one `codehub` authenticates as to reach Cerbos.
+The audience is `codehub`: Keycloak puts it in the `aud` claim of the tokens of the client `codehub-test`, and introspection accepts only tokens issued for it.
 
 ### Use `ch` with a token file
 
@@ -299,7 +314,7 @@ exit 0
 
 The output below was produced on 2026-11-13 from the commit `76660678f22722c791083986a3b82208c5561ff8` plus this file's change, except step 6, produced on 2026-11-14 from the commit `972693a32fd6f8e3eb0f4e55878a295b4b8d35d7` plus this change; changeset identifiers contain a timestamp, so yours differ, and every other line is the same. Cerbos reads `dev/cerbos/policies` when it starts, so a `make services` started before the policy granted `administer_runners` answers `ch: the action is not allowed` to step 1 until the services are started again.
 
-A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way, a token endpoint with the client-credentials grant (`--token-endpoint`, `--client-id`, `--client-secret-env`), needs a Keycloak client with a service account, which `dev/keycloak/codehub-realm.json` does not have.
+A runner is a principal registered to claim the jobs of an organisation's checks; `codehub-runner` claims them and runs each one on this machine through the job agent `job-agent`, which fetches the job's files, runs its command and reports its end to the server. This section runs in federated mode, with the second terminal's `ch` configured as above and `acme/app` selected, against `codehub` started with either of the identity settings above. The runner authenticates with a token file, the same way `ch` does: bob's token from the password grant of the client `codehub-test`, because that client and bob's password are already in `dev/test.env` and compose, so no client has to be created in Keycloak to get one. The other way is the runner's X.509-SVID over SPIFFE mTLS (`docs/guide/deployment.md`, SPIFFE mTLS); the runner keeps no client secret (ADR 0124).
 
 1. Register bob as a runner of `acme`. Alice is allowed to in `acme` (`administer_runners` in `dev/cerbos/policies/organisation.yaml`). A registration names bob's principal by its id, which `GET /v1/principal` answers for a token of bob's, here one from the same password grant as step 2's (ADR 0091; the id below was written by hand when principal ids were added, and differs per server):
 
@@ -416,7 +431,7 @@ A blocking check that fails or times out has its changeset reverted as a new cha
 
 ### Stop and clean up
 
-Stop `codehub` with Ctrl-C, and the runner. To start over, drop the database with `docker compose --env-file dev/test.env exec postgres dropdb -U codehub federated` and create it again.
+Stop `codehub` with Ctrl-C, the runner, and `token-endpoint`, which removes its key file. To start over, drop the database with `docker compose --env-file dev/test.env exec postgres dropdb -U codehub federated` and create it again.
 
 ## garam as issuer and decision point
 

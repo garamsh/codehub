@@ -37,6 +37,11 @@ spec:
           args: [migrate]
           env:
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_URL" "secret" $url "what" "postgres.urlSecret") | nindent 12 }}
+            {{- if .Values.login.enabled }}
+            # The login module is on: schema `login` is migrated too (ADR 0108).
+            - name: CODEHUB_LOGIN_ISSUER
+              value: {{ required "login.issuer is required where login.enabled is set" .Values.login.issuer | quote }}
+            {{- end }}
           resources:
             {{- toYaml .Values.migrate.resources | nindent 12 }}
           securityContext:

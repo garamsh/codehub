@@ -33,6 +33,10 @@ metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 metrics-util.workspace = true
 jwt-signer = { path = "../jwt-signer" }
+login = { path = "../login" }
+login-adapter-http = { path = "../login-adapter-http" }
+login-adapter-jwt = { path = "../login-adapter-jwt" }
+login-adapter-postgres = { path = "../login-adapter-postgres" }
 oauth-client = { path = "../oauth-client" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true

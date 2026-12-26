@@ -10,8 +10,7 @@ const PROBE: Duration = Duration::from_secs(5);
 /// The pause between two probes.
 const PAUSE: Duration = Duration::from_millis(250);
 
-/// Keycloak's token endpoint, which the password grant, the RFC 8693 exchange and a decision
-/// point's client credentials use.
+/// Keycloak's token endpoint, which the password grant and the RFC 8693 exchange use.
 ///
 /// # Panics
 ///
@@ -99,14 +98,14 @@ pub async fn keycloak_token(client: &str, user: &str) -> String {
         .to_owned()
 }
 
-/// Waits until Keycloak answers a client-credentials token request of the AuthZEN client with a
-/// token, so that what a test asserts about a request is not decided by a server that is still
-/// stalled. A transport failure, a timeout or a server error is retried; any other answer, a
+/// Waits until Keycloak answers a password-grant token request of the `TEST` client for alice
+/// with a token, so that what a test asserts about a request is not decided by a server that is
+/// still stalled. A transport failure, a timeout or a server error is retried; any other answer, a
 /// refusal of the client included, fails at once.
 ///
 /// # Panics
 ///
-/// Panics if a variable is not set, if Keycloak refuses the client, or if it has not answered
+/// Panics if a variable is not set, if Keycloak refuses the request, or if it has not answered
 /// within the bound.
 pub async fn wait_for_token_endpoint() {
     let client = reqwest::Client::builder().timeout(PROBE).build().unwrap();
@@ -115,10 +114,14 @@ pub async fn wait_for_token_endpoint() {
         let answer = client
             .post(token_endpoint())
             .basic_auth(
-                env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_ID"),
-                Some(env("CODEHUB_TEST_KEYCLOAK_AUTHZEN_CLIENT_SECRET")),
+                env("CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_ID"),
+                Some(env("CODEHUB_TEST_KEYCLOAK_TEST_CLIENT_SECRET")),
             )
-            .form(&[("grant_type", "client_credentials")])
+            .form(&[
+                ("grant_type", "password"),
+                ("username", "alice"),
+                ("password", &env("CODEHUB_TEST_KEYCLOAK_PASSWORD_ALICE")),
+            ])
             .send()
             .await;
         let seen = match answer {
@@ -127,7 +130,7 @@ pub async fn wait_for_token_endpoint() {
                 format!("status {}", response.status())
             }
             Ok(response) => panic!(
-                "Keycloak refused the AuthZEN client's token request: status {}",
+                "Keycloak refused the test client's token request: status {}",
                 response.status()
             ),
             Err(error) => error.to_string(),

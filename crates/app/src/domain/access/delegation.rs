@@ -269,4 +269,37 @@ mod tests {
         assert!(!scope.names(""));
         assert_eq!(Scope::parse(""), Scope::default());
     }
+
+    #[test]
+    fn writes_a_scope_as_its_values_in_order_separated_by_single_spaces() {
+        let scope = Scope::parse(" codehub:repo.write  codehub:repo.read ");
+
+        assert_eq!(scope.to_string(), "codehub:repo.read codehub:repo.write");
+        assert_eq!(Scope::parse(&scope.to_string()), scope);
+        assert_eq!(Scope::default().to_string(), "");
+    }
+
+    #[test]
+    fn says_which_rule_each_refusal_broke() {
+        assert_eq!(
+            Refusal::Audience.to_string(),
+            "a token with act names an audience other than codehub's alone"
+        );
+        assert_eq!(
+            Refusal::Lifetime.to_string(),
+            "a token with act lives longer than 600 seconds or states no iat"
+        );
+        assert_eq!(
+            Refusal::IssuedAhead.to_string(),
+            "a token with act is issued more than 60 seconds ahead of now"
+        );
+        assert_eq!(
+            Refusal::Scope.to_string(),
+            "a token with act carries no scope"
+        );
+        assert_eq!(
+            Refusal::Unbound.to_string(),
+            "a token with act is bound to no key"
+        );
+    }
 }

@@ -70,12 +70,14 @@ use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
 use app::use_case::tenancy::purge::Purger;
 use app::use_case::tenancy::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
+use login_adapter_postgres::LoginDatabaseError;
 use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 mod bundle;
 mod database_timing;
+mod login_role;
 mod mtls;
 mod npm;
 mod overload;
@@ -85,6 +87,7 @@ mod registry;
 mod settings;
 mod telemetry;
 
+pub use login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
 pub use npm::{NpmError, NpmOptions};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
@@ -183,6 +186,10 @@ pub enum Error {
     NoBackupDestination,
     /// The repository could not be backed up; carries a description.
     Backup(String),
+    /// A setting of the login module is refused; carries which and why.
+    Login(String),
+    /// The login module's database could not be reached or schema `login` migrated.
+    LoginDatabase(LoginDatabaseError),
     /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
     /// used; carries a description.
     Spiffe(String),
@@ -280,6 +287,8 @@ impl fmt::Display for Error {
                  CODEHUB_BACKUP_DESTINATION"
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
+            Self::Login(reason) => write!(f, "the login module's settings are refused: {reason}"),
+            Self::LoginDatabase(error) => error.fmt(f),
             Self::Spiffe(description) => write!(
                 f,
                 "the runner API's SPIFFE mTLS (CODEHUB_SPIFFE_*) cannot be configured: \
@@ -384,15 +393,15 @@ fn verifier(
 /// The adapters the authorisation mode selects: the decision point, and where directory changes go.
 type Selected = (Arc<dyn AuthorisationDecision>, Arc<dyn DirectoryChanges>);
 
-/// The token client and the signer of its assertions, none where it authenticates by a secret.
-type TokenClientAndSigner = (Arc<TokenClient>, Option<Arc<dyn Signer>>);
+/// The token client and the signer of its assertions.
+type TokenClientAndSigner = (Arc<TokenClient>, Arc<dyn Signer>);
 
 /// Builds the token client the AuthZEN decision point and the garam directory changes share:
 /// garam binds each token to an organisation, so the changes are sent under the `grn` profile's
 /// clients (ADR 0043).
 ///
-/// Returns the signer of its assertions beside it, none where it authenticates by a secret, so
-/// that the role publishing the signer's keys shares it.
+/// Returns the signer of its assertions beside it, so that the role publishing the signer's keys
+/// shares it.
 fn token_client(
     token_endpoint: &str,
     audience: Option<String>,
@@ -400,32 +409,16 @@ fn token_client(
     ca: Option<&PinnedCa>,
     timeout: Duration,
 ) -> Result<TokenClientAndSigner, Error> {
-    let (authentication, signer) = match authentication {
-        ClientAuthentication::Secret {
-            client_id,
-            client_secret,
-        } => (
-            Authentication::ClientSecret {
-                client_id,
-                client_secret,
-            },
-            None,
-        ),
-        ClientAuthentication::Assertion {
-            client_id_template,
-            issuer,
-            signer,
-        } => {
-            let signer = signer_of(signer, timeout)?;
-            (
-                Authentication::PrivateKeyJwt {
-                    client_id_template,
-                    signer: Arc::clone(&signer),
-                    issuer,
-                },
-                Some(signer),
-            )
-        }
+    let ClientAuthentication {
+        client_id_template,
+        issuer,
+        signer,
+    } = authentication;
+    let signer = signer_of(signer, timeout)?;
+    let authentication = Authentication::PrivateKeyJwt {
+        client_id_template,
+        signer: Arc::clone(&signer),
+        issuer,
     };
     let tokens = TokenClient::new(token_endpoint, audience, authentication, ca, timeout)
         .map(Arc::new)
@@ -524,13 +517,13 @@ fn grn_decider(
 }
 
 /// Builds the AuthZEN decision point's adapter and where the directory changes go, and returns
-/// the signer of the token client's assertions where it has one.
+/// the signer of the token client's assertions.
 fn authzen(
     mode: AuthzenMode<'_>,
     audience: Option<String>,
     evaluations: bool,
     timeout: Duration,
-) -> Result<(Selected, Option<Arc<dyn Signer>>), Error> {
+) -> Result<(Selected, Arc<dyn Signer>), Error> {
     let (tokens, signer) = token_client(
         mode.token_endpoint,
         audience,
@@ -614,6 +607,8 @@ struct Http<'a> {
     backup: Option<&'a BackupOptions>,
     /// The collection's options, for the role that runs the background work.
     collection: Option<&'a CollectionOptions>,
+    /// The login module's settings, for `all`, which runs it where they are given (ADR 0108).
+    login: Option<&'a LoginOptions>,
     /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
     /// no user API.
     spiffe: SpiffeGrants,
@@ -635,7 +630,24 @@ pub async fn run(cli: Cli) -> Result<(), Error> {
 /// Runs `role` until it stops.
 async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
     match role {
-        Role::Migrate(options) => migrate(&options.database, &options.migration).await,
+        Role::Migrate(options) => {
+            migrate(&options.database, &options.migration).await?;
+            if options.login.login_issuer.is_some() {
+                login_role::migrate(migration_url(&options.database, &options.migration)).await?;
+            }
+            Ok(())
+        }
+        Role::Login(options) => {
+            let (listen, router) = login_role::server(&options.login, telemetry.scrape()).await?;
+            listen_and_serve(
+                listen,
+                router,
+                None,
+                Vec::new(),
+                login_role::SHUTDOWN_DEADLINE,
+            )
+            .await
+        }
         Role::Worker(options) => work(&options, telemetry).await,
         Role::Bundle(options) => bundle::run(&options).await,
         Role::Bucket(options) => match &options.command {
@@ -665,6 +677,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: None,
                 collection: None,
+                login: None,
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -693,6 +706,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: None,
                 backup: None,
                 collection: None,
+                login: None,
                 spiffe: SpiffeGrants::default(),
             })
             .await
@@ -725,6 +739,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 npm: Some(&options.npm),
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
+                login: Some(options.login.as_ref()),
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -735,6 +750,14 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
 /// Opens the pool `options` names.
 async fn connect(options: &DatabaseOptions) -> Result<Database, Error> {
     postgres::open(options, None).await
+}
+
+/// The URL migrations are applied through: the migration URL where one is given.
+fn migration_url<'a>(database: &'a DatabaseOptions, migration: &'a MigrationOptions) -> &'a str {
+    migration
+        .postgres_migrate_url
+        .as_deref()
+        .unwrap_or(&database.postgres_url)
 }
 
 /// Applies the migrations the database has not had.
@@ -1144,6 +1167,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         npm,
         backup,
         collection,
+        login,
         spiffe,
     } = http;
     let npm = npm
@@ -1197,9 +1221,17 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         Duration::from_secs(serving.identity.jwks_min_refetch_seconds),
         overload.identity_timeout(),
     )?;
+    let login = login.filter(|options| options.is_set());
     if let Some(migration) = migration {
         migrate(database_options, migration).await?;
+        if login.is_some() {
+            login_role::migrate(migration_url(database_options, migration)).await?;
+        }
     }
+    let login = match login {
+        Some(options) => Some(login_role::server(options, telemetry.scrape()).await?),
+        None => None,
+    };
     let database = postgres::open(database_options, read_url).await?;
     let _watching = Telemetry::watch(
         database.clone(),
@@ -1223,12 +1255,15 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
                 ),
                 None,
             ),
-            AuthorisationMode::Authzen(mode) => authzen(
-                *mode,
-                serving.client.authzen_audience.clone(),
-                serving.authorisation.authzen_evaluations,
-                timing.authzen_timeout(),
-            )?,
+            AuthorisationMode::Authzen(mode) => {
+                let (selected, signer) = authzen(
+                    *mode,
+                    serving.client.authzen_audience.clone(),
+                    serving.authorisation.authzen_evaluations,
+                    timing.authzen_timeout(),
+                )?;
+                (selected, Some(signer))
+            }
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
     // The grants the user API answers are signed for the address its clients reach the store at,
@@ -1464,6 +1499,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         _ => router,
     };
     let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
+    if let Some((login_listen, login_router)) = login {
+        background.push(serving_login(login_listen, login_router).await?);
+    }
     listen_and_serve(
         listen,
         router,
@@ -1472,6 +1510,25 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         timing.shutdown_deadline(),
     )
     .await
+}
+
+/// Binds `listen` and serves the login module's `router` there, as a background task of `all`,
+/// which stops with the process.
+async fn serving_login(listen: SocketAddr, router: axum::Router) -> Result<Background, Error> {
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|error| Error::Bind(listen, error))?;
+    let address = listener.local_addr().map_err(Error::Serve)?;
+    // Nowhere left to report a failed stderr write.
+    let _ = writeln!(
+        std::io::stderr(),
+        "codehub login module listening on {address}"
+    );
+    Ok(Box::pin(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            tracing::error!(%error, "the login module stopped serving");
+        }
+    }))
 }
 
 /// The runner API's mTLS listener, bound, and what it serves.

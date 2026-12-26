@@ -183,7 +183,7 @@ impl Garam {
     ///
     /// # Panics
     ///
-    /// Panics if the key set or the signing key cannot be read, or `openssl` cannot sign.
+    /// Panics if the key set or the signing key cannot be read.
     pub fn bot_token(&self, bot: &str, place: &str, expires_in: i64) -> String {
         let expires = now().checked_add_signed(expires_in).unwrap();
         self.signed(&json!({
@@ -198,7 +198,7 @@ impl Garam {
     ///
     /// # Panics
     ///
-    /// Panics if the key set or the signing key cannot be read, or `openssl` cannot sign.
+    /// Panics if the key set or the signing key cannot be read.
     pub fn bearer_token(&self, subject: &str, expires_in: i64) -> String {
         let expires = now().checked_add_signed(expires_in).unwrap();
         self.signed(&json!({
@@ -602,12 +602,9 @@ fn now() -> u64 {
 
 /// `n` random bytes in hex.
 fn rand_hex(n: usize) -> String {
-    let out = bounded("openssl")
-        .args(["rand", "-hex", &n.to_string()])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "openssl could not make random bytes");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    let mut bytes = vec![0u8; n];
+    aws_lc_rs::rand::fill(&mut bytes).unwrap();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The SHA-256 of `bytes` in hex.
@@ -622,21 +619,21 @@ fn hex_sha256(bytes: &[u8]) -> String {
         })
 }
 
-/// The RS256 signature of `input` by the private key in `key`.
+/// The RS256 signature of `input` by the PKCS#8 RSA key in the PEM file `key`.
 fn sign(key: &Path, input: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    let mut child = bounded("openssl")
-        .args(["dgst", "-sha256", "-sign"])
-        .arg(key)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "openssl could not sign");
-    out.stdout
+    use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+    let pem = std::fs::read_to_string(key).unwrap();
+    let pair =
+        RsaKeyPair::from_pkcs8(&rcgen::KeyPair::from_pem(&pem).unwrap().serialize_der()).unwrap();
+    let mut signature = vec![0; pair.public_modulus_len()];
+    pair.sign(
+        &RSA_PKCS1_SHA256,
+        &aws_lc_rs::rand::SystemRandom::new(),
+        input,
+        &mut signature,
+    )
+    .unwrap();
+    signature
 }
 
 /// A protobuf varint.

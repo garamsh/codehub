@@ -39,12 +39,11 @@ The hexagonal structure of the system: what the unit is, what may reference what
 - **The ledger is a crate of its own**, `crates/ledger` (ADR 0114): its domain ring under `src/domain/` and its port under `src/port/driven/`, naming no crate of another system. Its adapters are modules of `adapter-postgres` and `adapter-memory`. It has no use case yet, since nothing calls it.
 - **The runner's core is the crate `runner`** (`crates/runner`): its loop and its two ports, the job source and the executor driver, which name no server and no backend. The drivers are crates of their own beside it, `crates/driver-host` and `crates/driver-kubernetes` (issue #447 item 17), and the HTTP job source is in `codehub-runner`.
 - **The login module's hexagon** (ADR 0108): its inside is `crates/login`, with the provider's domain, ports and use cases under the concern `provider`, and its adapters are `crates/login-adapter-postgres` and `crates/login-adapter-memory`. None of them names `app` or a core adapter, and no crate of the core names them.
-- **The composition sites** are `crates/codehub/src/lib.rs` for the server, `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
+- **The composition sites** are `crates/codehub/src/lib.rs` for the server, with the login module's in `crates/codehub/src/login_role.rs` (its adapters `crates/login-adapter-http` and `crates/login-adapter-jwt` beside those above, sharing `jwt-signer` with the core), `crates/codehub-runner/src/lib.rs` for the runner and `crates/actions-to-checks/src/lib.rs` for the workflow converter (ADR 0104).
 
 ## Decided, not built
 
 - **The division by system and its test** (ADR 0114), and the ledger's use cases in `crates/ledger`.
-- **The login module's composition** (ADR 0108): its crates composed in the `codehub` package for its `login` role, sharing with the core only libraries that hold no internal type of either side, such as `jwt-signer`.
 
 ## Rationale
 
