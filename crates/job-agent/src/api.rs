@@ -7,11 +7,13 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobAcceptance, JobIdentityToken,
-    JobSecrets, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange,
-    RunStream, TransferGrant, Upload, UploadAcceptance, UploadGrants, accept_path, describe_path,
-    identity_token_path, result_path, secrets_path, uploads_path,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobAcceptance,
+    JobFileRegistration, JobIdentityToken, JobSecrets, JobUploads, ObjectCounts as WireObjects,
+    ProducedFile as WireProduced, RegisteredFile, RegisteredState, RunChange, RunStream,
+    TransferGrant, Upload, UploadAcceptance, UploadGrants, accept_path, describe_path, file_path,
+    files_path, identity_token_path, result_path, secrets_path, uploads_path,
 };
+use chunking::ChunkList;
 use reqwest::{Method, Response};
 use serde::Serialize;
 
@@ -44,6 +46,17 @@ const BATCH_LIMIT: usize = 200;
 /// How many bytes the objects of one batch hold at most; an object larger is a batch of its own.
 const BATCH_BYTES: u64 = 32 << 20;
 
+/// How many times a large file is registered, its missing chunks uploaded between, before the
+/// agent gives up.
+const REGISTER_TRIES: u32 = 4;
+
+/// How long the server holds each read of a registration that is pending, in seconds: within
+/// [`ENDING_TIMEOUT`].
+const REGISTERED_WAIT: u64 = 30;
+
+/// How many times a pending registration is read before the agent gives up: half an hour.
+const REGISTERED_READS: u32 = 60;
+
 /// How a call of the job API is made again where it failed in a way another attempt may not.
 #[derive(Clone, Copy)]
 enum Call {
@@ -65,6 +78,8 @@ pub(crate) enum ApiError {
     Malformed(String),
     /// The server did not accept the upload of the object at this address.
     Unaccepted(String),
+    /// The server refused, or did not name, the large file at this path, for this reason.
+    Unnamed(String, String),
 }
 
 impl fmt::Display for ApiError {
@@ -75,6 +90,9 @@ impl fmt::Display for ApiError {
             Self::Malformed(reason) => write!(f, "the answer is malformed: {reason}"),
             Self::Unaccepted(address) => {
                 write!(f, "the server did not accept the upload of {address}")
+            }
+            Self::Unnamed(path, reason) => {
+                write!(f, "the server did not name the large file {path}: {reason}")
             }
         }
     }
@@ -313,13 +331,14 @@ impl JobApi {
     /// has the server accept them (ADR 0113), one batch at a time ([`batches`]).
     async fn upload(&self, objects: &[Object<'_>]) -> Result<(), ApiError> {
         for batch in batches(objects) {
-            self.upload_batch(&batch).await?;
+            self.upload_batch(&batch, true).await?;
         }
         Ok(())
     }
 
-    /// Asks for grants for `batch`, uploads what is granted and has the server accept it.
-    async fn upload_batch(&self, batch: &[&Object<'_>]) -> Result<(), ApiError> {
+    /// Asks for grants for `batch`, uploads what is granted and, where `accepted`, has the server
+    /// accept it.
+    async fn upload_batch(&self, batch: &[&Object<'_>], accepted: bool) -> Result<(), ApiError> {
         let request = JobUploads {
             files: batch
                 .iter()
@@ -349,7 +368,84 @@ impl JobApi {
             self.put(&grant.grant, bytes).await?;
             uploads.push((grant.upload, grant.address));
         }
+        if !accepted {
+            return Ok(());
+        }
         self.accept(uploads).await
+    }
+
+    /// Registers `file`, a run's change above 8 MiB, uploading the chunks the server answers
+    /// missing, and waits until the server names it (ADR 0113 "Large files", ADR 0125).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unnamed`] where the server refuses the file or does not name it in time.
+    async fn register(&self, file: &ProducedFile, list: &ChunkList) -> Result<(), ApiError> {
+        let registration = JobFileRegistration {
+            size: list.size(),
+            chunks: list
+                .chunks()
+                .iter()
+                .map(|chunk| Upload {
+                    address: Address::new(chunk.digest).to_string(),
+                    size: u64::from(chunk.length),
+                })
+                .collect(),
+        };
+        let chunks = file.objects();
+        let unnamed = |reason: String| ApiError::Unnamed(file.path.to_string(), reason);
+        for _ in 0..REGISTER_TRIES {
+            let mut answer: RegisteredFile = self
+                .call(
+                    Method::POST,
+                    &files_path(self.job.value()),
+                    Call::Ending,
+                    Some(&registration),
+                )
+                .await?
+                .json()
+                .await
+                .map_err(|error| ApiError::Malformed(error.to_string()))?;
+            let mut reads = 0;
+            while answer.state == RegisteredState::Pending && reads < REGISTERED_READS {
+                answer = self
+                    .call(
+                        Method::GET,
+                        &file_path(self.job.value(), &answer.id, REGISTERED_WAIT),
+                        Call::Ending,
+                        None::<&()>,
+                    )
+                    .await?
+                    .json()
+                    .await
+                    .map_err(|error| ApiError::Malformed(error.to_string()))?;
+                reads += 1;
+            }
+            match answer.state {
+                RegisteredState::Accepted => return Ok(()),
+                RegisteredState::Refused => {
+                    return Err(unnamed(answer.reason.unwrap_or_default()));
+                }
+                RegisteredState::Pending => break,
+                RegisteredState::Missing => {
+                    let missing: Vec<&Object<'_>> = answer
+                        .missing
+                        .iter()
+                        .map(|wanted| {
+                            let wanted = address(wanted)?;
+                            chunks
+                                .iter()
+                                .find(|(address, _)| *address == wanted)
+                                .ok_or_else(|| unnamed(format!("{wanted} is no chunk of it")))
+                        })
+                        .collect::<Result<_, ApiError>>()?;
+                    for batch in batches_of(missing) {
+                        self.upload_batch(&batch, false).await?;
+                    }
+                }
+            }
+        }
+        Err(unnamed("it is not named yet".to_owned()))
     }
 
     /// Has the server accept `uploads`, each an upload's id with its object's address.
@@ -416,6 +512,9 @@ impl JobApi {
             ),
         };
         self.upload(&objects_of(&produced, run.as_ref())).await?;
+        for (file, list) in large_changes(run.as_ref()) {
+            self.register(file, list).await?;
+        }
         let outputs = produced_of(&produced.outputs);
         let caches = produced_of(&produced.caches);
         let path = result_path(self.job.value());
@@ -457,6 +556,11 @@ type Object<'a> = (Address, Cow<'a, [u8]>);
 /// `objects` once each by address, in batches of at most [`BATCH_LIMIT`] objects and
 /// [`BATCH_BYTES`]; an object larger than that is a batch of its own.
 fn batches<'o, 'a>(objects: &'o [Object<'a>]) -> Vec<Vec<&'o Object<'a>>> {
+    batches_of(objects.iter().collect())
+}
+
+/// [`batches`] of the objects `objects` refers to.
+fn batches_of<'o, 'a>(objects: Vec<&'o Object<'a>>) -> Vec<Vec<&'o Object<'a>>> {
     let mut seen = HashSet::new();
     let mut batches: Vec<Vec<&Object<'a>>> = Vec::new();
     let mut bytes = 0_u64;
@@ -521,14 +625,27 @@ fn change_of(change: &Change) -> RunChange {
     }
 }
 
-/// Every object a report names, with its bytes: a chunked file's chunks and their list.
+/// A run's changes above 8 MiB, each with its chunks: source, which the server names before the
+/// report may record it (ADR 0113 "Large files").
+fn large_changes(run: Option<&RunOutcome>) -> Vec<(&ProducedFile, &ChunkList)> {
+    run.iter()
+        .flat_map(|run| &run.changes)
+        .filter_map(|change| match change {
+            Change::Written(file) => file.list.as_ref().map(|list| (file, list)),
+            Change::Deleted(_) => None,
+        })
+        .collect()
+}
+
+/// Every object a report names that an acceptance takes, with its bytes: a chunked output's or
+/// cache file's chunks and their list, and a run's changes of at most 8 MiB.
 fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<Object<'a>> {
     let changed = run
         .iter()
         .flat_map(|run| &run.changes)
         .filter_map(|change| match change {
-            Change::Written(file) => Some(file),
-            Change::Deleted(_) => None,
+            Change::Written(file) if !file.chunked() => Some(file),
+            Change::Written(_) | Change::Deleted(_) => None,
         });
     let mut objects: Vec<Object<'a>> = produced
         .outputs

@@ -4,9 +4,10 @@
 
 use adapter_http::{
     AcceptRate, Admission, ApiState, InFlight, Limits, NpmRegistry, Pause, Publishing, Readiness,
-    RunnerSettings,
+    RunnerSettings, registration_body_bytes,
 };
 use adapter_memory::{MemoryIdentityTokenIssuance, MemoryRegistryTokenIssuance};
+use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -126,6 +127,8 @@ pub fn limits() -> Limits {
         in_flight: InFlight::new(NonZeroUsize::MIN.saturating_add(9_999)),
         request_timeout: Duration::from_secs(60),
         body_bytes: 1 << 20,
+        registrations: InFlight::new(NonZeroUsize::MIN),
+        registration_bytes: registration_body_bytes(DEFAULT_MAX_FILE_SIZE),
     }
 }
 

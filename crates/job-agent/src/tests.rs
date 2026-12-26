@@ -43,6 +43,9 @@ struct Stub {
     identity_status: Option<StatusCode>,
     /// Every identity token issued, with when.
     issued: Vec<(String, std::time::Instant)>,
+    /// How many registrations of large files were answered; the first is answered missing every
+    /// chunk, and each later one pending.
+    registrations: usize,
     /// Every request: its method, path and body.
     seen: Vec<(Method, String, Vec<u8>)>,
 }
@@ -156,6 +159,26 @@ async fn answer(
             };
             (StatusCode::OK, serde_json::to_vec(&answer).unwrap())
         }
+        ("POST", "/v1/job/7/uploads/files") => {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let chunks: Vec<Value> = request["chunks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|chunk| chunk["address"].clone())
+                .collect();
+            let answer = if stub.registrations == 0 {
+                json!({"id": "0".repeat(32), "state": "missing", "missing": chunks})
+            } else {
+                json!({"id": "0".repeat(32), "state": "pending", "missing": []})
+            };
+            stub.registrations += 1;
+            (StatusCode::OK, serde_json::to_vec(&answer).unwrap())
+        }
+        ("GET", file) if file.starts_with("/v1/job/7/uploads/files/") => {
+            let answer = json!({"id": "0".repeat(32), "state": "accepted", "missing": []});
+            (StatusCode::OK, serde_json::to_vec(&answer).unwrap())
+        }
         ("PUT", "/stored") => (StatusCode::OK, Vec::new()),
         ("POST", "/v1/job/7/result") => {
             if stub.failing_reports > 0 {
@@ -224,7 +247,11 @@ async fn serve(name: &str, command: &str) -> (Shared, Settings, PathBuf) {
         file: b"input bytes".to_vec(),
         ..Stub::default()
     }));
-    let app = Router::new().fallback(answer).with_state(stub.clone());
+    // A chunk of a large file is up to 8 MiB, above axum's default limit.
+    let app = Router::new()
+        .fallback(answer)
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(stub.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = scratch(name);
     std::fs::write(directory.join("token"), "job-token\n").unwrap();
@@ -710,4 +737,82 @@ async fn with_no_token_file_the_token_variable_is_used() {
             .unwrap_err()
             .contains("CODEHUB_JOB_TOKEN")
     );
+}
+
+#[tokio::test]
+async fn a_runs_large_change_is_registered_its_missing_chunks_uploaded_and_reported_once_named() {
+    let command = "head -c 9437184 /dev/urandom > big.bin";
+    let (stub, settings, directory) = serve("run-large", command).await;
+    {
+        let mut stub = stub.lock().unwrap();
+        let check = stub.description.clone();
+        stub.description = json!({
+            "base": check["base"],
+            "kind": "run",
+            "id": 7,
+            "command": command,
+            "timeout": 60,
+            "env": {"CODEHUB_ORGANISATION": "acme", "CODEHUB_DRAFT": "feature"},
+            "outputs": [],
+            "files": check["files"],
+            "add": ["big.bin"],
+            "caches": [],
+        });
+    }
+    assert_eq!(agent(&settings, QUICK).await, Ok(0));
+    let report = reported(&stub);
+    let change = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["path"] == "big.bin")
+        .unwrap()
+        .clone();
+    assert_eq!(change["chunked"], true, "{report}");
+    let registrations = requests(&stub, "POST", "/v1/job/7/uploads/files");
+    assert_eq!(registrations.len(), 2);
+    let registration: Value = serde_json::from_slice(&registrations[0]).unwrap();
+    let chunks: Vec<String> = registration["chunks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chunk| chunk["address"].as_str().unwrap().to_owned())
+        .collect();
+    // Each chunk is asked for a grant once the server misses it, and the list is never sent: the
+    // server writes it once it has named the file (ADR 0125).
+    let asked: Vec<String> = requests(&stub, "POST", "/v1/job/7/uploads")
+        .iter()
+        .flat_map(|body| {
+            let body: Value = serde_json::from_slice(body).unwrap();
+            body["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["address"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for chunk in &chunks {
+        assert!(asked.contains(chunk), "{chunk}");
+    }
+    assert!(!asked.contains(&change["address"].as_str().unwrap().to_owned()));
+    // The report waits for the server to name the file.
+    let order: Vec<String> = stub
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .map(|(method, path, _)| format!("{method} {path}"))
+        .filter(|seen| seen.contains("/uploads/files") || seen.ends_with("/result"))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "POST /v1/job/7/uploads/files",
+            "POST /v1/job/7/uploads/files",
+            "GET /v1/job/7/uploads/files/00000000000000000000000000000000",
+            "POST /v1/job/7/result",
+        ]
+    );
+    std::fs::remove_dir_all(directory).unwrap();
 }

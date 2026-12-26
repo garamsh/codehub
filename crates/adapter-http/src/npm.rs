@@ -12,19 +12,17 @@ use app::port::driven::registry::package_index::PackageIndexError;
 use app::port::driven::registry::package_tarballs::PackageTarballsError;
 use app::port::driving::registry::packages::{Packages, PackagesError, Packument};
 use axum::Json;
-use axum::body::{Body, HttpBody};
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Params};
+use crate::extract::{Authenticated, Params, read_up_to};
 use crate::problem::Problem;
 
 mod publication;
@@ -262,7 +260,9 @@ pub async fn publish(
         .publishing
         .enter(npm.caller.principal().id())
         .map_err(|refused| Problem::publishing(refused, PUBLISH_AGAIN_SECONDS).for_npm())?;
-    let bytes = read_up_to(request.into_body(), npm.registry.publish_limit).await?;
+    let bytes = read_up_to(request.into_body(), npm.registry.publish_limit)
+        .await
+        .map_err(Problem::for_npm)?;
     // The publication borrows from the bytes and owns only its manifest and its tarball, so the
     // bytes are dropped before it is stored.
     let publication = publication::parse(&name, &bytes)?;
@@ -273,26 +273,6 @@ pub async fn publish(
         .await
         .map_err(problem)?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": "created" }))).into_response())
-}
-
-/// The bytes of `body`, of at most `limit`, gathered into one buffer as they arrive: a body
-/// collected in pieces and then joined is held twice while it is joined.
-async fn read_up_to(body: Body, limit: usize) -> Result<Vec<u8>, Problem> {
-    let declared = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
-    if declared > limit {
-        return Err(Problem::payload_too_large().for_npm());
-    }
-    let mut bytes = Vec::with_capacity(declared);
-    let mut chunks = body.into_data_stream();
-    while let Some(chunk) = chunks.next().await {
-        let chunk =
-            chunk.map_err(|_| Problem::bad_request("the body could not be read").for_npm())?;
-        if chunk.len() > limit - bytes.len() {
-            return Err(Problem::payload_too_large().for_npm());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
 /// How long a publication refused its place is told to wait, in seconds.

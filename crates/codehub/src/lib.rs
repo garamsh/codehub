@@ -62,7 +62,8 @@ use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::collection::{CollectionPorts, Collections};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
-use app::use_case::source::upload::{SweepPorts, UploadSweep};
+use app::use_case::source::large_files::LargeFileNaming;
+use app::use_case::source::upload::{SweepPorts, UploadPorts, UploadSweep};
 use app::use_case::tenancy::backups::Backups;
 use app::use_case::tenancy::export_bundle::ExportError;
 use app::use_case::tenancy::import_bundle::ImportError;
@@ -926,6 +927,25 @@ fn sweeping_uploads(database: &Database, incoming: Arc<dyn IncomingUploads>) -> 
     Box::pin(async move { sweep.run().await })
 }
 
+/// The naming of files above 8 MiB that holders registered (ADR 0113 "Large files"), one at a
+/// time, as a background task.
+fn naming_large_files(
+    database: &Database,
+    objects: Arc<dyn ObjectStore>,
+    incoming: Arc<dyn IncomingUploads>,
+) -> Background {
+    let naming = LargeFileNaming {
+        ports: UploadPorts {
+            incoming,
+            objects,
+            marks: Arc::new(PostgresCollectionMarks::new(database)),
+            holds: Arc::new(PostgresContentHolds::new(database)),
+        },
+        environment: Arc::new(ServerEnvironment::new("large file naming")),
+    };
+    Box::pin(async move { naming.run().await })
+}
+
 /// The scheduled backups, as a background task.
 fn backing_up(backups: Backups<ServerEnvironment>) -> Background {
     Box::pin(async move { backups.run().await })
@@ -1085,6 +1105,11 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let incoming: Arc<dyn IncomingUploads> =
         Arc::new(object_store(&options.objects, &options.object_timeouts)?);
     background.push(sweeping_uploads(&database, Arc::clone(&incoming)));
+    background.push(naming_large_files(
+        &database,
+        objects.clone(),
+        Arc::clone(&incoming),
+    ));
     background.push(purging(
         &database,
         Purged {
@@ -1257,6 +1282,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let uploads = purge
         .as_ref()
         .map(|_| sweeping_uploads(&database, Arc::clone(&incoming)));
+    let naming = purge
+        .as_ref()
+        .map(|_| naming_large_files(&database, objects.clone(), Arc::clone(&incoming)));
     let (purge, purge_svid) = purge.map_or((None, None), |(options, removal)| {
         let (images, svid) =
             removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
@@ -1397,7 +1425,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             schema: Arc::new(database),
             objects: Some(probed),
         }),
-        limits: overload.limits(rate_allowance),
+        limits: overload.limits(rate_allowance, object_options.max_file_size),
         npm,
         public_url,
     };
@@ -1417,6 +1445,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(uploads);
+            background.extend(naming);
             background.extend(purge);
             background.extend(purge_svid.map(mtls::reloading));
             background.extend(backups);

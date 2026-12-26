@@ -70,6 +70,8 @@ fn limits(
         in_flight: InFlight::new(NonZeroUsize::new(max_in_flight).unwrap()),
         request_timeout,
         body_bytes,
+        registrations: InFlight::new(NonZeroUsize::MIN),
+        registration_bytes: body_bytes,
     }
 }
 

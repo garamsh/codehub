@@ -137,13 +137,17 @@ async fn hold_edits<H: Deployment>(
 }
 
 /// Writes that `held_by` holds `file`'s content, and each chunk its list names, as an acceptance
-/// of their uploads does (ADR 0113).
+/// of their uploads does (ADR 0113); a chunked file's it registers too, and has the `worker` name
+/// (ADR 0125).
 async fn hold_file<H: Deployment>(repo: &Repo<'_, H>, held_by: &HeldBy, file: &File) {
     repo.hold(held_by, file.content).await;
     let list = repo.harness.objects().get(repo.id, file.content).await;
     let chunks = list.ok().and_then(|list| ChunkList::decode(&list).ok());
     for chunk in chunks.iter().flat_map(ChunkList::chunks) {
         repo.hold(held_by, Address::from_digest(chunk.digest)).await;
+    }
+    if let (true, Some(list)) = (file.chunked, chunks) {
+        repo.register(held_by, list).await;
     }
 }
 

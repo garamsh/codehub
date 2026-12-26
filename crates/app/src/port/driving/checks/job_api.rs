@@ -9,10 +9,11 @@ use crate::domain::checks::run::{ObjectCounts, Run, RunStream};
 use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::changeset::Change;
 use crate::domain::source::path::Path;
-use crate::domain::source::upload::UploadId;
+use crate::domain::source::upload::{RegisteredFileId, UploadId};
+use crate::port::driven::source::content_holds::Registered;
 use crate::port::driving::checks::job_files::{ClaimedCache, ClaimedFile};
 use crate::port::driving::checks::jobs::JobsError;
-use crate::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
+use crate::port::driving::source::upload::{Acceptance, Registering, Upload, UploadAnswer};
 
 /// What a job's agent asks of the application. Each operation is refused with
 /// [`JobsError::TokenRefused`] unless `token` is the one the claim now holding `job` issued, and
@@ -70,6 +71,38 @@ pub trait JobApi: Send + Sync {
         uploads: Vec<UploadId>,
         now: i64,
     ) -> Result<Vec<(UploadId, Acceptance)>, JobsError>;
+
+    /// Registers for the job the file above 8 MiB that `file` describes, and answers its id and
+    /// where it stands; registered again, the same file has the same id (ADR 0113 "Large files",
+    /// ADR 0125). Each chunk must be held by the job, uploaded for it under a grant that still
+    /// stands, or have been sent to it; otherwise it is answered missing. The `worker` then names
+    /// the file, and only then may a run's report record it.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says, and [`JobsError::Uploads`] where the file
+    /// exceeds the largest the server takes.
+    async fn register_file(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        file: Registering,
+        now: i64,
+    ) -> Result<(RegisteredFileId, Registered), JobsError>;
+
+    /// Where the file `id`, which the job registered, stands; `None` where it registered none of
+    /// that id, whether or not another did.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says.
+    async fn registered_file(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        id: RegisteredFileId,
+        now: i64,
+    ) -> Result<Option<Registered>, JobsError>;
 
     /// Ends the job as `report` says; the token is refused from then on.
     ///

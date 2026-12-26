@@ -13,7 +13,10 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 
-use adapter_http::{AcceptRate, Admission, ApiState, InFlight, Limits, Pause, RunnerSettings};
+use adapter_http::{
+    AcceptRate, Admission, ApiState, InFlight, Limits, Pause, RunnerSettings,
+    registration_body_bytes,
+};
 use adapter_oidc::OidcIdentityVerification;
 use adapter_s3::{S3ObjectStore, Timeouts};
 use app::domain::access::actor::{Act, ActEntry};
@@ -30,8 +33,11 @@ use app::port::driven::source::changeset_log::ChangesetLog;
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::port::driving::access::authentication::Authentication;
 use app::port::driving::access::members::Members;
+use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::use_case::source::large_files::LargeFileNaming;
+use app::use_case::source::upload::UploadPorts;
 use serde_json::json;
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, RealTime};
 use test_support::{MemoryDeployment, Taught};
 
 pub use test_support::{ChUser, Run, env, unique};
@@ -132,7 +138,24 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
     let mut assembly = stores.assembly();
     let objects = Arc::new(objects());
     assembly.objects = objects.clone();
-    assembly.incoming = objects;
+    assembly.incoming = objects.clone();
+    // The `worker`'s naming of large files, which a server deployed beside a worker has.
+    let naming = LargeFileNaming {
+        ports: UploadPorts {
+            incoming: objects.clone(),
+            objects,
+            marks: assembly.marks.clone(),
+            holds: assembly.holds.clone(),
+        },
+        environment: Arc::new(RealTime),
+    };
+    tokio::spawn(async move {
+        loop {
+            if !naming.step().await.unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    });
     assembly.identity = identity;
     assembly.max_upload_size = MAX_UPLOAD_SIZE;
     let router = adapter_http::router(ApiState {
@@ -164,6 +187,8 @@ async fn bind(stores: Arc<Stores>, identity: Arc<dyn IdentityVerification>) -> S
             in_flight: InFlight::new(NonZeroUsize::MIN.saturating_add(9_999)),
             request_timeout: Duration::from_secs(60),
             body_bytes: 1 << 20,
+            registrations: InFlight::new(NonZeroUsize::MIN),
+            registration_bytes: registration_body_bytes(DEFAULT_MAX_FILE_SIZE),
         },
         npm: None,
         public_url: None,

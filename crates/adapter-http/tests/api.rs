@@ -3161,3 +3161,212 @@ async fn hands_a_check_job_its_secrets_uncached_and_refuses_a_run() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(!refused.body.to_string().contains("deploy-value"));
 }
+
+/// `count` chunks of 512 KiB as a registration lists them, with the size they add up to.
+#[cfg(test)]
+fn registered_chunks(count: usize, seed: u8) -> (Vec<Vec<u8>>, Value, u64) {
+    let chunks: Vec<Vec<u8>> = (0..count)
+        .map(|index| vec![seed.wrapping_add(u8::try_from(index % 251).unwrap()); 512 * 1024])
+        .collect();
+    let listed: Vec<Value> = chunks
+        .iter()
+        .map(|chunk| json!({"address": Address::of(chunk).to_string(), "size": chunk.len()}))
+        .collect();
+    let size = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+    (chunks, Value::Array(listed), size)
+}
+
+#[tokio::test]
+async fn answers_another_principals_registered_file_as_one_that_never_was() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "bob", "member").await;
+    grant(&api, Method::PUT, &ada, "bob", "").await;
+    let (_, chunks, size) = registered_chunks(17, 1);
+    let registered = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads/files",
+            &ada,
+            json!({"draft": "work", "path": "big.bin", "size": size, "chunks": chunks}),
+        )
+        .await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    assert_eq!(registered.body["state"], "missing");
+    let id = registered.body["id"].as_str().unwrap();
+    let file = format!("/v1/orgs/acme/repos/app/uploads/files/{id}");
+
+    let others = api.get(&file, &bob).await;
+    let never = api
+        .get(
+            &format!("/v1/orgs/acme/repos/app/uploads/files/{}", "0".repeat(32)),
+            &bob,
+        )
+        .await;
+    assert_eq!(others.status, StatusCode::NOT_FOUND, "{}", others.body);
+    assert_eq!(others.body["detail"], never.body["detail"]);
+    // The control: the registrant reads it, by the same id as registering it again answers.
+    let own = api.get(&file, &ada).await;
+    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+    assert_eq!(own.body["state"], "missing");
+    let again = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads/files",
+            &ada,
+            json!({"draft": "work", "path": "big.bin", "size": size, "chunks": chunks}),
+        )
+        .await;
+    assert_eq!(again.body["id"], id);
+}
+
+#[tokio::test]
+async fn reads_a_registration_past_the_body_limit_only_for_a_caller_who_may_draft() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let carol = api.token("carol");
+    api.repository(&ada, "acme").await;
+    add_member(&api, &ada, "acme", "carol", "member").await;
+    // About 2 MiB of chunks, above the 1 MiB the settings let other bodies hold. None was
+    // uploaded, so none needs bytes.
+    let chunks: Vec<Value> = (0_u32..24_000)
+        .map(|index| {
+            let address = Address::of(&index.to_be_bytes()).to_string();
+            json!({"address": address, "size": 512 * 1024})
+        })
+        .collect();
+    let size = 24_000 * 512 * 1024_u64;
+    let body = json!({"draft": "work", "path": "big.bin", "size": size, "chunks": chunks});
+    assert!(serde_json::to_vec(&body).unwrap().len() > 1 << 21);
+
+    let read = api
+        .post("/v1/orgs/acme/repos/app/uploads/files", &ada, body)
+        .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert_eq!(read.body["state"], "missing");
+    // Carol may read nothing here, so a body larger than any registration takes is not read: the
+    // answer is the repository's 404, not 413.
+    let larger: Vec<Value> = (0_u32..200_000)
+        .map(|index| {
+            let address = Address::of(&index.to_be_bytes()).to_string();
+            json!({"address": address, "size": 512 * 1024})
+        })
+        .collect();
+    let larger = json!({"draft": "work", "path": "big.bin", "size": 1, "chunks": larger});
+    assert!(
+        serde_json::to_vec(&larger).unwrap().len()
+            > adapter_http::registration_body_bytes(
+                app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE
+            )
+    );
+    let too_large = api
+        .post(
+            "/v1/orgs/acme/repos/app/uploads/files",
+            &ada,
+            larger.clone(),
+        )
+        .await;
+    assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let unread = api
+        .post("/v1/orgs/acme/repos/app/uploads/files", &carol, larger)
+        .await;
+    assert_eq!(unread.status, StatusCode::NOT_FOUND, "{}", unread.body);
+}
+
+#[tokio::test]
+async fn records_a_runs_large_change_only_once_the_worker_has_named_it_for_the_run() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let runner = register_runner(&api, &ada, "bot", &[]).await;
+    api.stage(&ada, "acme", "work", "src/a.txt", "a\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make", "add": ["big.bin"]}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let (id, token) = claim_with_token(&api, &runner).await;
+    let repository = api.repository_id("acme").await;
+    let (bytes, chunks, size) = registered_chunks(17, 3);
+    let list = chunking::ChunkList::new(
+        bytes
+            .iter()
+            .map(|chunk| chunking::Chunk {
+                length: u32::try_from(chunk.len()).unwrap(),
+                digest: *Address::of(chunk).digest(),
+            })
+            .collect(),
+    )
+    .unwrap();
+    let list_address = Address::of(&list.encode()).to_string();
+    // The chunks and the list accepted as content, as an earlier agent did.
+    for content in bytes.iter().chain([&list.encode()]) {
+        let address = Address::of(content).to_string();
+        let granted = api
+            .post(
+                &format!("/v1/job/{id}/uploads"),
+                &token,
+                json!({"files": [{"address": address, "size": content.len()}]}),
+            )
+            .await;
+        let upload: UploadId = granted.body["grants"][0]["upload"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        api.stores
+            .objects
+            .arrive(repository, upload, content.clone());
+        api.post(
+            &format!("/v1/job/{id}/uploads/accept"),
+            &token,
+            json!({"uploads": [upload.to_string()]}),
+        )
+        .await;
+    }
+    let mut report = run_report(json!([
+        {"path": "big.bin", "kind": "regular", "address": list_address, "chunked": true},
+    ]));
+    report["end"] = json!({"kind": "exited", "code": 0});
+    let result = format!("/v1/job/{id}/result");
+
+    let unnamed = api.post(&result, &token, report.clone()).await;
+    assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{}", unnamed.body);
+    let registered = api
+        .post(
+            &format!("/v1/job/{id}/uploads/files"),
+            &token,
+            json!({"size": size, "chunks": chunks}),
+        )
+        .await;
+    assert_eq!(registered.body["state"], "pending", "{}", registered.body);
+    let naming = app::use_case::source::large_files::LargeFileNaming {
+        ports: app::use_case::source::upload::UploadPorts {
+            incoming: api.stores.objects.clone(),
+            objects: api.stores.objects.clone(),
+            marks: api.stores.marks.clone(),
+            holds: api.stores.holds.clone(),
+        },
+        environment: Arc::new(test_support::contract::RealTime),
+    };
+    assert!(naming.step().await.unwrap());
+    let file = format!(
+        "/v1/job/{id}/uploads/files/{}",
+        registered.body["id"].as_str().unwrap()
+    );
+    let named = api.get(&file, &token).await;
+    assert_eq!(named.body["state"], "accepted", "{}", named.body);
+
+    // The control: the same report, once the file is named.
+    let reported = api.post(&result, &token, report).await;
+    assert_eq!(reported.status, StatusCode::NO_CONTENT, "{}", reported.body);
+    let ended = api.get(&format!("{RUNS}/runs/{id}"), &ada).await;
+    assert_eq!(
+        ended.body["result"]["write_back"]["outcome"], "written",
+        "{}",
+        ended.body
+    );
+}

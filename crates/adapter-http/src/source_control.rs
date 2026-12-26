@@ -1,26 +1,30 @@
 //! Source control: upload grants, staging, landing, reading, history and blame.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
 use app::domain::source::draft::Precondition;
 use app::domain::source::file::{File, FileKind};
-use app::domain::source::upload::UploadId;
+use app::domain::source::path::Path;
+use app::domain::source::upload::{RegisteredFileId, UploadId};
 use app::domain::tenancy::repository::RepositoryId;
+use app::port::driven::source::content_holds::Registered;
 use app::port::driven::source::object_store::{Grant, GrantMethod};
 use app::port::driving::source::chunk_download::ChunkDownload;
 use app::port::driving::source::source_control::{FileBlame, Landing, Walk};
-use app::port::driving::source::upload::{Acceptance, Upload, UploadAnswer};
+use app::port::driving::source::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use axum::Json;
+use axum::extract::Request;
 use axum::extract::State;
 use axum::http::StatusCode;
+use chunking::{Chunk, ChunkList};
 use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Body, Params, Queried, find, parse};
+use crate::extract::{Authenticated, Body, Params, Queried, find, parse, read_up_to};
 use crate::overload::Accepter;
 use crate::problem::{Problem, UPGRADE};
 
@@ -551,4 +555,199 @@ pub async fn blame(
         )
         .await?;
     Ok(Json(blame.into()))
+}
+
+/// A file above 8 MiB a holder registers (ADR 0113 "Large files", ADR 0125): its size and its
+/// chunks in file order, and, from a draft, the draft and the path it is to be recorded at.
+#[derive(Deserialize)]
+pub struct FileRegistrationBody {
+    #[serde(default)]
+    draft: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    size: u64,
+    chunks: Vec<UploadBody>,
+}
+
+impl FileRegistrationBody {
+    /// The body of `bytes`.
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self, Problem> {
+        serde_json::from_slice(bytes).map_err(|error| {
+            Problem::bad_request(format!("the registration is malformed: {error}"))
+        })
+    }
+
+    /// The file it registers.
+    pub(crate) fn file(&self) -> Result<Registering, Problem> {
+        let chunks = self
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let address: Address = parse("chunk address", &chunk.address)?;
+                let length = u32::try_from(chunk.size).map_err(|_| {
+                    Problem::bad_request(format!("chunk {address} is larger than a chunk can be"))
+                })?;
+                Ok(Chunk {
+                    length,
+                    digest: *address.digest(),
+                })
+            })
+            .collect::<Result<Vec<_>, Problem>>()?;
+        let list = ChunkList::new(chunks).map_err(|error| {
+            Problem::bad_request(format!("the chunks are no chunk list: {error}"))
+        })?;
+        Ok(Registering {
+            list,
+            size: self.size,
+        })
+    }
+}
+
+/// Where a registered file stands.
+#[derive(Serialize)]
+pub struct RegisteredFileBody {
+    id: String,
+    state: &'static str,
+    missing: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl RegisteredFileBody {
+    pub(crate) fn new(id: RegisteredFileId, registered: Registered) -> Self {
+        let (state, missing, reason) = match registered {
+            Registered::Pending => ("pending", Vec::new(), None),
+            Registered::Missing(missing) => (
+                "missing",
+                missing.iter().map(ToString::to_string).collect(),
+                None,
+            ),
+            Registered::Refused(reason) => ("refused", Vec::new(), Some(reason)),
+            Registered::Named(_) => ("accepted", Vec::new(), None),
+        };
+        Self {
+            id: id.to_string(),
+            state,
+            missing,
+            reason,
+        }
+    }
+}
+
+/// How long a file's registration is waited for, at most, in seconds.
+pub(crate) const MAX_WAIT: u64 = 60;
+
+/// How long a registration refused a place is told to wait, in seconds.
+const REGISTER_AGAIN_SECONDS: u64 = 5;
+
+/// The place to read a registration's body in, or 503 with `Retry-After` where none is free.
+pub(crate) fn registration_place(ports: &ApiState) -> Result<crate::overload::Slot<'_>, Problem> {
+    ports
+        .limits
+        .registrations
+        .enter()
+        .ok_or_else(|| Problem::overloaded(REGISTER_AGAIN_SECONDS))
+}
+
+/// Asks `registered` again, every `ports`' retry interval, until it is no longer pending or
+/// `wait` seconds have passed, and answers it; `None` is 404.
+pub(crate) async fn waiting<F, Fut, E>(
+    ports: &ApiState,
+    id: RegisteredFileId,
+    wait: u64,
+    registered: F,
+) -> Result<Json<RegisteredFileBody>, Problem>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<Option<Registered>, E>>,
+    Problem: From<E>,
+{
+    if wait > MAX_WAIT {
+        return Err(Problem::bad_request(format!(
+            "wait is at most {MAX_WAIT} seconds"
+        )));
+    }
+    let hold = Duration::from_secs(wait);
+    let mut waited = Duration::ZERO;
+    loop {
+        let Some(state) = registered().await? else {
+            return Err(Problem::not_found("no such registered file"));
+        };
+        let remaining = hold.saturating_sub(waited);
+        if state != Registered::Pending || remaining.is_zero() {
+            return Ok(Json(RegisteredFileBody::new(id, state)));
+        }
+        let step = ports
+            .settings
+            .retry_interval
+            .max(Duration::from_millis(1))
+            .min(remaining);
+        (ports.settings.pause)(step).await;
+        waited += step;
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileWaitQuery {
+    wait: Option<u64>,
+}
+
+impl FileWaitQuery {
+    pub(crate) fn wait(&self) -> u64 {
+        self.wait.unwrap_or(0)
+    }
+}
+
+/// `POST /v1/orgs/{org}/repos/{repo}/uploads/files`: registers a file above 8 MiB for a draft. The
+/// body is read only for a caller that may draft here, in a place of its own.
+pub async fn register_file(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+    request: Request,
+) -> Result<Json<RegisteredFileBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    ports
+        .source_control
+        .may_register_files(&caller, repository)
+        .await?;
+    let _place = registration_place(&ports)?;
+    let bytes = read_up_to(request.into_body(), ports.limits.registration_bytes).await?;
+    let body = FileRegistrationBody::read(&bytes)?;
+    drop(bytes);
+    let (Some(draft), Some(path)) = (&body.draft, &body.path) else {
+        return Err(Problem::bad_request(
+            "a draft's registration names its draft and path",
+        ));
+    };
+    let draft = parse("draft name", draft)?;
+    let path: Path = parse("path", path)?;
+    let file = body.file()?;
+    drop(body);
+    let (id, registered) = ports
+        .source_control
+        .register_file(&caller, repository, &draft, path, file, now())
+        .await?;
+    Ok(Json(RegisteredFileBody::new(id, registered)))
+}
+
+/// `GET /v1/orgs/{org}/repos/{repo}/uploads/files/{id}`: where a file the caller registered for a
+/// draft stands, waiting up to `wait` seconds while it is pending. Another's is 404, as one that
+/// never was.
+pub async fn registered_file(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository, id)): Params<(String, String, String)>,
+    Queried(query): Queried<FileWaitQuery>,
+) -> Result<Json<RegisteredFileBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let Ok(id) = id.parse::<RegisteredFileId>() else {
+        return Err(Problem::not_found("no such registered file"));
+    };
+    waiting(&ports, id, query.wait(), || {
+        ports
+            .source_control
+            .registered_file(&caller, repository, id)
+    })
+    .await
 }

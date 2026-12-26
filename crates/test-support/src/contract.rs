@@ -20,6 +20,7 @@ pub mod identity_tokens;
 pub mod job_api;
 pub mod job_queue;
 pub mod landing;
+pub mod large_files;
 pub mod ledger;
 mod merged;
 pub mod npm;
@@ -40,6 +41,7 @@ pub mod secrets;
 pub mod uploads;
 pub mod workspace;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -76,6 +78,7 @@ use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::collection_marks::CollectionMarks;
 use app::port::driven::source::content_holds::ContentHolds;
+use app::port::driven::source::content_holds::Registered;
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::draft_store::DraftStore;
 use app::port::driven::source::object_store::ObjectStore;
@@ -89,6 +92,7 @@ use app::port::driving::access::authentication::Authentication;
 use app::port::driving::source::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::port::driving::source::source_control::Landing;
 use app::port::driving::source::source_control::{SourceControl, SourceControlError};
+use app::port::driving::source::upload::Registering;
 use app::port::driving::tenancy::repositories::Repositories;
 use app::use_case::access::administration::Administration;
 use app::use_case::access::authentication::AuthenticationService;
@@ -98,9 +102,12 @@ use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::registry::packages::{PackagesAdapters, PackagesService};
 use app::use_case::source::expiry::{ExpiryAdapters, WorkspaceExpiry};
 use app::use_case::source::landing_attempts::LandingAttempts;
+use app::use_case::source::large_files::{LargeFileNaming, register, registered};
 use app::use_case::source::source_control::{SourceControlAdapters, SourceControlService};
+use app::use_case::source::upload::UploadPorts;
 use app::use_case::tenancy::relay::{Delivery, DirectoryRelay};
 use app::use_case::tenancy::repositories::RepositoriesService;
+use chunking::ChunkList;
 
 use self::runner_deployment::LEASE;
 
@@ -632,6 +639,39 @@ impl<H: Deployment> Repo<'_, H> {
     /// Stands in for the job or run `job` uploading `content` and the server accepting it.
     pub async fn upload_for_job(&self, job: u64, content: &str) -> Address {
         self.upload_by(&HeldBy::Job(JobId::new(job)), content).await
+    }
+
+    /// Registers for `held_by` the file of chunks `list`, which it holds, and has the `worker` name
+    /// it and every other file pending (ADR 0125); answers where it stands then.
+    pub async fn register(&self, held_by: &HeldBy, list: ChunkList) -> Registered {
+        let ports = UploadPorts {
+            incoming: self.harness.objects().clone(),
+            objects: self.harness.objects().clone(),
+            marks: self.harness.marks().clone(),
+            holds: self.harness.holds().clone(),
+        };
+        let size = list.size();
+        let (id, _) = register(
+            &ports,
+            self.id,
+            held_by,
+            &BTreeSet::new(),
+            Registering { list, size },
+            DEFAULT_MAX_FILE_SIZE,
+            0,
+        )
+        .await
+        .unwrap();
+        let naming = LargeFileNaming {
+            ports: ports.clone(),
+            environment: Arc::new(At(0)),
+        };
+        while naming.step().await.unwrap() {}
+        let holder = |registrant: &HeldBy| registrant == held_by;
+        registered(&ports, self.id, holder, id)
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// Writes that `held_by` holds `address`, as an acceptance of its upload does.

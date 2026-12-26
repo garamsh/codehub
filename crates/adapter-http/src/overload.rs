@@ -46,8 +46,27 @@ pub struct Limits {
     pub in_flight: InFlight,
     /// How long a request may take, `OWN_BOUND` routes aside.
     pub request_timeout: Duration,
-    /// The largest request body the server reads, in bytes.
+    /// The largest request body the server reads, in bytes, the registration of a large file
+    /// aside.
     pub body_bytes: usize,
+    /// Counts the registrations of large files whose bodies are being read (ADR 0125).
+    pub registrations: InFlight,
+    /// The largest body of a registration of a large file, in bytes:
+    /// [`registration_body_bytes`] of the largest file the server takes.
+    pub registration_bytes: usize,
+}
+
+/// The largest body of a registration of a file of at most `max_file_size` bytes: one entry for
+/// each of the most chunks such a file has, and room for its draft and path, each written in the
+/// longest form JSON gives them.
+#[must_use]
+pub fn registration_body_bytes(max_file_size: u64) -> usize {
+    /// `{"address":"sha256:<64 hex>","size":<at most 7 digits>},` with room to spare.
+    const ENTRY: u64 = 128;
+    /// The draft, the path and the size, each character of a 4,095-byte path escaped.
+    const REST: u64 = 64 * 1024;
+    let chunks = (max_file_size / u64::from(chunking::MIN_CHUNK)).saturating_add(1);
+    usize::try_from(chunks.saturating_mul(ENTRY).saturating_add(REST)).unwrap_or(usize::MAX)
 }
 
 /// A token bucket per key, a principal by default, kept in this process only.

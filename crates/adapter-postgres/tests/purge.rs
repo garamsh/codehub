@@ -195,6 +195,8 @@ const ROWS: &str = "
     insert into upload_grants (repository, id, principal, draft, address, size, expires_at)
         select $r, decode(repeat('01', 16), 'hex'), principal, 'd', $h, 1, 0 from members;
     insert into content_holds (repository, job, address, accepted_at) values ($r, 7, $h, 0);
+    insert into chunked_files (repository, id, job, list, chunks, registered_at)
+        values ($r, decode(repeat('02', 16), 'hex'), 7, $h, '', 0);
 ";
 
 /// The tables that name a repository, each with how many rows it holds for `repository`. A table
