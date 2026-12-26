@@ -3,13 +3,16 @@
 //!
 //! The content is read as `git_parse_source` in Git's `config.c` reads a config file held in
 //! memory, and each `submodule.<name>.<key>` is checked as `fsck_gitmodules_fn` in `fsck.c` checks
-//! it. The ADR names the errors of Git 2.56.1, whose checks live in `submodule-config.c`. A URL
-//! that Git 2.43.0 refuses and 2.56.1 takes is refused too, so that a clone by either takes what
-//! is recorded; the values 2.43.0 reads differ only in the spaces inside them, which change no
-//! verdict.
+//! it. The ADR names the errors of Git 2.56.1, whose checks live in `submodule-config.c`. The URL
+//! rules are those of the two Gits compared, 2.43.0 and 2.56.1: a URL that Git 2.43.0 refuses and
+//! 2.56.1 takes is refused too, so that a clone by either takes what is recorded; the values
+//! 2.43.0 reads differ only in the spaces inside them, which change no verdict.
 //!
 //! `fsck` reports a `.gitmodules` it cannot read (`gitmodulesParse`) without calling it an error;
-//! recording refuses it.
+//! recording refuses it, naming the line it could not read.
+//!
+//! These rules hold what a caller records or changes, through [`crate::check_record`]; what an
+//! imported repository already holds is kept as it is, and nothing applies them to it.
 
 use crate::RecordError;
 
@@ -22,8 +25,10 @@ use crate::RecordError;
 pub(crate) fn check(content: &[u8]) -> Result<(), RecordError> {
     // Where `char` is signed, as on x86-64, `config_buf_fgetc` returns the byte 0xff as EOF and
     // Git stops reading there; where it is unsigned, Git reads on.
-    if content.contains(&0xff) {
-        return Err(RecordError::GitmodulesParse);
+    if let Some(at) = content.iter().position(|byte| *byte == 0xff) {
+        let before = content.get(..at).unwrap_or_default();
+        let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
+        return Err(RecordError::GitmodulesParse { line });
     }
     check_entries(content)
 }
@@ -38,6 +43,8 @@ fn check_entries(content: &[u8]) -> Result<(), RecordError> {
     let mut source = Source {
         rest: content,
         eof: false,
+        line: 1,
+        ended_line: false,
     };
     let mut var = Vec::new();
     let mut base_len = 0;
@@ -62,14 +69,14 @@ fn check_entries(content: &[u8]) -> Result<(), RecordError> {
             var.clear();
             source.base_var(&mut var)?;
             if var.is_empty() {
-                return Err(RecordError::GitmodulesParse);
+                return Err(source.unreadable());
             }
             var.push(b'.');
             base_len = var.len();
             continue;
         }
         if !c.is_ascii_alphabetic() {
-            return Err(RecordError::GitmodulesParse);
+            return Err(source.unreadable());
         }
         var.truncate(base_len);
         var.push(c.to_ascii_lowercase());
@@ -83,11 +90,19 @@ struct Source<'a> {
     rest: &'a [u8],
     /// The end has been read.
     eof: bool,
+    /// The line, counted from 1, of the byte read last; the end is on the last line.
+    line: usize,
+    /// The byte read last was a newline, so the next starts a line.
+    ended_line: bool,
 }
 
 impl Source<'_> {
     /// The next byte, `\r\n` read as `\n` and the end as `\n` (`get_next_char`).
     fn next(&mut self) -> u8 {
+        if self.ended_line {
+            self.line += 1;
+            self.ended_line = false;
+        }
         let Some((&c, rest)) = self.rest.split_first() else {
             self.eof = true;
             return b'\n';
@@ -97,9 +112,20 @@ impl Source<'_> {
             && let Some((b'\n', rest)) = self.rest.split_first()
         {
             self.rest = rest;
-            return b'\n';
+        } else if c != b'\n' {
+            return c;
         }
-        c
+        self.ended_line = true;
+        b'\n'
+    }
+
+    /// The refusal of content Git cannot read, at the line of the byte read last. Git's own
+    /// message (`bad config line`) counts one line more where a section header is not closed and
+    /// that byte is the end of the content after `[` and before any space, or the newline or end
+    /// in place of the `]` after a subsection: `get_next_char` has counted the next line there,
+    /// and only its callers' other failures take it back.
+    fn unreadable(&self) -> RecordError {
+        RecordError::GitmodulesParse { line: self.line }
     }
 
     /// Reads a section header after its `[` into `name`, lowered but for a quoted subsection
@@ -108,7 +134,7 @@ impl Source<'_> {
         loop {
             let c = self.next();
             if self.eof {
-                return Err(RecordError::GitmodulesParse);
+                return Err(self.unreadable());
             }
             if c == b']' {
                 return Ok(());
@@ -117,7 +143,7 @@ impl Source<'_> {
                 return self.extended_base_var(name, c);
             }
             if !is_key_char(c) && c != b'.' {
-                return Err(RecordError::GitmodulesParse);
+                return Err(self.unreadable());
             }
             name.push(c.to_ascii_lowercase());
         }
@@ -129,18 +155,18 @@ impl Source<'_> {
         let mut c = space;
         while is_space(c) {
             if c == b'\n' {
-                return Err(RecordError::GitmodulesParse);
+                return Err(self.unreadable());
             }
             c = self.next();
         }
         if c != b'"' {
-            return Err(RecordError::GitmodulesParse);
+            return Err(self.unreadable());
         }
         name.push(b'.');
         loop {
             let mut c = self.next();
             if c == b'\n' {
-                return Err(RecordError::GitmodulesParse);
+                return Err(self.unreadable());
             }
             if c == b'"' {
                 break;
@@ -148,13 +174,13 @@ impl Source<'_> {
             if c == b'\\' {
                 c = self.next();
                 if c == b'\n' {
-                    return Err(RecordError::GitmodulesParse);
+                    return Err(self.unreadable());
                 }
             }
             name.push(c);
         }
         if self.next() != b']' {
-            return Err(RecordError::GitmodulesParse);
+            return Err(self.unreadable());
         }
         Ok(())
     }
@@ -177,7 +203,7 @@ impl Source<'_> {
             return Ok(None);
         }
         if c != b'=' {
-            return Err(RecordError::GitmodulesParse);
+            return Err(self.unreadable());
         }
         self.parse_value().map(Some)
     }
@@ -194,7 +220,7 @@ impl Source<'_> {
             let c = self.next();
             if c == b'\n' {
                 if quote {
-                    return Err(RecordError::GitmodulesParse);
+                    return Err(self.unreadable());
                 }
                 if trim_len != 0 {
                     value.truncate(trim_len);
@@ -225,7 +251,7 @@ impl Source<'_> {
                     b'b' => 0x08,
                     b'n' => b'\n',
                     c @ (b'\\' | b'"') => c,
-                    _ => return Err(RecordError::GitmodulesParse),
+                    _ => return Err(self.unreadable()),
                 };
                 value.push(escaped);
                 continue;
@@ -296,7 +322,9 @@ fn is_allowed_name(name: &[u8]) -> bool {
             .any(|part| part == b"..")
 }
 
-/// `check_submodule_url`, and Git 2.43.0's check of a URL `git-remote-curl` would take.
+/// `check_submodule_url` of Git 2.56.1, and Git 2.43.0's check of a URL `git-remote-curl` would
+/// take: a URL either Git refuses is refused. The rules for a leading `-` and for a relative or
+/// `git://` URL are the same in both.
 fn is_allowed_url(url: &[u8]) -> bool {
     if url.first() == Some(&b'-') {
         return false;
