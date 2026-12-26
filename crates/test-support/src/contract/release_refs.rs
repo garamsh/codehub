@@ -6,16 +6,18 @@ use crate::contract::{Deployment, Repo, draft};
 use app::domain::access::principal::Caller;
 use app::domain::source::address::Address;
 use app::domain::source::path::Path;
-use app::domain::source::release::{ReleaseName, ReleaseRef};
+use app::domain::source::proposal::ProposalName;
+use app::domain::source::release::{RefNameError, ReleaseName, ReleaseRef};
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
 };
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::source::release_refs::ReleaseRefs;
 use app::port::driving::access::AccessError;
 use app::port::driving::access::members::MembersError;
 use app::port::driving::source::source_control::{
-    ReleaseChange, ReleaseError, SourceControl, SourceControlError,
+    Landing, ProposalError, ReleaseChange, ReleaseError, SourceControl, SourceControlError,
 };
 
 fn name(name: &str) -> ReleaseName {
@@ -88,6 +90,47 @@ async fn delete<H: Deployment>(
 
 fn refused<T>(error: ReleaseError) -> Result<T, SourceControlError> {
     Err(SourceControlError::Release(error))
+}
+
+/// The names `git check-ref-format` refuses as tags, each meeting every other rule of a name.
+const NOT_GIT_REFS: [&str; 4] = ["v1..2", "a.lock", ".x", "v1."];
+
+/// Points `proposal/<proposal>` at a changeset of `caller`'s draft `from`.
+async fn propose<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    proposal: &str,
+    from: &str,
+    expected: Option<Address>,
+) -> Result<Address, SourceControlError> {
+    let landing = Landing {
+        message: "proposed".to_owned(),
+        timestamp: 0,
+    };
+    repo.harness
+        .source_control()
+        .put_proposal_ref(
+            caller,
+            repo.id,
+            &proposal.parse::<ProposalName>().unwrap(),
+            &draft(from),
+            expected,
+            landing,
+        )
+        .await
+}
+
+/// The names of the repository's release refs, in name order.
+async fn listed<H: Deployment>(repo: &Repo<'_, H>, caller: &Caller) -> Vec<ReleaseName> {
+    repo.harness
+        .source_control()
+        .refs(caller, repo.id)
+        .await
+        .unwrap()
+        .releases
+        .into_iter()
+        .map(|held| held.name)
+        .collect()
 }
 
 /// A release ref is created at or before last-green on `main`, and nowhere else.
@@ -379,4 +422,158 @@ pub async fn release_is_its_own_action_on_the_whole_repository<H: Deployment>() 
         .await
         .unwrap();
     assert_eq!(decision, Decision::Allow);
+}
+
+/// A release is not created under a name Git refuses as a tag (ADR 0112).
+pub async fn a_new_release_takes_a_name_git_accepts<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, ..] = three(&repo, &ada).await;
+    pass(&repo, Ref::LastGreen, first).await;
+
+    for release in NOT_GIT_REFS {
+        assert_eq!(
+            create(&repo, &ada, release, first, None).await,
+            refused(ReleaseError::Name(RefNameError::NotGitRef)),
+            "{release}"
+        );
+    }
+    assert_eq!(listed(&repo, &ada).await, Vec::<ReleaseName>::new());
+    // Control: a name with each of the dots in a place Git accepts.
+    for release in ["v1.2", "a.locks", "x.x", "v1.0"] {
+        assert!(
+            create(&repo, &ada, release, first, None).await.is_ok(),
+            "{release}"
+        );
+    }
+}
+
+/// A proposal is not created under a name Git refuses as a tag, and one held under such a name
+/// still moves.
+pub async fn a_new_proposal_takes_a_name_git_accepts<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, ..] = three(&repo, &ada).await;
+    repo.stage(&ada, &draft("fix"), &[("src/f", "4")]).await;
+
+    for proposal in NOT_GIT_REFS {
+        assert_eq!(
+            propose(&repo, &ada, proposal, "fix", None).await,
+            Err(SourceControlError::Proposal(ProposalError::Name(
+                RefNameError::NotGitRef
+            ))),
+            "{proposal}"
+        );
+    }
+    assert!(propose(&repo, &ada, "v1.2", "fix", None).await.is_ok());
+
+    let held: ProposalName = "v1..2".parse().unwrap();
+    harness
+        .log()
+        .compare_and_swap(repo.id, Ref::Proposal(held), None, first)
+        .await
+        .unwrap();
+    assert!(
+        propose(&repo, &ada, "v1..2", "fix", Some(first))
+            .await
+            .is_ok()
+    );
+}
+
+/// No release is a folder of another: `v1` and `v1/hotfix` are not both created, in either order
+/// (ADR 0112).
+pub async fn a_release_is_not_a_folder_of_another<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, ..] = three(&repo, &ada).await;
+    pass(&repo, Ref::LastGreen, first).await;
+    create(&repo, &ada, "v1", first, None).await.unwrap();
+    create(&repo, &ada, "w/hotfix", first, None).await.unwrap();
+
+    assert_eq!(
+        create(&repo, &ada, "v1/hotfix", first, None).await,
+        refused(ReleaseError::Nested(name("v1")))
+    );
+    assert_eq!(
+        create(&repo, &ada, "v1/a/b", first, None).await,
+        refused(ReleaseError::Nested(name("v1")))
+    );
+    assert_eq!(
+        create(&repo, &ada, "w", first, None).await,
+        refused(ReleaseError::Nested(name("w/hotfix")))
+    );
+    // Control: a name that only begins like another is no folder of it.
+    for release in ["v10", "v1-hotfix", "w-hotfix/v1"] {
+        assert!(
+            create(&repo, &ada, release, first, None).await.is_ok(),
+            "{release}"
+        );
+    }
+    assert_eq!(
+        listed(&repo, &ada).await,
+        [
+            name("v1"),
+            name("v1-hotfix"),
+            name("v10"),
+            name("w-hotfix/v1"),
+            name("w/hotfix")
+        ]
+    );
+}
+
+/// Of two releases that nest, asked for at once, one is created and the other refused.
+pub async fn of_two_nesting_releases_asked_for_at_once_one_is_created<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, ..] = three(&repo, &ada).await;
+    pass(&repo, Ref::LastGreen, first).await;
+
+    for round in 0..20 {
+        let (outer, inner) = (format!("r{round}"), format!("r{round}/hotfix"));
+        let (made_outer, made_inner) = tokio::join!(
+            create(&repo, &ada, &outer, first, None),
+            create(&repo, &ada, &inner, first, None)
+        );
+
+        match (made_outer, made_inner) {
+            (Ok(_), Err(refusal)) => {
+                assert_eq!(
+                    refusal,
+                    SourceControlError::Release(ReleaseError::Nested(name(&outer)))
+                );
+            }
+            (Err(refusal), Ok(_)) => {
+                assert_eq!(
+                    refusal,
+                    SourceControlError::Release(ReleaseError::Nested(name(&inner)))
+                );
+            }
+            both => panic!("round {round}: {both:?}"),
+        }
+    }
+    assert_eq!(listed(&repo, &ada).await.len(), 20);
+}
+
+/// A release stored under a name the rule of new names refuses is still listed and deleted.
+pub async fn a_release_stored_before_the_rule_is_listed_and_deleted<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let [first, ..] = three(&repo, &ada).await;
+    pass(&repo, Ref::LastGreen, first).await;
+    create(&repo, &ada, "v1", first, None).await.unwrap();
+    let stored = ReleaseRef {
+        name: name("v1..2"),
+        target: first,
+        folder: None,
+    };
+    harness.releases().create(repo.id, &stored).await.unwrap();
+
+    assert_eq!(listed(&repo, &ada).await, [name("v1"), name("v1..2")]);
+    delete(&repo, &ada, "v1..2", first).await.unwrap();
+    assert_eq!(listed(&repo, &ada).await, [name("v1")]);
 }

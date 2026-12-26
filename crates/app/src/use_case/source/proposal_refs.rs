@@ -25,7 +25,7 @@ pub(crate) struct Proposing<'a> {
 impl Proposing<'_> {
     /// Makes a changeset of `staged`'s changes on its base, authored by `author` as `landing`
     /// says, and points the proposal ref `name` at it where the ref is at `expected`, creating it
-    /// where `expected` is `None`. Returns the changeset's identifier.
+    /// where `expected` is `None`, under a name Git accepts. Returns the changeset's identifier.
     ///
     /// # Errors
     ///
@@ -40,6 +40,9 @@ impl Proposing<'_> {
         landing: Landing,
         expected: Option<Address>,
     ) -> Result<Address, ProposalError> {
+        if expected.is_none() {
+            name.check_new().map_err(ProposalError::Name)?;
+        }
         let changeset = Changeset {
             parents: staged.base.into_iter().collect(),
             author: author.to_string(),
