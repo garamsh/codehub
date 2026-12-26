@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::domain::access::actor::Act;
 use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::empty_output_tree;
 use crate::domain::checks::run::{NewRun, Run, RunId, RunSettings, RunStream};
@@ -309,6 +310,10 @@ impl Runs for RunsService {
                 repository,
                 principal: caller.principal().id(),
                 actor: caller.actor().cloned(),
+                scope: caller
+                    .act()
+                    .and_then(Act::delegation)
+                    .map(|delegation| delegation.scope().clone()),
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,

@@ -33,6 +33,20 @@ impl Scope {
     }
 }
 
+/// The scope's values in order, separated by spaces, which [`Scope::parse`] reads back.
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut values = self.0.iter();
+        if let Some(first) = values.next() {
+            f.write_str(first)?;
+        }
+        for value in values {
+            write!(f, " {value}")?;
+        }
+        Ok(())
+    }
+}
+
 /// What a token with `act` delegates: the actions its scope names, until it expires (ADR 0102).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Delegation {

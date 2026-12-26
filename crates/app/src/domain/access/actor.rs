@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::delegation::Delegation;
+use super::delegation::{Delegation, Scope};
 use super::principal::{Identity, InvalidIdentity};
 
 /// The party a token names as acting for its principal: the issuer and subject of the token's
@@ -107,6 +107,22 @@ impl Act {
             run,
             delegation: None,
         }))
+    }
+
+    /// The act of `actor` as a record keeps it: the actor alone, since its chain, device and run
+    /// are not stored (ADR 0101), delegating the `scope` its token named where the record kept
+    /// one, and nothing where it did not. The record keeps no lifetime: the token has expired by
+    /// the time the record is read, so the delegation is taken to have expired at the epoch and
+    /// lends no lifetime to anything issued on it (ADR 0102).
+    #[must_use]
+    pub fn recorded(actor: Actor, scope: Option<Scope>) -> Self {
+        Self {
+            actor,
+            chain: Vec::new(),
+            device: None,
+            run: None,
+            delegation: scope.map(|scope| Delegation::new(scope, 0)),
+        }
     }
 
     /// The act, delegating `delegation` to the actor: what its token's checked terms allow

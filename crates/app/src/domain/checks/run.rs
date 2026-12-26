@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::domain::access::actor::Actor;
+use crate::domain::access::delegation::Scope;
 use crate::domain::access::principal::PrincipalId;
 use crate::domain::checks::check::{Command, Timeout};
 use crate::domain::checks::job::ProducedFile;
@@ -75,6 +76,10 @@ pub struct NewRun {
     /// The party that started it for the principal, a bot for a bot's token; `None` where the
     /// principal started it itself (ADR 0101).
     pub actor: Option<Actor>,
+    /// The scope of the token the actor started it with, under which the run's changes are
+    /// written back (ADR 0102); `None` where no actor started it, or where one started it before
+    /// the scope was kept, and then the actor's run writes nothing back.
+    pub scope: Option<Scope>,
     /// The workspace's name.
     pub draft: DraftName,
     /// The opening of the workspace the run is of.
