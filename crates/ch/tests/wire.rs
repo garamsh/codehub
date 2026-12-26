@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ch::wire::{
-    Access, Actor, BlameLine, Check, CheckState, Created, CreatedRepository, File, Grant, Header,
-    History, Kind, Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal,
-    Problem, Ref, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Access, Actor, BlameLine, Check, CheckState, Created, File, Grant, Header, History, Kind,
+    Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal, Problem, Ref,
+    Repository, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -88,12 +88,17 @@ fn has_the_fields_of_every_schema() {
         "Created",
     );
     assert_fields(
-        &CreatedRepository {
+        &Repository {
             name: "a".into(),
             id: 7,
         },
-        &schemas["CreatedRepository"],
-        "CreatedRepository",
+        &schemas["Repository"],
+        "Repository",
+    );
+    // Creating and undeleting a repository answer the same shape as finding one.
+    assert_eq!(
+        schemas["CreatedRepository"],
+        serde_json::json!({"$ref": "#/components/schemas/Repository"})
     );
     assert_fields(
         &Principal {

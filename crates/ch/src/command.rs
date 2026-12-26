@@ -85,6 +85,9 @@ pub async fn execute(
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
         Command::Repo {
+            command: RepoCommand::Show { repository },
+        } => show_repository(context, &repository, json, out).await,
+        Command::Repo {
             command: RepoCommand::Delete { repository },
         } => delete_repository(context, &repository, json, out).await,
         Command::Repo {
@@ -474,8 +477,28 @@ async fn create_repository(
     } else {
         writeln!(
             out,
-            "created repository {}/{}",
-            repository.organisation, created.name
+            "created repository {}/{}, id {}",
+            repository.organisation, created.name, created.id
+        )?;
+        Ok(())
+    }
+}
+
+async fn show_repository(
+    context: &Context,
+    repository: &RepositoryRef,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let found = session.api(context).repository(repository).await?;
+    if json {
+        print_json(out, &found)
+    } else {
+        writeln!(
+            out,
+            "repository {}/{}, id {}",
+            repository.organisation, found.name, found.id
         )?;
         Ok(())
     }
@@ -556,8 +579,8 @@ async fn undelete_repository(
     } else {
         writeln!(
             out,
-            "undeleted repository {}/{}",
-            repository.organisation, undeleted.name
+            "undeleted repository {}/{}, id {}",
+            repository.organisation, undeleted.name, undeleted.id
         )?;
         Ok(())
     }

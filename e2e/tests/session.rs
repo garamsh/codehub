@@ -64,9 +64,14 @@ async fn creates_an_organisation_and_a_repository_and_adds_a_member() {
         alice.ok(&["org", "create", &org]).await,
         format!("created organisation {org}\n")
     );
+    let created = alice.ok(&["repo", "create", &format!("{org}/app")]).await;
+    let id = created
+        .strip_prefix(&format!("created repository {org}/app, id "))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{created}"));
     assert_eq!(
-        alice.ok(&["repo", "create", &format!("{org}/app")]).await,
-        format!("created repository {org}/app\n")
+        alice.ok(&["repo", "show", &format!("{org}/app")]).await,
+        format!("repository {org}/app, id {id}\n")
     );
     alice.ok(&["use", &format!("{org}/app")]).await;
     bob.ok(&["use", &format!("{org}/app")]).await;
