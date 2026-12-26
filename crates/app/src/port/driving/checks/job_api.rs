@@ -72,6 +72,21 @@ pub trait JobApi: Send + Sync {
         token: &JobToken,
         now: i64,
     ) -> Result<Vec<(SecretName, SecretValue)>, JobsError>;
+
+    /// A check's job's identity token, issued at `now` (ADR 0094): opaque to the application, for
+    /// the job to show a party outside codehub.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says; [`JobsError::NoIdentityTokens`] where none
+    /// is issued here; [`JobsError::NotACheck`] for a run's job; [`JobsError::IdentityToken`]
+    /// where it cannot be signed.
+    async fn identity_token(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<String, JobsError>;
 }
 
 /// A held job as its agent is told of it.

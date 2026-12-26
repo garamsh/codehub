@@ -134,6 +134,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-jwt"
+version = "0.0.0"
+dependencies = [
+ "app",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "jsonwebtoken",
+ "jwt-signer",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "adapter-memory"
 version = "0.0.0"
 dependencies = [
@@ -694,6 +708,7 @@ dependencies = [
  "adapter-garam",
  "adapter-http",
  "adapter-introspection",
+ "adapter-jwt",
  "adapter-memory",
  "adapter-oci-layout",
  "adapter-oidc",

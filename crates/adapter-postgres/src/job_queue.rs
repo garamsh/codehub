@@ -422,7 +422,7 @@ impl JobQueue for PostgresJobQueue {
              update jobs set state = 'running', runner = next.registration, \
                  lease_expires_at = $2 + $3, deadline = $2 + jobs.timeout_seconds, \
                  updated_at = now(), token_hash = $4, reported_by_job = false, \
-                 runner_instance = $6 \
+                 runner_instance = $6, attempt = jobs.attempt + 1 \
              from next where jobs.id = next.job \
              returning ",
                 job_columns!()
@@ -724,12 +724,12 @@ impl JobQueue for PostgresJobQueue {
         let id = number(job)?;
         let found = retry::idempotent(|| async {
             self.statements
-                .query_as::<(bool, i64, Vec<u8>)>(
-                    "select false, runner, token_hash from jobs \
+                .query_as::<(Option<i32>, i64, Vec<u8>)>(
+                    "select attempt, runner, token_hash from jobs \
                      where id = $1 and state = 'running' and lease_expires_at > $2 \
                      and deadline > $2 and token_hash is not null \
                      union all \
-                     select true, runner, token_hash from runs \
+                     select null, runner, token_hash from runs \
                      where id = $1 and state = 'running' and lease_expires_at > $2 \
                      and deadline > $2 and token_hash is not null",
                 )
@@ -741,9 +741,16 @@ impl JobQueue for PostgresJobQueue {
         .await
         .map_err(backend)?;
         found
-            .map(|(run, runner, hash)| {
+            .map(|(attempt, runner, hash)| {
+                // A run's row has no count of its claims; a check's always has one.
+                let kind = match attempt {
+                    Some(attempt) => JobKind::Check {
+                        attempt: u32::try_from(attempt).map_err(backend)?,
+                    },
+                    None => JobKind::Run,
+                };
                 Ok(TokenClaim {
-                    kind: if run { JobKind::Run } else { JobKind::Check },
+                    kind,
                     runner: conversion::registration(runner).map_err(backend)?,
                     token: JobTokenHash::new(hash.try_into().map_err(|_| {
                         backend("a stored job token hash is not 32 bytes".to_owned())
