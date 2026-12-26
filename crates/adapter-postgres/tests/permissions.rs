@@ -28,6 +28,11 @@ async fn every_principal_reads_a_public_repository_and_writes_none_of_it() {
 }
 
 #[tokio::test]
+async fn the_whole_contents_are_read_only_under_the_empty_prefix() {
+    permissions::the_whole_contents_are_read_only_under_the_empty_prefix::<Harness>().await;
+}
+
+#[tokio::test]
 async fn propose_moves_proposal_refs_and_lands_nothing() {
     permissions::propose_moves_proposal_refs_and_lands_nothing::<Harness>().await;
 }

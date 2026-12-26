@@ -386,16 +386,21 @@ async fn workspace_cache_ref<H: RunnerDeployment>(
         .unwrap()
 }
 
-/// A cache the workspace has no ref for is seeded from `main`'s ref, which needs read on all of
-/// `main`: a caller who may not read it is refused and nothing is seeded or queued.
+/// A cache the workspace has no ref for is seeded from `main`'s ref only for a caller who may read
+/// the repository's whole contents: one who may not starts it empty, and its run is queued all the
+/// same (ADR 0123).
 pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let bob = harness.caller("bob").await;
     let repo = harness.repository(&ada, "acme").await;
     limited_cache_reader(&harness, &ada, &bob, &repo).await;
-    repo.stage(&ada, &draft("work"), &[("src/a", "a")]).await;
-    let first = start(&repo, &ada, request(None, &[])).await.unwrap();
+    repo.stage(
+        &ada,
+        &draft("work"),
+        &[("src/a", "a"), (RUN_FILE, "caches = [\"target\"]")],
+    )
+    .await;
     let main = CacheRef {
         tree: Address::of(b"main tree"),
         changeset: Address::of(b"landed"),
@@ -408,27 +413,165 @@ pub async fn seeding_a_cache_needs_read_on_the_whole_repository<H: RunnerDeploym
         .unwrap();
     assert!(set);
 
-    let refused = start(&repo, &bob, request(Some("src"), &[])).await;
-
-    assert_eq!(refused, Err(denied(Access::Read, &["docs/b"])));
-    assert_eq!(workspace_cache_ref(&harness, &repo, &bob).await, None);
-    // Control: with read on all of `main`, the run is queued with the tree of `main`'s ref, which
-    // the workspace's ref now holds. The refusal queued nothing.
-    Admin {
-        harness: &harness,
-        caller: &ada,
-    }
-    .grant(&bob, "docs", Access::Read)
-    .await;
     let run = start(&repo, &bob, request(Some("src"), &[])).await.unwrap();
-    assert_eq!(run.id, RunId::new(first.id.value() + 1));
+
+    assert_eq!(run.state, RunState::Queued);
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), empty_output_tree())])
+    );
+    assert_eq!(
+        workspace_cache_ref(&harness, &repo, &bob).await,
+        Some(empty_output_tree())
+    );
+    // Control: the admin, who reads the whole repository, is queued with the tree of `main`'s ref,
+    // which its workspace's ref now holds.
+    let run = start(&repo, &ada, request(Some("src"), &[])).await.unwrap();
     assert_eq!(
         run.request.caches,
         BTreeMap::from([(path("target"), main.tree)])
     );
     assert_eq!(
-        workspace_cache_ref(&harness, &repo, &bob).await,
+        workspace_cache_ref(&harness, &repo, &ada).await,
         Some(main.tree)
+    );
+}
+
+/// A cache `main`'s root checks built while `docs` was there seeds no run of a caller who may not
+/// read `docs`, though `docs` is deleted from `main` since and the caller reads every file `main`
+/// holds now (ADR 0123).
+pub async fn a_cache_built_from_a_deleted_folder_seeds_no_run_of_one_who_may_not_read_it<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    limited_cache_reader(&harness, &ada, &bob, &repo).await;
+    let built = repo.main().await.unwrap();
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("build", "target"),
+        b"built with docs",
+        built,
+        root_declared("build"),
+    )
+    .await;
+    harness
+        .source_control()
+        .stage(
+            &ada,
+            repo.id,
+            &draft("gone"),
+            path("docs/b"),
+            Change::Deletion,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    repo.land(&ada, &draft("gone"), "gone").await.unwrap();
+    assert_eq!(repo.read("docs/b").await, None);
+
+    let run = start(&repo, &bob, request(Some("src"), &[])).await.unwrap();
+
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), empty_output_tree())])
+    );
+    // Control: a caller who reads the whole repository is seeded with that cache.
+    repo.stage(
+        &ada,
+        &draft("work"),
+        &[("src/a", "a"), (RUN_FILE, "caches = [\"target\"]")],
+    )
+    .await;
+    let run = start(&repo, &ada, request(Some("src"), &[])).await.unwrap();
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), Address::of(b"built with docs"))])
+    );
+}
+
+/// A decision point outside codehub, as the AuthZEN adapters are: it answers as `inner` does, and
+/// denies a repository's whole contents without asking `inner`, as those adapters do (ADR 0123).
+struct DecidedOutside {
+    inner: Arc<dyn AuthorisationDecision>,
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for DecidedOutside {
+    async fn decide(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        if matches!(resource, Resource::Contents { .. }) {
+            return Ok(Decision::Deny);
+        }
+        self.inner.decide(subject, action, resource).await
+    }
+}
+
+/// Where decisions are made outside codehub, a run whose cache `main` holds a ref for starts it
+/// empty and is queued, though its caller reads the whole repository (ADR 0123).
+pub async fn a_run_under_an_outside_decision_point_starts_with_no_seed<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let bob = harness.caller("bob").await;
+    let repo = harness.repository(&ada, "acme").await;
+    limited_cache_reader(&harness, &ada, &bob, &repo).await;
+    let built = repo.main().await.unwrap();
+    set_cache_ref(
+        &harness,
+        &repo,
+        &root_cache_key("build", "target"),
+        b"built",
+        built,
+        root_declared("build"),
+    )
+    .await;
+    repo.stage(
+        &ada,
+        &draft("work"),
+        &[("src/a", "a"), (RUN_FILE, "caches = [\"target\"]")],
+    )
+    .await;
+    repo.stage(
+        &ada,
+        &draft("other"),
+        &[("src/a", "a"), (RUN_FILE, "caches = [\"target\"]")],
+    )
+    .await;
+    let outside = Assembly {
+        authorisation: Arc::new(DecidedOutside {
+            inner: harness.authorisation().clone(),
+        }),
+        ..harness.assembly()
+    }
+    .runs();
+
+    let run = outside
+        .start(&ada, repo.id, &draft("work"), request(None, &[]))
+        .await
+        .unwrap();
+
+    assert_eq!(run.state, RunState::Queued);
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), empty_output_tree())])
+    );
+    // Control: codehub's own decision seeds the same caller's other workspace.
+    let run = harness
+        .assembly()
+        .runs()
+        .start(&ada, repo.id, &draft("other"), request(None, &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        run.request.caches,
+        BTreeMap::from([(path("target"), Address::of(b"built"))])
     );
 }
 
@@ -470,7 +613,7 @@ pub async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smal
         harness: &harness,
         caller: &ada,
     }
-    .grant(&bob, "docs", Access::Read)
+    .grant(&bob, "", Access::Read)
     .await;
     let earlier = land(&repo, &ada, "earlier", &[("docs/c", "c")])
         .await
@@ -548,7 +691,7 @@ pub async fn a_run_seeds_only_from_a_ref_its_check_still_declares<H: RunnerDeplo
         harness: &harness,
         caller: &ada,
     }
-    .grant(&bob, "docs", Access::Read)
+    .grant(&bob, "", Access::Read)
     .await;
     let earlier = land(&repo, &ada, "earlier", &[("docs/c", "c")])
         .await

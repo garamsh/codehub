@@ -32,6 +32,17 @@ async fn seeding_a_cache_needs_read_on_the_whole_repository() {
 }
 
 #[tokio::test]
+async fn a_cache_built_from_a_deleted_folder_seeds_no_run_of_one_who_may_not_read_it() {
+    runs::a_cache_built_from_a_deleted_folder_seeds_no_run_of_one_who_may_not_read_it::<Harness>()
+        .await;
+}
+
+#[tokio::test]
+async fn a_run_under_an_outside_decision_point_starts_with_no_seed() {
+    runs::a_run_under_an_outside_decision_point_starts_with_no_seed::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name() {
     runs::a_run_seeds_from_the_root_check_at_the_latest_landing_then_the_smallest_name::<Harness>()
         .await;
