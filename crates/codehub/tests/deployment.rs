@@ -46,7 +46,15 @@ fn rows() -> Vec<(String, Vec<String>)> {
 #[test]
 fn deployment_md_lists_for_each_option_the_roles_that_take_it_and_no_other() {
     let rows = rows();
-    for name in ["api", "runner-api", "worker", "migrate", "all", "login"] {
+    for name in [
+        "api",
+        "runner-api",
+        "worker",
+        "migrate",
+        "all",
+        "login",
+        "web",
+    ] {
         let mut taken: Vec<String> = role(name)
             .get_arguments()
             .filter_map(|argument| argument.get_long())

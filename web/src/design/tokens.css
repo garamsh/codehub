@@ -1,0 +1,53 @@
+/* The colours and the font of garamsh/garam's lib/design, at commit
+   5202463120c6900147682314063f7f834d843878 (lib/design/src/styles/globals.css): the values
+   the app uses, light under :root and dark where the system asks for it, which garam keys on
+   the class `dark`. PretendardVariable.woff2 is Pretendard 1.3.9 under the SIL Open Font
+   License 1.1 (PretendardVariable-LICENSE.txt). */
+
+@font-face {
+	font-family: "Pretendard Variable";
+	src: url("./PretendardVariable.woff2") format("woff2-variations");
+	font-weight: 45 920;
+	font-display: swap;
+}
+
+:root {
+	color-scheme: light;
+	--font-sans:
+		"Pretendard Variable", system-ui, -apple-system, "Apple SD Gothic Neo",
+		"Noto Sans KR", sans-serif;
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.21 0.006 260);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.21 0.006 260);
+	--muted: oklch(0.965 0.004 260);
+	--muted-foreground: oklch(0.48 0.012 260);
+	--accent: oklch(0.955 0.005 260);
+	--accent-foreground: oklch(0.21 0.006 260);
+	--border: oklch(0.92 0.004 260);
+	--ring: oklch(0.55 0.19 264);
+	--brand: oklch(0.55 0.19 264);
+	--brand-foreground: oklch(0.99 0.003 264);
+	--sidebar: oklch(0.96 0.004 260);
+	--sidebar-foreground: oklch(0.36 0.01 260);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--background: oklch(0.165 0.003 260);
+		--foreground: oklch(0.95 0.003 260);
+		--popover: oklch(0.22 0.004 260);
+		--popover-foreground: oklch(0.95 0.003 260);
+		--muted: oklch(0.245 0.005 260);
+		--muted-foreground: oklch(0.71 0.008 260);
+		--accent: oklch(0.275 0.006 260);
+		--accent-foreground: oklch(0.95 0.003 260);
+		--border: oklch(1 0 0 / 12%);
+		--ring: oklch(0.68 0.16 264);
+		--brand: oklch(0.68 0.16 264);
+		--brand-foreground: oklch(0.17 0.02 264);
+		--sidebar: oklch(0.125 0.003 260);
+		--sidebar-foreground: oklch(0.76 0.008 260);
+	}
+}

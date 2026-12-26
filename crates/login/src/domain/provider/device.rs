@@ -16,6 +16,18 @@ pub enum Decision {
     Deny,
 }
 
+/// What a person is shown of a pending device authorization before they decide it: which client
+/// asks, for what, under the code they typed (RFC 8628, section 5.4).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeviceRequest {
+    /// The code the person typed.
+    pub user_code: UserCode,
+    /// The client that started it.
+    pub client_id: ClientId,
+    /// The scope the client asked for.
+    pub scope: Scope,
+}
+
 /// Where a device authorization stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeviceState {

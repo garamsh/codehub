@@ -523,4 +523,20 @@ async fn encrypts_and_decrypts_through_transit_naming_neither_text_in_an_error()
         .to_string();
     assert!(refused.contains("400"), "{refused}");
     assert!(!refused.contains("npm-value"), "{refused}");
+    // Opening tells the ciphertext OpenBao refuses from the one it opens.
+    assert_eq!(
+        transit
+            .open("codehub-secrets", "other:npm-value")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        transit
+            .open("codehub-secrets", &ciphertext)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&b"npm-value"[..])
+    );
 }

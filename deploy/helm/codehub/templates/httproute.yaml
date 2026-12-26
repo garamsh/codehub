@@ -2,9 +2,11 @@
 The Gateway API counterpart of ingress.yaml: the runner routes to runner-api, the rest of /v1/ to
 api, /.well-known/jwks.json exactly to api (ADR 0068), /.well-known/job-jwks.json and
 /.well-known/openid-configuration exactly to api where check jobs' identity tokens are on
-(ADR 0122), and /v2/ to the registry. Nothing else outside /v1/ and /v2/ is routed, so /metrics, /healthz and /readyz, which the api serves
-unauthenticated beside /v1/, stay inside the cluster. The registry has
-its own host, so its route has its own switch.
+(ADR 0122), and /v2/ to the registry. Nothing else outside /v1/ and /v2/ is routed to the server's
+roles, so /metrics, /healthz and /readyz, which the api serves unauthenticated beside /v1/, stay
+inside the cluster. Where the web role is on, /, /assets, /auth and /web/api go to it (ADR 0127);
+it serves its own probes and /metrics on its metrics port alone, and answers those paths with the
+app's page. The registry has its own host, so its route has its own switch.
 */ -}}
 {{- if .Values.httpRoute.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
@@ -49,6 +51,15 @@ spec:
       backendRefs:
         - name: {{ include "codehub.fullname" . }}-api
           port: {{ .Values.api.service.port }}
+    {{- if .Values.web.enabled }}
+    {{- range list "/" "/assets" "/auth" "/web/api" }}
+    - matches:
+        - path: {type: PathPrefix, value: {{ . }}}
+      backendRefs:
+        - name: {{ include "codehub.fullname" $ }}-web
+          port: {{ $.Values.web.service.port }}
+    {{- end }}
+    {{- end }}
 {{- end }}
 {{- if and .Values.registry.enabled .Values.registry.httpRoute.enabled }}
 ---

@@ -175,6 +175,20 @@ impl Transit {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<T, SigningError> {
+        self.call_or_refused(path, body).await?.ok_or_else(|| {
+            SigningError::new(format!(
+                "OpenBao {path} answered {}",
+                StatusCode::BAD_REQUEST
+            ))
+        })
+    }
+
+    /// As [`Transit::call`], with `None` where OpenBao refuses the request itself with 400.
+    async fn call_or_refused<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Option<T>, SigningError> {
         let mut fresh = false;
         loop {
             let token = self.token(fresh).await?;
@@ -192,6 +206,9 @@ impl Transit {
                 fresh = true;
                 continue;
             }
+            if status == StatusCode::BAD_REQUEST {
+                return Ok(None);
+            }
             if !status.is_success() {
                 return Err(SigningError::new(format!(
                     "OpenBao {path} answered {status}"
@@ -201,7 +218,7 @@ impl Transit {
                 .json()
                 .await
                 .map_err(|error| SigningError::new(format!("OpenBao {path}: {error}")))?;
-            return Ok(response.data);
+            return Ok(Some(response.data));
         }
     }
 
@@ -227,11 +244,35 @@ impl Transit {
     /// [`SigningError`] where OpenBao cannot be reached or refuses, as it does a ciphertext of
     /// another key, and where its answer is not base64.
     pub async fn decrypt(&self, key: &str, ciphertext: &str) -> Result<Vec<u8>, SigningError> {
+        self.open(key, ciphertext).await?.ok_or_else(|| {
+            SigningError::new(format!(
+                "OpenBao {}/decrypt/{key} answered {}",
+                self.settings.mount,
+                StatusCode::BAD_REQUEST
+            ))
+        })
+    }
+
+    /// The plaintext of `ciphertext` as [`Transit::decrypt`] gives it, or `None` where OpenBao
+    /// refuses the ciphertext itself with 400, as it does one of another key, one changed, or
+    /// one of a version no longer kept. Neither text appears in an error.
+    ///
+    /// # Errors
+    ///
+    /// [`SigningError`] where OpenBao cannot be reached or fails otherwise, and where its answer
+    /// is not base64.
+    pub async fn open(&self, key: &str, ciphertext: &str) -> Result<Option<Vec<u8>>, SigningError> {
         let path = format!("{}/decrypt/{key}", self.settings.mount);
         let body = json!({ "ciphertext": ciphertext });
-        let data: Decrypted = self.call(&path, Some(&body)).await?;
+        let Some(data) = self
+            .call_or_refused::<Decrypted>(&path, Some(&body))
+            .await?
+        else {
+            return Ok(None);
+        };
         STANDARD
             .decode(data.plaintext)
+            .map(Some)
             .map_err(|_| SigningError::new(format!("OpenBao {path} answered no base64 plaintext")))
     }
 }
