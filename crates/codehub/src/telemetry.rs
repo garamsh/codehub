@@ -101,6 +101,7 @@ impl Role {
             Self::All(options) => &options.telemetry,
             Self::Bundle(options) => options.telemetry(),
             Self::Login(options) => &options.telemetry,
+            Self::Web(options) => &options.telemetry,
             Self::Bucket(options) => match &options.command {
                 BucketCommand::Claim(options) => &options.deployment.telemetry,
             },
@@ -117,6 +118,7 @@ impl Role {
             Self::All(_) => "all",
             Self::Bundle(_) => "bundle",
             Self::Login(_) => "login",
+            Self::Web(_) => "web",
             Self::Bucket(_) => "bucket",
         }
     }

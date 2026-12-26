@@ -114,6 +114,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 - **The HTTP API**: the routes of `crates/adapter-http/src/lib.rs`, `/v1/registry/token`, `/healthz`, `/readyz`, `/metrics`, `/.well-known/jwks.json`, `/.well-known/job-jwks.json`, `/.well-known/openid-configuration` and `/registry/jwks.json` among them, described by `crates/api-spec/openapi.json` and `crates/api-spec/job.json`.
 - **`GET /v1/principal`** answers `id`, `issuer` and `subject`, and `actor` where the token names a bot acting for the principal (`crates/adapter-http/src/principal.rs`, ADR 0101); a workspace and a run answer the `actor` that opened or started them (`crates/adapter-http/src/workspace.rs`, `crates/adapter-http/src/runs.rs`), and `ch login` shows the caller as the principal's bot (`crates/ch/src/command.rs`); the member API, runner registration and the verbs `member` and `runner register` name a principal by its id (ADR 0091).
 - **The server's roles** `api`, `runner-api`, `worker`, `migrate`, `bundle` and `all` (`crates/codehub/src/settings.rs`).
+- **The `web` role** (ADR 0127): the app's static files, `/web/api/*` forwarded to `/v1/*` with the person's token but the runner, job, registry and npm routes and any path not in normal form, writes taken only with the role's own `Origin`, file content up to 2 MiB as `text/plain` from the download URL `/v1` answered, the CSP and headers of every answer, and its probes and `/metrics` on its metrics address alone (`crates/codehub/src/web/`, `crates/codehub/tests/web.rs`); `all` runs it where `--web-public-url` is given.
 
 ## Decided, not built
 
@@ -121,7 +122,7 @@ The verbs as `crates/ch/src/cli.rs` defines them. Every verb also takes `--json`
 - **Events**: the CloudEvents envelope and `codehub.release.created.v1` (ADR 0099).
 - **The API for an agent without a copy**: reading several paths and ranges, searching content, a view of several prefixes, edits made by the server, and sealing. The code lists files with a grant each, reads one file at a time, edits in `ch`, and records a snapshot.
 - **A landing's answers and attempt id** (ADR 0115), and a position in answers from the index (ADR 0119).
-- **The web screens and the `web` role** (ADR 0127; issue #591): `web/`, `make web` and `make e2e-web`, the role's forwarding, file content and static files, and the top bar; issues #592 to #596 add the screens.
+- **The web screens** (ADR 0127; issue #591): `web/`, `make web` and `make e2e-web`, and the top bar; issues #592 to #596 add the screens.
 
 ## Rationale
 

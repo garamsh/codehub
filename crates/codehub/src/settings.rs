@@ -30,6 +30,7 @@ use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
+use crate::web::{WebOptions, WebRoleOptions};
 use crate::{Error, ImageRemovalOptions, NpmOptions, RegistryOptions};
 
 /// The default of `--runner-claim-hold`, in seconds.
@@ -349,6 +350,9 @@ pub enum Role {
     /// Serve the login module's OpenID Connect provider and pages on its own address and database
     /// connection (ADR 0108).
     Login(LoginRoleOptions),
+    /// Serve the web screens and sign people in, on its own address, as a guest of `/v1` with no
+    /// database (ADR 0127).
+    Web(WebRoleOptions),
     /// Mark the object store as this installation's, and exit.
     Bucket(BucketOptions),
 }
@@ -506,6 +510,8 @@ pub struct AllOptions {
     pub(crate) migration: MigrationOptions,
     #[command(flatten)]
     pub(crate) login: Box<LoginOptions>,
+    #[command(flatten)]
+    pub(crate) web: Box<WebOptions>,
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
@@ -1971,7 +1977,9 @@ pub(crate) fn select_transit(transit: &TransitOptions, key: &str) -> Result<Sign
 }
 
 /// The settings every Transit key shares, and the authorities OpenBao is trusted through.
-fn transit_session(transit: &TransitOptions) -> Result<(TransitSettings, Option<PinnedCa>), Error> {
+pub(crate) fn transit_session(
+    transit: &TransitOptions,
+) -> Result<(TransitSettings, Option<PinnedCa>), Error> {
     let settings = TransitSettings {
         address: require(
             &transit.transit_addr,
@@ -2217,6 +2225,22 @@ mod tests {
                 login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
                 login_trusted_proxies: Vec::new(),
             }),
+            web: Box::new(WebOptions {
+                web_listen: "127.0.0.1:0".parse().unwrap(),
+                web_public_url: None,
+                web_api_url: None,
+                web_root: PathBuf::from("/usr/share/codehub/web"),
+                web_issuer: None,
+                web_client_id: None,
+                web_scope: "openid offline_access".to_owned(),
+                web_resource: None,
+                web_audience: None,
+                web_sealer: None,
+                web_key_file: None,
+                web_transit_key: "codehub-web".to_owned(),
+                web_session_lifetime_seconds: 43_200,
+                web_garam_url: None,
+            }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
             },
@@ -2361,6 +2385,7 @@ mod tests {
             | Role::Migrate(_)
             | Role::Bundle(_)
             | Role::Login(_)
+            | Role::Web(_)
             | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
@@ -2614,7 +2639,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 129, "{all:?}");
+        assert_eq!(all.len(), 143, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2716,6 +2741,22 @@ mod tests {
             "login-max-in-flight",
             "login-trusted-proxies",
         ];
+        let web = [
+            "web-listen",
+            "web-public-url",
+            "web-api-url",
+            "web-root",
+            "web-issuer",
+            "web-client-id",
+            "web-scope",
+            "web-resource",
+            "web-audience",
+            "web-sealer",
+            "web-key-file",
+            "web-transit-key",
+            "web-session-lifetime-seconds",
+            "web-garam-url",
+        ];
         let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let job_tokens = [
             "job-token-issuer",
@@ -2740,6 +2781,7 @@ mod tests {
                 &backup,
                 &collection,
                 &login,
+                &web,
             ]),
         );
         without(
@@ -2759,6 +2801,7 @@ mod tests {
                 &backup,
                 &collection,
                 &login,
+                &web,
                 &public_objects,
             ]),
         );
@@ -2774,6 +2817,7 @@ mod tests {
                 &replica,
                 &migration,
                 &login,
+                &web,
                 &secrets,
                 &job_tokens,
                 &npm,
@@ -2800,6 +2844,21 @@ mod tests {
             .collect();
         login_role.sort_unstable();
         assert_eq!(options_of("login"), login_role);
+        let transit = [
+            "transit-addr",
+            "transit-mount",
+            "transit-auth-path",
+            "transit-role",
+            "transit-token-file",
+            "transit-ca-file",
+        ];
+        let mut web_role: Vec<&str> = ["log-filter", "log-format", "metrics-listen"]
+            .into_iter()
+            .chain(web)
+            .chain(transit)
+            .collect();
+        web_role.sort_unstable();
+        assert_eq!(options_of("web"), web_role);
     }
 
     #[test]
@@ -2953,6 +3012,7 @@ mod tests {
                 | Role::All(_)
                 | Role::Bundle(_)
                 | Role::Login(_)
+                | Role::Web(_)
                 | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
