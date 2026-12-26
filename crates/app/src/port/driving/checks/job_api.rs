@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crate::domain::checks::job::{End, Job, JobId, Produced};
 use crate::domain::checks::job_token::JobToken;
 use crate::domain::checks::run::{ObjectCounts, Run, RunStream};
+use crate::domain::checks::secret::{SecretName, SecretValue};
 use crate::domain::source::changeset::Change;
 use crate::domain::source::path::Path;
 use crate::port::driving::checks::job_files::{ClaimedCache, ClaimedFile, Upload, UploadGrant};
@@ -57,6 +58,36 @@ pub trait JobApi: Send + Sync {
         report: AgentReport,
         now: i64,
     ) -> Result<(), JobsError>;
+
+    /// Every job secret of the job's repository with its value, in name order, for a trusted job:
+    /// a check's job, whose changeset has landed on `main` (ADR 0095).
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says; [`JobsError::Untrusted`] for a run's job;
+    /// [`JobsError::Secrets`] where they cannot be read or opened.
+    async fn secrets(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<Vec<(SecretName, SecretValue)>, JobsError>;
+
+    /// A check's job's identity token, issued at `now` (ADR 0094): opaque to the application, for
+    /// the job to show a party outside codehub.
+    ///
+    /// # Errors
+    ///
+    /// [`JobsError::TokenRefused`] as the trait says; [`JobsError::NoIdentityTokens`] where none
+    /// is issued here; [`JobsError::NotACheck`] for a run's job; [`JobsError::FolderNotText`]
+    /// for a check in a folder whose name is not UTF-8; [`JobsError::IdentityToken`] where it
+    /// cannot be signed.
+    async fn identity_token(
+        &self,
+        job: JobId,
+        token: &JobToken,
+        now: i64,
+    ) -> Result<String, JobsError>;
 }
 
 /// A held job as its agent is told of it.

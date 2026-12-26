@@ -7,8 +7,9 @@
 //! - `e2e-stack keys <dir>` writes the keys alone into `dir`, a directory that exists.
 //!
 //! The stacks, named by the variables of `dev/test.env` and the Makefile:
-//! - `registry`: zot, the `registry` profile of `CODEHUB_E2E_COMPOSE`, added to the running check
-//!   services, with its keys in `CODEHUB_REGISTRY_E2E_DIR`;
+//! - `registry`: zot, and the zot that serves SPIFFE mTLS, the `registry` profile of
+//!   `CODEHUB_E2E_COMPOSE`, added to the running check services, with their keys in
+//!   `CODEHUB_REGISTRY_E2E_DIR`;
 //! - `garam`: `CODEHUB_GARAM_E2E_COMPOSE` as the project `CODEHUB_GARAM_E2E_PROJECT`, with its keys
 //!   in `CODEHUB_GARAM_E2E_DIR`;
 //! - `pg-modes`: the `pg-modes` profile of `CODEHUB_E2E_COMPOSE` as the project
@@ -118,6 +119,8 @@ impl Stack {
                     "--no-recreate",
                     "registry",
                     "registry-ready",
+                    "registry-mtls",
+                    "registry-mtls-ready",
                 ]),
                 down: words(&[
                     "rm",
@@ -126,6 +129,8 @@ impl Stack {
                     "--volumes",
                     "registry",
                     "registry-ready",
+                    "registry-mtls",
+                    "registry-mtls-ready",
                 ]),
                 keys: Some(PathBuf::from(var("CODEHUB_REGISTRY_E2E_DIR")?)),
             }),

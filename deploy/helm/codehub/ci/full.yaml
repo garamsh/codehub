@@ -44,3 +44,8 @@ keda:
   enabled: true
   pool: {organisation: acme, name: builders}
   prometheus: {serverAddress: http://prometheus:9090}
+jobToken:
+  issuer: https://codehub.example.com
+  audience: sts.example.com
+  lifetimeSeconds: 600
+  keySecret: {name: job-token-key}

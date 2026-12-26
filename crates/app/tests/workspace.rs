@@ -3,8 +3,14 @@
 #[cfg(test)]
 pub mod common;
 
+use app::domain::source::changeset::Change;
+use app::domain::source::file::{File, FileKind};
+use app::port::driving::source::file_refusal::FileRefusal;
+use app::port::driving::source::source_control::{
+    SourceControl, SourceControlError, WorkspaceError,
+};
 use common::Harness;
-use test_support::contract::workspace;
+use test_support::contract::{Deployment, draft, workspace};
 
 #[tokio::test]
 async fn opening_a_workspace_again_answers_the_same_base() {
@@ -168,4 +174,38 @@ async fn a_snapshot_takes_a_symlink_only_where_its_target_keeps_inside_the_repos
         Harness,
     >()
     .await;
+}
+
+#[tokio::test]
+async fn a_file_above_the_largest_source_control_was_given_is_refused() {
+    let harness = Harness::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let source_control = harness.source_control().with_max_file_size(4);
+    let draft = draft("d");
+    let stage = |content| {
+        source_control.stage(
+            &ada,
+            repo.id,
+            &draft,
+            "f".parse().unwrap(),
+            Change::File(File {
+                kind: FileKind::Regular,
+                chunked: false,
+                content,
+            }),
+            Vec::new(),
+        )
+    };
+
+    let five = repo.upload("12345").await;
+    assert_eq!(
+        stage(five).await,
+        Err(SourceControlError::Workspace(WorkspaceError::FileRefused(
+            five,
+            FileRefusal::TooLarge
+        )))
+    );
+    // Control: a file of the largest size is taken.
+    assert_eq!(stage(repo.upload("1234").await).await, Ok(()));
 }

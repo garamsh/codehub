@@ -10,7 +10,9 @@ use adapter_memory::MemoryObjectStore;
 use app::domain::source::address::Address;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
-use app::port::driven::source::object_store::{Grant, ObjectStore, ObjectStoreError, Written};
+use app::port::driven::source::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use app::port::driving::checks::jobs::Jobs;
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
@@ -84,16 +86,20 @@ impl ObjectStore for CountingObjects {
         repository: RepositoryId,
         address: Address,
         size: u64,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.upload_grant(repository, address, size).await
+        self.inner
+            .upload_grant(repository, address, size, holder)
+            .await
     }
 
     async fn download_grant(
         &self,
         repository: RepositoryId,
         address: Address,
+        holder: Holder,
     ) -> Result<Grant, ObjectStoreError> {
-        self.inner.download_grant(repository, address).await
+        self.inner.download_grant(repository, address, holder).await
     }
 
     async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
@@ -130,6 +136,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
             log: harness.log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
         },
@@ -139,6 +146,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
         JobsAdapters {
             registry: harness.registry.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             cache_refs: harness.cache_refs.clone(),
             objects: objects.clone(),
             derived: harness.derived.clone(),

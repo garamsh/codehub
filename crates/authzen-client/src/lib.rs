@@ -20,7 +20,8 @@
 //! the groups are sent one after another, and the answers keep the order of the call. A token the
 //! decision point rejects with 401 is obtained again once. Where the token endpoint refuses an
 //! organisation's client as `unauthorized_client`, every resource of that organisation is denied;
-//! every other failure is an error. Decisions are never cached.
+//! every other failure is an error, which names the action asked and what failed: the endpoint and
+//! the status it answered, or why the request did not reach it. Decisions are never cached.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -54,6 +55,14 @@ pub struct Evaluation {
     pub resource: Value,
     /// The AuthZEN context, where the profile sends one.
     pub context: Option<Value>,
+}
+
+/// The party acting for the subject as both profiles send it in an evaluation's context, under
+/// `actor`: `{"type": "bot", "id": <subject>, "properties": {"iss": <issuer>}}`, the actor's
+/// subject and issuer as its token's outermost `act` names them (ADR 0102).
+#[must_use]
+pub fn actor(subject: &str, issuer: &str) -> Value {
+    json!({"type": "bot", "id": subject, "properties": {"iss": issuer}})
 }
 
 /// One resource of a call: the organisation whose token asks for it, and what is asked. Where
@@ -189,7 +198,8 @@ impl AuthzenClient {
         for (organisation, indexes, evaluations) in groups {
             let answers = self
                 .decide_group(subject, action, organisation, &evaluations, batch)
-                .await?;
+                .await
+                .map_err(|error| format!("deciding {}: {error}", name_of(action)))?;
             for (index, answer) in indexes.into_iter().zip(answers.into_iter().flatten()) {
                 if let Some(decision) = decisions.get_mut(index) {
                     *decision = answer;
@@ -348,6 +358,22 @@ impl AuthzenClient {
     }
 }
 
+/// The action's name, as the profile sends it, or the whole action where it has none.
+fn name_of(action: &Value) -> String {
+    action
+        .get("name")
+        .and_then(Value::as_str)
+        .map_or_else(|| action.to_string(), ToOwned::to_owned)
+}
+
+/// `error` with its sources, which name why a request did not reach the decision point.
 fn failure(error: reqwest::Error) -> String {
-    error.to_string()
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(next) = source {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
 }

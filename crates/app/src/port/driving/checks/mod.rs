@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod revert;
 pub mod runners;
 pub mod runs;
+pub mod secrets;
 
 use std::fmt;
 
@@ -18,6 +19,7 @@ use crate::domain::checks::job::{Job, JobId};
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::name::DraftName;
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::checks::check_planning::CheckPlanningError;
 use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::source::changeset_log::{ChangesetLogError, Ref};
 use crate::port::driven::source::derived_data::DerivedDataError;
@@ -140,8 +142,8 @@ pub enum PlanError {
     Derived(DerivedDataError),
     /// The object store failed.
     Objects(ObjectStoreError),
-    /// The job queue failed.
-    Queue(JobQueueError),
+    /// The check planning failed.
+    Planning(CheckPlanningError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// The definitions the draft would land cannot be read: the file that declares them is not
@@ -152,6 +154,9 @@ pub enum PlanError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The definitions the draft would land cannot be read, and the file at fault is one the
+    /// caller may not read, so it is not named (ADR 0112).
+    HiddenDefinitions,
 }
 
 impl fmt::Display for PlanError {
@@ -161,9 +166,12 @@ impl fmt::Display for PlanError {
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
-            Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Definitions { file, reason } => write!(f, "{file}: {reason}"),
+            Self::HiddenDefinitions => {
+                f.write_str("a check file the draft would land cannot be read")
+            }
         }
     }
 }
@@ -194,9 +202,9 @@ impl From<ObjectStoreError> for PlanError {
     }
 }
 
-impl From<JobQueueError> for PlanError {
-    fn from(error: JobQueueError) -> Self {
-        Self::Queue(error)
+impl From<CheckPlanningError> for PlanError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 
@@ -213,12 +221,16 @@ pub enum ChecksError {
     Access(AccessError),
     /// The job queue refused or failed.
     Queue(JobQueueError),
+    /// The check planning refused or failed.
+    Planning(CheckPlanningError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// A blocking job timed out and its changeset was not reverted.
     Revert(RevertError),
     /// A draft's plan was not made.
     Plan(PlanError),
+    /// Derived data failed while the tree a listing is of was read.
+    Derived(DerivedDataError),
 }
 
 impl fmt::Display for ChecksError {
@@ -226,9 +238,11 @@ impl fmt::Display for ChecksError {
         match self {
             Self::Access(error) => write!(f, "{error}"),
             Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Revert(error) => write!(f, "{error}"),
             Self::Plan(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
         }
     }
 }
@@ -238,10 +252,18 @@ impl std::error::Error for ChecksError {
         match self {
             Self::Access(error) => Some(error),
             Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::Log(error) => Some(error),
             Self::Revert(error) => Some(error),
             Self::Plan(error) => Some(error),
+            Self::Derived(error) => Some(error),
         }
+    }
+}
+
+impl From<DerivedDataError> for ChecksError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Derived(error)
     }
 }
 
@@ -254,6 +276,12 @@ impl From<AccessError> for ChecksError {
 impl From<JobQueueError> for ChecksError {
     fn from(error: JobQueueError) -> Self {
         Self::Queue(error)
+    }
+}
+
+impl From<CheckPlanningError> for ChecksError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 

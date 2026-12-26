@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -11,6 +12,8 @@ use std::path::{Component, Path, PathBuf};
 
 use chunking::{ChunkList, WHOLE_FILE_MAX};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use layout_rule::disk::{self, Names};
+use layout_rule::entry::{self, HeldBack, Layout};
 use serde::{Deserialize, Serialize};
 
 use crate::command::address;
@@ -49,6 +52,28 @@ pub enum Phase {
     Closed,
 }
 
+/// The filesystem a view lies on, as [`View::held_back`] asks it of names and as a file of the
+/// view is removed by: the filesystem itself, or in a test one that folds names.
+pub(crate) trait Filesystem: Names + fmt::Debug + Sync {
+    /// Removes the file at `path`, a link at its end not followed.
+    ///
+    /// # Errors
+    ///
+    /// Where the file cannot be removed.
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+}
+
+impl Filesystem for disk::Disk {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+}
+
+/// The filesystem itself, which a view lies on but in a test.
+pub(crate) fn on_disk() -> &'static dyn Filesystem {
+    &disk::Disk
+}
+
 /// A view and the state it keeps.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct View {
@@ -71,6 +96,9 @@ pub struct View {
     pub base_files: BTreeMap<String, Entry>,
     /// What each path held at the last snapshot.
     pub recorded: BTreeMap<String, Entry>,
+    /// The filesystem the view lies on.
+    #[serde(skip, default = "on_disk")]
+    pub(crate) filesystem: &'static dyn Filesystem,
 }
 
 /// What a snapshot sends, and what the view then records.
@@ -167,16 +195,42 @@ pub(crate) fn link_bytes(full: &Path) -> Result<Vec<u8>, Failure> {
         .map_err(|error| failure(full, &error))
 }
 
+/// Whether the layout rules hold back what stands at `relative` for its name or its path (ADR
+/// 0112), as `.git`: a snapshot never looks at such a place, so that what the user put there is
+/// never sent, nor written over or removed by what the server holds there.
+fn held_for_its_name(relative: &Path) -> bool {
+    let parts: Vec<&[u8]> = relative
+        .components()
+        .map(|part| part.as_os_str().as_bytes())
+        .collect();
+    matches!(
+        entry::lay_out(&parts, entry::Kind::Folder, None),
+        Layout::HoldBack(_)
+    )
+}
+
+/// The parts of the repository path `path`, for the layout rules.
+pub(crate) fn parts(path: &str) -> Vec<&[u8]> {
+    path.split('/').map(str::as_bytes).collect()
+}
+
 /// Lays out at `target`, the view's `path`, a symbolic link to `bytes`, by way of `staging` on the
 /// same file system, so that what stood at `target` is replaced whole and never followed. A target
-/// the format refuses (ADR 0107) is not laid out: it could lead out of the view.
+/// that breaks the rule (ADR 0107) is held back, and why is returned: it could lead out of the
+/// view.
 ///
 /// # Errors
 ///
-/// Fails where the target breaks the rule, or the link cannot be made.
-pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> Result<(), Failure> {
-    let depth = path.split('/').count().saturating_sub(1);
-    link_target::check(bytes, depth).map_err(|error| Failure::Other(format!("{path}: {error}")))?;
+/// Fails where the link cannot be made.
+pub(crate) fn link(
+    target: &Path,
+    path: &str,
+    bytes: &[u8],
+    staging: &Path,
+) -> Result<Option<HeldBack>, Failure> {
+    if let Layout::HoldBack(why) = entry::lay_out(&parts(path), entry::Kind::Link, Some(bytes)) {
+        return Ok(Some(why));
+    }
     if let Some(parent) = staging.parent() {
         fs::create_dir_all(parent).map_err(|error| failure(parent, &error))?;
     }
@@ -191,7 +245,8 @@ pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> R
         // The failure to report is the rename's.
         let _ = fs::remove_file(staging);
         failure(target, &error)
-    })
+    })?;
+    Ok(None)
 }
 
 /// Writes `bytes` at `path` of the view at `root` as a file of `kind`: a file with the mode it
@@ -199,12 +254,16 @@ pub(crate) fn link(target: &Path, path: &str, bytes: &[u8], staging: &Path) -> R
 ///
 /// # Errors
 ///
-/// Fails where the path is not one a view holds or the file cannot be written.
+/// Fails where the path is not one a view holds, the layout rules hold it back (ADR 0112) or the
+/// file cannot be written.
 pub fn write_file(root: &Path, path: &str, kind: Kind, bytes: &[u8]) -> Result<(), Failure> {
     let target = target_path(root, path)?;
     if kind == Kind::Symlink {
         let staging = root.join(STATE_DIRECTORY).join("link");
-        return link(&target, path, bytes, &staging);
+        return match link(&target, path, bytes, &staging)? {
+            Some(why) => Err(Failure::Other(format!("{path} was not laid out: {why}"))),
+            None => Ok(()),
+        };
     }
     fs::write(&target, bytes).map_err(|error| failure(&target, &error))?;
     set_mode(&target, kind)
@@ -401,6 +460,72 @@ impl View {
             .is_some_and(|(held, _)| held.starts_with(&start))
     }
 
+    /// Why the layout rules hold `path`, of `kind`, back (ADR 0112), judged before it is fetched:
+    /// a path no filesystem should be given, one under a link that stands in a directory's place,
+    /// or one the filesystem takes for a path the view already holds under another name. A link's
+    /// target is judged once fetched ([`link`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails where the view's files cannot be looked at.
+    pub fn held_back(&self, path: &str, kind: Kind) -> Result<Option<HeldBack>, Failure> {
+        let kind = match kind {
+            Kind::Regular => entry::Kind::File,
+            Kind::Executable => entry::Kind::Executable,
+            Kind::Symlink => entry::Kind::Link,
+        };
+        if let Layout::HoldBack(why) = entry::lay_out(&parts(path), kind, None) {
+            return Ok(Some(why));
+        }
+        let mut at = self.root.clone();
+        let above: Vec<Component<'_>> = Path::new(path).components().collect();
+        for part in above.split_last().map_or(&[][..], |(_, above)| above) {
+            at.push(part);
+            match fs::symlink_metadata(&at) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Ok(Some(HeldBack::ThroughALink));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(failure(&at, &error)),
+            }
+        }
+        let taken = disk::taken_on(self.filesystem, &self.root, Path::new(path), |relative| {
+            self.knows(relative)
+        })
+        .map_err(|error| failure(&self.root.join(path), &error))?;
+        Ok(taken.then_some(HeldBack::Taken))
+    }
+
+    /// Whether the view knows `relative` to stand on disk under its own name: a file it recorded,
+    /// which it wrote or found there, or a directory above one. A file of the base is not known by
+    /// that alone, since the base also holds the files held back.
+    fn knows(&self, relative: &Path) -> bool {
+        let Some(path) = relative.to_str() else {
+            return false;
+        };
+        let start = format!("{path}/");
+        self.recorded.contains_key(path)
+            || self
+                .recorded
+                .range(start.clone()..)
+                .next()
+                .is_some_and(|(held, _)| held.starts_with(&start))
+    }
+
+    /// Removes the view's file at `full`, where there is one.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the file is there and cannot be removed.
+    pub(crate) fn remove_file(&self, full: &Path) -> Result<(), Failure> {
+        match self.filesystem.remove_file(full) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(failure(full, &error)),
+        }
+    }
+
     /// What the view holds at `path` now: `None` where there is no such file.
     ///
     /// # Errors
@@ -483,6 +608,9 @@ impl View {
                 continue;
             }
             let below = relative.join(&name);
+            if held_for_its_name(&below) {
+                continue;
+            }
             let full = entry.path();
             let file_type = entry.file_type().map_err(|error| failure(&full, &error))?;
             if file_type.is_dir() {
@@ -520,7 +648,9 @@ impl View {
     ///
     /// A path back at the base's content is sent as a restore, a path gone that the base lacks
     /// likewise, and one gone that the base holds as a deletion. A recorded path that a rule now
-    /// ignores is no longer scanned, so it is gone and the base lacks it: a restore.
+    /// ignores is no longer scanned, so it is gone and the base lacks it: a restore. A recorded
+    /// path the layout rules hold back for its name, as a view opened before them recorded
+    /// `.git/config`, is not scanned either and is no change: it is only no longer recorded.
     #[must_use]
     pub fn plan(&self, current: BTreeMap<String, Entry>) -> Plan {
         let mut changes = Vec::new();
@@ -541,7 +671,7 @@ impl View {
         }
         let recorded = current;
         for path in self.recorded.keys() {
-            if recorded.contains_key(path) {
+            if recorded.contains_key(path) || held_for_its_name(Path::new(path)) {
                 continue;
             }
             changes.push(if self.base_files.contains_key(path) {
@@ -583,6 +713,7 @@ mod tests {
             phase: Phase::Open,
             base_files: map(base),
             recorded: map(recorded),
+            filesystem: on_disk(),
         }
     }
 
@@ -665,6 +796,28 @@ mod tests {
                 ("l", Kind::Symlink, address(b"d")),
             ]
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_view_that_recorded_a_place_now_held_back_for_its_name_sends_no_change_of_it() {
+        let root = std::env::temp_dir().join(format!("ch-plan-git-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), "hooks").unwrap();
+        // As a view opened before the layout rules recorded it, beside a file the user removed.
+        let files = [(".git/config", "hooks"), ("gone", "base")];
+        let mut view = view(&files, &files);
+        view.root.clone_from(&root);
+
+        let plan = view.plan(view.scan(&rules(&[])).unwrap());
+        // The control: the removed file is still sent as a deletion.
+        assert_eq!(
+            plan.changes,
+            [SnapshotChange::Delete {
+                path: "gone".into()
+            }]
+        );
+        assert!(plan.recorded.is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 

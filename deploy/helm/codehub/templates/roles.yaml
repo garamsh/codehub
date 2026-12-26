@@ -11,7 +11,12 @@ values and the subcommand the container runs.
 {{- if $values.enabled }}
 {{- $name := printf "%s-%s" (include "codehub.fullname" $) (kebabcase $role.component) }}
 {{- $selector := dict "root" $ "component" $role.component }}
-{{- $transit := eq (include "codehub.transit" $) "true" }}
+{{- $transit := eq (include "codehub.transit" (dict "root" $ "command" $role.command)) "true" }}
+{{- $jobTokenKey := eq (include "codehub.jobTokenKey" (dict "root" $ "command" $role.command)) "true" }}
+{{- $mtls := false }}
+{{- if eq $role.command "runner-api" }}
+{{- $mtls = $values.mtls.enabled }}
+{{- end }}
 {{- /* Requests in flight get CODEHUB_SHUTDOWN_DEADLINE_SECONDS (25 by default) after SIGTERM; the pod must outlive it. */ -}}
 {{- $deadline := (get $.Values.config "CODEHUB_SHUTDOWN_DEADLINE_SECONDS") | default 25 | int }}
 {{- if ge $deadline ($values.terminationGracePeriodSeconds | int) }}
@@ -59,6 +64,11 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        {{- if $jobTokenKey }}
+        # The job identity token's key is mode 0400; the kubelet gives fsGroup read on it, so the
+        # server's user reads it and no other user does.
+        fsGroup: 10001
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       {{- include "codehub.antiAffinity" (merge (dict "mode" $values.antiAffinity) $selector) | nindent 6 }}
@@ -78,12 +88,38 @@ spec:
           ports:
             - name: http
               containerPort: {{ $values.service.port | default $.Values.api.service.port }}
+            {{- if $mtls }}
+            - name: mtls
+              containerPort: {{ $values.mtls.port }}
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "codehub.fullname" $ }}
           env:
             - name: CODEHUB_LISTEN
               value: {{ printf "0.0.0.0:%v" ($values.service.port | default $.Values.api.service.port) | quote }}
+            {{- if $mtls }}
+            - name: CODEHUB_RUNNER_MTLS_LISTEN
+              value: {{ printf "0.0.0.0:%v" $values.mtls.port | quote }}
+            - name: CODEHUB_RUNNER_MTLS_ONLY
+              value: {{ $values.mtls.only | quote }}
+            - name: CODEHUB_SPIFFE_TRUST_DOMAIN
+              value: {{ required "runnerApi.mtls.trustDomain is required" $values.mtls.trustDomain | quote }}
+            - name: CODEHUB_SPIFFE_CERTIFICATE
+              value: /etc/codehub/spiffe/svid/svid.pem
+            - name: CODEHUB_SPIFFE_KEY
+              value: /etc/codehub/spiffe/svid/key.pem
+            - name: CODEHUB_SPIFFE_BUNDLE
+              value: /etc/codehub/spiffe/bundle/bundle.pem
+            {{- end }}
+            {{- if and (eq $role.command "api") $.Values.runnerApi.mtls.orgs }}
+            - name: CODEHUB_RUNNER_SPIFFE_ORGS
+              value: {{ join "," $.Values.runnerApi.mtls.orgs | quote }}
+            {{- end }}
+            {{- if and (eq $role.command "api") $.Values.s3.publicEndpoint }}
+            - name: CODEHUB_S3_PUBLIC_ENDPOINT
+              value: {{ $.Values.s3.publicEndpoint | quote }}
+            {{- end }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_URL" "secret" $.Values.postgres.urlSecret "what" "postgres.urlSecret") | nindent 12 }}
             {{- if $.Values.postgres.readUrlSecret.name }}
             {{- include "codehub.secretEnv" (dict "name" "CODEHUB_POSTGRES_READ_URL" "secret" $.Values.postgres.readUrlSecret "what" "postgres.readUrlSecret") | nindent 12 }}
@@ -98,6 +134,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if $mtls }}
+            - name: spiffe-svid
+              mountPath: /etc/codehub/spiffe/svid
+              readOnly: true
+            - name: spiffe-bundle
+              mountPath: /etc/codehub/spiffe/bundle
+              readOnly: true
+            {{- end }}
             {{- if and $.Values.registry.enabled (ne $role.command "runner-api") }}
             - name: registry-key
               mountPath: /etc/codehub/registry
@@ -106,6 +150,11 @@ spec:
             {{- if $.Values.authzen.keySecret.name }}
             - name: authzen-key
               mountPath: /etc/codehub/authzen
+              readOnly: true
+            {{- end }}
+            {{- if $jobTokenKey }}
+            - name: job-token-key
+              mountPath: /etc/codehub/job-token
               readOnly: true
             {{- end }}
             {{- if and $transit $.Values.transit.caSecret.name }}
@@ -142,6 +191,9 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if $mtls }}
+        {{- include "codehub.spiffeVolumes" (dict "values" $values.mtls "what" "runnerApi.mtls") | nindent 8 }}
+        {{- end }}
         {{- if and $.Values.registry.enabled (ne $role.command "runner-api") }}
         - name: registry-key
           secret:
@@ -159,6 +211,16 @@ spec:
               - key: {{ required "authzen.keySecret names no key" .key }}
                 path: key.pem
         {{- end }}
+        {{- end }}
+        {{- if $jobTokenKey }}
+        - name: job-token-key
+          secret:
+            secretName: {{ $.Values.jobToken.keySecret.name }}
+            items:
+              - key: {{ required "jobToken.keySecret names no key" $.Values.jobToken.keySecret.key }}
+                path: key.pem
+                # 0400, written in decimal so that no YAML reader takes it for 400.
+                mode: 256
         {{- end }}
         {{- if and $transit $.Values.transit.caSecret.name }}
         - name: transit-ca
@@ -208,6 +270,11 @@ spec:
       {{- if $values.service.nodePort }}
       nodePort: {{ $values.service.nodePort }}
       {{- end }}
+    {{- if $mtls }}
+    - name: mtls
+      port: {{ $values.mtls.port }}
+      targetPort: mtls
+    {{- end }}
 {{- end }}
 {{- if $values.autoscaling.enabled }}
 ---

@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::domain::checks::check::CheckDefinition;
+use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::{Change, Changeset};
 use crate::domain::source::draft::{Draft, Instance};
+use crate::domain::source::file::File;
+use crate::domain::source::path::Path;
 use crate::domain::source::revert::{self, AUTHOR, Revert};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 use crate::port::driven::checks::job_queue::JobQueue;
-use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
 use crate::port::driven::source::changeset_log::ChangesetLog;
 use crate::port::driven::source::changeset_log::ChangesetLogError;
@@ -23,12 +25,14 @@ use crate::port::driven::source::object_store::ObjectStore;
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
-use crate::port::driving::source::source_control::{LandError, Landing};
+use crate::port::driving::source::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
-    DefinitionsError, Files, Resolved, Unreadable, read_definitions, resolve, tree_files,
+    DefinitionsError, Files, Resolved, Unreadable, definitions_by_folder, read_definitions,
+    resolve, tree_files,
 };
-use crate::use_case::source::land::land;
+use crate::use_case::checks::visibility::declaring_file;
+use crate::use_case::source::land::{LandingJudge, land_judged};
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::read_file::file_at;
 use crate::use_case::source::source_control::{AfterLanding, AfterLandingError};
@@ -36,8 +40,8 @@ use crate::use_case::source::source_control::{AfterLanding, AfterLandingError};
 /// Why an ended job was not settled.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SettleError {
-    /// The job queue failed.
-    Queue(JobQueueError),
+    /// The check planning failed.
+    Planning(CheckPlanningError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// Derived data failed.
@@ -49,7 +53,7 @@ pub enum SettleError {
 impl fmt::Display for SettleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Revert(error) => write!(f, "{error}"),
@@ -60,7 +64,7 @@ impl fmt::Display for SettleError {
 impl std::error::Error for SettleError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::Log(error) => Some(error),
             Self::Derived(error) => Some(error),
             Self::Revert(error) => Some(error),
@@ -68,9 +72,9 @@ impl std::error::Error for SettleError {
     }
 }
 
-impl From<JobQueueError> for SettleError {
-    fn from(error: JobQueueError) -> Self {
-        Self::Queue(error)
+impl From<CheckPlanningError> for SettleError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 
@@ -89,7 +93,7 @@ impl From<DerivedDataError> for SettleError {
 impl From<ProgressError> for SettleError {
     fn from(error: ProgressError) -> Self {
         match error {
-            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Planning(error) => Self::Planning(error),
             ProgressError::Derived(error) => Self::Derived(error),
             ProgressError::Log(error) => Self::Log(error),
         }
@@ -105,7 +109,7 @@ impl From<RevertError> for SettleError {
 impl From<SettleError> for JobsError {
     fn from(error: SettleError) -> Self {
         match error {
-            SettleError::Queue(error) => Self::Queue(error),
+            SettleError::Planning(error) => Self::Planning(error),
             SettleError::Log(error) => Self::Log(error),
             SettleError::Derived(error) => Self::Derived(error),
             SettleError::Revert(error) => Self::Revert(error),
@@ -116,8 +120,8 @@ impl From<SettleError> for JobsError {
 /// Why the waiting checks of a changeset were not resolved.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ProgressError {
-    /// The job queue failed.
-    Queue(JobQueueError),
+    /// The check planning failed.
+    Planning(CheckPlanningError),
     /// Derived data failed.
     Derived(DerivedDataError),
     /// The changeset log failed.
@@ -127,7 +131,7 @@ pub enum ProgressError {
 impl fmt::Display for ProgressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Queue(error) => write!(f, "{error}"),
+            Self::Planning(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
         }
@@ -137,16 +141,16 @@ impl fmt::Display for ProgressError {
 impl std::error::Error for ProgressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Queue(error) => Some(error),
+            Self::Planning(error) => Some(error),
             Self::Derived(error) => Some(error),
             Self::Log(error) => Some(error),
         }
     }
 }
 
-impl From<JobQueueError> for ProgressError {
-    fn from(error: JobQueueError) -> Self {
-        Self::Queue(error)
+impl From<CheckPlanningError> for ProgressError {
+    fn from(error: CheckPlanningError) -> Self {
+        Self::Planning(error)
     }
 }
 
@@ -165,7 +169,7 @@ impl From<ChangesetLogError> for ProgressError {
 impl From<ProgressError> for QueueChecksError {
     fn from(error: ProgressError) -> Self {
         match error {
-            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Planning(error) => Self::Planning(error),
             ProgressError::Derived(error) => Self::Derived(error),
             ProgressError::Log(error) => Self::Log(error),
         }
@@ -175,7 +179,7 @@ impl From<ProgressError> for QueueChecksError {
 impl From<ProgressError> for RevertError {
     fn from(error: ProgressError) -> Self {
         match error {
-            ProgressError::Queue(error) => Self::Queue(error),
+            ProgressError::Planning(error) => Self::Planning(error),
             ProgressError::Derived(error) => Self::Derived(error),
             ProgressError::Log(error) => Self::Log(error),
         }
@@ -192,8 +196,10 @@ pub struct PostLandChecksAdapters {
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
     pub directory: Arc<dyn RepositoryDirectory>,
-    /// Holds the jobs.
+    /// Holds the jobs, which expire.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks of each landing.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Reads the check definitions.
     pub definitions: Arc<dyn CheckDefinitions>,
     /// Holds the entries of the checks landings owe.
@@ -299,7 +305,7 @@ impl PostLandChecks {
     ///
     /// # Errors
     ///
-    /// The failure of the job queue, derived data or the changeset log, or of a revert.
+    /// The failure of the check planning, derived data or the changeset log, or of a revert.
     pub async fn settle(&self, ended: &Job, now: i64) -> Result<(), SettleError> {
         self.resume(ended.repository, ended.changeset).await?;
         match ended.state {
@@ -331,7 +337,7 @@ impl PostLandChecks {
     ///
     /// # Errors
     ///
-    /// The failure of the job queue, derived data or the changeset log.
+    /// The failure of the check planning, derived data or the changeset log.
     pub async fn resume(
         &self,
         repository: RepositoryId,
@@ -348,19 +354,22 @@ impl PostLandChecks {
     ) -> Result<(), ProgressError> {
         let adapters = &self.adapters;
         loop {
-            let jobs = adapters.queue.of_changeset(repository, changeset).await?;
+            let jobs = adapters
+                .planning
+                .of_changeset(repository, changeset)
+                .await?;
             let mut settled = false;
             for job in jobs.iter().filter(|job| job.state == JobState::Waiting) {
                 let Some(resolution) = self.resolution(job, &jobs, changeset).await? else {
                     continue;
                 };
-                settled |= adapters.queue.resolve(job.id, resolution).await?;
+                settled |= adapters.planning.resolve(job.id, resolution).await?;
             }
             if !settled {
                 move_refs::<ProgressError>(
                     &*adapters.log,
                     &*adapters.derived,
-                    &*adapters.queue,
+                    &*adapters.planning,
                     repository,
                     changeset,
                     &jobs,
@@ -393,7 +402,11 @@ impl PostLandChecks {
         };
         let key = dependencies.key(&job.check);
         Ok(Some(
-            match adapters.queue.passed_with_key(job.repository, key).await? {
+            match adapters
+                .planning
+                .passed_with_key(job.repository, key)
+                .await?
+            {
                 Some(output_tree) => Resolution::Cache { key, output_tree },
                 None => Resolution::Queue { key },
             },
@@ -436,7 +449,7 @@ impl PostLandChecks {
             Err(DefinitionsError::Unreadable(Unreadable { folder, reason })) => {
                 let unreadable = job(CheckDefinition::unreadable(&folder, file));
                 let failed = adapters
-                    .queue
+                    .planning
                     .record_failed(unreadable, reason.into_bytes())
                     .await?;
                 return Ok(Some(failed));
@@ -444,7 +457,7 @@ impl PostLandChecks {
         };
 
         adapters
-            .queue
+            .planning
             .queue(definitions.into_iter().map(job).collect())
             .await?;
         self.progress(repository, landed).await?;
@@ -456,7 +469,7 @@ impl PostLandChecks {
     /// first parent, through the landing merge, with `timestamp` as its time. It is called wherever
     /// a blocking check ends in failure or in a timeout, or its definitions could not be read.
     ///
-    /// The revert is reserved in the job queue before anything lands, and the reservation is kept
+    /// The revert is reserved by the check planning before anything lands, and the reservation is kept
     /// where the revert then fails, so a changeset is reverted at most once. It is recorded with
     /// `job`: as landed, or as conflicting with later changes, which lands nothing, or as failed
     /// with the reason where reading or landing it fails, after which the error is returned, or
@@ -471,14 +484,14 @@ impl PostLandChecks {
     ) -> Result<(), RevertError> {
         let adapters = &self.adapters;
         let repository = job.repository;
-        let Some(message) = revert::message(job.changeset, &job.check.name, job.state) else {
+        let Some(message) = revert::message(job.changeset, job.state) else {
             return Ok(());
         };
         let changeset = adapters.log.get(repository, job.changeset).await?;
         if revert::is_automatic(&changeset) {
             return Ok(());
         }
-        if !adapters.queue.reserve_revert(job.id).await? {
+        if !adapters.planning.reserve_revert(job.id).await? {
             return Ok(());
         }
 
@@ -486,18 +499,20 @@ impl PostLandChecks {
             Ok(recorded) => recorded,
             Err(error) => {
                 let revert = Revert::failed(&error);
-                return Err(match adapters.queue.record_revert(job.id, revert).await {
-                    Ok(_) => error,
-                    Err(recording) => RevertError::Unrecorded {
-                        error: Box::new(error),
-                        recording,
+                return Err(
+                    match adapters.planning.record_revert(job.id, revert).await {
+                        Ok(_) => error,
+                        Err(recording) => RevertError::Unrecorded {
+                            error: Box::new(error),
+                            recording,
+                        },
                     },
-                });
+                );
             }
         };
 
         adapters
-            .queue
+            .planning
             .record_revert(job.id, recorded.clone())
             .await?;
         if let Revert::Landed(landed) = recorded {
@@ -554,7 +569,14 @@ impl PostLandChecks {
             actor: None,
         };
         let landing = Landing { message, timestamp };
-        match land(
+        let judge = RevertedChecks {
+            objects: &*adapters.objects,
+            derived: &*adapters.derived,
+            definitions: &*adapters.definitions,
+            repository,
+            parent: parent_root,
+        };
+        match land_judged(
             &*adapters.objects,
             &*adapters.log,
             &*adapters.derived,
@@ -563,6 +585,7 @@ impl PostLandChecks {
             staged,
             landing,
             self.attempts,
+            &judge,
         )
         .await
         {
@@ -571,6 +594,100 @@ impl PostLandChecks {
                 Ok(Revert::Conflicted(conflicts.into_keys().collect()))
             }
             Err(error) => Err(RevertError::Land(error)),
+        }
+    }
+}
+
+/// Judges a revert by the checks of the tree its merge makes (ADR 0112). A revert is a 3-way
+/// merge, and no landing of its author's is judged for what the merge makes: the reverted
+/// changeset's lines can leave text of a later landing standing as a check that neither `main`
+/// nor the reverted changeset's parent defined, and undoing a narrowed check can widen, through
+/// `needs`, the scope of a check a later landing added. Every check of the merged tree must be
+/// defined as it is, with a scope that covers its scope there, on `main` or in the reverted
+/// changeset's parent; the check file of one that is not conflicts, so the revert lands nothing
+/// and is recorded as conflicting.
+struct RevertedChecks<'a> {
+    objects: &'a dyn ObjectStore,
+    derived: &'a dyn DerivedData,
+    definitions: &'a dyn CheckDefinitions,
+    repository: RepositoryId,
+    /// The root of the reverted changeset's first parent, none where it has none.
+    parent: Option<Address>,
+}
+
+impl RevertedChecks<'_> {
+    /// The files of the tree at `root`, none where there is no tree.
+    async fn files(&self, root: Option<Address>) -> Result<BTreeMap<Path, File>, LandError> {
+        match root {
+            Some(root) => Ok(tree_files(self.derived, self.repository, root).await?),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    /// Every check the tree `files` defines, a check file that cannot be parsed defining none,
+    /// since such a file defines no check that runs.
+    async fn defined(
+        &self,
+        files: &BTreeMap<Path, File>,
+    ) -> Result<Vec<CheckDefinition>, LandError> {
+        Ok(
+            definitions_by_folder(self.objects, self.definitions, self.repository, files, None)
+                .await?
+                .into_values()
+                .flatten()
+                .collect(),
+        )
+    }
+}
+
+/// Whether `definitions` define `check` as it is, with a scope among them that covers `scope`.
+fn judged_in(check: &CheckDefinition, scope: &CheckScope, definitions: &[CheckDefinition]) -> bool {
+    definitions.contains(check) && CheckScope::of(check, definitions).covers(scope)
+}
+
+impl LandingJudge for RevertedChecks<'_> {
+    /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check file
+    /// of each check of the merged tree that neither `main` nor the reverted changeset's parent
+    /// defines as it is with a scope covering the one it has in the merged tree.
+    async fn judge(
+        &self,
+        main: Option<Address>,
+        changes: &BTreeMap<Path, Change>,
+    ) -> Result<(), LandError> {
+        let main = match main {
+            Some(main) => Some(self.derived.root(self.repository, main).await?),
+            None => None,
+        };
+        let on_main = self.files(main).await?;
+        let mut merged = on_main.clone();
+        for (path, change) in changes {
+            match change {
+                Change::File(file) => {
+                    merged.insert(path.clone(), *file);
+                }
+                Change::Deletion => {
+                    merged.remove(path);
+                }
+            }
+        }
+        let merged = self.defined(&merged).await?;
+        let on_main = self.defined(&on_main).await?;
+        let before = self.defined(&self.files(self.parent).await?).await?;
+        let file = self.definitions.file();
+        let mut conflicts = BTreeMap::new();
+        for check in &merged {
+            let scope = CheckScope::of(check, &merged);
+            if !judged_in(check, &scope, &on_main) && !judged_in(check, &scope, &before) {
+                conflicts.insert(
+                    declaring_file(&check.folder, file),
+                    PathConflict::UnjudgedCheck,
+                );
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(LandError::Conflicts(conflicts))
         }
     }
 }

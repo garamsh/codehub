@@ -24,12 +24,12 @@ pub struct Deleted {
     pub purge_at: String,
 }
 
-/// A repository the server created.
+/// A repository as the server answers it: created, found or undeleted.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct CreatedRepository {
+pub struct Repository {
     /// The name.
     pub name: String,
-    /// The repository's identity.
+    /// The repository's identity, which a job identity token's `sub` carries (ADR 0122).
     pub id: u64,
 }
 
@@ -86,6 +86,8 @@ pub enum Access {
     /// Create, move and delete proposal refs, and work in a draft on the paths the member may
     /// read; the whole repository only.
     Propose,
+    /// Set, replace, remove and list job secrets; the whole repository only.
+    Secrets,
 }
 
 /// A principal and its role in an organisation.
@@ -319,11 +321,15 @@ pub struct Problem {
     pub paths: Vec<String>,
 }
 
-/// A principal to register as a runner.
+/// A principal, or a workload's SPIFFE ID, to register as a runner: exactly one of the two.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewRunner {
     /// The runner's principal id.
-    pub principal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+    /// The SPIFFE ID of the runner's X.509-SVID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe_id: Option<String>,
     /// What the runner offers; a job's labels must all be among them.
     pub labels: Vec<String>,
     /// The repository's name, where the runner takes only its jobs.

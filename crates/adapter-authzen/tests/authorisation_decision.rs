@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_authzen::AuthzenAuthorisationDecision;
-use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
 use app::domain::source::path::{Component, Path};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -59,26 +60,26 @@ fn path(organisation_name: &str, name: &str, path: &str) -> Resource {
 /// A principal known by the identity `subject` of `issuer`. Its id is fixed: the adapter sends the
 /// identity and never the id.
 #[cfg(test)]
-fn principal_of(issuer: &str, subject: &str) -> Principal {
-    Principal::new(
+fn principal_of(issuer: &str, subject: &str) -> Caller {
+    Caller::from(Principal::new(
         PrincipalId::new_v7(1, [0; 10]),
         Identity::new(issuer, subject).unwrap(),
-    )
+    ))
 }
 
 /// The principal `subject` of the test identity provider.
 #[cfg(test)]
-fn principal(subject: &str) -> Principal {
+fn principal(subject: &str) -> Caller {
     principal_of(&env("CODEHUB_TEST_KEYCLOAK_ISSUER"), subject)
 }
 
 #[cfg(test)]
-fn alice() -> Principal {
+fn alice() -> Caller {
     principal(&env("CODEHUB_TEST_KEYCLOAK_SUBJECT_ALICE"))
 }
 
 #[cfg(test)]
-fn bob() -> Principal {
+fn bob() -> Caller {
     principal(&env("CODEHUB_TEST_KEYCLOAK_SUBJECT_BOB"))
 }
 
@@ -134,7 +135,7 @@ async fn real_adapter() -> AuthzenAuthorisationDecision {
 #[cfg(test)]
 async fn decide(
     adapter: &AuthzenAuthorisationDecision,
-    subject: &Principal,
+    subject: &Caller,
     action: Action,
     resource: &Resource,
 ) -> Decision {
@@ -242,7 +243,10 @@ async fn decides_a_path_by_whole_components_of_the_granted_prefix() {
 #[tokio::test]
 async fn decides_for_the_principal_of_its_issuer_and_subject_together() {
     let adapter = real_adapter().await;
-    let elsewhere = principal_of("https://elsewhere.example", alice().identity().subject());
+    let elsewhere = principal_of(
+        "https://elsewhere.example",
+        alice().principal().identity().subject(),
+    );
 
     assert_eq!(
         decide(&adapter, &alice(), Action::Read, &repository("acme", "app")).await,
@@ -910,8 +914,86 @@ fn three_paths() -> Vec<Resource> {
 }
 
 #[cfg(test)]
-fn user() -> Principal {
+fn user() -> Caller {
     principal_of("https://issuer.example", "user-1")
+}
+
+/// `user-1` with the bot `grn:acme/iam/bot/b`, of the issuer `https://login.example`, acting for
+/// it, and an earlier bot nested below.
+#[cfg(test)]
+fn users_bot() -> Caller {
+    let act = Act::from_entries(
+        "https://issuer.example",
+        [
+            ActEntry {
+                issuer: Some("https://login.example"),
+                subject: "grn:acme/iam/bot/b",
+            },
+            ActEntry {
+                issuer: None,
+                subject: "grn:acme/iam/bot/earlier",
+            },
+        ],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    Caller::acting(user().principal().clone(), act)
+}
+
+/// The context a bot's evaluation carries: the outermost actor alone (ADR 0102).
+#[cfg(test)]
+fn bots_context() -> Value {
+    json!({"actor": {
+        "type": "bot",
+        "id": "grn:acme/iam/bot/b",
+        "properties": {"iss": "https://login.example"},
+    }})
+}
+
+#[tokio::test]
+async fn sends_a_bots_call_for_its_principal_with_the_bot_as_context_actor() {
+    let stub = stub_with(3600, decision_reply(true)).await;
+    let adapter = stub.adapter();
+
+    adapter
+        .decide(&users_bot(), Action::Read, &path("acme", "app", "docs/a"))
+        .await
+        .unwrap();
+    adapter
+        .decide(&user(), Action::Read, &path("acme", "app", "docs/a"))
+        .await
+        .unwrap();
+
+    let sent: Vec<Value> = stub
+        .requests_to("/access/v1/evaluation")
+        .iter()
+        .map(|request| body_of(request))
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["subject"], sent[1]["subject"]);
+    assert_eq!(sent[0]["context"], bots_context());
+    // The control: the principal's own call carries no context.
+    assert!(sent[1].get("context").is_none(), "{}", sent[1]);
+}
+
+#[tokio::test]
+async fn sends_the_bot_as_context_actor_in_every_evaluation_of_a_batch() {
+    let stub = decision_point(true, answers_each_evaluation).await;
+    let adapter = stub.adapter_with_evaluations();
+
+    adapter
+        .decide_all(&users_bot(), Action::Write, &three_paths())
+        .await
+        .unwrap();
+
+    let sent = body_of(stub.requests_to("/evaluations").first().unwrap());
+    let evaluations = sent["evaluations"].as_array().unwrap();
+    assert_eq!(evaluations.len(), 3);
+    for evaluation in evaluations {
+        assert_eq!(evaluation["context"], bots_context());
+    }
 }
 
 #[cfg(test)]
@@ -1164,6 +1246,40 @@ async fn denies_the_path_the_policy_denies_among_many_against_the_test_decision_
         decide(&adapter, &bob(), Action::Write, &docs).await,
         Decision::Allow
     );
+}
+
+/// The whole contents of `acme/app`.
+#[cfg(test)]
+fn contents() -> Resource {
+    Resource::Contents {
+        organisation: organisation("acme"),
+        name: RepositoryName::from_str("app").unwrap(),
+        repository: RepositoryId::new(7),
+    }
+}
+
+#[tokio::test]
+async fn denies_a_repositorys_whole_contents_without_asking() {
+    let stub = stub_with(3600, decision_reply(true)).await;
+    let adapter = stub.adapter();
+
+    assert_eq!(
+        adapter.decide(&user(), Action::Read, &contents()).await,
+        Ok(Decision::Deny)
+    );
+    // Not even a token was asked for.
+    assert!(stub.requests.lock().unwrap().is_empty());
+
+    // Control: beside it, a path is asked and allowed.
+    let decisions = adapter
+        .decide_all(
+            &user(),
+            Action::Read,
+            &[contents(), path("acme", "app", "docs/a")],
+        )
+        .await;
+    assert_eq!(decisions, Ok(vec![Decision::Deny, Decision::Allow]));
+    assert_eq!(stub.requests_to("/access/v1/evaluation").len(), 1);
 }
 
 /// A path whose second component is not valid UTF-8.

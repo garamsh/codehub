@@ -17,8 +17,10 @@ adapter-filesystem = { path = "../adapter-filesystem" }
 adapter-garam = { path = "../adapter-garam", optional = true }
 adapter-http = { path = "../adapter-http" }
 adapter-introspection = { path = "../adapter-introspection" }
+adapter-jwt = { path = "../adapter-jwt" }
 adapter-oci-layout = { path = "../adapter-oci-layout" }
 adapter-oidc = { path = "../adapter-oidc" }
+adapter-openbao = { path = "../adapter-openbao" }
 adapter-postgres = { path = "../adapter-postgres" }
 adapter-s3 = { path = "../adapter-s3" }
 adapter-toml = { path = "../adapter-toml" }
@@ -35,7 +37,9 @@ oauth-client = { path = "../oauth-client" }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 otlp-export = { path = "../otlp-export" }
+spiffe-tls = { path = "../spiffe-tls" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true

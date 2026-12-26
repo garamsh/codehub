@@ -24,6 +24,18 @@ pub fn result_path(job: u64) -> String {
     format!("/v1/job/{job}/result")
 }
 
+/// The path that hands a trusted job its repository's secrets.
+#[must_use]
+pub fn secrets_path(job: u64) -> String {
+    format!("/v1/job/{job}/secrets")
+}
+
+/// The path that issues a check's job its identity token.
+#[must_use]
+pub fn identity_token_path(job: u64) -> String {
+    format!("/v1/job/{job}/identity-token")
+}
+
 /// `TransferGrant`: a presigned request to the object store.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct TransferGrant {
@@ -274,6 +286,47 @@ pub struct AgentRunReport {
     pub refused: Vec<String>,
 }
 
+/// `JobSecret`: one of the repository's job secrets, which the agent passes to the command as the
+/// environment variable `name`. Its `Debug` shows no value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobSecret {
+    /// The secret's name.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+}
+
+impl std::fmt::Debug for JobSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobSecret")
+            .field("name", &self.name)
+            .field("value", &"redacted")
+            .finish()
+    }
+}
+
+/// `JobSecrets`: a trusted job's repository's secrets, in name order.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct JobSecrets {
+    /// The secrets.
+    pub secrets: Vec<JobSecret>,
+}
+
+/// `JobIdentityToken`: a check's job's identity token. Its `Debug` shows no token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobIdentityToken {
+    /// The JWT.
+    pub token: String,
+}
+
+impl std::fmt::Debug for JobIdentityToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobIdentityToken")
+            .field("token", &"redacted")
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -418,6 +471,33 @@ mod tests {
             assert_eq!(sent, named, "{name}");
             assert!(required.is_subset(&sent), "{name}");
         }
+        let secret = JobSecret {
+            name: "TOKEN".to_owned(),
+            value: "v".to_owned(),
+        };
+        let (named, required) = properties(&schema("JobSecret"));
+        let sent = fields(&serde_json::to_value(&secret).unwrap());
+        assert_eq!((&sent, &sent), (&named, &required));
+        let secrets = serde_json::to_value(JobSecrets {
+            secrets: vec![secret.clone()],
+        })
+        .unwrap();
+        let (named, required) = properties(&schema("JobSecrets"));
+        assert_eq!((fields(&secrets), fields(&secrets)), (named, required));
+        assert_eq!(
+            format!("{secret:?}"),
+            r#"JobSecret { name: "TOKEN", value: "redacted" }"#
+        );
+        let identity = JobIdentityToken {
+            token: "header.claims.signature".to_owned(),
+        };
+        let (named, required) = properties(&schema("JobIdentityToken"));
+        let sent = fields(&serde_json::to_value(&identity).unwrap());
+        assert_eq!((&sent, &sent), (&named, &required));
+        assert_eq!(
+            format!("{identity:?}"),
+            r#"JobIdentityToken { token: "redacted" }"#
+        );
         let (named, _) = properties(&schema("JobUploadGrants")["properties"]["grants"]["items"]);
         let sent = fields(
             &serde_json::to_value(UploadGrant {
@@ -490,11 +570,13 @@ mod tests {
             "/v1/job/{id}",
             "/v1/job/{id}/uploads",
             "/v1/job/{id}/result",
+            "/v1/job/{id}/identity-token",
         ] {
             assert!(spec["paths"].get(path).is_some(), "{path}");
         }
         assert_eq!(describe_path(7), "/v1/job/7");
         assert_eq!(uploads_path(7), "/v1/job/7/uploads");
         assert_eq!(result_path(7), "/v1/job/7/result");
+        assert_eq!(identity_token_path(7), "/v1/job/7/identity-token");
     }
 }

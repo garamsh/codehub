@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use adapter_http::{Admission, InFlight, Limits};
 use adapter_memory::MemoryRateAllowance;
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::Presentation;
 use app::domain::access::principal::{Caller, PrincipalId};
+use app::domain::access::spiffe::SpiffeId;
 use app::port::driven::access::rate_allowance::{
     BucketShape, RateAllowance, RateAllowanceError, Share,
 };
@@ -38,12 +39,16 @@ struct Stalling {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl Authentication for Stalling {
-    async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
-        if credential.as_str() == STALLED {
+    async fn authenticate(&self, presented: &Presentation) -> Result<Caller, AuthenticationError> {
+        if presented.credential().as_str() == STALLED {
             self.entered.notify_one();
             std::future::pending::<()>().await;
         }
-        self.inner.authenticate(credential).await
+        self.inner.authenticate(presented).await
+    }
+
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError> {
+        self.inner.authenticate_workload(id).await
     }
 }
 

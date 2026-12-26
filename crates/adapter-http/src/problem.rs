@@ -1,9 +1,12 @@
 //! Problem details (RFC 9457) and the mapping from the ports' errors to them (ADR 0024).
 
+use std::error::Error;
+
 use app::port::driven::access::authorisation_decision::AuthorisationError;
 use app::port::driven::access::identity_verification::IdentityError;
 use app::port::driven::access::membership::{Access, MembershipError};
 use app::port::driven::access::principal_directory::PrincipalDirectoryError;
+use app::port::driven::checks::check_planning::CheckPlanningError;
 use app::port::driven::checks::job_queue::JobQueueError;
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driven::source::changeset_log::ChangesetLogError;
@@ -17,6 +20,7 @@ use app::port::driving::access::members::MembersError;
 use app::port::driving::checks::jobs::JobsError;
 use app::port::driving::checks::runners::RunnersError;
 use app::port::driving::checks::runs::RunsError;
+use app::port::driving::checks::secrets::SecretsError;
 use app::port::driving::checks::{ChecksError, PlanError};
 use app::port::driving::registry::registry_token::RegistryTokenError;
 use app::port::driving::source::source_control::BlameError;
@@ -36,6 +40,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use crate::npm::Refused;
+
 /// The challenge of a 401 that asks for a bearer token.
 const BEARER: &str = "Bearer";
 
@@ -48,6 +53,8 @@ pub struct Problem {
     challenge: &'static str,
     retry_after: Option<u64>,
     npm: bool,
+    /// The failure behind a server error, which the log carries and the body does not.
+    cause: Option<String>,
 }
 
 impl Problem {
@@ -59,6 +66,7 @@ impl Problem {
             challenge: BEARER,
             retry_after: None,
             npm: false,
+            cause: None,
         }
     }
 
@@ -74,6 +82,7 @@ impl Problem {
             challenge: BEARER,
             retry_after: None,
             npm: false,
+            cause: None,
         }
     }
 
@@ -201,14 +210,25 @@ impl Problem {
         )
     }
 
-    /// A failure of ours; the body names no internals.
-    pub(crate) fn internal() -> Self {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed")
+    /// A failure of ours, `error`; the body names no internals.
+    pub(crate) fn failed(error: &dyn Error) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed").because(error)
+    }
+
+    /// The same server error, caused by `error`, which the response logs with its sources and
+    /// the body does not name.
+    #[must_use]
+    pub(crate) fn because(mut self, error: &dyn Error) -> Self {
+        self.cause = Some(chain(error));
+        self
     }
 }
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
+        if let Some(cause) = &self.cause {
+            tracing::error!(status = self.status.as_u16(), cause, "the request failed");
+        }
         let mut body = json!({
             "type": "about:blank",
             "title": self.status.canonical_reason().unwrap_or("Error"),
@@ -241,11 +261,26 @@ impl IntoResponse for Problem {
     }
 }
 
+/// `error` and each of its sources that its text does not already hold, joined by `: `.
+fn chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        let next_text = next.to_string();
+        if !text.contains(&next_text) {
+            text.push_str(": ");
+            text.push_str(&next_text);
+        }
+        source = next.source();
+    }
+    text
+}
+
 impl From<IdentityError> for Problem {
     fn from(error: IdentityError) -> Self {
         match error {
             IdentityError::Rejected => Self::unauthorised("the token was rejected"),
-            IdentityError::Backend(_) => Self::internal(),
+            IdentityError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -254,7 +289,9 @@ impl From<AuthenticationError> for Problem {
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::Identity(error) => error.into(),
-            AuthenticationError::Principal(_) | AuthenticationError::Entropy => Self::internal(),
+            AuthenticationError::Principal(_) | AuthenticationError::Entropy => {
+                Self::failed(&error)
+            }
         }
     }
 }
@@ -267,7 +304,7 @@ impl From<RegistryTokenError> for Problem {
             }
             RegistryTokenError::Directory(error) => error.into(),
             RegistryTokenError::Authorisation(error) => error.into(),
-            RegistryTokenError::Issuance(_) => Self::internal(),
+            RegistryTokenError::Issuance(_) => Self::failed(&error),
         }
     }
 }
@@ -275,7 +312,7 @@ impl From<RegistryTokenError> for Problem {
 impl From<AuthorisationError> for Problem {
     fn from(error: AuthorisationError) -> Self {
         match error {
-            AuthorisationError::Backend(_) => Self::internal(),
+            AuthorisationError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -301,7 +338,7 @@ impl From<DirectoryError> for Problem {
             | DirectoryError::RepositoryDeleted { .. }) => {
                 Self::new(StatusCode::CONFLICT, held.to_string())
             }
-            DirectoryError::Backend(_) => Self::internal(),
+            DirectoryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -316,7 +353,7 @@ impl From<MembershipError> for Problem {
             MembershipError::NoSuchTeam(team) => {
                 Self::new(StatusCode::NOT_FOUND, format!("there is no team {team}"))
             }
-            MembershipError::Backend(_) => Self::internal(),
+            MembershipError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -330,7 +367,7 @@ impl From<PrincipalDirectoryError> for Problem {
             linked @ PrincipalDirectoryError::LinkedElsewhere(_) => {
                 Self::new(StatusCode::CONFLICT, linked.to_string())
             }
-            PrincipalDirectoryError::Backend(_) => Self::internal(),
+            PrincipalDirectoryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -351,6 +388,7 @@ impl From<AccessError> for Problem {
                     Access::ImagePush => "image_push",
                     Access::Release => "release",
                     Access::Propose => "propose",
+                    Access::Secrets => "secrets",
                 };
                 Self::naming(
                     StatusCode::FORBIDDEN,
@@ -401,7 +439,7 @@ impl From<ObjectStoreError> for Problem {
             ObjectStoreError::NotFound(address) => {
                 Self::new(StatusCode::NOT_FOUND, format!("no object {address}"))
             }
-            ObjectStoreError::Backend(_) => Self::internal(),
+            ObjectStoreError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -415,7 +453,7 @@ impl From<ChangesetLogError> for Problem {
             ChangesetLogError::RefMoved { .. } => {
                 Self::new(StatusCode::CONFLICT, "main moved; try again")
             }
-            ChangesetLogError::Encode(_) | ChangesetLogError::Backend(_) => Self::internal(),
+            ChangesetLogError::Encode(_) | ChangesetLogError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -426,7 +464,7 @@ impl From<DerivedDataError> for Problem {
             DerivedDataError::NotFound(address) => {
                 Self::new(StatusCode::NOT_FOUND, format!("no changeset {address}"))
             }
-            DerivedDataError::Backend(_) => Self::internal(),
+            DerivedDataError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -440,7 +478,7 @@ impl From<DraftStoreError> for Problem {
             DraftStoreError::Moved { .. } => {
                 Self::new(StatusCode::CONFLICT, "the workspace changed; try again")
             }
-            DraftStoreError::Backend(_) => Self::internal(),
+            DraftStoreError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -479,7 +517,7 @@ impl From<LandError> for Problem {
             LandError::Tree(_)
             | LandError::Encode(_)
             | LandError::ChecksNotQueued { .. }
-            | LandError::CacheRefs(_) => Self::internal(),
+            | LandError::CacheRefs(_) => Self::failed(&error),
         }
     }
 }
@@ -502,7 +540,7 @@ impl From<HistoryError> for Problem {
         match error {
             HistoryError::Log(error) => error.into(),
             HistoryError::Derived(error) => error.into(),
-            HistoryError::FileVersions(_) => Self::internal(),
+            HistoryError::FileVersions(_) => Self::failed(&error),
         }
     }
 }
@@ -563,7 +601,7 @@ impl From<SourceControlError> for Problem {
             SourceControlError::Blame(error) => error.into(),
             SourceControlError::Workspace(error) => error.into(),
             SourceControlError::ListFiles(error) => error.into(),
-            SourceControlError::Discard(_) => Self::internal(),
+            SourceControlError::Discard(_) => Self::failed(&error),
             SourceControlError::Release(error) => error.into(),
             SourceControlError::Proposal(error) => error.into(),
         }
@@ -575,6 +613,7 @@ impl From<ProposalError> for Problem {
         match error {
             ProposalError::Moved { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ProposalError::Missing(_) => Self::not_found(error.to_string()),
+            ProposalError::Name(_) => Self::bad_request(error.to_string()),
             ProposalError::Drafts(error) => error.into(),
             ProposalError::Changeset(LandError::Conflicts(conflicts)) => Self::naming(
                 StatusCode::CONFLICT,
@@ -588,16 +627,34 @@ impl From<ProposalError> for Problem {
     }
 }
 
+impl From<SecretsError> for Problem {
+    fn from(error: SecretsError) -> Self {
+        match error {
+            SecretsError::Access(error) => error.into(),
+            SecretsError::Full => Self::conflict(error.to_string()),
+            SecretsError::Disabled => Self::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "job secrets are off: no key to seal them with is configured",
+            ),
+            SecretsError::NotFound(_) => Self::not_found(error.to_string()),
+            SecretsError::Sealer(_) => Self::unavailable("the job secrets' key cannot be reached"),
+            SecretsError::Store(_) => Self::failed(&error),
+        }
+    }
+}
+
 impl From<ReleaseError> for Problem {
     fn from(error: ReleaseError) -> Self {
         match error {
             ReleaseError::Moved { .. }
+            | ReleaseError::Nested(_)
             | ReleaseError::Backward { .. }
             | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ReleaseError::Missing(_) => Self::not_found(error.to_string()),
+            ReleaseError::Name(_) => Self::bad_request(error.to_string()),
             ReleaseError::Log(error) => error.into(),
             ReleaseError::Derived(error) => error.into(),
-            ReleaseError::Refs(_) => Self::internal(),
+            ReleaseError::Refs(_) => Self::failed(&error),
         }
     }
 }
@@ -615,7 +672,7 @@ impl From<RunnerRegistryError> for Problem {
             | RunnerRegistryError::InAnotherPool(_) => {
                 Self::new(StatusCode::CONFLICT, error.to_string())
             }
-            RunnerRegistryError::Backend(_) => Self::internal(),
+            RunnerRegistryError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -627,7 +684,18 @@ impl From<JobQueueError> for Problem {
             JobQueueError::Finished(id) => {
                 Self::new(StatusCode::CONFLICT, format!("job {id} has ended"))
             }
-            JobQueueError::Backend(_) => Self::internal(),
+            JobQueueError::Backend(_) => Self::failed(&error),
+        }
+    }
+}
+
+impl From<CheckPlanningError> for Problem {
+    fn from(error: CheckPlanningError) -> Self {
+        match error {
+            CheckPlanningError::NotFound(id) => {
+                Self::new(StatusCode::NOT_FOUND, format!("no job {id}"))
+            }
+            CheckPlanningError::Backend(_) => Self::failed(&error),
         }
     }
 }
@@ -640,6 +708,8 @@ impl From<RunnersError> for Problem {
             RunnersError::Registry(error) => error.into(),
             RunnersError::Queue(error) => error.into(),
             RunnersError::Principals(error) => error.into(),
+            RunnersError::Entropy => Self::failed(&error),
+            RunnersError::NotGranted => Self::forbidden(error.to_string()),
         }
     }
 }
@@ -647,6 +717,7 @@ impl From<RunnersError> for Problem {
 impl From<JobsError> for Problem {
     fn from(error: JobsError) -> Self {
         match error {
+            JobsError::Acting => Self::new(StatusCode::FORBIDDEN, error.to_string()),
             JobsError::NotRegistered => Self::new(
                 StatusCode::FORBIDDEN,
                 "the caller is not a registered runner",
@@ -657,6 +728,7 @@ impl From<JobsError> for Problem {
                 Self::bad_request("the report names an object the store does not hold")
             }
             JobsError::Queue(error) => error.into(),
+            JobsError::Planning(error) => error.into(),
             JobsError::Registry(error) => error.into(),
             JobsError::Access(error) => error.into(),
             JobsError::Drafts(error) => error.into(),
@@ -672,13 +744,23 @@ impl From<JobsError> for Problem {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
+            JobsError::Untrusted(_) => Self::new(StatusCode::FORBIDDEN, error.to_string()),
+            JobsError::Secrets(_) => Self::unavailable("the job secrets cannot be read now"),
+            JobsError::NoIdentityTokens => Self::not_found(error.to_string()),
+            JobsError::NotACheck(_) | JobsError::FolderNotText(_) => {
+                Self::new(StatusCode::FORBIDDEN, error.to_string())
+            }
+            // The reason names where the key is kept, which is no business of a job.
+            JobsError::IdentityToken(_) => {
+                Self::unavailable("the identity token cannot be signed now").because(&error)
+            }
             JobsError::Entropy
             | JobsError::CacheRefs(_)
             | JobsError::Objects(_)
             | JobsError::Derived(_)
             | JobsError::Log(_)
             | JobsError::Path(_)
-            | JobsError::Revert(_) => Self::internal(),
+            | JobsError::Revert(_) => Self::failed(&error),
         }
     }
 }
@@ -688,9 +770,11 @@ impl From<ChecksError> for Problem {
         match error {
             ChecksError::Access(error) => error.into(),
             ChecksError::Queue(error) => error.into(),
+            ChecksError::Planning(error) => error.into(),
             ChecksError::Log(error) => error.into(),
-            ChecksError::Revert(_) => Self::internal(),
+            ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
+            ChecksError::Derived(error) => error.into(),
         }
     }
 }
@@ -702,12 +786,15 @@ impl From<PlanError> for Problem {
             PlanError::Drafts(error) => error.into(),
             PlanError::Derived(error) => error.into(),
             PlanError::Objects(error) => error.into(),
-            PlanError::Queue(error) => error.into(),
+            PlanError::Planning(error) => error.into(),
             PlanError::Log(error) => error.into(),
             PlanError::Definitions { file, reason } => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("{file}: {reason}"),
             ),
+            hidden @ PlanError::HiddenDefinitions => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, hidden.to_string())
+            }
         }
     }
 }
@@ -732,7 +819,7 @@ impl From<RunsError> for Problem {
             RunsError::Derived(error) => error.into(),
             RunsError::Objects(error) => error.into(),
             RunsError::Log(error) => error.into(),
-            RunsError::CacheRefs(_) => Self::internal(),
+            RunsError::CacheRefs(_) => Self::failed(&error),
             RunsError::Queue(error) => error.into(),
         }
     }

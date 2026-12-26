@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use super::workspace::{lay_out, snapshot};
+use super::workspace::{Laid, lay_out, snapshot, tell_held_back};
 use super::{Context, Session, print_json};
 use crate::api::{Api, transfer};
 use crate::cli::{Fetch, Run as RunArguments};
@@ -14,7 +14,7 @@ use crate::failure::{
     EXIT_RUN_WRITE_DENIED, Failure,
 };
 use crate::state::RepositoryRef;
-use crate::view::{Entry, View};
+use crate::view::View;
 use crate::wire::{
     Kind, NotWrittenReason, Run, RunChange, RunChangeKind, RunOutcome, RunResult, RunState,
     RunStreamRead, StartRun, WriteBackOutcome,
@@ -335,8 +335,13 @@ async fn write_change(
         .address
         .as_deref()
         .ok_or_else(|| Failure::Other(format!("the run names no content for {path}")))?;
-    let entry = write_held(context, api, view, changed, path, kind, expected).await?;
-    view.recorded.insert(path.to_owned(), entry);
+    match write_held(context, api, view, changed, path, kind, expected).await? {
+        Laid::Written(entry) => {
+            view.recorded.insert(path.to_owned(), entry);
+        }
+        // The view keeps what it held there, and its record of it.
+        Laid::HeldBack(why) => tell_held_back(path, &why),
+    }
     Ok(())
 }
 
@@ -350,7 +355,7 @@ async fn write_held(
     path: &str,
     kind: Kind,
     expected: &str,
-) -> Result<Entry, Failure> {
+) -> Result<Laid, Failure> {
     let missing = || Failure::Other(format!("the workspace holds no {path}"));
     if let Some((held, download)) = changed
         .iter()
