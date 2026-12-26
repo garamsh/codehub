@@ -10,7 +10,7 @@ use crate::statements::Statements;
 const CHECK_LOCK: i64 = 0x0468_0001;
 
 /// The installation as PostgreSQL records it: the one row of `installation` (migrations 0038 and
-/// 0043), and the sequence that numbers `repositories`.
+/// 0044), and the sequence that numbers `repositories`.
 pub struct PostgresInstallation {
     pool: PgPool,
     statements: Statements,
