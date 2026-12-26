@@ -26,6 +26,16 @@ impl LedgerHarness for Memory {
 }
 
 #[tokio::test]
+async fn a_word_not_in_its_list_is_refused() {
+    contract::a_word_not_in_its_list_is_refused::<Memory>().await;
+}
+
+#[tokio::test]
+async fn a_moves_lists_are_kept_each_once_in_their_order() {
+    contract::a_moves_lists_are_kept_each_once_in_their_order::<Memory>().await;
+}
+
+#[tokio::test]
 async fn what_is_added_to_a_change_raises_its_generation_in_order() {
     contract::what_is_added_to_a_change_raises_its_generation_in_order::<Memory>().await;
 }
@@ -74,6 +84,11 @@ async fn a_scope_that_is_not_utf8_is_kept_as_it_came() {
 #[tokio::test]
 async fn of_moves_that_make_a_ref_at_once_one_makes_it() {
     contract::of_moves_that_make_a_ref_at_once_one_makes_it::<Memory>().await;
+}
+
+#[tokio::test]
+async fn an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected() {
+    contract::an_attempt_refused_for_a_word_is_recorded_when_sent_again_corrected::<Memory>().await;
 }
 
 #[tokio::test]
