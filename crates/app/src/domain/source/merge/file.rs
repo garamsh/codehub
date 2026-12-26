@@ -331,6 +331,14 @@ mod tests {
         })
     }
 
+    fn chunked(content: &str) -> Option<FileVersion> {
+        Some(FileVersion {
+            kind: FileKind::Regular,
+            chunked: true,
+            content: content.as_bytes().to_vec(),
+        })
+    }
+
     fn symlink(target: &str) -> Option<FileVersion> {
         Some(FileVersion {
             kind: FileKind::Symlink,
@@ -364,12 +372,6 @@ mod tests {
 
     #[test]
     fn treats_a_chunked_file_changed_on_both_sides_as_binary() {
-        let chunked = |content: &str| {
-            file(content).map(|version| FileVersion {
-                chunked: true,
-                ..version
-            })
-        };
         let base = chunked("a\nb\nc\n");
 
         assert_eq!(
@@ -388,12 +390,6 @@ mod tests {
 
     #[test]
     fn treats_a_path_as_binary_where_any_one_of_its_versions_is_chunked() {
-        let chunked = |content: &str| {
-            file(content).map(|version| FileVersion {
-                chunked: true,
-                ..version
-            })
-        };
         let (base, ours, theirs) = ("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n");
 
         for (base, ours, theirs) in [
@@ -414,6 +410,29 @@ mod tests {
                 file(theirs).as_ref()
             ),
             Ok(file("A\nb\nC\n"))
+        );
+    }
+
+    #[test]
+    fn takes_the_same_bytes_as_the_same_content_only_where_both_are_stored_alike() {
+        // Ours also makes the file executable, so no side equals another and the content is
+        // merged; a chunked version's bytes are its chunk list, not text.
+        assert_eq!(
+            merge_file(
+                file("a\n").as_ref(),
+                executable("b\n").as_ref(),
+                chunked("b\n").as_ref()
+            ),
+            Err(FileConflict::Binary)
+        );
+        // Control: the same bytes stored alike on both sides are one change, taken once.
+        assert_eq!(
+            merge_file(
+                file("a\n").as_ref(),
+                executable("b\n").as_ref(),
+                file("b\n").as_ref()
+            ),
+            Ok(executable("b\n"))
         );
     }
 

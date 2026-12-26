@@ -245,6 +245,21 @@ mod tests {
     }
 
     #[test]
+    fn a_name_reads_and_prints_as_the_text_it_was_parsed_from() {
+        let name: SecretName = "NPM_TOKEN".parse().unwrap();
+
+        assert_eq!(name.as_str(), "NPM_TOKEN");
+        assert_eq!(name.to_string(), "NPM_TOKEN");
+    }
+
+    #[test]
+    fn a_value_exposes_the_text_it_was_made_from() {
+        let value = SecretValue::new("hunter2".to_owned()).unwrap();
+
+        assert_eq!(value.expose(), "hunter2");
+    }
+
+    #[test]
     fn a_value_is_text_with_no_nul_within_its_limit() {
         assert!(SecretValue::new("s3cret".to_owned()).is_ok());
         assert!(SecretValue::new("x".repeat(SECRET_VALUE_LIMIT)).is_ok());
