@@ -1,5 +1,5 @@
-//! The checks driving port, served by the job queue, the changeset log, the repository directory
-//! and the authorisation decision it is given.
+//! The checks driving port, served by the job queue, the check planning, the changeset log, the
+//! repository directory and the authorisation decision it is given.
 //!
 //! The other checks use cases are declared below it.
 
@@ -31,6 +31,7 @@ use crate::port::driven::access::authorisation_decision::{
 };
 use crate::port::driven::access::membership::Access;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
+use crate::port::driven::checks::check_planning::CheckPlanning;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::derived_data::DerivedData;
@@ -46,8 +47,10 @@ use crate::use_case::checks::visibility::{Reader, holds_whole, visible_jobs, vis
 
 /// The driven ports the checks are built over.
 pub struct ChecksAdapters {
-    /// Holds the jobs.
+    /// Holds the jobs, which an administrator cancels.
     pub queue: Arc<dyn JobQueue>,
+    /// Plans the checks, whose jobs it lists and whose cache it answers.
+    pub planning: Arc<dyn CheckPlanning>,
     /// Stores changesets and `last-green`.
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
@@ -68,6 +71,7 @@ pub struct ChecksAdapters {
 /// that times out where the checks are read has its changeset reverted.
 pub struct ChecksService {
     queue: Arc<dyn JobQueue>,
+    planning: Arc<dyn CheckPlanning>,
     log: Arc<dyn ChangesetLog>,
     directory: Arc<dyn RepositoryDirectory>,
     authorisation: Arc<dyn AuthorisationDecision>,
@@ -83,6 +87,7 @@ impl ChecksService {
     pub fn new(adapters: ChecksAdapters, checks: Arc<PostLandChecks>) -> Self {
         let ChecksAdapters {
             queue,
+            planning,
             log,
             directory,
             authorisation,
@@ -93,6 +98,7 @@ impl ChecksService {
         } = adapters;
         Self {
             queue,
+            planning,
             log,
             directory,
             authorisation,
@@ -117,7 +123,7 @@ impl Checks for ChecksService {
         let (organisation, name) =
             readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         self.checks.expire(now).await?;
-        let jobs = self.queue.of_changeset(repository, changeset).await?;
+        let jobs = self.planning.of_changeset(repository, changeset).await?;
         let reader = Reader::new(
             &*self.authorisation,
             caller,
@@ -207,7 +213,7 @@ impl Checks for ChecksService {
             name: draft.clone(),
         };
         let ports = PlanPorts {
-            queue: Arc::clone(&self.queue),
+            planning: Arc::clone(&self.planning),
             log: Arc::clone(&self.log),
             objects: Arc::clone(&self.objects),
             derived: Arc::clone(&self.derived),

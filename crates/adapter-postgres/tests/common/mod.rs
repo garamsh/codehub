@@ -8,9 +8,9 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
-    PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
-    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresCheckPlanning, PostgresCollectionMarks, PostgresDerivedData, PostgresDirectoryOutbox,
+    PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets, PostgresMembership,
+    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
@@ -58,6 +58,8 @@ pub struct Harness {
     pub registry: Arc<PostgresRunnerRegistry>,
     /// The job queue.
     pub queue: Arc<PostgresJobQueue>,
+    /// The check planning, over the queue's jobs.
+    pub planning: Arc<PostgresCheckPlanning>,
     /// The cache refs.
     pub cache_refs: Arc<PostgresCacheRefs>,
     /// The release refs.
@@ -109,6 +111,7 @@ impl Harness {
             registry: Arc::new(PostgresRunnerRegistry::new(&database)),
             // One run a page, so a test with more than one run reads more than one page.
             queue: Arc::new(PostgresJobQueue::new(&database).reading_runs_by(1)),
+            planning: Arc::new(PostgresCheckPlanning::new(&database)),
             cache_refs: Arc::new(PostgresCacheRefs::new(&database)),
             releases: Arc::new(PostgresReleaseRefs::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().unwrap()),
@@ -139,6 +142,7 @@ impl Deployment for Harness {
     type Delivery = ();
     type Registry = PostgresRunnerRegistry;
     type Queue = PostgresJobQueue;
+    type Planning = PostgresCheckPlanning;
     type CacheRefs = PostgresCacheRefs;
     type Releases = PostgresReleaseRefs;
     type Definitions = TomlCheckDefinitions;
@@ -225,6 +229,10 @@ impl Deployment for Harness {
 
     fn queue(&self) -> &Arc<PostgresJobQueue> {
         &self.queue
+    }
+
+    fn planning(&self) -> &Arc<PostgresCheckPlanning> {
+        &self.planning
     }
 
     fn cache_refs(&self) -> &Arc<PostgresCacheRefs> {

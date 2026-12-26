@@ -136,6 +136,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
             log: harness.log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
         },
@@ -145,6 +146,7 @@ async fn a_claim_reads_no_blob_bytes_and_carries_each_files_size_and_address() {
         JobsAdapters {
             registry: harness.registry.clone(),
             queue: harness.queue.clone(),
+            planning: harness.planning.clone(),
             cache_refs: harness.cache_refs.clone(),
             objects: objects.clone(),
             derived: harness.derived.clone(),
