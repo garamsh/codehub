@@ -373,17 +373,32 @@ impl Text {
         &self.0
     }
 
+    /// The text with each byte that is not part of UTF-8 shown as U+FFFD, one for each byte
+    /// (ADR 0112), and whether any was.
+    fn shown(&self) -> (String, bool) {
+        let mut shown = String::with_capacity(self.0.len());
+        let mut wrong = false;
+        for chunk in self.0.utf8_chunks() {
+            shown.push_str(chunk.valid());
+            for _ in chunk.invalid() {
+                shown.push(char::REPLACEMENT_CHARACTER);
+                wrong = true;
+            }
+        }
+        (shown, wrong)
+    }
+
     /// Sets `name` in `object` to the text; where it is not UTF-8, to the text with each wrong
     /// byte shown as U+FFFD and `<name>_base64` to its exact bytes (ADR 0112).
     pub fn set_in(&self, object: &mut Object, name: &str) {
-        let shown = String::from_utf8_lossy(&self.0);
-        if shown.as_bytes() != self.0.as_slice() {
+        let (shown, wrong) = self.shown();
+        if wrong {
             object.set(
                 format!("{name}_base64"),
                 Value::Text(STANDARD.encode(&self.0)),
             );
         }
-        object.set(name, Value::Text(shown.into_owned()));
+        object.set(name, Value::Text(shown));
     }
 }
 
@@ -466,6 +481,18 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn each_byte_that_is_not_utf8_is_shown_as_one_replacement_character() {
+        // E2 82 begins a three-byte sequence that `a` cuts short: two wrong bytes, two U+FFFD,
+        // where the maximal subparts of Unicode would show one.
+        let mut object = Object::new();
+        Text::new(b"\xe2\x82a".to_vec()).set_in(&mut object, "ref");
+        assert_eq!(
+            Value::Object(object).canonical(),
+            b"{\"ref\":\"\xef\xbf\xbd\xef\xbf\xbda\",\"ref_base64\":\"4oJh\"}"
+        );
     }
 
     #[test]
