@@ -13,6 +13,10 @@ use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::{Query, QueryAs, QueryScalar};
 use sqlx::{FromRow, Postgres, SqlSafeStr};
 
+/// A statement that returns no typed row, as [`Statements::query`] makes it, for a function that
+/// binds its arguments.
+pub(crate) type Statement<'q> = Query<'q, Postgres, PgArguments>;
+
 /// Whether the statements of a pool are persistent: named, and kept in the connection's cache.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Statements {

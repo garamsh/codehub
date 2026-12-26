@@ -17,10 +17,12 @@ pub mod deletion;
 pub mod history;
 pub mod job_api;
 pub mod landing;
+pub mod ledger;
 mod merged;
 pub mod npm;
 pub mod object_store;
 pub mod outbox;
+pub mod partial_reader;
 pub mod permissions;
 pub mod principals;
 mod recorded_derived;
@@ -42,7 +44,8 @@ use adapter_memory::{
     MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs, MemorySecretSealer,
 };
 use app::domain::access::actor::{Act, ActEntry};
-use app::domain::access::credential::Credential;
+use app::domain::access::credential::{Credential, Presentation};
+use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
@@ -298,6 +301,7 @@ pub trait Deployment: Sized + Send + Sync {
                 releases: assembly.releases,
                 directory: assembly.directory,
                 authorisation: assembly.authorisation,
+                definitions: assembly.definitions.clone(),
             },
             assembly.max_upload_size,
         )
@@ -327,7 +331,7 @@ pub trait Deployment: Sized + Send + Sync {
             self.identity()
                 .register(&Self::credential(name), Self::identity_of(name));
             self.authentication()
-                .authenticate(&Self::credential(name))
+                .authenticate(&Presentation::bearer(Self::credential(name)))
                 .await
                 .unwrap()
         }
@@ -353,7 +357,7 @@ pub trait Deployment: Sized + Send + Sync {
             .unwrap();
             self.identity().register_acting(&credential, identity, act);
             self.authentication()
-                .authenticate(&credential)
+                .authenticate(&Presentation::bearer(credential))
                 .await
                 .unwrap()
         }
@@ -540,6 +544,25 @@ impl Delivery for HeldRelay {
 /// The draft name `name`.
 pub fn draft(name: &str) -> DraftName {
     name.parse().unwrap()
+}
+
+/// The bot `grn:acme/iam/bot/b` acting for `owner`, its token delegating the actions `scope`
+/// names, as authentication makes one once the token's checks pass (ADR 0102).
+#[must_use]
+pub fn scoped_bot(owner: &Caller, scope: &str) -> Caller {
+    let act = Act::from_entries(
+        owner.principal().identity().issuer(),
+        [ActEntry {
+            issuer: None,
+            subject: "grn:acme/iam/bot/b",
+        }],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .delegated(Delegation::new(Scope::parse(scope), u64::MAX));
+    Caller::acting(owner.principal().clone(), act)
 }
 
 impl<H: Deployment> Repo<'_, H> {

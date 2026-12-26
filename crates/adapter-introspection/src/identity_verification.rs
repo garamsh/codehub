@@ -1,8 +1,9 @@
 use std::fmt::Write;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
+use app::domain::access::delegation::{Binding, Scope, TokenTerms};
 use app::domain::access::principal::Identity;
 use app::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
@@ -39,9 +40,45 @@ struct Response {
     /// (ADR 0100); recorded where it is a string. Unparsed for the same reason as `act`.
     #[serde(default)]
     client_id: Option<Box<RawValue>>,
-    /// The workspace or run the token was obtained for, recorded where it is a string.
-    #[serde(default)]
+    /// The workspace or run the token was obtained for, recorded where it is a string. Read
+    /// whatever its shape, since a response that carries it without `act` is refused.
+    #[serde(default, deserialize_with = "present")]
     bot_run: Option<Box<RawValue>>,
+    /// When the token was issued, read where it is a whole number of seconds. Unparsed for the
+    /// same reason as `act`, as are the members below.
+    #[serde(default)]
+    iat: Option<Box<RawValue>>,
+    /// When the token expires, read where it is a whole number of seconds.
+    #[serde(default)]
+    exp: Option<Box<RawValue>>,
+    /// The token's scope, read where it is a string.
+    #[serde(default)]
+    scope: Option<Box<RawValue>>,
+    /// The key the token is bound to (RFC 7800, RFC 9449 §6.2, RFC 8705 §3.2), read whatever its
+    /// shape so that a malformed one is refused rather than taken for none.
+    #[serde(default, deserialize_with = "present")]
+    cnf: Option<Box<RawValue>>,
+}
+
+/// The whole number of seconds a member holds; any other member is taken for none.
+fn seconds(member: Option<&RawValue>) -> Option<u64> {
+    member.and_then(|member| serde_json::from_str(member.get()).ok())
+}
+
+/// The key `cnf` binds a token to: a string `jkt` (RFC 9449) or a string `x5t#S256` (RFC 8705),
+/// one and not both. Anything else is a `cnf` no request can prove, and its token is rejected.
+fn binding(cnf: &RawValue) -> Result<Binding, IdentityError> {
+    let cnf: Value = serde_json::from_str(cnf.get()).map_err(|_| IdentityError::Rejected)?;
+    let object = cnf.as_object().ok_or(IdentityError::Rejected)?;
+    let key = object.get("jkt");
+    let certificate = object.get("x5t#S256");
+    if let (Some(Value::String(thumbprint)), None) = (key, certificate) {
+        return Ok(Binding::Key(thumbprint.clone()));
+    }
+    if let (None, Some(Value::String(thumbprint))) = (key, certificate) {
+        return Ok(Binding::Certificate(thumbprint.clone()));
+    }
+    Err(IdentityError::Rejected)
 }
 
 /// A member that is present, `null` included, as `Some`; an absent one takes the default, `None`.
@@ -89,6 +126,14 @@ impl Audience {
         match self {
             Self::One(one) => one == audience,
             Self::Many(many) => many.iter().any(|candidate| candidate == audience),
+        }
+    }
+
+    /// Whether this is `audience` as a single string and nothing else (ADR 0102).
+    fn is_only(&self, audience: &str) -> bool {
+        match self {
+            Self::One(one) => one == audience,
+            Self::Many(_) => false,
         }
     }
 }
@@ -146,14 +191,28 @@ impl IdentityVerification for IntrospectionIdentityVerification {
         }
         if !response
             .aud
+            .as_ref()
             .is_some_and(|audience| audience.contains(&self.audience))
         {
             return Err(IdentityError::Rejected);
         }
+        let terms = TokenTerms {
+            sole_audience: response
+                .aud
+                .as_ref()
+                .is_some_and(|audience| audience.is_only(&self.audience)),
+            issued_at: seconds(response.iat.as_deref()),
+            expires_at: seconds(response.exp.as_deref()),
+            scope: text(response.scope.as_deref()).map(|scope| Scope::parse(&scope)),
+            binding: response.cnf.as_deref().map(binding).transpose()?,
+        };
         let subject = response.sub.ok_or(IdentityError::Rejected)?;
         let issuer = response.iss.as_deref().unwrap_or(&self.issuer);
         let identity = Identity::new(issuer, &subject).map_err(|_| IdentityError::Rejected)?;
         let act = match &response.act {
+            // A `bot_run` names a bot's run, so a token carrying one without `act` would be taken
+            // for its owner's own call, with the owner's whole authority (ADR 0102).
+            None if response.bot_run.is_some() => return Err(IdentityError::Rejected),
             None => None,
             Some(act) => {
                 let act: Value =
@@ -165,10 +224,28 @@ impl IdentityVerification for IntrospectionIdentityVerification {
                     text(response.bot_run.as_deref()),
                 )
                 .map_err(|_| IdentityError::Rejected)?
+                .map(|act| {
+                    terms
+                        .delegation(unix_now())
+                        .map(|delegation| act.delegated(delegation))
+                        .map_err(|_| IdentityError::Rejected)
+                })
+                .transpose()?
             }
         };
-        Ok(Verified { identity, act })
+        Ok(Verified {
+            identity,
+            act,
+            binding: terms.binding,
+        })
     }
+}
+
+/// Now, in seconds since the Unix epoch; a clock set before 1970 reads the epoch.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 fn backend(error: reqwest::Error) -> IdentityError {

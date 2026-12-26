@@ -121,7 +121,21 @@ pub enum Layout {
 /// ([`after_failed_write`]).
 #[must_use]
 pub fn lay_out(path: &[&[u8]], kind: Kind, target: Option<&[u8]>) -> Layout {
-    if let Err(held) = check_path(path) {
+    lay_out_by(path, kind, target, true)
+}
+
+/// [`lay_out`] for an entry of a check's build cache, `path` its parts from the cache's path: a
+/// cache is not the repository's tree but what the check made, and a Git checkout kept in it needs
+/// its `.git`, so `.git` and the names read as it are laid out. The other rows hold, so that no
+/// entry is written outside its place.
+#[must_use]
+pub fn lay_out_in_cache(path: &[&[u8]], kind: Kind, target: Option<&[u8]>) -> Layout {
+    lay_out_by(path, kind, target, false)
+}
+
+/// [`lay_out`], holding back `.git` and the names read as it only where `dot_git` says so.
+fn lay_out_by(path: &[&[u8]], kind: Kind, target: Option<&[u8]>, dot_git: bool) -> Layout {
+    if let Err(held) = check_path(path, dot_git) {
         return Layout::HoldBack(held);
     }
     match kind {
@@ -169,8 +183,9 @@ pub fn after_failed_write(name: &[u8]) -> Option<HeldBack> {
         .then_some(HeldBack::Unwritable)
 }
 
-/// Checks each part of `path` and its length.
-fn check_path(path: &[&[u8]]) -> Result<(), HeldBack> {
+/// Checks each part of `path` and its length, and whether a part reads as `.git` where `dot_git`
+/// says so.
+fn check_path(path: &[&[u8]], dot_git: bool) -> Result<(), HeldBack> {
     if path.is_empty() {
         return Err(HeldBack::NotAName);
     }
@@ -184,7 +199,7 @@ fn check_path(path: &[&[u8]]) -> Result<(), HeldBack> {
         {
             return Err(HeldBack::NotAName);
         }
-        if reads_as_dot_git(part) {
+        if dot_git && reads_as_dot_git(part) {
             return Err(HeldBack::DotGit);
         }
         if part.len() > MAX_NAME {
@@ -291,6 +306,40 @@ mod tests {
         ] {
             assert_eq!(of(name, Kind::File), Layout::Write(Kind::File), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_cache_lays_out_dot_git_and_holds_back_what_leaves_its_place() {
+        let cached = |path: &str, kind, target| lay_out_in_cache(&parts(path), kind, target);
+        assert_eq!(
+            cached("checkouts/dep/.git/HEAD", Kind::File, None),
+            Layout::Write(Kind::File)
+        );
+        assert_eq!(
+            cached("checkouts/dep/.GIT", Kind::Link, Some(b"../x")),
+            Layout::Write(Kind::Link)
+        );
+        // The control: the same path is held back in the repository's tree.
+        assert_eq!(
+            of("checkouts/dep/.git/HEAD", Kind::File),
+            Layout::HoldBack(HeldBack::DotGit)
+        );
+        assert_eq!(
+            cached("dep/.git/..", Kind::File, None),
+            Layout::HoldBack(HeldBack::NotAName)
+        );
+        assert_eq!(
+            cached(
+                &format!(".git/{}", "x".repeat(MAX_NAME + 1)),
+                Kind::File,
+                None
+            ),
+            Layout::HoldBack(HeldBack::TooLong)
+        );
+        assert!(matches!(
+            cached(".git/out", Kind::Link, Some(b"../../etc")),
+            Layout::HoldBack(HeldBack::Link(_))
+        ));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::port::driven::registry::package_index::{
 use crate::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use crate::port::driven::tenancy::repository_directory::{DirectoryError, RepositoryDirectory};
 use crate::port::driving::registry::packages::{Packages, PackagesError, Packument, Publication};
+use crate::use_case::access::{decide, decide_all};
 
 /// The driven ports the registry is built over.
 pub struct PackagesAdapters {
@@ -73,9 +74,7 @@ impl PackagesService {
         action: Action,
         resource: &Resource,
     ) -> Result<bool, PackagesError> {
-        let decision = self
-            .authorisation
-            .decide(caller.principal(), action, resource)
+        let decision = decide(&*self.authorisation, caller, action, resource)
             .await
             .map_err(PackagesError::Authorisation)?;
         Ok(decision == Decision::Allow)
@@ -179,9 +178,7 @@ impl Packages for PackagesService {
                     repository: *repository,
                 })
                 .collect();
-            let decisions = self
-                .authorisation
-                .decide_all(caller.principal(), Action::ImagePush, &resources)
+            let decisions = decide_all(&*self.authorisation, caller, Action::ImagePush, &resources)
                 .await
                 .map_err(PackagesError::Authorisation)?;
             if decisions.contains(&Decision::Allow) {

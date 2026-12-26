@@ -2,15 +2,22 @@
 //! primary with a synchronous standby, and PgBouncer in transaction mode in front of the primary.
 //! `make test-pg-modes` starts the profile and runs these; `e2e` skips them.
 //!
-//! The failover test kills the primary, so it runs after the others.
+//! The failover test kills the primary, so it runs after the others. It also writes to the
+//! ledger before and after, which raises its term before the first write on the promoted standby
+//! (ADR 0115).
 
 #[cfg(test)]
 pub mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use adapter_postgres::{Database, PostgresLedger};
 use common::{Server, TestDatabase, User, env, unique};
+use ledger::domain::field::{Count, Id, Time};
+use ledger::domain::record::{ChangeRecord, Header, NewChange, Recorded, TakeoverRecord};
+use ledger::domain::who::Who;
+use ledger::port::driven::ledger::Ledger;
 
 /// How long a step that waits for the stack to change may take.
 const BOUND: Duration = Duration::from_secs(90);
@@ -127,6 +134,36 @@ async fn pg_modes_pooler_serves_landings_and_reads_through_a_transaction_pooler(
     assert_eq!(readyz(&server).await, 200);
 }
 
+/// Opens a change in the ledger of the writable host of the failover URL, over a pool of its own,
+/// and reads every takeover after it.
+#[cfg(test)]
+async fn open_change() -> (Recorded<ChangeRecord>, Vec<Recorded<TakeoverRecord>>) {
+    let database = Database::connect(&env("CODEHUB_TEST_PG_MODES_FAILOVER_URL"), 1)
+        .await
+        .unwrap();
+    let ledger = PostgresLedger::new(&database);
+    let principal: Id = "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap();
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    let change = ledger
+        .open_change(
+            None,
+            NewChange {
+                header: Header {
+                    repository: Count::ONE,
+                    at: Time::from_unix_micros(i64::try_from(micros).unwrap()).unwrap(),
+                    who: Who::principal(principal),
+                },
+                owner: principal,
+            },
+        )
+        .await
+        .unwrap();
+    (change, ledger.takeovers().await.unwrap())
+}
+
 #[tokio::test]
 async fn pg_modes_failover_keeps_every_acknowledged_landing_and_recovers_without_a_restart() {
     let database = TestDatabase::new().await;
@@ -159,6 +196,7 @@ async fn pg_modes_failover_keeps_every_acknowledged_landing_and_recovers_without
             acknowledged.load(Ordering::Relaxed) >= 3
         })
         .await;
+        let (before, _) = open_change().await;
 
         // The primary dies, and the standby has not been promoted: no host is writable.
         compose(&["kill", "pg-primary"]).await;
@@ -192,6 +230,18 @@ async fn pg_modes_failover_keeps_every_acknowledged_landing_and_recovers_without
             readyz(&server).await == 200
         })
         .await;
+
+        // The ledger's first write on the promoted standby is in a new term, which a takeover
+        // record raised from the one before.
+        let (after, takeovers) = open_change().await;
+        let raised = before.record.term.next().unwrap();
+        assert_eq!(after.record.term, raised);
+        let takeover = takeovers.last().unwrap();
+        assert_eq!(
+            (takeover.record.term, takeover.record.before),
+            (raised, before.record.term)
+        );
+        assert_eq!(takeover.record.given.at, after.record.given.header.at);
         let before = acknowledged.load(Ordering::Relaxed);
         until("landings after the promotion", async || {
             acknowledged.load(Ordering::Relaxed) >= before + 3

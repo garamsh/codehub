@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::domain::access::actor::Act;
 use crate::domain::access::principal::Caller;
 use crate::domain::checks::job::empty_output_tree;
 use crate::domain::checks::run::{NewRun, Run, RunId, RunSettings, RunStream};
@@ -169,7 +170,7 @@ impl RunsService {
             let tree = tree_files(&*self.adapters.derived, repository, root).await?;
             require_paths(
                 &*self.adapters.authorisation,
-                caller.principal(),
+                caller,
                 organisation,
                 name,
                 repository,
@@ -202,10 +203,21 @@ impl RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
+        self.started_by(caller, repository, run).await
+    }
+
+    /// The run `run` where `caller` started it in `repository`, whose readability the caller has
+    /// checked.
+    async fn started_by(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        run: RunId,
+    ) -> Result<Run, RunsError> {
         let found = self
             .adapters
             .queue
@@ -236,13 +248,13 @@ impl Runs for RunsService {
         let (organisation, name) = readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
         require(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             Action::Run,
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -279,7 +291,7 @@ impl Runs for RunsService {
             .map(|_| self.adapters.definitions.run_file().clone());
         require_paths(
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -309,6 +321,10 @@ impl Runs for RunsService {
                 repository,
                 principal: caller.principal().id(),
                 actor: caller.actor().cloned(),
+                scope: caller
+                    .act()
+                    .and_then(Act::delegation)
+                    .map(|delegation| delegation.scope().clone()),
                 draft: draft.clone(),
                 instance: held.instance,
                 version: held.version,
@@ -343,7 +359,7 @@ impl Runs for RunsService {
         readable_repository(
             &*self.adapters.directory,
             &*self.adapters.authorisation,
-            caller.principal(),
+            caller,
             repository,
         )
         .await?;
@@ -371,7 +387,26 @@ impl Runs for RunsService {
         repository: RepositoryId,
         run: RunId,
     ) -> Result<Run, RunsError> {
-        self.own(caller, repository, run).await?;
+        let (organisation, name) = readable_repository(
+            &*self.adapters.directory,
+            &*self.adapters.authorisation,
+            caller,
+            repository,
+        )
+        .await?;
+        // Another principal's run is not found whatever the caller may do, as `own` answers it.
+        self.started_by(caller, repository, run).await?;
+        require(
+            &*self.adapters.authorisation,
+            caller,
+            Action::Run,
+            &Resource::Repository {
+                organisation,
+                name,
+                repository,
+            },
+        )
+        .await?;
         self.adapters
             .queue
             .cancel_run(run)
