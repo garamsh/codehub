@@ -25,6 +25,7 @@ use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_definitions::CheckFileError;
+use app::port::driven::checks::check_planning::CheckPlanning;
 use app::port::driven::checks::job_queue::{JobQueue, JobQueueError};
 use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
@@ -720,7 +721,12 @@ pub async fn a_heartbeat_past_the_deadline_answers_timed_out<H: RunnerDeployment
     );
     // Nothing expired the job, so it still runs; reading it expires it.
     assert!(matches!(
-        harness.queue().of_changeset(repo.id, landed).await.unwrap()[0].state,
+        harness
+            .planning()
+            .of_changeset(repo.id, landed)
+            .await
+            .unwrap()[0]
+            .state,
         JobState::Running { .. }
     ));
 }
@@ -2152,6 +2158,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             log: harness.log().clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
         },
@@ -2161,6 +2168,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
         JobsAdapters {
             registry: harness.registry().clone(),
             queue: harness.queue().clone(),
+            planning: harness.planning().clone(),
             cache_refs: harness.cache_refs().clone(),
             objects: harness.objects().clone(),
             derived: counting.clone(),
