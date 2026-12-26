@@ -3,22 +3,30 @@
 
 use std::fmt;
 
-use crate::domain::checks::secret::{Sealed, SecretName};
+use crate::domain::checks::secret::{
+    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
+};
 use crate::domain::tenancy::repository::RepositoryId;
 
 /// Holds each repository's sealed job secrets.
 #[async_trait::async_trait]
 pub trait JobSecrets: Send + Sync {
-    /// Keeps `sealed` as `repository`'s secret `name`, replacing the one held under that name.
+    /// Keeps `sealed` as `repository`'s secret `name`, replacing the one held under that name,
+    /// with `size`, the bytes its value takes in a command's environment
+    /// ([`crate::domain::checks::secret::environment_size`]). Concurrent calls for one repository
+    /// are judged one after the other, so that together they pass no limit.
     ///
     /// # Errors
     ///
-    /// [`JobSecretsError::Backend`].
+    /// [`JobSecretsError::Full`], changing nothing, where `repository` would then hold more than
+    /// [`REPOSITORY_SECRET_COUNT_LIMIT`] secrets or their sizes would add up to more than
+    /// [`REPOSITORY_SECRET_BYTES_LIMIT`]; [`JobSecretsError::Backend`].
     async fn put(
         &self,
         repository: RepositoryId,
         name: &SecretName,
         sealed: &Sealed,
+        size: usize,
     ) -> Result<(), JobSecretsError>;
 
     /// Removes `repository`'s secret `name`; false where it held none of that name.
@@ -53,6 +61,8 @@ pub trait JobSecrets: Send + Sync {
 /// Why the job secrets did not answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum JobSecretsError {
+    /// The repository would hold more secrets, or more bytes of them, than it may.
+    Full,
     /// The backend failed; carries a description that names no value.
     Backend(String),
 }
@@ -60,6 +70,11 @@ pub enum JobSecretsError {
 impl fmt::Display for JobSecretsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Full => write!(
+                f,
+                "a repository holds at most {REPOSITORY_SECRET_COUNT_LIMIT} job secrets, of at \
+                 most {REPOSITORY_SECRET_BYTES_LIMIT} bytes together"
+            ),
             Self::Backend(description) => write!(f, "job secrets failed: {description}"),
         }
     }

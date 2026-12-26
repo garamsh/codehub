@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::checks::secret::{Sealed, SecretName};
+use app::domain::checks::secret::{
+    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
+};
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::checks::job_secrets::{JobSecrets, JobSecretsError};
 
 use crate::lock;
 
-/// Job secrets in memory.
+/// Job secrets in memory, each with the bytes it takes in a command's environment.
 #[derive(Default)]
 pub struct MemoryJobSecrets {
-    secrets: Mutex<BTreeMap<(RepositoryId, SecretName), Sealed>>,
+    secrets: Mutex<BTreeMap<(RepositoryId, SecretName), (Sealed, usize)>>,
 }
 
 #[async_trait::async_trait]
@@ -20,8 +22,19 @@ impl JobSecrets for MemoryJobSecrets {
         repository: RepositoryId,
         name: &SecretName,
         sealed: &Sealed,
+        size: usize,
     ) -> Result<(), JobSecretsError> {
-        lock(&self.secrets).insert((repository, name.clone()), sealed.clone());
+        let mut secrets = lock(&self.secrets);
+        let (count, bytes) = secrets
+            .iter()
+            .filter(|((held, other), _)| *held == repository && other != name)
+            .fold((1, size), |(count, bytes), (_, (_, other))| {
+                (count + 1, bytes.saturating_add(*other))
+            });
+        if count > REPOSITORY_SECRET_COUNT_LIMIT || bytes > REPOSITORY_SECRET_BYTES_LIMIT {
+            return Err(JobSecretsError::Full);
+        }
+        secrets.insert((repository, name.clone()), (sealed.clone(), size));
         Ok(())
     }
 
@@ -42,7 +55,7 @@ impl JobSecrets for MemoryJobSecrets {
         Ok(lock(&self.secrets)
             .iter()
             .filter(|((held, _), _)| *held == repository)
-            .map(|((_, name), sealed)| (name.clone(), sealed.clone()))
+            .map(|((_, name), (sealed, _))| (name.clone(), sealed.clone()))
             .collect())
     }
 

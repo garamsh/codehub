@@ -11,11 +11,52 @@ pub const SECRET_NAME_LIMIT: usize = 128;
 /// The largest value a secret holds, in bytes.
 pub const SECRET_VALUE_LIMIT: usize = 64 * 1024;
 
+/// The most secrets a repository holds.
+pub const REPOSITORY_SECRET_COUNT_LIMIT: usize = 100;
+
+/// The most bytes a repository's secrets take together in a command's environment, each its
+/// [`environment_size`]. A command's environment and arguments are bounded together (on Linux a
+/// quarter of the stack limit, 2 MiB under the usual 8 MiB), and past that the command does not
+/// start (`E2BIG`), so the secrets leave most of it to the job's own variables and arguments.
+pub const REPOSITORY_SECRET_BYTES_LIMIT: usize = 512 * 1024;
+
+/// The bytes the secret `name` holding `value` takes in a command's environment: the name, `=`,
+/// the value and the NUL that ends it.
+#[must_use]
+pub fn environment_size(name: &SecretName, value: &SecretValue) -> usize {
+    name.0.len() + 1 + value.0.len() + 1
+}
+
 /// What no secret's name starts with: the job's own variables are named so (`execution.md`).
 const RESERVED_PREFIX: &str = "CODEHUB_";
 
+/// The names no secret takes, compared without regard to case: variables the shell, the dynamic
+/// linker and common tools read to decide what runs, where and through what (ADR 0111). They do
+/// not cover every tool's variables, so a holder of `secrets` can still change what a job does.
+const RESERVED_NAMES: [&str; 6] = ["PATH", "HOME", "SHELL", "ENV", "BASH_ENV", "IFS"];
+
+/// What no secret's name starts with, compared without regard to case: the dynamic linkers' and
+/// the TLS libraries' certificate locations.
+const RESERVED_NAME_PREFIXES: [&str; 3] = ["LD_", "DYLD_", "SSL_CERT_"];
+
+/// What no secret's name ends with, compared without regard to case: the proxies'.
+const RESERVED_NAME_SUFFIX: &str = "_PROXY";
+
+/// Whether `text` is a name a secret may not take, without regard to case.
+fn reserved(text: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    upper.starts_with(RESERVED_PREFIX)
+        || RESERVED_NAMES.contains(&upper.as_str())
+        || RESERVED_NAME_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+        || upper.ends_with(RESERVED_NAME_SUFFIX)
+}
+
 /// A secret's name: an environment variable's name, upper-case ASCII letters, digits and `_`, not
-/// starting with a digit nor with `CODEHUB_`, at most [`SECRET_NAME_LIMIT`] bytes.
+/// starting with a digit, at most [`SECRET_NAME_LIMIT`] bytes, and none that changes what the
+/// job runs: `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`,
+/// `SSL_CERT_*` and `*_PROXY`, whatever their case.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SecretName(String);
 
@@ -47,8 +88,11 @@ impl FromStr for SecretName {
                  with a digit",
             ));
         }
-        if text.starts_with(RESERVED_PREFIX) {
-            return Err(SecretError("a secret's name does not start with CODEHUB_"));
+        if reserved(text) {
+            return Err(SecretError(
+                "a secret's name is none of CODEHUB_*, PATH, HOME, SHELL, ENV, BASH_ENV, IFS, LD_*, \
+                 DYLD_*, SSL_CERT_* and *_PROXY",
+            ));
         }
         Ok(Self(text.to_owned()))
     }
@@ -151,12 +195,69 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_changes_what_the_job_runs_is_refused() {
+        for bad in [
+            "PATH",
+            "HOME",
+            "SHELL",
+            "ENV",
+            "BASH_ENV",
+            "IFS",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "NO_PROXY",
+            "ALL_PROXY",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+        ] {
+            assert!(bad.parse::<SecretName>().is_err(), "{bad:?}");
+        }
+        for good in [
+            "PATHS",
+            "MY_PATH",
+            "HOMEBREW_TOKEN",
+            "ENVIRONMENT",
+            "PROXY",
+            "LDAP_PASS",
+        ] {
+            assert!(good.parse::<SecretName>().is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn the_names_are_refused_whatever_their_case() {
+        for bad in [
+            "path",
+            "Home",
+            "ifs",
+            "ld_preload",
+            "Dyld_x",
+            "https_proxy",
+            "ssl_cert_file",
+            "codehub_job",
+        ] {
+            assert!(reserved(bad), "{bad:?}");
+        }
+        assert!(!reserved("npm_token"));
+    }
+
+    #[test]
     fn a_value_is_text_with_no_nul_within_its_limit() {
         assert!(SecretValue::new("s3cret".to_owned()).is_ok());
         assert!(SecretValue::new("x".repeat(SECRET_VALUE_LIMIT)).is_ok());
         assert!(SecretValue::new(String::new()).is_err());
         assert!(SecretValue::new("a\0b".to_owned()).is_err());
         assert!(SecretValue::new("x".repeat(SECRET_VALUE_LIMIT + 1)).is_err());
+    }
+
+    #[test]
+    fn a_secret_takes_its_name_its_value_and_two_bytes_in_the_environment() {
+        let name: SecretName = "NPM_TOKEN".parse().unwrap();
+        let value = SecretValue::new("abc".to_owned()).unwrap();
+        assert_eq!(environment_size(&name, &value), "NPM_TOKEN=abc\0".len());
     }
 
     #[test]

@@ -2538,6 +2538,19 @@ async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
         .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))
         .await;
     assert_eq!(bad_name.status, StatusCode::BAD_REQUEST);
+    let reserved = api
+        .put(
+            &format!("{SECRETS}/LD_PRELOAD"),
+            &bob,
+            json!({"value": "v"}),
+        )
+        .await;
+    assert_eq!(
+        reserved.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        reserved.body
+    );
     let bad_value = api
         .put(&format!("{SECRETS}/EMPTY"), &bob, json!({"value": ""}))
         .await;
@@ -2561,6 +2574,23 @@ async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
     let again = delete(&api, &bob, &format!("{SECRETS}/NPM_TOKEN")).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
     assert_eq!(api.get(SECRETS, &bob).await.body, json!({"secrets": []}));
+}
+
+#[tokio::test]
+async fn refuses_job_secrets_to_a_bot_acting_for_an_administrator() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    let bot = api.bot_token("ada", "deployer");
+    let uri = format!("{SECRETS}/TOKEN");
+
+    let listed = api.get(SECRETS, &bot).await;
+    assert_eq!(listed.status, StatusCode::FORBIDDEN, "{}", listed.body);
+    let set = api.put(&uri, &bot, json!({"value": "v"})).await;
+    assert_eq!(set.status, StatusCode::FORBIDDEN, "{}", set.body);
+    let removed = delete(&api, &bot, &uri).await;
+    assert_eq!(removed.status, StatusCode::FORBIDDEN, "{}", removed.body);
+    assert_eq!(api.get(SECRETS, &ada).await.body, json!({"secrets": []}));
 }
 
 #[tokio::test]

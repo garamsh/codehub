@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::domain::access::principal::Caller;
-use crate::domain::checks::secret::{SecretName, SecretValue};
+use crate::domain::checks::secret::{SecretName, SecretValue, environment_size};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, Resource,
@@ -58,12 +58,18 @@ impl SecretsService {
         }
     }
 
-    /// Requires that `caller` may read `repository` and holds `secrets` on it.
+    /// Requires that no bot acts for `caller`, and that `caller` may read `repository` and holds
+    /// `secrets` on it. A bot is refused before the decision point is asked: until a bot token's
+    /// scopes are checked, the decision point would answer for the principal's grants (issue
+    /// #474).
     async fn require_secrets(
         &self,
         caller: &Caller,
         repository: RepositoryId,
     ) -> Result<(), SecretsError> {
+        if caller.act().is_some() {
+            return Err(SecretsError::Acting);
+        }
         let (organisation, name) = readable_repository(
             &*self.directory,
             &*self.authorisation,
@@ -97,8 +103,12 @@ impl Secrets for SecretsService {
     ) -> Result<(), SecretsError> {
         self.require_secrets(caller, repository).await?;
         let sealer = self.vault.sealer.as_ref().ok_or(SecretsError::Disabled)?;
+        let size = environment_size(name, &value);
         let sealed = sealer.seal(repository, name, &value).await?;
-        self.vault.store.put(repository, name, &sealed).await?;
+        self.vault
+            .store
+            .put(repository, name, &sealed, size)
+            .await?;
         Ok(())
     }
 

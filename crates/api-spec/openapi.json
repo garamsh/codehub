@@ -6472,7 +6472,7 @@
             }
           },
           "403": {
-            "description": "The caller may read the repository and holds no `secrets` on it.",
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6535,7 +6535,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit nor with `CODEHUB_`.",
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
             "schema": {
               "type": "string",
               "pattern": "^[A-Z_][A-Z0-9_]*$",
@@ -6578,7 +6578,7 @@
             }
           },
           "403": {
-            "description": "The caller may read the repository and holds no `secrets` on it.",
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6589,6 +6589,16 @@
           },
           "404": {
             "description": "The repository does not exist or the caller may not see it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository would hold more than 100 job secrets, or more than 524288 bytes of them together, each its name, `=`, its value and a NUL.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6659,7 +6669,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit nor with `CODEHUB_`.",
+            "description": "The secret's name: upper-case ASCII letters, digits and `_`, not starting with a digit, and none of `CODEHUB_*`, `PATH`, `HOME`, `SHELL`, `ENV`, `BASH_ENV`, `IFS`, `LD_*`, `DYLD_*`, `SSL_CERT_*` and `*_PROXY`.",
             "schema": {
               "type": "string",
               "pattern": "^[A-Z_][A-Z0-9_]*$",
@@ -6692,7 +6702,7 @@
             }
           },
           "403": {
-            "description": "The caller may read the repository and holds no `secrets` on it.",
+            "description": "The caller may read the repository and holds no `secrets` on it, or a bot acts for the caller: until a bot token's scopes are checked, no bot administers job secrets.",
             "content": {
               "application/problem+json": {
                 "schema": {

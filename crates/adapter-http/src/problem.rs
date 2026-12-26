@@ -593,7 +593,9 @@ impl From<ProposalError> for Problem {
 impl From<SecretsError> for Problem {
     fn from(error: SecretsError) -> Self {
         match error {
+            SecretsError::Acting => Self::forbidden(error.to_string()),
             SecretsError::Access(error) => error.into(),
+            SecretsError::Full => Self::conflict(error.to_string()),
             SecretsError::Disabled => Self::new(
                 StatusCode::NOT_IMPLEMENTED,
                 "job secrets are off: no key to seal them with is configured",

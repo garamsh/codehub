@@ -3,18 +3,24 @@
 //! trusted, and to no run.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
     RunnerDeployment, check, land_checks, organisation, runner,
 };
 use crate::contract::{Deployment, draft};
-use app::domain::access::principal::Caller;
+use app::domain::access::principal::{Caller, Principal};
 use app::domain::checks::check::Command;
-use app::domain::checks::secret::{SecretName, SecretValue};
+use app::domain::checks::secret::{
+    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, SECRET_VALUE_LIMIT, SecretName,
+    SecretValue,
+};
 use app::domain::source::path::Path;
 use app::domain::tenancy::repository::RepositoryId;
-use app::port::driven::access::authorisation_decision::Action;
+use app::port::driven::access::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::access::membership::{Access, Role};
 use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driving::access::AccessError;
@@ -22,6 +28,7 @@ use app::port::driving::checks::job_api::JobApi;
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::runs::{Runs, StartRun};
 use app::port::driving::checks::secrets::{Secrets, SecretsError};
+use app::use_case::assembly::Assembly;
 use app::use_case::checks::secrets::{JobSecretVault, SecretsService};
 
 fn name(text: &str) -> SecretName {
@@ -88,6 +95,16 @@ pub async fn a_holder_of_secrets_sets_lists_and_removes_them<H: RunnerDeployment
     );
     let stored = harness.job_secrets().sealed(repo).await.unwrap();
     assert_eq!(stored.len(), 2);
+    // The replacement is what is kept, not the first value.
+    let sealer = harness.vault().sealer.unwrap();
+    let (_, replaced) = stored
+        .iter()
+        .find(|(held, _)| *held == name("NPM_TOKEN"))
+        .unwrap();
+    assert_eq!(
+        sealer.open(repo, &name("NPM_TOKEN"), replaced).await,
+        Ok(value("second-value"))
+    );
     for (_, sealed) in &stored {
         for clear in ["first-value", "second-value", "aws-value"] {
             let found = sealed
@@ -135,6 +152,130 @@ pub async fn secrets_is_asked_and_write_does_not_include_it<H: RunnerDeployment>
         .await
         .unwrap();
     assert_eq!(port.list(&bob, repo).await.unwrap(), [name("TOKEN")]);
+}
+
+/// A repository holds at most [`REPOSITORY_SECRET_COUNT_LIMIT`] secrets, of at most
+/// [`REPOSITORY_SECRET_BYTES_LIMIT`] bytes together in a command's environment, so that its jobs'
+/// commands can start; a refused secret changes nothing, and a replacement counts once.
+pub async fn a_repository_holds_secrets_within_its_limits<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let (ada, bob, repo) = member_holding(&harness, &[Access::Read, Access::Secrets]).await;
+    let port = secrets(&harness);
+
+    for index in 0..REPOSITORY_SECRET_COUNT_LIMIT {
+        port.set(&bob, repo, &name(&format!("S_{index:03}")), value("v"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        port.set(&bob, repo, &name("ONE_MORE"), value("v")).await,
+        Err(SecretsError::Full)
+    );
+    port.set(&bob, repo, &name("S_000"), value("replaced"))
+        .await
+        .unwrap();
+    let names = port.list(&bob, repo).await.unwrap();
+    assert_eq!(names.len(), REPOSITORY_SECRET_COUNT_LIMIT);
+    assert!(!names.contains(&name("ONE_MORE")));
+    port.remove(&bob, repo, &name("S_001")).await.unwrap();
+    port.set(&bob, repo, &name("ONE_MORE"), value("v"))
+        .await
+        .unwrap();
+
+    // Each big secret takes its name, `=`, its value and a NUL; `ada` administers `beta/app`.
+    let other = harness.repository(&ada, "beta").await.id;
+    let big = "x".repeat(SECRET_VALUE_LIMIT);
+    let each = "BIG_0".len() + 1 + SECRET_VALUE_LIMIT + 1;
+    let fit = REPOSITORY_SECRET_BYTES_LIMIT / each;
+    for index in 0..fit {
+        port.set(&ada, other, &name(&format!("BIG_{index}")), value(&big))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        port.set(&ada, other, &name(&format!("BIG_{fit}")), value(&big))
+            .await,
+        Err(SecretsError::Full)
+    );
+    assert_eq!(port.list(&ada, other).await.unwrap().len(), fit);
+    // Replacing a big value by a small one counts the small one alone.
+    port.set(&ada, other, &name("BIG_0"), value("small"))
+        .await
+        .unwrap();
+    port.set(&ada, other, &name(&format!("BIG_{fit}")), value(&big))
+        .await
+        .unwrap();
+}
+
+/// A decision point that counts every question asked of it and answers as `inner` does.
+struct CountsQuestions {
+    inner: Arc<dyn AuthorisationDecision>,
+    asked: AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for CountsQuestions {
+    async fn decide(
+        &self,
+        subject: &Principal,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.inner.decide(subject, action, resource).await
+    }
+
+    async fn decide_all(
+        &self,
+        subject: &Principal,
+        action: Action,
+        resources: &[Resource],
+    ) -> Result<Vec<Decision>, AuthorisationError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.inner.decide_all(subject, action, resources).await
+    }
+}
+
+/// A bot acting for a holder of `secrets` lists, sets and removes no secret, refused before the
+/// decision point is asked: until a bot token's scopes are checked (issue #474), the decision
+/// point would answer for its principal's grants. The principal itself is let through.
+pub async fn a_bot_administers_no_secrets_and_the_decision_point_is_not_asked<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await.id;
+    let bot = harness.bot("ada", "deployer").await;
+    let counted = Arc::new(CountsQuestions {
+        inner: harness.authorisation().clone(),
+        asked: AtomicU32::new(0),
+    });
+    let authorisation: Arc<dyn AuthorisationDecision> = counted.clone();
+    let port = Assembly {
+        authorisation,
+        ..harness.assembly()
+    }
+    .secrets(harness.vault());
+
+    assert_eq!(
+        port.set(&bot, repo, &name("TOKEN"), value("v")).await,
+        Err(SecretsError::Acting)
+    );
+    assert_eq!(
+        port.list(&bot, repo).await.map(|names| names.len()),
+        Err(SecretsError::Acting)
+    );
+    assert_eq!(
+        port.remove(&bot, repo, &name("TOKEN")).await,
+        Err(SecretsError::Acting)
+    );
+    assert_eq!(counted.asked.load(Ordering::SeqCst), 0);
+    assert!(harness.job_secrets().names(repo).await.unwrap().is_empty());
+
+    port.set(&ada, repo, &name("TOKEN"), value("v"))
+        .await
+        .unwrap();
+    assert!(counted.asked.load(Ordering::SeqCst) > 0);
 }
 
 /// With no key configured a secret cannot be set, and one already kept can still be removed.

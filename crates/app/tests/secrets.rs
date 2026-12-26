@@ -26,3 +26,13 @@ async fn setting_a_secret_without_a_key_is_refused() {
 async fn a_check_job_is_handed_the_secrets_and_a_run_is_refused() {
     secrets::a_check_job_is_handed_the_secrets_and_a_run_is_refused::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_repository_holds_secrets_within_its_limits() {
+    secrets::a_repository_holds_secrets_within_its_limits::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_bot_administers_no_secrets_and_the_decision_point_is_not_asked() {
+    secrets::a_bot_administers_no_secrets_and_the_decision_point_is_not_asked::<Harness>().await;
+}

@@ -10,16 +10,19 @@ use crate::port::driven::checks::job_secrets::JobSecretsError;
 use crate::port::driven::checks::secret_sealer::SealerError;
 use crate::port::driving::access::AccessError;
 
-/// Administers job secrets. Each operation asks `read` on the repository, answering a repository
-/// the caller may not read as not found, and then `secrets` on it.
+/// Administers job secrets. Each operation refuses a caller a bot acts for before asking anything,
+/// then asks `read` on the repository, answering a repository the caller may not read as not
+/// found, and then `secrets` on it.
 #[async_trait::async_trait]
 pub trait Secrets: Send + Sync {
     /// Seals `value` and keeps it as `repository`'s secret `name`, replacing the one held.
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Access`] as the trait says; [`SecretsError::Disabled`] where no key is
-    /// configured; [`SecretsError::Sealer`] and [`SecretsError::Store`].
+    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::Disabled`] where no key is configured; [`SecretsError::Full`] where the
+    /// repository would hold more secrets, or more bytes of them, than it may;
+    /// [`SecretsError::Sealer`] and [`SecretsError::Store`].
     async fn set(
         &self,
         caller: &Caller,
@@ -32,8 +35,8 @@ pub trait Secrets: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Access`] as the trait says; [`SecretsError::NotFound`] where it holds none
-    /// of that name; [`SecretsError::Store`].
+    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::NotFound`] where it holds none of that name; [`SecretsError::Store`].
     async fn remove(
         &self,
         caller: &Caller,
@@ -45,7 +48,8 @@ pub trait Secrets: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`SecretsError::Access`] as the trait says; [`SecretsError::Store`].
+    /// [`SecretsError::Acting`] and [`SecretsError::Access`] as the trait says;
+    /// [`SecretsError::Store`].
     async fn list(
         &self,
         caller: &Caller,
@@ -56,10 +60,15 @@ pub trait Secrets: Send + Sync {
 /// Why a job secret was not set, removed or listed. No variant carries a value.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SecretsError {
+    /// A bot acts for the caller. Until a bot token's scopes are checked, a bot would act with
+    /// all its principal's grants, so it administers no job secrets (issue #474).
+    Acting,
     /// The repository could not be read, or `secrets` was denied on it.
     Access(AccessError),
     /// No key to seal with is configured, so secrets cannot be set (issue #447 item 23).
     Disabled,
+    /// The repository would hold more secrets, or more bytes of them, than it may.
+    Full,
     /// The repository holds no secret of that name.
     NotFound(SecretName),
     /// The value could not be sealed.
@@ -71,8 +80,10 @@ pub enum SecretsError {
 impl fmt::Display for SecretsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Acting => f.write_str("a bot does not administer job secrets"),
             Self::Access(error) => write!(f, "{error}"),
             Self::Disabled => f.write_str("no key to seal job secrets with is configured"),
+            Self::Full => write!(f, "{}", JobSecretsError::Full),
             Self::NotFound(name) => write!(f, "no job secret {name}"),
             Self::Sealer(error) => write!(f, "{error}"),
             Self::Store(error) => write!(f, "{error}"),
@@ -86,7 +97,7 @@ impl std::error::Error for SecretsError {
             Self::Access(error) => Some(error),
             Self::Sealer(error) => Some(error),
             Self::Store(error) => Some(error),
-            Self::Disabled | Self::NotFound(_) => None,
+            Self::Acting | Self::Disabled | Self::Full | Self::NotFound(_) => None,
         }
     }
 }
@@ -99,7 +110,10 @@ impl From<AccessError> for SecretsError {
 
 impl From<JobSecretsError> for SecretsError {
     fn from(error: JobSecretsError) -> Self {
-        Self::Store(error)
+        match error {
+            JobSecretsError::Full => Self::Full,
+            JobSecretsError::Backend(_) => Self::Store(error),
+        }
     }
 }
 

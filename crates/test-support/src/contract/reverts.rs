@@ -544,6 +544,34 @@ pub async fn a_failing_non_blocking_check_reverts_nothing<H: RunnerDeployment>()
     assert_eq!(job.revert, None);
 }
 
+/// A blocking check's job its runner gives back, as where its agent could not fetch the job's
+/// secrets (ADR 0111), reverts nothing: the job is queued again, and the next runner takes it.
+pub async fn a_released_blocking_check_reverts_nothing_and_is_queued_again<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let sound = land_with_checks(
+        &repo,
+        &ada,
+        "sound",
+        &[check("unit")],
+        &[("a", "x\n2\n3\n4\n5\n6\n7\n8\n")],
+    )
+    .await;
+    let claimed = harness.jobs().claim(&bot, 1).await.unwrap().unwrap().job;
+
+    harness.jobs().release(&bot, claimed.id, 2).await.unwrap();
+
+    assert_eq!(repo.main().await, Some(sound));
+    let released = job_of(&repo, &ada, sound, "unit").await;
+    assert_eq!(released.state, JobState::Queued);
+    assert_eq!(released.revert, None);
+    let again = harness.jobs().claim(&bot, 3).await.unwrap().unwrap().job;
+    assert_eq!(again.id, claimed.id);
+}
+
 /// A cancelled check reverts nothing.
 pub async fn a_cancelled_check_reverts_nothing<H: RunnerDeployment>() {
     let harness = H::start().await;
