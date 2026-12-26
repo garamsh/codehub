@@ -56,6 +56,9 @@ x-api-environment: &api-environment
   GARAM_POLICY_ADDR: policy:8443
   GARAM_POLICY_CA_FILE: /keys/ca.crt
   GARAM_MACHINE_TOKEN_URL: https://machine:8443/oauth/token
+  # The api refuses to start without a key to seal Cowork under: Transit, or this file in
+  # development.
+  GARAM_COWORK_DEV_KEY_FILE: /keys/cowork.hex
 
 services:
   garam-postgres:
