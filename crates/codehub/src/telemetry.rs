@@ -103,6 +103,7 @@ impl Role {
             Self::Bundle(options) => options.telemetry(),
             Self::Login(options) => &options.telemetry,
             Self::LoginInviteAdmin(options) => &options.telemetry,
+            Self::Web(options) => &options.telemetry,
             Self::Bucket(options) => match &options.command {
                 BucketCommand::Claim(options) => &options.deployment.telemetry,
             },
@@ -120,6 +121,7 @@ impl Role {
             Self::Bundle(_) => "bundle",
             Self::Login(_) => "login",
             Self::LoginInviteAdmin(_) => "login-invite-admin",
+            Self::Web(_) => "web",
             Self::Bucket(_) => "bucket",
         }
     }
@@ -135,6 +137,7 @@ impl Role {
             | Self::All(_)
             | Self::Bundle(_)
             | Self::Login(_)
+            | Self::Web(_)
             | Self::Bucket(_) => LogOutput::Stdout,
         }
     }

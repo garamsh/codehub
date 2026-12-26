@@ -423,7 +423,14 @@ pub(crate) async fn invite_admin(options: &LoginInviteAdminOptions) -> Result<()
         .await
         .map_err(|error| match error {
             PeopleError::InvalidName(reason) => Error::Login(format!("--name: {reason}")),
-            other => Error::LoginInvitation(other.to_string()),
+            error @ (PeopleError::NotSignedIn
+            | PeopleError::NotAdmin
+            | PeopleError::UnknownInvitation
+            | PeopleError::UnknownPerson
+            | PeopleError::UnknownCode
+            | PeopleError::TooManyAttempts
+            | PeopleError::Entropy
+            | PeopleError::Store(_)) => Error::LoginInvitation(error.to_string()),
         })?;
     tracing::info!(name = %options.name, "an admin was invited by the operator's command");
     let link = issuer.url(&format!("{INVITATION_PATH}?token={}", token.as_str()));

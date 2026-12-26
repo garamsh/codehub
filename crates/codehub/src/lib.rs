@@ -87,6 +87,7 @@ mod readiness;
 mod registry;
 mod settings;
 mod telemetry;
+mod web;
 
 pub use login_role::{
     LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
@@ -113,6 +114,7 @@ use settings::{
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
+pub use web::{WebOptions, WebRoleOptions, WebSealerKind};
 
 /// Why the server did not start or stopped serving.
 #[derive(Debug)]
@@ -193,6 +195,8 @@ pub enum Error {
     Login(String),
     /// The operator's command could not invite an admin; carries why.
     LoginInvitation(String),
+    /// The web role's settings are refused, or it cannot be built (ADR 0127).
+    Web(String),
     /// The login module's database could not be reached or schema `login` migrated.
     LoginDatabase(LoginDatabaseError),
     /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
@@ -294,6 +298,7 @@ impl fmt::Display for Error {
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
             Self::Login(reason) => write!(f, "the login module's settings are refused: {reason}"),
             Self::LoginInvitation(reason) => write!(f, "no admin was invited: {reason}"),
+            Self::Web(reason) => write!(f, "the web role's settings are refused: {reason}"),
             Self::LoginDatabase(error) => error.fmt(f),
             Self::Spiffe(description) => write!(
                 f,
@@ -615,6 +620,9 @@ struct Http<'a> {
     collection: Option<&'a CollectionOptions>,
     /// The login module's settings, for `all`, which runs it where they are given (ADR 0108).
     login: Option<&'a LoginOptions>,
+    /// The web role's settings with the Transit session it may seal under, for `all`, which runs
+    /// it where its public origin is given (ADR 0127).
+    web: Option<(&'a WebOptions, &'a settings::TransitOptions)>,
     /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
     /// no user API.
     spiffe: SpiffeGrants,
@@ -663,6 +671,27 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
             .await
         }
         Role::LoginInviteAdmin(options) => login_role::invite_admin(&options).await,
+        Role::Web(options) => {
+            let built = web::server(&options.web, &options.transit)?;
+            let listen = ListenOptions {
+                listen: built.listen,
+                metrics_listen: Some(options.metrics_listen),
+            };
+            // The probes are served beside `/metrics` on the metrics address alone, since the
+            // routes send `/` to the role's listening address (ADR 0127).
+            let metrics = adapter_http::metrics_router(telemetry.scrape())
+                .merge(adapter_http::health_router(built.readiness));
+            listen_and_serve(
+                &listen,
+                built.router,
+                metrics,
+                None,
+                None,
+                vec![built.discovering],
+                web::SHUTDOWN_DEADLINE,
+            )
+            .await
+        }
         Role::Worker(options) => work(&options, telemetry).await,
         Role::Bundle(options) => bundle::run(&options).await,
         Role::Bucket(options) => match &options.command {
@@ -693,6 +722,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: None,
                 collection: None,
                 login: None,
+                web: None,
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -722,6 +752,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: None,
                 collection: None,
                 login: None,
+                web: None,
                 spiffe: SpiffeGrants::default(),
             })
             .await
@@ -755,6 +786,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
                 login: Some(options.login.as_ref()),
+                web: Some((options.web.as_ref(), &options.authzen.transit)),
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -1207,6 +1239,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         backup,
         collection,
         login,
+        web,
         spiffe,
     } = http;
     let npm = npm
@@ -1271,6 +1304,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         Some(options) => Some(login_role::server(options).await?),
         None => None,
     };
+    let web = web
+        .filter(|(options, _)| options.is_set())
+        .map(|(options, transit)| web::server(options, transit))
+        .transpose()?;
     let database = postgres::open(database_options, read_url).await?;
     let _watching = Telemetry::watch(
         database.clone(),
@@ -1548,6 +1585,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         _ => router,
     };
+    if let Some(built) = web {
+        background.push(serving_beside("web role", built.listen, built.router).await?);
+        background.push(built.discovering);
+    }
     listen_and_serve(
         listen,
         router,
@@ -1558,6 +1599,26 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         timing.shutdown_deadline(),
     )
     .await
+}
+
+/// Binds `listen` and serves `router` there, the router of the `what`, as a background task of
+/// `all`, which stops with the process.
+async fn serving_beside(
+    what: &'static str,
+    listen: SocketAddr,
+    router: axum::Router,
+) -> Result<Background, Error> {
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|error| Error::Bind(listen, error))?;
+    let address = listener.local_addr().map_err(Error::Serve)?;
+    // Nowhere left to report a failed stderr write.
+    let _ = writeln!(std::io::stderr(), "codehub {what} listening on {address}");
+    Ok(Box::pin(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            tracing::error!(%error, "the {what} stopped serving");
+        }
+    }))
 }
 
 /// The runner API's mTLS listener, bound, and what it serves.

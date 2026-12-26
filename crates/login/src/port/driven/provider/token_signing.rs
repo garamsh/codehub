@@ -1,4 +1,5 @@
-//! Signing the provider's tokens with the login module's own key, whose public half the JWKS publishes.
+//! Signing the provider's tokens with the login module's own key, whose public half the JWKS
+//! publishes.
 
 use std::fmt;
 

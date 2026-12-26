@@ -1,8 +1,8 @@
 //! The login module over HTTP (ADR 0108), on the `login` role's own listening address: its
 //! OpenID Connect provider (step 1), with discovery and the JWKS, the authorization, device
-//! authorization and token endpoints and introspection; the pages where people sign in, accept an invitation,
-//! register a passkey, approve a client or a device and where admins invite and suspend people (step 2); and
-//! the probes.
+//! authorization and token endpoints and introspection; the pages where people sign in, accept an
+//! invitation, register a passkey, approve a client or a device and where admins invite and
+//! suspend people (step 2); and the probes.
 
 mod account;
 mod authorization;

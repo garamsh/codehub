@@ -31,9 +31,8 @@ static OWN_POLICY: LazyLock<Option<HeaderValue>> =
     LazyLock::new(|| HeaderValue::from_str(&content_security_policy("'self'")).ok());
 
 /// The headers every page and every answer of its routes carries, but the policy where a page set
-/// one of its own. The referrer is sent to the
-/// module's own origin alone: under `no-referrer` a browser posts a page's form with `Origin`
-/// `null`, which [`same_origin`] refuses.
+/// one of its own. The referrer is sent to the module's own origin alone: under `no-referrer` a
+/// browser posts a page's form with `Origin` `null`, which [`same_origin`] refuses.
 fn guard(headers: &mut HeaderMap) {
     if let (false, Some(policy)) = (
         headers.contains_key(header::CONTENT_SECURITY_POLICY),
