@@ -154,7 +154,8 @@ async fn decide_paths<'p>(
 }
 
 /// Requires that `subject` holds `access` on every one of `paths` in `repository`, and names all
-/// that it does not, asking the decision port once.
+/// that it does not, asking the decision port once. Where its token does not delegate the action,
+/// it is denied however many paths there are, none included (ADR 0102).
 pub(crate) async fn require_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
     subject: &Caller,
@@ -164,6 +165,9 @@ pub(crate) async fn require_paths<'p>(
     access: Access,
     paths: impl IntoIterator<Item = &'p Path>,
 ) -> Result<(), AccessError> {
+    if !delegated(subject, action(access)) {
+        return Err(AccessError::Denied(action(access)));
+    }
     let denied: BTreeSet<Path> = decide_paths(
         authorisation,
         subject,
@@ -236,6 +240,8 @@ pub(crate) async fn require_drafting(
 /// `write` on each, or, where `under_propose` and it holds `propose` on the repository, `read` on
 /// each, since what it changes there reaches `main` only through someone who may write it
 /// (ADR 0105). Names every path denied, with `write`, or with `read` where it holds `propose`.
+/// Where its token delegates neither `write` nor, under `propose`, both `propose` and `read`, it
+/// is denied however many paths there are, none included (ADR 0102).
 pub(crate) async fn require_draft_paths<'p>(
     authorisation: &dyn AuthorisationDecision,
     under_propose: bool,
@@ -245,6 +251,13 @@ pub(crate) async fn require_draft_paths<'p>(
     repository: RepositoryId,
     paths: impl IntoIterator<Item = &'p Path>,
 ) -> Result<(), AccessError> {
+    if !delegated(subject, Action::Write)
+        && !(under_propose
+            && delegated(subject, Action::Propose)
+            && delegated(subject, Action::Read))
+    {
+        return Err(AccessError::Denied(Action::Write));
+    }
     let unwritable: BTreeSet<Path> = decide_paths(
         authorisation,
         subject,
