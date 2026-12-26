@@ -188,7 +188,22 @@ The output below was produced on 2026-11-12 from the commit `ccd033a216e799dd232
 
 Stop the standalone `codehub` first if it still runs, then create a separate database and start the server from the repository root.
 
-`codehub` authenticates to the decision point by `private_key_jwt` alone and holds no shared secret (ADR 0124), and the services of `compose.yaml` hold no token endpoint for it: each test starts one of its own, with a key made in memory (`crates/test-support/src/token_endpoint.rs`). This run needs a token endpoint of yours that takes the assertions of the key in `CODEHUB_AUTHZEN_KEY_FILE`, for the client `codehub-{organisation}`; the four placeholders below are its settings. How the walkthrough gets one is #587. Until then `make test` runs this mode, in `crates/codehub/tests/external.rs` and `e2e/tests/federated.rs`.
+`codehub` authenticates to the decision point by `private_key_jwt` alone and holds no shared secret (ADR 0124), and the services of `compose.yaml` hold no token endpoint for it. This run takes its tokens from `token-endpoint`, an example of the e2e package: the endpoint the tests start (`crates/test-support/src/token_endpoint.rs`), verifying assertions the same way, listening on `127.0.0.1` alone. It is for development; in production `codehub` uses the token endpoint of your identity provider. Start it in a terminal of its own, from the repository root, with a key file that does not exist yet; it writes its key there, readable by you alone, prints the settings `codehub` needs as `export` lines, and stays in the foreground until Ctrl-C, which removes the key file. The output below was produced on 2026-12-26 from the commit `0c8350b6a4973945174583e0b6a65d5a34fff424` plus this file's change; the port and the directory differ in yours:
+
+```sh
+cargo build --locked -p e2e --example token-endpoint
+```
+
+```console
+$ target/debug/examples/token-endpoint "$(mktemp -d)/authzen.pem"
+export CODEHUB_AUTHZEN_TOKEN_ENDPOINT='http://127.0.0.1:43303/token'
+export CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION='private-key-jwt'
+export CODEHUB_AUTHZEN_CLIENT_ID='codehub-{organisation}'
+export CODEHUB_AUTHZEN_KEY_FILE='/tmp/tmp.4Fg707PhaR/authzen.pem'
+export CODEHUB_AUTHZEN_ISSUER='http://127.0.0.1:43303'
+```
+
+Then, in the terminal that runs `codehub`, paste those five lines where the commands below say so.
 
 ```sh
 docker compose --env-file dev/test.env exec postgres createdb -U codehub federated
@@ -208,10 +223,7 @@ export CODEHUB_INTROSPECTION_ISSUER=$CODEHUB_TEST_KEYCLOAK_ISSUER
 export CODEHUB_INTROSPECTION_AUDIENCE=$CODEHUB_TEST_KEYCLOAK_AUDIENCE
 export CODEHUB_AUTHORISATION=authzen
 export CODEHUB_AUTHZEN_URL=$CODEHUB_TEST_AUTHZEN_URL
-export CODEHUB_AUTHZEN_TOKEN_ENDPOINT=<your token endpoint>
-export CODEHUB_AUTHZEN_CLIENT_ID='codehub-{organisation}'
-export CODEHUB_AUTHZEN_KEY_FILE=<your PEM PKCS#8 key>
-export CODEHUB_AUTHZEN_ISSUER=<the token endpoint's issuer identifier>
+# Here, the five export lines token-endpoint printed.
 target/debug/codehub
 ```
 
@@ -419,7 +431,7 @@ A blocking check that fails or times out has its changeset reverted as a new cha
 
 ### Stop and clean up
 
-Stop `codehub` with Ctrl-C, and the runner. To start over, drop the database with `docker compose --env-file dev/test.env exec postgres dropdb -U codehub federated` and create it again.
+Stop `codehub` with Ctrl-C, the runner, and `token-endpoint`, which removes its key file. To start over, drop the database with `docker compose --env-file dev/test.env exec postgres dropdb -U codehub federated` and create it again.
 
 ## garam as issuer and decision point
 
