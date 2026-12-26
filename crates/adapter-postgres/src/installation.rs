@@ -111,14 +111,18 @@ impl InstallationCheck for PostgresCheck {
         })
     }
 
-    async fn propose(&mut self, next: Stamp) -> Result<(), OwnershipError> {
-        self.statements
-            .query("update installation set next_stamp = $1")
+    async fn propose(&mut self, read: Option<Stamp>, next: Stamp) -> Result<bool, OwnershipError> {
+        let written = self
+            .statements
+            .query(
+                "update installation set next_stamp = $2 where next_stamp is not distinct from $1",
+            )
+            .bind(read.map(|read| read.to_string()))
             .bind(next.to_string())
             .execute(&self.pool)
             .await
             .map_err(backend)?;
-        Ok(())
+        Ok(written.rows_affected() > 0)
     }
 
     async fn settle(&mut self, stamp: Stamp) -> Result<(), OwnershipError> {

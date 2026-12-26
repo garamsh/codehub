@@ -1,8 +1,8 @@
 //! Whether the object store is the installation's own (issue #468), against the in-memory
 //! directory and store.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_memory::{
@@ -364,8 +364,8 @@ impl InstallationCheck for CutCheck {
         self.inner.recorded().await
     }
 
-    async fn propose(&mut self, next: Stamp) -> Result<(), OwnershipError> {
-        self.inner.propose(next).await
+    async fn propose(&mut self, read: Option<Stamp>, next: Stamp) -> Result<bool, OwnershipError> {
+        self.inner.propose(read, next).await
     }
 
     async fn settle(&mut self, stamp: Stamp) -> Result<(), OwnershipError> {
@@ -547,4 +547,141 @@ async fn marks_a_store_as_it_starts_only_where_it_holds_nothing() {
     objects.put(repository, b"bytes".to_vec()).await.unwrap();
     assert_eq!(ownership.mark_if_empty().await, Ok(false));
     assert_eq!(objects.marker().read().await.unwrap(), Marked::Absent);
+}
+
+/// A write of the mark that a check made, whose answer was an error, held back until the next.
+#[cfg(test)]
+enum Held {
+    Create(StoreMark),
+    Replace(StoreMark, MarkVersion),
+}
+
+/// A marker whose first write answers with an error while the store goes on to make it, just
+/// before the next write: as a write that timed out and was still on its way.
+#[cfg(test)]
+struct Late {
+    inner: MemoryStoreMarker,
+    first: AtomicBool,
+    held: Mutex<Option<Held>>,
+}
+
+#[cfg(test)]
+impl Late {
+    fn new(inner: MemoryStoreMarker) -> Self {
+        Self {
+            inner,
+            first: AtomicBool::new(true),
+            held: Mutex::new(None),
+        }
+    }
+
+    /// Holds `write` back where it is the first, answering with the error its check sees, and
+    /// otherwise makes the write held back first.
+    async fn arrive(&self, write: Held) -> Result<(), OwnershipError> {
+        if self.first.swap(false, Ordering::SeqCst) {
+            *self.held.lock().unwrap() = Some(write);
+            return Err(OwnershipError("timed out".to_owned()));
+        }
+        let held = self.held.lock().unwrap().take();
+        match held {
+            Some(Held::Create(mark)) => assert!(self.inner.create(&mark).await?),
+            Some(Held::Replace(mark, version)) => {
+                assert!(self.inner.replace(&mark, &version).await?);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl StoreMarker for Late {
+    async fn read(&self) -> Result<Marked, OwnershipError> {
+        self.inner.read().await
+    }
+
+    async fn create(&self, mark: &StoreMark) -> Result<bool, OwnershipError> {
+        self.arrive(Held::Create(mark.clone())).await?;
+        self.inner.create(mark).await
+    }
+
+    async fn replace(
+        &self,
+        mark: &StoreMark,
+        version: &MarkVersion,
+    ) -> Result<bool, OwnershipError> {
+        self.arrive(Held::Replace(mark.clone(), version.clone()))
+            .await?;
+        self.inner.replace(mark, version).await
+    }
+
+    async fn holds_objects(&self) -> Result<bool, OwnershipError> {
+        self.inner.holds_objects().await
+    }
+}
+
+#[tokio::test]
+async fn a_write_of_the_mark_arriving_after_its_check_failed_leaves_the_checks_after_passing() {
+    let (directory, objects) = (
+        MemoryRepositoryDirectory::default(),
+        MemoryObjectStore::default(),
+    );
+    assert_eq!(installation(&directory, &objects).check().await, Ok(()));
+    let ownership = Ownership {
+        installation: Arc::new(directory.installation()),
+        marker: Arc::new(Late::new(objects.marker())),
+    };
+
+    assert!(matches!(
+        ownership.check().await,
+        Err(NotOwned::Unavailable(_))
+    ));
+    // The next writes the same stamp again, so that the late write is the stamp it records.
+    for _ in 0..3 {
+        assert_eq!(ownership.check().await, Ok(()));
+    }
+    assert_eq!(
+        recorded(&directory).await.stamp,
+        Some(mark(&objects).await.stamp)
+    );
+}
+
+#[tokio::test]
+async fn a_first_mark_arriving_after_its_check_failed_leaves_the_checks_after_passing() {
+    let (directory, objects) = (
+        MemoryRepositoryDirectory::default(),
+        MemoryObjectStore::default(),
+    );
+    let ownership = Ownership {
+        installation: Arc::new(directory.installation()),
+        marker: Arc::new(Late::new(objects.marker())),
+    };
+
+    assert!(matches!(
+        ownership.check().await,
+        Err(NotOwned::Unavailable(_))
+    ));
+    for _ in 0..3 {
+        assert_eq!(ownership.check().await, Ok(()));
+    }
+    assert_eq!(
+        recorded(&directory).await.stamp,
+        Some(mark(&objects).await.stamp)
+    );
+}
+
+#[tokio::test]
+async fn a_check_records_no_stamp_over_one_another_proposed_since_it_read() {
+    let directory = MemoryRepositoryDirectory::default();
+    let installation = directory.installation();
+    let mut check = installation.begin().await.unwrap();
+    assert_eq!(check.propose(None, Stamp(1)).await, Ok(true));
+
+    // Read before another proposed 1.
+    assert_eq!(check.propose(None, Stamp(2)).await, Ok(false));
+    assert_eq!(check.recorded().await.unwrap().next, Some(Stamp(1)));
+    // The control: read after.
+    assert_eq!(check.propose(Some(Stamp(1)), Stamp(2)).await, Ok(true));
+    assert_eq!(check.recorded().await.unwrap().next, Some(Stamp(2)));
 }

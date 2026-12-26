@@ -4,7 +4,8 @@
 //! The store holds a mark naming its installation, the highest repository id that installation
 //! had issued, and a stamp. Each check chooses a new stamp, records it in the database as the one
 //! it is about to write, writes it to the mark over the mark it read, then records it as the
-//! mark's. A database restored to an earlier point, or a copy of one that has checked since,
+//! mark's. Where a check was cut short before it recorded its stamp as the mark's, the next writes
+//! that same stamp again, since the write cut short may yet reach the store. A database restored to an earlier point, or a copy of one that has checked since,
 //! records an older stamp than the mark, and is refused until an operator takes the store over
 //! ([`Ownership::take_over`]); so is a database that has issued fewer repository ids than the mark
 //! records. A store with no mark and nothing else is marked on first asking; one that holds
@@ -226,8 +227,18 @@ impl Ownership {
                         }
                         (Err(refused), _) => return Err(refused),
                     };
-                    let stamp = fresh()?;
-                    check.propose(stamp).await?;
+                    // A take-over writes a stamp of its own; any other check writes again the
+                    // stamp a check cut short may yet write, so that its write, arriving late, is
+                    // the stamp this one records.
+                    let stamp = match claimed {
+                        Claimed::TakenOver => fresh()?,
+                        Claimed::Marked | Claimed::Already => {
+                            unsettled(&recorded, Some(mark.stamp)).map_or_else(fresh, Ok)?
+                        }
+                    };
+                    if !check.propose(recorded.next, stamp).await? {
+                        continue;
+                    }
                     let ours = StoreMark {
                         installation: recorded.id,
                         highest_repository: recorded.highest_repository,
@@ -276,8 +287,10 @@ async fn mark_absent(
     marker: &dyn StoreMarker,
     recorded: &Recorded,
 ) -> Result<bool, NotOwned> {
-    let stamp = fresh()?;
-    check.propose(stamp).await?;
+    let stamp = unsettled(recorded, None).map_or_else(fresh, Ok)?;
+    if !check.propose(recorded.next, stamp).await? {
+        return Ok(false);
+    }
     let ours = StoreMark {
         installation: recorded.id.clone(),
         highest_repository: recorded.highest_repository,
@@ -288,6 +301,15 @@ async fn mark_absent(
     }
     check.settle(stamp).await?;
     Ok(true)
+}
+
+/// The stamp the database records as about to be written where it is neither the mark's as the
+/// database records it nor the one `marked` holds: a check proposed it and was cut short, its write
+/// of the mark failing or timing out, and that write may yet reach the store.
+fn unsettled(recorded: &Recorded, marked: Option<Stamp>) -> Option<Stamp> {
+    recorded
+        .next
+        .filter(|next| recorded.stamp != Some(*next) && marked != Some(*next))
 }
 
 /// A stamp no check has chosen before.

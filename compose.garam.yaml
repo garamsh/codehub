@@ -10,13 +10,12 @@
 # `e2e-stack`) and the host user (CODEHUB_GARAM_E2E_USER) are set by `make e2e-garam` alone; the
 # directory defaults to `.` so the file validates without it.
 #
-# The garam images are garam 0.1.0-dev.20 (release v0.1.0-dev.20 at garamsh/garam
-# d6b7706d75825ad4a379ee3546ea3752e8637357), each pinned by the digest registry.garam.sh answers
-# for its tag, which is the digest that release records. Their mover is the PM, when garam
-# releases. From that release garam has no `serve authz`: the api and the machine listener ask the
-# policy service, so both are given its address. The PostgreSQL image is the one garam's own stack
-# pins; the Caddy image is moved by Dependabot's docker-compose updates (.github/dependabot.yml),
-# merged by the PM.
+# The garam images are garam 0.1.5-dev.4 (release v0.1.5-dev.4 of garamsh/garam-server), each
+# pinned by the digest registry.garam.sh answers for its tag, which is the digest that release
+# records. Their mover is the PM, when garam releases. Since 0.1.0-dev.20 garam has no
+# `serve authz`: the api and the machine listener ask the policy service, so both are given its
+# address. The PostgreSQL image is the one garam's own stack pins; the Caddy image is moved by
+# Dependabot's docker-compose updates (.github/dependabot.yml), merged by the PM.
 #
 # Only the garam services (server and policy) run as the host's user, so the keys they read stay
 # mode 0600 on the host; the PostgreSQL and Caddy containers do not, except the one that writes the
@@ -24,14 +23,23 @@
 name: ${CODEHUB_GARAM_E2E_PROJECT:?set from dev/test.env}
 
 x-server: &server
-  image: registry.garam.sh/garam/server:0.1.0-dev.20@sha256:b0b9b2a398e58ea573856e62b4810c2a26b87b1b471a3e5b4ed97e93ef22cdc8
+  image: registry.garam.sh/garam/server:0.1.5-dev.4@sha256:3c0c43c831b7820801d8363168a1afd5906cc164adbd7338db6ceb57e0f91296
   user: "${CODEHUB_GARAM_E2E_USER:-}"
   pull_policy: never
 
 x-policy: &policy
-  image: registry.garam.sh/garam/policy:0.1.0-dev.20@sha256:c5e20c7e357c557c5889e1c763692cf1553dc0da35f06f258e3b06e2a443c127
+  image: registry.garam.sh/garam/policy:0.1.5-dev.4@sha256:aaa86d5dd8cf3b7ba03c89c2836450072ac12e545e6ed14f223f6a1a6d73eb56
   user: "${CODEHUB_GARAM_E2E_USER:-}"
   pull_policy: never
+
+# The route to the api under /api, at the issuer's address (dev/garam/Caddyfile).
+x-gateway: &gateway
+  image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  volumes:
+    - ./dev/garam/Caddyfile:/etc/caddy/Caddyfile:ro
+    - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
+  environment:
+    CODEHUB_GARAM_E2E_GATEWAY_PORT: ${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}
 
 x-garam-postgres: &garam-postgres
   image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -56,6 +64,9 @@ x-api-environment: &api-environment
   GARAM_POLICY_ADDR: policy:8443
   GARAM_POLICY_CA_FILE: /keys/ca.crt
   GARAM_MACHINE_TOKEN_URL: https://machine:8443/oauth/token
+  # The api refuses to start without a key to seal Cowork under: Transit, or this file in
+  # development.
+  GARAM_COWORK_DEV_KEY_FILE: /keys/cowork.hex
 
 services:
   garam-postgres:
@@ -143,9 +154,9 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # One-shot: the policy service trusts the keys the running api publishes, so this writes them
-  # beside the other keys once the api is ready, and the policy service starts after it. It asks
-  # the api on its own port, where the gateway would strip the /api the api is served under.
+  # One-shot: writes the keys the running api publishes beside the other keys once the api is
+  # ready, for the tests that sign as the issuer. It asks the api on its own port, where the
+  # gateway would strip the /api the api is served under.
   issuer-jwks:
     image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     user: "${CODEHUB_GARAM_E2E_USER:-}"
@@ -165,7 +176,7 @@ services:
       POLICY_HEALTH_ADDR: 0.0.0.0:8091
       POLICY_DATABASE_URL: postgres://garam:garam@policy-postgres:5432/policy?sslmode=disable
       POLICY_TOKEN_ISSUER: *issuer
-      POLICY_JWKS_FILE: /keys/issuer-jwks.json
+      POLICY_TOKEN_ISSUER_CA_FILE: /keys/ca.crt
       POLICY_TLS_CERT_FILE: /keys/tls.crt
       POLICY_TLS_KEY_FILE: /keys/tls.key
     ports:
@@ -175,13 +186,27 @@ services:
     depends_on:
       policy-migrate:
         condition: service_completed_successfully
-      issuer-jwks:
-        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+    # Ready once it has read the issuer's keys, which it tries every 5 seconds from its start.
     healthcheck:
       test: ["CMD", "/usr/local/bin/policy", "probe", "http://127.0.0.1:8091/readyz"]
       interval: 2s
       timeout: 5s
       retries: 10
+      start_period: 30s
+
+  # The policy service reads its token keys from the issuer's discovery document and its jwks_uri,
+  # both under the issuer's address, https://localhost:<gateway port>/api. Inside the policy
+  # container that is the container itself, so this serves the gateway's route in its network.
+  policy-issuer:
+    <<: *gateway
+    network_mode: service:policy
+    depends_on:
+      policy:
+        condition: service_started
+      api:
+        condition: service_healthy
 
   # One-shot, with the api's settings: starts the feed of policy entities once the policy service
   # is ready.
@@ -200,15 +225,10 @@ services:
   # fetches the discovery document and the keys from it, so the api is served there. The route
   # strips /api as a deployment's gateway does. Every other service of the profile is one it
   # depends on, directly or through another, so `up --wait gateway` readies the profile. It waits
-  # for policy-feed because compose 5.7.0 treats a one-shot that exited 0 as a failed `up --wait`
-  # unless a service depends on it with service_completed_successfully.
+  # for the one-shots because compose 5.7.0 treats a one-shot that exited 0 as a failed
+  # `up --wait` unless a service depends on it with service_completed_successfully.
   gateway:
-    image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    volumes:
-      - ./dev/garam/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${CODEHUB_GARAM_E2E_DIR:-.}:/keys:ro
-    environment:
-      CODEHUB_GARAM_E2E_GATEWAY_PORT: ${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}
+    <<: *gateway
     ports:
       - "127.0.0.1:${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}:${CODEHUB_GARAM_E2E_GATEWAY_PORT:-}"
     depends_on:
@@ -216,6 +236,10 @@ services:
         condition: service_healthy
       policy-feed:
         condition: service_completed_successfully
+      issuer-jwks:
+        condition: service_completed_successfully
+      policy-issuer:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1:$${CODEHUB_GARAM_E2E_GATEWAY_PORT}/api/readyz"]
       interval: 2s

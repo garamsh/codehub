@@ -89,12 +89,14 @@ pub trait InstallationCheck: Send {
     /// [`OwnershipError`] where the database did not answer, or answered with what cannot be.
     async fn recorded(&mut self) -> Result<Recorded, OwnershipError>;
 
-    /// Records `next` as the stamp about to be written to the mark, in place of any other.
+    /// Records `next` as the stamp about to be written to the mark, in place of `read`, where the
+    /// database still records `read` as the stamp proposed; answers whether it did. A check whose
+    /// hold on the others was lost thus does not write over another's proposal.
     ///
     /// # Errors
     ///
     /// [`OwnershipError`] where the database did not answer.
-    async fn propose(&mut self, next: Stamp) -> Result<(), OwnershipError>;
+    async fn propose(&mut self, read: Option<Stamp>, next: Stamp) -> Result<bool, OwnershipError>;
 
     /// Records `stamp`, once written to the mark, as the mark's, where it is still the stamp
     /// proposed.

@@ -608,9 +608,13 @@ impl InstallationCheck for MemoryCheck {
         Ok(lock(&self.directory).recorded())
     }
 
-    async fn propose(&mut self, next: Stamp) -> Result<(), OwnershipError> {
-        lock(&self.directory).installation.next = Some(next);
-        Ok(())
+    async fn propose(&mut self, read: Option<Stamp>, next: Stamp) -> Result<bool, OwnershipError> {
+        let mut directory = lock(&self.directory);
+        if directory.installation.next != read {
+            return Ok(false);
+        }
+        directory.installation.next = Some(next);
+        Ok(true)
     }
 
     async fn settle(&mut self, stamp: Stamp) -> Result<(), OwnershipError> {

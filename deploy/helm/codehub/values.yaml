@@ -103,6 +103,23 @@ runnerApi:
     maxUnavailable: null
   antiAffinity: soft
   service: {type: ClusterIP, port: 8080, nodePort: null}
+  # The runner API over SPIFFE mTLS (ADR 0093): a second port, also on the Service, that answers
+  # only /v1/runner/, to runners presenting an X.509-SVID of trustDomain that were registered by
+  # their SPIFFE ID. The pod's own SVID comes from a kubernetes.io/tls-shaped Secret and the trust
+  # domain's bundle from a ConfigMap, which whatever issues SVIDs keeps current; the server reads
+  # them again as they change. No route or gateway carries the port: runners reach the Service.
+  mtls:
+    enabled: false
+    port: 8443
+    # Refuses a runner's bearer token on the http port, so that runners call over mTLS alone.
+    only: false
+    trustDomain: ""
+    svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
+    bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE IDs each organisation may register a runner by, each entry
+    # `<SPIFFE ID or prefix ending in '/'>=<organisation>`, as `spiffe://example.org/ci/acme/=acme`.
+    # The api role refuses a registration by any other SPIFFE ID; empty refuses every one.
+    orgs: []
   # A runner's claim holds a request open for CODEHUB_RUNNER_CLAIM_HOLD seconds, so a pod gets longer.
   terminationGracePeriodSeconds: 90
   probes:
@@ -319,6 +336,16 @@ runner:
   tokenEndpoint: ""
   clientId: ""
   clientSecretSecret: {name: "", key: client-secret}
+  # In place of the grant above, the pod's X.509-SVID, presented to runner-api's mTLS port
+  # (runnerApi.mtls, ADR 0093). The runner is registered with `ch runner register --spiffe-id`.
+  # The server is then the runner-api Service's mTLS port where runner.server is empty, and jobs
+  # reach its http port, since the mTLS port answers no job agent.
+  spiffe:
+    enabled: false
+    svidSecret: {name: "", certificateKey: tls.crt, keyKey: tls.key}
+    bundleConfigMap: {name: "", key: bundle.pem}
+    # The SPIFFE ID the server's SVID names, whole; any other server is refused.
+    serverSpiffeId: ""
   extraEnv: []
   nodeSelector: {}
   tolerations: []
