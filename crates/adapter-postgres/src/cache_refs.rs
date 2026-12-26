@@ -38,6 +38,20 @@ fn scope_column(scope: &CheckScope) -> Vec<Vec<u8>> {
     scope.prefixes().map(conversion::prefix_column).collect()
 }
 
+/// The SHA-256 the key holds for a scope stored as `prefixes`: of their count and each one's
+/// length and bytes, in order, so that no two scopes share it.
+fn scope_digest(prefixes: &[Vec<u8>]) -> [u8; 32] {
+    fn count(count: usize) -> [u8; 8] {
+        u64::try_from(count).unwrap_or(u64::MAX).to_be_bytes()
+    }
+    let mut bytes = count(prefixes.len()).to_vec();
+    for prefix in prefixes {
+        bytes.extend_from_slice(&count(prefix.len()));
+        bytes.extend_from_slice(prefix);
+    }
+    *Address::of(&bytes).digest()
+}
+
 /// The scope stored as `prefixes`.
 fn scope(prefixes: &[Vec<u8>]) -> Result<CheckScope, String> {
     prefixes
@@ -75,13 +89,13 @@ impl CacheRefs for PostgresCacheRefs {
             .statements
             .query_as::<(Vec<u8>, Vec<u8>, Vec<u8>)>(
                 "select tree, changeset, declared from cache_refs \
-             where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
+             where repository = $1 and folder = $2 and check_name = $3 and scope_digest = $4 \
              and cache_path = $5",
             )
             .bind(conversion::repository_column(repository).map_err(backend)?)
             .bind(conversion::prefix_column(&key.check.folder))
             .bind(key.check.name.to_string())
-            .bind(scope_column(&key.scope))
+            .bind(scope_digest(&scope_column(&key.scope)).as_slice())
             .bind(conversion::path_column(&key.path))
             .fetch_optional(&self.pool)
             .await
@@ -102,6 +116,7 @@ impl CacheRefs for PostgresCacheRefs {
         let folder = conversion::prefix_column(&key.check.folder);
         let name = key.check.name.to_string();
         let scope = scope_column(&key.scope);
+        let digest = scope_digest(&scope);
         let path = conversion::path_column(&key.path);
         let tree = to.tree.digest().as_slice();
         let changeset = to.changeset.digest().as_slice();
@@ -111,17 +126,19 @@ impl CacheRefs for PostgresCacheRefs {
                 self.statements
                     .query(
                         "insert into cache_refs \
-                     (repository, folder, check_name, scope, cache_path, tree, changeset, declared) \
-                     values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing",
+                     (repository, folder, check_name, scope_digest, cache_path, tree, changeset, \
+                     declared, scope) \
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing",
                     )
                     .bind(repository)
                     .bind(folder)
                     .bind(name)
-                    .bind(scope)
+                    .bind(digest.as_slice())
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)
                     .bind(declared)
+                    .bind(scope)
                     .execute(&self.pool)
                     .await
             }
@@ -130,13 +147,13 @@ impl CacheRefs for PostgresCacheRefs {
                     .query(
                         "update cache_refs \
                      set tree = $6, changeset = $7, declared = $8, updated_at = now() \
-                     where repository = $1 and folder = $2 and check_name = $3 and scope = $4 \
-                     and cache_path = $5 and changeset = $9",
+                     where repository = $1 and folder = $2 and check_name = $3 \
+                     and scope_digest = $4 and cache_path = $5 and changeset = $9",
                     )
                     .bind(repository)
                     .bind(folder)
                     .bind(name)
-                    .bind(scope)
+                    .bind(digest.as_slice())
                     .bind(path)
                     .bind(tree)
                     .bind(changeset)

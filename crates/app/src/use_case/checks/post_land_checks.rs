@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::domain::checks::check::CheckDefinition;
+use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
 use crate::domain::source::address::Address;
 use crate::domain::source::changeset::{Change, Changeset};
 use crate::domain::source::draft::{Draft, Instance};
 use crate::domain::source::file::File;
-use crate::domain::source::path::{Path, Prefix};
+use crate::domain::source::path::Path;
 use crate::domain::source::revert::{self, AUTHOR, Revert};
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
@@ -28,8 +28,10 @@ use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
 use crate::port::driving::source::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
-    DefinitionsError, Files, Resolved, Unreadable, read_definitions, resolve, tree_files,
+    DefinitionsError, Files, Resolved, Unreadable, definitions_by_folder, read_definitions,
+    resolve, tree_files,
 };
+use crate::use_case::checks::visibility::declaring_file;
 use crate::use_case::source::land::{LandingJudge, land_judged};
 use crate::use_case::source::landing_attempts::LandingAttempts;
 use crate::use_case::source::read_file::file_at;
@@ -585,11 +587,14 @@ impl PostLandChecks {
     }
 }
 
-/// Judges a revert by the checks its merged check files define (ADR 0112). A revert is a 3-way
+/// Judges a revert by the checks of the tree its merge makes (ADR 0112). A revert is a 3-way
 /// merge, and no landing of its author's is judged for what the merge makes: the reverted
 /// changeset's lines can leave text of a later landing standing as a check that neither `main`
-/// nor the reverted changeset's parent defined. A check file that defines one conflicts, so the
-/// revert lands nothing and is recorded as conflicting.
+/// nor the reverted changeset's parent defined, and undoing a narrowed check can widen, through
+/// `needs`, the scope of a check a later landing added. Every check of the merged tree must be
+/// defined as it is, with a scope that covers its scope there, on `main` or in the reverted
+/// changeset's parent; the check file of one that is not conflicts, so the revert lands nothing
+/// and is recorded as conflicting.
 struct RevertedChecks<'a> {
     objects: &'a dyn ObjectStore,
     derived: &'a dyn DerivedData,
@@ -600,57 +605,72 @@ struct RevertedChecks<'a> {
 }
 
 impl RevertedChecks<'_> {
-    /// The checks the check file `file` of `folder` defines, none where there is no file or it
-    /// cannot be parsed, since such a file defines no check that runs.
+    /// The files of the tree at `root`, none where there is no tree.
+    async fn files(&self, root: Option<Address>) -> Result<BTreeMap<Path, File>, LandError> {
+        match root {
+            Some(root) => Ok(tree_files(self.derived, self.repository, root).await?),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    /// Every check the tree `files` defines, a check file that cannot be parsed defining none,
+    /// since such a file defines no check that runs.
     async fn defined(
         &self,
-        folder: &Prefix,
-        file: Option<File>,
+        files: &BTreeMap<Path, File>,
     ) -> Result<Vec<CheckDefinition>, LandError> {
-        let Some(file) = file else {
-            return Ok(Vec::new());
-        };
-        let bytes = self.objects.get(self.repository, file.content).await?;
-        Ok(self.definitions.parse(folder, &bytes).unwrap_or_default())
+        Ok(
+            definitions_by_folder(self.objects, self.definitions, self.repository, files, None)
+                .await?
+                .into_values()
+                .flatten()
+                .collect(),
+        )
     }
 }
 
+/// Whether `definitions` define `check` as it is, with a scope among them that covers `scope`.
+fn judged_in(check: &CheckDefinition, scope: &CheckScope, definitions: &[CheckDefinition]) -> bool {
+    definitions.contains(check) && CheckScope::of(check, definitions).covers(scope)
+}
+
 impl LandingJudge for RevertedChecks<'_> {
-    /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check
-    /// files of `changes` that define a check the file defined neither on `main` nor in the
-    /// reverted changeset's parent.
+    /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check file
+    /// of each check of the merged tree that neither `main` nor the reverted changeset's parent
+    /// defines as it is with a scope covering the one it has in the merged tree.
     async fn judge(
         &self,
         main: Option<Address>,
         changes: &BTreeMap<Path, Change>,
     ) -> Result<(), LandError> {
-        let name = self.definitions.file();
         let main = match main {
             Some(main) => Some(self.derived.root(self.repository, main).await?),
             None => None,
         };
-        let mut conflicts = BTreeMap::new();
+        let on_main = self.files(main).await?;
+        let mut merged = on_main.clone();
         for (path, change) in changes {
-            let Some(folder) = path.components().strip_suffix(name.components()) else {
-                continue;
-            };
-            let Change::File(merged) = change else {
-                continue;
-            };
-            let folder = Prefix::new(folder.to_vec());
-            let merged = self.defined(&folder, Some(*merged)).await?;
-            if merged.is_empty() {
-                continue;
+            match change {
+                Change::File(file) => {
+                    merged.insert(path.clone(), *file);
+                }
+                Change::Deletion => {
+                    merged.remove(path);
+                }
             }
-            let on_main = file_at(self.derived, self.repository, main, path).await?;
-            let on_main = self.defined(&folder, on_main).await?;
-            let before = file_at(self.derived, self.repository, self.parent, path).await?;
-            let before = self.defined(&folder, before).await?;
-            if merged
-                .iter()
-                .any(|check| !on_main.contains(check) && !before.contains(check))
-            {
-                conflicts.insert(path.clone(), PathConflict::UnjudgedCheck);
+        }
+        let merged = self.defined(&merged).await?;
+        let on_main = self.defined(&on_main).await?;
+        let before = self.defined(&self.files(self.parent).await?).await?;
+        let file = self.definitions.file();
+        let mut conflicts = BTreeMap::new();
+        for check in &merged {
+            let scope = CheckScope::of(check, &merged);
+            if !judged_in(check, &scope, &on_main) && !judged_in(check, &scope, &before) {
+                conflicts.insert(
+                    declaring_file(&check.folder, file),
+                    PathConflict::UnjudgedCheck,
+                );
             }
         }
         if conflicts.is_empty() {

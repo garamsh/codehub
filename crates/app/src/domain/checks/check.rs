@@ -258,6 +258,17 @@ impl CheckScope {
     pub fn prefixes(&self) -> impl Iterator<Item = &Prefix> {
         self.0.iter()
     }
+
+    /// Whether every prefix of `other` lies under one of this scope's, so that one who may read
+    /// this scope may read `other`.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        other.0.iter().all(|prefix| {
+            self.0
+                .iter()
+                .any(|own| prefix.components().starts_with(own.components()))
+        })
+    }
 }
 
 /// Whether some path of components `names` followed by at least one more matches the pattern
@@ -820,6 +831,27 @@ mod tests {
         );
         // A check without inputs has its folder.
         assert_eq!(prefixes(&CheckScope::of(&lone, &definitions)), ["docs"]);
+    }
+
+    #[test]
+    fn a_scope_covers_one_whose_every_prefix_lies_under_one_of_its_own() {
+        let scope = |prefixes: &[&str]| {
+            CheckScope::new(prefixes.iter().map(|prefix| {
+                if prefix.is_empty() {
+                    Prefix::whole()
+                } else {
+                    Prefix::from(prefix.parse::<Path>().unwrap())
+                }
+            }))
+        };
+
+        assert!(scope(&["a"]).covers(&scope(&["a/src", "a"])));
+        assert!(scope(&["a", "b"]).covers(&scope(&["b/x"])));
+        assert!(scope(&[""]).covers(&scope(&["a", "b"])));
+        assert!(!scope(&["a/sub", "a/src"]).covers(&scope(&["a/sub", "b"])));
+        // By whole components: `ab` is not under `a`.
+        assert!(!scope(&["a"]).covers(&scope(&["ab"])));
+        assert!(!scope(&["a"]).covers(&scope(&[""])));
     }
 
     #[test]

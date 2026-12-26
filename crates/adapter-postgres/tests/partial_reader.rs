@@ -56,3 +56,11 @@ async fn a_revert_that_would_define_a_check_no_landing_judged_conflicts() {
     partial_reader::a_revert_that_would_define_a_check_no_landing_judged_conflicts::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_conflicts() {
+    partial_reader::a_revert_that_would_widen_a_later_checks_scope_through_its_needs_conflicts::<
+        Harness,
+    >()
+    .await;
+}

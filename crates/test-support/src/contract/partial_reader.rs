@@ -690,3 +690,72 @@ pub async fn a_revert_that_would_define_a_check_no_landing_judged_conflicts<H: R
         assert!(!checks.iter().any(|name| name == "pry"), "{checks:?}");
     }
 }
+
+/// A revert can widen, through `needs`, the scope of a check a later landing added: a writer of
+/// `a` who may not read `b` narrows `a:helper`, which read `b`, beside a check that fails, then
+/// lands `a/sub:mine` needing it; the revert of the first would have `mine` read `b` through
+/// `helper`'s output. It conflicts on `mine`'s check file and lands nothing. The control: where
+/// `mine` was there from the start, its scope in the reverted changeset's parent covers the one
+/// the revert gives it, and the revert lands.
+pub async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_conflicts<
+    H: RunnerDeployment,
+>() {
+    for from_the_start in [false, true] {
+        let harness = H::start().await;
+        let ada = harness.caller("ada").await;
+        let repo = harness.repository(&ada, "acme").await;
+        let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+        let file = format!("a/{}", harness.definitions().file());
+        let sub = format!("a/sub/{}", harness.definitions().file());
+        let wide = taught(
+            &harness,
+            &[check("helper").reading(&["//b/**"]).producing(&["out"])],
+        );
+        let mine = taught(&harness, &[check("mine").needing(&["//a:helper"])]);
+        let mut base = vec![("b/secret", "s\n"), (file.as_str(), wide.as_str())];
+        if from_the_start {
+            base.push((sub.as_str(), mine.as_str()));
+        }
+        land(&repo, &ada, "base", &base).await.unwrap();
+        let rae = member(&harness, &ada, "rae", &[("a", Access::Write)]).await;
+        let narrow = taught(
+            &harness,
+            &[
+                check("helper").reading(&["src/**"]).producing(&["out"]),
+                check("bad"),
+            ],
+        );
+        let narrowing = land(&repo, &rae, "narrow", &[(file.as_str(), narrow.as_str())])
+            .await
+            .unwrap();
+        let later = if from_the_start {
+            ("a/notes", "n\n")
+        } else {
+            (sub.as_str(), mine.as_str())
+        };
+        let main = land(&repo, &rae, "later", &[later]).await.unwrap();
+
+        fail_bad_of(&harness, &bot, narrowing).await;
+
+        let bad = harness
+            .checks()
+            .jobs_of(&ada, repo.id, narrowing, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.check.name.as_str() == "bad")
+            .unwrap();
+        if from_the_start {
+            let reverted = repo.main().await.unwrap();
+            assert_eq!(bad.revert, Some(Revert::Landed(reverted)));
+            assert_eq!(repo.read(&file).await.as_deref(), Some(wide.as_str()));
+        } else {
+            assert_eq!(
+                bad.revert,
+                Some(Revert::Conflicted([sub.parse().unwrap()].into()))
+            );
+            assert_eq!(repo.main().await, Some(main));
+            assert_eq!(repo.read(&file).await.as_deref(), Some(narrow.as_str()));
+        }
+    }
+}
