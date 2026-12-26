@@ -76,9 +76,10 @@ const TABLES: [(&str, &str); 45] = [
 
 /// The crossings that exist now: the module, the table it names, and the slice that removes the
 /// crossing. #497 holds the one migration that moves every table into its system's schema, and
-/// with it the joins across them and the purge that deletes from every system's tables at once;
+/// with it the joins across them, the purge that deletes from every system's tables at once, and
+/// the commits and folders the store writes, which are the store's from then on (ADR 0113);
 /// #509 ends the owed-checks row the landing writes in its own transaction (ADR 0076).
-const CROSSINGS: [(&str, &str, &str); 36] = [
+const CROSSINGS: [(&str, &str, &str); 40] = [
     ("checks/backlog.rs", "directory_outbox", "#497"),
     ("checks/backlog.rs", "repositories", "#497"),
     ("checks/job_queue.rs", "repositories", "#497"),
@@ -147,6 +148,10 @@ const CROSSINGS: [(&str, &str, &str); 36] = [
     ),
     ("organisation/repository_directory.rs", "jobs", "#497"),
     ("organisation/repository_directory.rs", "runs", "#497"),
+    ("store/commits.rs", "changeset_skips", "#497"),
+    ("store/commits.rs", "changesets", "#497"),
+    ("store/commits.rs", "tree_roots", "#497"),
+    ("store/commits.rs", "trees", "#497"),
 ];
 
 /// The words after which SQL names a table.

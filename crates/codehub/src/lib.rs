@@ -27,10 +27,10 @@ use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
-    PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox,
-    PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation, PostgresJobQueue,
-    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresCollectionMarks, PostgresCommits, PostgresContentHolds, PostgresDerivedData,
+    PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation,
+    PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
@@ -1125,6 +1125,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         PostLandChecksAdapters {
             objects: objects.clone(),
             derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
             log: Arc::new(PostgresChangesetLog::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
@@ -1435,6 +1436,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         log: Arc::new(PostgresChangesetLog::new(&database)),
         owed: Arc::new(PostgresOwedChecks::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
+        commits: Arc::new(PostgresCommits::new(&database)),
         drafts: Arc::new(PostgresDraftStore::new(&database)),
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         authorisation,

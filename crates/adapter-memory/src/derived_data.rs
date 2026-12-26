@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app::domain::index::ancestry::Skip;
 use app::domain::index::blame::Blame;
 use app::domain::index::file_version::FileVersionNode;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::path::Path;
 use app::domain::store::tree::Tree;
 use app::port::driven::index::derived_data::{DerivedData, DerivedDataError};
+use app::port::driven::store::commits::NewCommit;
 
 use crate::lock;
 
@@ -23,24 +24,22 @@ pub struct MemoryDerivedData {
     blames: Mutex<BTreeMap<(RepositoryId, Address), Blame>>,
 }
 
+impl MemoryDerivedData {
+    /// Stores the folders, the root and the skip list entry of the commit `id`.
+    pub(crate) fn write(&self, repository: RepositoryId, id: Address, commit: &NewCommit) {
+        lock(&self.trees).extend(
+            commit
+                .folders
+                .iter()
+                .map(|(address, tree)| ((repository, *address), tree.clone())),
+        );
+        lock(&self.roots).insert((repository, id), commit.root);
+        lock(&self.skips).insert((repository, id), commit.skip);
+    }
+}
+
 #[async_trait::async_trait]
 impl DerivedData for MemoryDerivedData {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        lock(&self.trees).extend(
-            trees
-                .into_iter()
-                .map(|(address, tree)| ((repository, address), tree)),
-        );
-        lock(&self.roots).insert((repository, changeset), root);
-        Ok(())
-    }
-
     async fn root(
         &self,
         repository: RepositoryId,

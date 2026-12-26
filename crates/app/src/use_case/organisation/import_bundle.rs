@@ -17,20 +17,21 @@ use crate::port::driven::organisation::bundle_store::{BundleFile, BundleStore, B
 use crate::port::driven::organisation::repository_directory::{
     DirectoryError, RepositoryDirectory,
 };
+use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::workspaces::source_control::LandError;
-use crate::use_case::index::ancestry;
-use crate::use_case::ledger::land::derive_trees;
-use crate::use_case::store::stored_file;
+use crate::use_case::ledger::land::{added_objects, new_commit};
 
 /// What an import reads from and writes to.
 pub struct Import<'a> {
     /// Where the repository is created and revealed.
     pub directory: &'a dyn RepositoryDirectory,
-    /// Where its changesets and refs are written.
+    /// Where its refs are written, and its changesets read back.
     pub log: &'a dyn ChangesetLog,
-    /// Where its trees are written.
+    /// Where its trees are read back.
     pub derived: &'a dyn DerivedData,
+    /// Where its changesets are written, each with its trees.
+    pub commits: &'a dyn Commits,
     /// Where its objects are written.
     pub objects: &'a dyn ObjectStore,
     /// The layout read.
@@ -141,42 +142,37 @@ impl Import<'_> {
                 }
                 let changeset = Changeset::decode(&entry.bytes)?;
                 written.require(&changeset)?;
-                self.require_chunks(repository, &changeset, written).await?;
-                let trees = derive_trees(self.derived, repository, &changeset).await?;
-                self.derived
-                    .put_trees(repository, entry.address, trees.value, trees.objects)
+                let added = self
+                    .require_objects(repository, &changeset, written)
                     .await?;
-                let parent = changeset.parents.first().copied();
-                self.log.append(repository, changeset).await?;
-                ancestry::record::<ImportError>(
-                    self.log,
-                    self.derived,
-                    repository,
-                    entry.address,
-                    parent,
-                )
-                .await?;
+                let commit =
+                    new_commit(self.log, self.derived, repository, &changeset, added).await?;
+                self.commits
+                    .write(repository, &commit)
+                    .await
+                    .map_err(ObjectStoreError::from)?;
                 written.changesets.insert(entry.address);
             }
         }
         Ok(())
     }
 
-    /// Refuses a changeset whose chunked file has a chunk not written before it.
-    async fn require_chunks(
+    /// The objects of the files `changeset` writes; refuses one not written before it, such as a
+    /// chunk of a chunked file.
+    async fn require_objects(
         &self,
         repository: RepositoryId,
         changeset: &Changeset,
         written: &Written,
-    ) -> Result<(), ImportError> {
-        for change in changeset.changes.values() {
-            let Change::File(file) = change else { continue };
-            let chunks = stored_file::chunk_addresses(self.objects, repository, *file).await?;
-            if let Some(missing) = chunks.iter().find(|chunk| !written.objects.contains(chunk)) {
-                return Err(ImportError::Incomplete(*missing));
-            }
+    ) -> Result<Vec<Address>, ImportError> {
+        let added = added_objects(self.objects, repository, changeset).await?;
+        match added
+            .iter()
+            .find(|object| !written.objects.contains(object))
+        {
+            Some(missing) => Err(ImportError::Incomplete(*missing)),
+            None => Ok(added),
         }
-        Ok(())
     }
 }
 

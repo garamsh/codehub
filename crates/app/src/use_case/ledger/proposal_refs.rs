@@ -12,14 +12,17 @@ use crate::domain::store::address::Address;
 use crate::domain::workspaces::draft::Draft;
 use crate::port::driven::index::derived_data::DerivedData;
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use crate::port::driven::store::commits::Commits;
+use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::workspaces::source_control::{LandError, Landing, ProposalError};
-use crate::use_case::index::ancestry;
-use crate::use_case::ledger::land::derive_trees;
+use crate::use_case::ledger::land::{added_objects, new_commit};
 
 /// The driven ports a proposal ref is made and changed over.
 pub(crate) struct Proposing<'a> {
     pub(crate) log: &'a dyn ChangesetLog,
     pub(crate) derived: &'a dyn DerivedData,
+    pub(crate) commits: &'a dyn Commits,
+    pub(crate) objects: &'a dyn ObjectStore,
 }
 
 impl Proposing<'_> {
@@ -50,14 +53,15 @@ impl Proposing<'_> {
             message: landing.message,
             changes: staged.changes,
         };
-        let trees = derive_trees(self.derived, repository, &changeset).await?;
-        let id = changeset.id().map_err(LandError::Encode)?;
-        self.derived
-            .put_trees(repository, id, trees.value, trees.objects)
-            .await?;
-        self.log.append(repository, changeset).await?;
-        ancestry::record::<ProposalError>(self.log, self.derived, repository, id, staged.base)
-            .await?;
+        let added = added_objects(self.objects, repository, &changeset)
+            .await
+            .map_err(LandError::from)?;
+        let commit = new_commit(self.log, self.derived, repository, &changeset, added).await?;
+        let id = commit.id();
+        self.commits
+            .write(repository, &commit)
+            .await
+            .map_err(|error| LandError::Objects(error.into()))?;
         self.log
             .compare_and_swap(repository, Ref::Proposal(name.clone()), expected, id)
             .await?;

@@ -14,6 +14,7 @@ pub mod cache_refs;
 pub mod check_planning;
 pub mod checks;
 pub mod collection;
+pub mod commits;
 pub mod deletion;
 pub mod history;
 pub mod identity_tokens;
@@ -84,6 +85,7 @@ use app::port::driven::organisation::principal_directory::PrincipalDirectory;
 use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::commits::Commits;
 use app::port::driven::store::content_holds::ContentHolds;
 use app::port::driven::store::content_holds::Registered;
 use app::port::driven::store::object_store::ObjectStore;
@@ -133,6 +135,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Owed: OwedChecks + 'static;
     /// The derived data.
     type Derived: DerivedData + 'static;
+    /// The commits, which the log and the derived data read.
+    type Commits: Commits + 'static;
     /// The draft store.
     type Drafts: DraftStore + 'static;
     /// The repository directory.
@@ -181,6 +185,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn owed(&self) -> &Arc<Self::Owed>;
     /// The derived data.
     fn derived(&self) -> &Arc<Self::Derived>;
+    /// The commits.
+    fn commits(&self) -> &Arc<Self::Commits>;
     /// The draft store.
     fn drafts(&self) -> &Arc<Self::Drafts>;
     /// The repository directory.
@@ -266,6 +272,7 @@ pub trait Deployment: Sized + Send + Sync {
             log: self.log().clone(),
             owed: self.owed().clone(),
             derived: self.derived().clone(),
+            commits: self.commits().clone(),
             drafts: self.drafts().clone(),
             directory: self.directory().clone(),
             authorisation: self.authorisation().clone(),
@@ -319,6 +326,7 @@ pub trait Deployment: Sized + Send + Sync {
                 holds: assembly.holds,
                 log: assembly.log,
                 derived: assembly.derived,
+                commits: assembly.commits,
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,

@@ -8,10 +8,11 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresCheckPlanning, PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData,
-    PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets,
-    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
-    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCheckPlanning, PostgresCollectionMarks, PostgresCommits, PostgresContentHolds,
+    PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
+    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
+    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
+    PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -36,6 +37,8 @@ pub struct Harness {
     pub owed: Arc<PostgresOwedChecks>,
     /// Derived data.
     pub derived: Arc<PostgresDerivedData>,
+    /// The commits, which the log and the derived data read.
+    pub commits: Arc<PostgresCommits>,
     /// Staged drafts.
     pub drafts: Arc<PostgresDraftStore>,
     /// The repository directory.
@@ -101,6 +104,7 @@ impl Harness {
             log: Arc::new(PostgresChangesetLog::new(&database)),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
             drafts: Arc::new(PostgresDraftStore::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             outbox: Arc::new(PostgresDirectoryOutbox::new(&database)),
@@ -136,6 +140,7 @@ impl Deployment for Harness {
     type Log = PostgresChangesetLog;
     type Owed = PostgresOwedChecks;
     type Derived = PostgresDerivedData;
+    type Commits = PostgresCommits;
     type Drafts = PostgresDraftStore;
     type Directory = PostgresRepositoryDirectory;
     type Membership = PostgresMembership;
@@ -173,6 +178,10 @@ impl Deployment for Harness {
 
     fn derived(&self) -> &Arc<PostgresDerivedData> {
         &self.derived
+    }
+
+    fn commits(&self) -> &Arc<PostgresCommits> {
+        &self.commits
     }
 
     fn drafts(&self) -> &Arc<PostgresDraftStore> {

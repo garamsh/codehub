@@ -4,31 +4,19 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::domain::index::ancestry::Skip;
 use crate::domain::index::blame::Blame;
 use crate::domain::index::file_version::FileVersionNode;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
+use crate::domain::store::ancestry::Skip;
 use crate::domain::store::path::Path;
 use crate::domain::store::tree::Tree;
 
 /// Holds each derived type's value for a changeset and the objects its steps wrote, per
-/// repository.
+/// repository. A changeset's trees and its skip list entry are written with it, through
+/// [`Commits`](crate::port::driven::store::commits::Commits).
 #[async_trait::async_trait]
 pub trait DerivedData: Send + Sync {
-    /// Records `root` as `changeset`'s root tree, and stores `trees` by address.
-    ///
-    /// # Errors
-    ///
-    /// The store's [`DerivedDataError`].
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError>;
-
     /// The address of `changeset`'s root tree.
     ///
     /// # Errors

@@ -23,6 +23,7 @@ use crate::port::driven::organisation::principal_directory::PrincipalDirectory;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::store::collection_marks::CollectionMarks;
+use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::ObjectStore;
@@ -62,6 +63,8 @@ pub struct Assembly {
     pub owed: Arc<dyn OwedChecks>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
+    /// Stores each commit with its folders, for `log` and `derived` to read.
+    pub commits: Arc<dyn Commits>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Keeps organisations and repositories.
@@ -182,6 +185,7 @@ impl Assembly {
                 holds: Arc::clone(&self.holds),
                 log: Arc::clone(&self.log),
                 derived: Arc::clone(&self.derived),
+                commits: Arc::clone(&self.commits),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
                 queue: Arc::clone(&self.queue),
@@ -213,6 +217,7 @@ impl Assembly {
         PostLandChecksAdapters {
             objects: self.kept_objects(),
             derived: Arc::clone(&self.derived),
+            commits: Arc::clone(&self.commits),
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),

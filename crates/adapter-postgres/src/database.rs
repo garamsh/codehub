@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 
 use crate::statements::Statements;
+use crate::store::cache::StoreCache;
 use crate::{primary, retry};
 
 /// How often the supervisor asks the primary whether it is still the writable primary: the floor
@@ -48,8 +49,8 @@ pub struct Database {
     pub(crate) pool: PgPool,
     pub(crate) statements: Statements,
     replica: Option<Replica>,
-    /// Held so the supervisor, which holds it weakly, ends when the last clone is dropped.
-    _shared: Arc<Shared>,
+    /// The supervisor, which holds it weakly, ends when the last clone is dropped.
+    shared: Arc<Shared>,
 }
 
 /// The pool of the read replica, and when reads may try it again after it failed them.
@@ -83,6 +84,8 @@ struct Shared {
     /// When the pool last moved to another primary. A connection made before is closed on its next
     /// use, so a pool never keeps a session to a server that is no longer the primary.
     switched: Mutex<Instant>,
+    /// What the adapters over this database keep of what never changes.
+    cache: StoreCache,
 }
 
 impl Shared {
@@ -234,6 +237,7 @@ impl Database {
             statements,
             hosts,
             switched: Mutex::new(Instant::now()),
+            cache: StoreCache::default(),
         });
         let held = Arc::downgrade(&shared);
         let pool = PgPoolOptions::new()
@@ -279,8 +283,13 @@ impl Database {
             pool,
             statements,
             replica,
-            _shared: shared,
+            shared,
         })
+    }
+
+    /// What the adapters over this database keep of what never changes.
+    pub(crate) fn cache(&self) -> &StoreCache {
+        &self.shared.cache
     }
 
     /// Whether the connected server is a writable primary: false while it is a standby.
@@ -448,6 +457,7 @@ async fn supervise(
             .switched
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        shared.cache.clear();
         probe = Some(connection);
     }
 }

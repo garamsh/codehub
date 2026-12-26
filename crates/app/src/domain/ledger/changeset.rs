@@ -35,6 +35,14 @@ pub struct Changeset {
 }
 
 impl Changeset {
+    /// The files the changeset writes, in the order of their paths.
+    pub fn files(&self) -> impl Iterator<Item = File> {
+        self.changes.values().filter_map(|change| match change {
+            Change::File(file) => Some(*file),
+            Change::Deletion => None,
+        })
+    }
+
     /// The changeset's encoding.
     ///
     /// # Errors

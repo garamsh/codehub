@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::domain::index::ancestry::Skip;
 use app::domain::ledger::changeset::Changeset;
 use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::path::Path;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use sqlx::PgPool;
