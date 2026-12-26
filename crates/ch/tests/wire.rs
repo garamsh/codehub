@@ -275,16 +275,28 @@ fn has_the_values_of_the_enumerations() {
 fn has_the_fields_of_the_runner_and_check_schemas() {
     let schemas = schemas();
     let principal = "01234567-89ab-7def-8123-456789abcdef".to_owned();
-    assert_fields(
-        &NewRunner {
-            principal: principal.clone(),
-            labels: vec![],
-            repository: Some("app".into()),
-            pool: Some("builders".into()),
-        },
-        &schemas["NewRunner"],
-        "NewRunner",
-    );
+    // Each of the two is sent alone; together they name every property.
+    let by_principal = serde_json::to_value(NewRunner {
+        principal: Some(principal.clone()),
+        spiffe_id: None,
+        labels: vec![],
+        repository: Some("app".into()),
+        pool: Some("builders".into()),
+    })
+    .unwrap();
+    let by_spiffe_id = serde_json::to_value(NewRunner {
+        principal: None,
+        spiffe_id: Some("spiffe://example.org/runner".into()),
+        labels: vec![],
+        repository: None,
+        pool: None,
+    })
+    .unwrap();
+    assert!(by_principal.get("spiffe_id").is_none());
+    assert!(by_spiffe_id.get("principal").is_none());
+    let mut both = by_principal.as_object().unwrap().clone();
+    both.extend(by_spiffe_id.as_object().unwrap().clone());
+    assert_fields(&both, &schemas["NewRunner"], "NewRunner");
     assert_fields(
         &Runner {
             id: 1,

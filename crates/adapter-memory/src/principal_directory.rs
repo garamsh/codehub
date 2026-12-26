@@ -37,6 +37,13 @@ impl PrincipalDirectory for MemoryPrincipalDirectory {
         Ok(new)
     }
 
+    async fn find(
+        &self,
+        identity: &Identity,
+    ) -> Result<Option<PrincipalId>, PrincipalDirectoryError> {
+        Ok(lock(&self.principals).linked.get(identity).copied())
+    }
+
     async fn link(
         &self,
         principal: PrincipalId,

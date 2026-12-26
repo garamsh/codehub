@@ -93,7 +93,7 @@ mod tests {
     use super::*;
     use app::domain::tenancy::deletion::Deletion;
     use app::domain::tenancy::name::{OrganisationName, RepositoryName};
-    use app::port::driven::source::object_store::{Grant, ObjectStoreError, Written};
+    use app::port::driven::source::object_store::{Grant, Holder, ObjectStoreError, Written};
     use app::port::driven::tenancy::repository_directory::DirectoryError;
 
     /// How a stand-in answers.
@@ -242,6 +242,7 @@ mod tests {
             _: RepositoryId,
             address: Address,
             _: u64,
+            _: Holder,
         ) -> Result<Grant, ObjectStoreError> {
             Err(ObjectStoreError::NotFound(address))
         }
@@ -250,6 +251,7 @@ mod tests {
             &self,
             _: RepositoryId,
             address: Address,
+            _: Holder,
         ) -> Result<Grant, ObjectStoreError> {
             Err(ObjectStoreError::NotFound(address))
         }

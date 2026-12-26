@@ -39,4 +39,11 @@ mod tests {
         assert_eq!(rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(rfc3339(-1), "1969-12-31T23:59:59Z");
     }
+
+    #[test]
+    fn writes_the_first_day_of_a_year_counted_from_march_in_the_right_year() {
+        // The century term of the year count is non-zero this far into the era from 1600-03-01.
+        assert_eq!(rfc3339(5_097_600), "1970-03-01T00:00:00Z");
+        assert_eq!(rfc3339(5_097_599), "1970-02-28T23:59:59Z");
+    }
 }

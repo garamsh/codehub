@@ -32,7 +32,7 @@ use crate::port::driven::source::changeset_log::ChangesetLog;
 use crate::port::driven::source::collection_marks::{CollectionMarks, Unmarked};
 use crate::port::driven::source::derived_data::DerivedData;
 use crate::port::driven::source::draft_store::DraftStore;
-use crate::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
+use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use crate::port::driving::checks::job_api::{AgentReport, Description, JobApi};
 use crate::port::driving::checks::jobs::{
@@ -286,8 +286,10 @@ pub(crate) async fn claimed_file(
         chunked: file.chunked,
         address: file.content,
         size: stored_file::size(objects, repository, file).await?,
-        download: objects.download_grant(repository, file.content).await?,
-        chunks: chunk_downloads(objects, repository, file).await?,
+        download: objects
+            .download_grant(repository, file.content, Holder::Job)
+            .await?,
+        chunks: chunk_downloads(objects, repository, file, Holder::Job).await?,
     })
 }
 
@@ -305,7 +307,7 @@ impl JobsService {
                     address: file.address,
                     grant: self
                         .objects
-                        .upload_grant(repository, file.address, file.size)
+                        .upload_grant(repository, file.address, file.size, Holder::Job)
                         .await?,
                 });
             }

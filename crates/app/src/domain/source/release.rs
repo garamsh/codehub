@@ -18,6 +18,9 @@ pub enum RefNameError {
     EmptySegment,
     /// A segment holds a byte other than an ASCII letter, a digit, `.`, `_` or `-`.
     InvalidByte(u8),
+    /// The name is one `git check-ref-format` refuses as `refs/tags/<name>`: it holds `..`, a
+    /// segment starts with `.` or ends in `.lock`, or it ends in `.`.
+    NotGitRef,
 }
 
 impl fmt::Display for RefNameError {
@@ -31,6 +34,10 @@ impl fmt::Display for RefNameError {
                 f,
                 "a ref name holds ASCII letters, digits, '.', '_', '-' and '/', not byte \
                  {byte:#04x}"
+            ),
+            Self::NotGitRef => f.write_str(
+                "a new ref name holds no '..', no segment that starts with '.' or ends in \
+                 '.lock', and does not end in '.'",
             ),
         }
     }
@@ -57,8 +64,24 @@ pub(crate) fn check_ref_name(text: &str) -> Result<(), RefNameError> {
     Ok(())
 }
 
+/// Checks `text`, already a ref name, as Git checks `refs/tags/<text>` (ADR 0112): no `..`, no
+/// segment that starts with `.` or ends in `.lock`, and no `.` at the end. The other rules of
+/// `git check-ref-format` are met by every ref name.
+pub(crate) fn check_git_ref_format(text: &str) -> Result<(), RefNameError> {
+    let refused = text.contains("..")
+        || text.ends_with('.')
+        || text
+            .split('/')
+            .any(|segment| segment.starts_with('.') || segment.ends_with(".lock"));
+    if refused {
+        return Err(RefNameError::NotGitRef);
+    }
+    Ok(())
+}
+
 /// The `<name>` of `release/<name>`: one or more segments separated by `/`, each non-empty and of
-/// ASCII letters, digits, `.`, `_` and `-`, at most 100 bytes in all.
+/// ASCII letters, digits, `.`, `_` and `-`, at most 100 bytes in all. A release created now must
+/// also pass [`ReleaseName::check_new`]; one stored before that rule is still read.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ReleaseName(String);
 
@@ -67,6 +90,27 @@ impl ReleaseName {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Checks the name as one a release may be created under: Git must accept it as a tag.
+    ///
+    /// # Errors
+    ///
+    /// [`RefNameError::NotGitRef`] where Git would refuse it.
+    pub fn check_new(&self) -> Result<(), RefNameError> {
+        check_git_ref_format(&self.0)
+    }
+
+    /// Whether one of the two names is a folder of the other, as `v1` is of `v1/hotfix`: Git
+    /// cannot hold both as tags.
+    #[must_use]
+    pub fn nests_with(&self, other: &Self) -> bool {
+        let under = |inner: &str, outer: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        under(&self.0, &other.0) || under(&other.0, &self.0)
     }
 }
 
@@ -132,6 +176,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_name_git_refuses_is_refused_and_a_stored_one_is_still_read() {
+        for text in [
+            "v1..2",
+            "a.lock",
+            ".x",
+            "v1.",
+            "api/.x",
+            "api/a.lock",
+            "a.lock/b",
+        ] {
+            let name: ReleaseName = text.parse().unwrap();
+            assert_eq!(name.check_new(), Err(RefNameError::NotGitRef), "{text}");
+        }
+        for text in ["v1.2", "a.locks", "x.x", "v1.0", "a.lock-b", "_x", "-x"] {
+            let name: ReleaseName = text.parse().unwrap();
+            assert_eq!(name.check_new(), Ok(()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_nests_with_its_folders_and_what_is_under_it() {
+        let v1: ReleaseName = "v1".parse().unwrap();
+        for text in ["v1/hotfix", "v1/a/b"] {
+            let other: ReleaseName = text.parse().unwrap();
+            assert!(v1.nests_with(&other), "{text}");
+            assert!(other.nests_with(&v1), "{text}");
+        }
+        for text in ["v1", "v10", "v1-hotfix", "v", "api/v1"] {
+            let other: ReleaseName = text.parse().unwrap();
+            assert!(!v1.nests_with(&other), "{text}");
+        }
+    }
+
+    #[test]
     fn another_byte_is_refused() {
         assert_eq!(
             "v 1".parse::<ReleaseName>(),
@@ -140,6 +218,34 @@ mod tests {
         assert_eq!(
             "v1@x".parse::<ReleaseName>(),
             Err(RefNameError::InvalidByte(b'@'))
+        );
+    }
+
+    #[test]
+    fn a_name_reads_back_as_written() {
+        let name: ReleaseName = "api/v1.2".parse().unwrap();
+
+        assert_eq!(name.as_str(), "api/v1.2");
+    }
+
+    #[test]
+    fn each_refusal_says_what_a_name_is() {
+        assert_eq!(
+            RefNameError::Length(101).to_string(),
+            "a ref name is 1 to 100 bytes, not 101"
+        );
+        assert_eq!(
+            RefNameError::EmptySegment.to_string(),
+            "a ref name has no empty segment"
+        );
+        assert_eq!(
+            RefNameError::InvalidByte(b'@').to_string(),
+            "a ref name holds ASCII letters, digits, '.', '_', '-' and '/', not byte 0x40"
+        );
+        assert_eq!(
+            RefNameError::NotGitRef.to_string(),
+            "a new ref name holds no '..', no segment that starts with '.' or ends in '.lock', \
+             and does not end in '.'"
         );
     }
 }

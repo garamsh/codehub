@@ -1,11 +1,11 @@
-//! Certificate authorities and a TLS server for the tests of clients that pin a CA, in memory and
-//! on the loopback address, so no network is involved.
+//! Certificate authorities, X.509-SVIDs, and a TLS server for the tests of clients that pin a CA,
+//! in memory and on the loopback address, so no network is involved.
 
 use std::sync::{Arc, Mutex};
 
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, Issuer,
-    KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -26,6 +26,15 @@ pub struct Leaf {
     pub certificate: Vec<u8>,
     /// The PKCS#8 private key.
     pub key: Vec<u8>,
+}
+
+/// An X.509-SVID and its private key, both PEM, as a deployment's SPIFFE issuer writes them to
+/// files.
+pub struct Svid {
+    /// The certificate.
+    pub certificate: String,
+    /// The PKCS#8 private key.
+    pub key: String,
 }
 
 impl Authority {
@@ -77,6 +86,56 @@ impl Authority {
         Leaf {
             certificate: certificate.der().to_vec(),
             key: key.serialize_der(),
+        }
+    }
+}
+
+impl Authority {
+    /// An X.509-SVID this authority signs, naming each of `uris` as a URI SAN, valid from 1975 to
+    /// 4096, for both client and server authentication, as the SPIFFE X.509-SVID specification
+    /// shapes a leaf. An SVID names one SPIFFE ID; a test of a refusal gives none or two.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a URI is not ASCII, or the key or certificate cannot be generated.
+    #[must_use]
+    pub fn svid(&self, uris: &[&str]) -> Svid {
+        self.svid_with(uris, |_| {})
+    }
+
+    /// An X.509-SVID naming `uri`, as [`Authority::svid`] makes one, whose validity ended in 2001.
+    ///
+    /// # Panics
+    ///
+    /// As [`Authority::svid`].
+    #[must_use]
+    pub fn expired_svid(&self, uri: &str) -> Svid {
+        self.svid_with(&[uri], |params| {
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        })
+    }
+
+    fn svid_with(&self, uris: &[&str], adjust: impl FnOnce(&mut CertificateParams)) -> Svid {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        params.subject_alt_names = uris
+            .iter()
+            .map(|uri| SanType::URI((*uri).try_into().unwrap()))
+            .collect();
+        adjust(&mut params);
+        let certificate = params
+            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
+            .unwrap();
+        Svid {
+            certificate: certificate.pem(),
+            key: key.serialize_pem(),
         }
     }
 }

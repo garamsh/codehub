@@ -100,6 +100,10 @@ pub const NPM_NOW: i64 = 1_700_000_000;
 /// The largest upload the deployment's source control grants.
 pub const MAX_UPLOAD_SIZE: u64 = 1024;
 
+/// The SPIFFE IDs the deployment grants each organisation: those below `runner/` of the trust
+/// domain `example.org` to `acme`, and no other.
+pub const SPIFFE_GRANTS: &str = "spiffe://example.org/runner/=acme";
+
 /// The adapters of one deployment, holding any number of repositories, and the driving ports over
 /// them. Object storage and identity verification are in memory in every deployment.
 pub trait Deployment: Sized + Send + Sync {
@@ -223,8 +227,8 @@ pub trait Deployment: Sized + Send + Sync {
     ) -> impl Future<Output = RepositoryChange> + Send;
 
     /// The driving ports over this deployment's adapters, assembled as the application ships
-    /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes and the
-    /// lease [`LEASE`].
+    /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes, the
+    /// lease [`LEASE`] and the SPIFFE IDs [`SPIFFE_GRANTS`] grants.
     fn assembly(&self) -> Assembly {
         Assembly {
             objects: self.objects().clone(),
@@ -252,6 +256,7 @@ pub trait Deployment: Sized + Send + Sync {
             attempts: LandingAttempts::default(),
             lease: LEASE,
             idle_expiry: None,
+            spiffe: SPIFFE_GRANTS.parse().unwrap(),
         }
     }
 
