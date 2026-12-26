@@ -245,7 +245,7 @@ impl ZotImages {
             .authorised(Method::DELETE, &path, &removal(name))
             .await?
             .timeout(DELETION_LIMIT);
-        if held() <= DELETION_LIMIT {
+        if held().await <= DELETION_LIMIT {
             return Err(RepositoryImagesError::NotHeld);
         }
         let deleted = deletion

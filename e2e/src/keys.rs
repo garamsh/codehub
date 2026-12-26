@@ -2,10 +2,10 @@
 //! by the owner alone: garam's token signing key, the key codehub signs its client assertions with,
 //! the ES256 key codehub signs registry tokens with and the JWKS that names its public half for the
 //! image registry (ADR 0053), a second key no service principal holds, the service keys file that
-//! registers codehub's public key with garam, the key-encryption key of the machine listener, a
-//! certificate authority with the certificate both TLS listeners serve, and the SPIFFE trust bundle
-//! of `example.org` with the X.509-SVIDs of the zot that serves mTLS and of its client. Nothing here
-//! is committed or printed.
+//! registers codehub's public key with garam, the key-encryption key of the machine listener, the
+//! development key the api seals Cowork under, a certificate authority with the certificate both
+//! TLS listeners serve, and the SPIFFE trust bundle of `example.org` with the X.509-SVIDs of the
+//! zot that serves mTLS and of its client. Nothing here is committed or printed.
 
 use std::error::Error;
 use std::fs::OpenOptions;
@@ -78,10 +78,12 @@ pub fn write_keys(dir: &Path) -> Result<(), Box<dyn Error>> {
     }]});
     write(dir, "registry-jwks.json", &format!("{jwks}\n"))?;
 
-    let mut kek = [0u8; 32];
-    rand::fill(&mut kek)?;
-    let kek: String = kek.iter().map(|byte| format!("{byte:02x}")).collect();
-    write(dir, "kek.hex", &format!("{kek}\n"))?;
+    for name in ["kek", "cowork"] {
+        let mut key = [0u8; 32];
+        rand::fill(&mut key)?;
+        let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        write(dir, &format!("{name}.hex"), &format!("{key}\n"))?;
+    }
 
     let now = SystemTime::now();
     let not_after = now + VALIDITY;

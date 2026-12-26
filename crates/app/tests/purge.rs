@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use adapter_memory::{
-    MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs, MemoryRepositoryDirectory,
+    DirectoryClock, MemoryDirectoryPurge, MemoryObjectStore, MemoryPackageTarballs,
+    MemoryRepositoryDirectory,
 };
 use app::domain::access::principal::PrincipalId;
 use app::domain::registry::package::TarballDigest;
@@ -23,8 +24,10 @@ use app::port::driven::source::object_store::ObjectStore;
 use app::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
+use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::tenancy::ownership::{Claimed, Ownership};
 use app::use_case::tenancy::purge::{Purged, Purger};
 
 /// A time after every claim these tests make has lapsed or been recorded.
@@ -119,15 +122,42 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
 }
 
 /// Tokio's clock, which a test with a paused one moves: `NOW` where the test starts.
-struct Clock(tokio::time::Instant);
+struct Clock {
+    started: tokio::time::Instant,
+    /// How long both of its clocks stood still, as in a machine paused and resumed.
+    stood_still: Mutex<Duration>,
+}
+
+#[cfg(test)]
+impl Clock {
+    fn new() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            stood_still: Mutex::default(),
+        }
+    }
+
+    /// Stops both clocks for `duration` while the time passes for everyone else.
+    async fn stand_still(&self, duration: Duration) {
+        *self
+            .stood_still
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += duration;
+        tokio::time::advance(duration).await;
+    }
+}
 
 impl BackgroundEnvironment for Clock {
     fn now(&self) -> i64 {
-        NOW + i64::try_from(self.0.elapsed().as_secs()).unwrap_or(i64::MAX)
+        NOW + i64::try_from(self.monotonic().as_secs()).unwrap_or(i64::MAX)
     }
 
     fn monotonic(&self) -> Duration {
-        self.0.elapsed()
+        let stood_still = *self
+            .stood_still
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.started.elapsed().saturating_sub(stood_still)
     }
 
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
@@ -160,8 +190,8 @@ struct Registry {
 }
 
 impl Registry {
-    fn remove(&self, held: &NameHeld<'_>) -> Result<(), RepositoryImagesError> {
-        let left = held();
+    async fn remove(&self, held: &NameHeld<'_>) -> Result<(), RepositoryImagesError> {
+        let left = held().await;
         let mut asked = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         asked.push((self.clock.monotonic(), left));
         if left <= REMOVAL {
@@ -183,10 +213,10 @@ impl RepositoryImages for Registry {
     ) -> Result<(), RepositoryImagesError> {
         let answer = *self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         match answer {
-            Answer::Removes => self.remove(held),
+            Answer::Removes => self.remove(held).await,
             Answer::Fails => Err(RepositoryImagesError::Backend("down".to_owned())),
             Answer::Endless => loop {
-                self.remove(held)?;
+                self.remove(held).await?;
                 tokio::time::sleep(STEP).await;
             },
         }
@@ -210,11 +240,11 @@ impl DirectoryPurge for Connection {
         self.directory.claim(due, now, lease).await
     }
 
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError> {
         if self.silent.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
         }
-        self.directory.renew(claim, until).await
+        self.directory.renew(claim, lease).await
     }
 
     async fn remove_rows(
@@ -280,39 +310,67 @@ impl Deployment {
             .delete_repository(&organisation, &name, &deletion)
             .await
             .unwrap();
+        let objects = Arc::new(MemoryObjectStore::default());
+        // Marked while it holds nothing, as by the first check of the installation's worker.
+        let deployment = Ownership {
+            installation: Arc::new(directory.installation()),
+            marker: Arc::new(objects.marker()),
+        };
+        deployment.check().await.unwrap();
         Self {
             directory,
-            objects: Arc::new(MemoryObjectStore::default()),
+            objects,
             tarballs: Arc::new(MemoryPackageTarballs::default()),
             images: Arc::new(Mutex::new(vec!["old"])),
-            clock: Arc::new(Clock(tokio::time::Instant::now())),
+            clock: Arc::new(Clock::new()),
             repository,
         }
     }
 
     fn worker(&self, answer: Answer) -> Worker {
+        self.worker_on(answer, self.clock.clone())
+    }
+
+    /// The directory's own clock: `NOW` where the test starts, moving with Tokio's clock however
+    /// a worker's stands still.
+    fn directory_clock(&self) -> DirectoryClock {
+        let started = self.clock.started;
+        Arc::new(move || NOW + i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
+    }
+
+    /// A worker whose clocks are `clock`.
+    fn worker_on(&self, answer: Answer, clock: Arc<Clock>) -> Worker {
         let registry = Arc::new(Registry {
             answer: Mutex::new(answer),
             images: self.images.clone(),
-            clock: self.clock.clone(),
+            clock: clock.clone(),
             held: Mutex::default(),
         });
         let connection = Arc::new(Connection {
-            directory: self.directory.purge(),
+            directory: self.directory.purge().with_clock(self.directory_clock()),
             silent: AtomicBool::new(false),
         });
         Worker {
             purger: Purger {
                 directory: connection.clone(),
                 objects: self.objects.clone(),
+                ownership: Arc::new(self.ownership()),
                 tarballs: self.tarballs.clone(),
                 images: Some(registry.clone()),
                 retention: Retention::new(0),
                 abandoned_import: Duration::from_secs(1),
-                environment: self.clock.clone(),
+                environment: clock,
             },
             registry,
             connection,
+        }
+    }
+
+    /// Whether the store is this deployment's.
+    fn ownership(&self) -> Ownership {
+        Ownership {
+            installation: Arc::new(self.directory.installation()),
+            marker: Arc::new(self.objects.marker()),
         }
     }
 
@@ -354,6 +412,130 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
     }
     assert!(deployment.images().is_empty());
     assert_eq!(worker.purger.pass().await, Purged::Idle);
+}
+
+/// The repository's objects and images are left where the store is not this installation's, and
+/// nothing is claimed.
+#[cfg(test)]
+async fn a_purge_that_removes_nothing(deployment: &Deployment) {
+    let purged = deployment.repository;
+    let objects = &deployment.objects;
+    let address = objects.put(purged, b"kept".to_vec()).await.unwrap();
+    let worker = deployment.worker(Answer::Removes);
+
+    assert_eq!(worker.purger.pass().await, Purged::Refused);
+
+    assert!(objects.exists(purged, address).await.unwrap());
+    assert_eq!(deployment.images(), ["old"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_another_installation_marked_removes_nothing() {
+    let deployment = Deployment::new().await;
+    // Another installation, with a database of its own, marked the store first.
+    let marker = deployment.objects.marker();
+    marker.erase();
+    let another = Ownership {
+        installation: Arc::new(MemoryRepositoryDirectory::default().installation()),
+        marker: Arc::new(marker),
+    };
+    assert_eq!(another.claim().await, Ok(Claimed::Marked));
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_by_a_database_behind_the_stores_mark_removes_nothing() {
+    let deployment = Deployment::new().await;
+    let marker = deployment.objects.marker();
+    let Marked::Present(mark, version) = marker.read().await.unwrap() else {
+        panic!("the store is not marked");
+    };
+    // The mark of the same installation as raised before the database was restored.
+    let raised = StoreMark {
+        highest_repository: deployment.repository.value() + 5,
+        ..mark
+    };
+    assert!(marker.replace(&raised, &version).await.unwrap());
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_whose_mark_cannot_be_read_removes_nothing() {
+    let deployment = Deployment::new().await;
+    deployment.objects.marker().scribble();
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_holding_objects_and_no_mark_removes_nothing_until_it_is_claimed() {
+    let deployment = Deployment::new().await;
+    deployment.objects.marker().erase();
+
+    a_purge_that_removes_nothing(&deployment).await;
+
+    // The operator's claim; the refused pass claimed nothing, so the next purges at once.
+    assert_eq!(deployment.ownership().claim().await, Ok(Claimed::Marked));
+    let worker = deployment.worker(Answer::Removes);
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert!(deployment.images().is_empty());
+}
+
+/// The stamp the store's mark holds now.
+#[cfg(test)]
+async fn stamp(deployment: &Deployment) -> Stamp {
+    match deployment.objects.marker().read().await.unwrap() {
+        Marked::Present(mark, _) => mark.stamp,
+        other @ (Marked::Absent | Marked::Unreadable(_)) => panic!("not marked: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_with_nothing_due_still_writes_the_mark_again() {
+    let deployment = Deployment::new().await;
+    let worker = deployment.worker(Answer::Removes);
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+
+    let before = stamp(&deployment).await;
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
+    assert_ne!(stamp(&deployment).await, before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_database_restored_to_an_earlier_point_purges_nothing_until_it_takes_the_store_over() {
+    let deployment = Deployment::new().await;
+    // Backed up, then checked again by the worker before the database is restored.
+    let installation = deployment.directory.installation();
+    let backup = installation.snapshot();
+    deployment.ownership().check().await.unwrap();
+    installation.restore(&backup);
+
+    a_purge_that_removes_nothing(&deployment).await;
+    // Neither new repositories nor a lapsed lease let it through.
+    let (organisation, _) = names();
+    deployment
+        .directory
+        .create_repository(&organisation, &"web".parse().unwrap())
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Refused
+    );
+    assert_eq!(deployment.images(), ["old"]);
+
+    assert_eq!(
+        deployment.ownership().take_over().await,
+        Ok(Claimed::TakenOver)
+    );
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Removed
+    );
+    assert!(deployment.images().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -427,6 +609,57 @@ async fn a_worker_stopped_past_its_lease_removes_no_image_of_the_names_next_repo
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_worker_whose_clocks_stood_still_past_its_lease_removes_no_image_of_the_names_next_repository()
+ {
+    let deployment = Deployment::new().await;
+    let clock = Arc::new(Clock::new());
+    let paused = deployment.worker_on(Answer::Endless, clock.clone());
+    let mut pass = pin!(paused.purger.pass());
+    // It is in the middle of the images, and then its machine is paused: by its own clocks no time
+    // passes, so its own deadline still holds when it runs again.
+    let running = tokio::time::timeout(Duration::from_secs(15), pass.as_mut());
+    assert!(running.await.is_err());
+    clock.stand_still(Duration::from_secs(300)).await;
+    let next = deployment.worker(Answer::Removes);
+    assert_eq!(next.purger.pass().await, Purged::Removed);
+    deployment.reuse_the_name().await;
+
+    assert_eq!(pass.await, Purged::Failed);
+
+    assert_eq!(deployment.images(), ["live"]);
+    let asked = paused.registry.held.lock().unwrap().clone();
+    assert_eq!(asked.last().map(|(_, left)| *left), Some(Duration::ZERO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_holds_the_claim_by_the_directorys_clock_and_not_the_workers() {
+    let deployment = Deployment::new().await;
+    let due = DueBefore {
+        deletion: 0,
+        import_progress: 0,
+    };
+    let behind = deployment.worker(Answer::Removes);
+    let claim = behind
+        .connection
+        .claim(due, NOW, LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    // The directory's clock moves on while the worker's own reads `NOW`, as one stood still.
+    tokio::time::advance(Duration::from_secs(2 * LEASE.unsigned_abs())).await;
+
+    behind.connection.renew(&claim, LEASE).await.unwrap();
+
+    // The claim holds for a lease from the directory's time, so another worker cannot take it
+    // while the one that renewed it believes it holds it.
+    let other = deployment.worker(Answer::Removes);
+    let taken = |now| other.connection.claim(due, now, LEASE);
+    assert_eq!(taken(NOW + 3 * LEASE - 1).await.unwrap(), None);
+    // The control: once that lease has passed, the claim is taken again.
+    assert!(taken(NOW + 3 * LEASE).await.unwrap().is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
     let deployment = Deployment::new().await;
     let stopped = deployment.worker(Answer::Removes);
@@ -437,11 +670,11 @@ async fn a_worker_does_not_renew_the_claim_another_took_after_it_lapsed() {
     let claim = |now| stopped.connection.claim(due, now, LEASE);
     let earlier = claim(NOW).await.unwrap().unwrap();
     // The control: until it is taken again the claim is its holder's.
-    let renewed = stopped.connection.renew(&earlier, NOW + LEASE).await;
+    let renewed = stopped.connection.renew(&earlier, LEASE).await;
     renewed.unwrap();
     let later = claim(NOW + LEASE).await.unwrap().unwrap();
 
-    let renewed = stopped.connection.renew(&earlier, LATER).await;
+    let renewed = stopped.connection.renew(&earlier, LEASE).await;
 
     assert_eq!(renewed, Err(DirectoryPurgeError::Lost));
     let removed = |token| {
@@ -480,12 +713,12 @@ async fn a_worker_whose_renewal_goes_unanswered_stops_before_its_lease_lapses() 
     );
 
     assert_eq!(ended.0, Purged::Failed);
-    // The renewal due at 100 s is given up after 30 s, not left to the lease.
-    assert!(ended.1 < Duration::from_secs(135), "{:?}", ended.1);
+    // The renewal asked for before the removal at 10 s is given up after 30 s, not left to the
+    // lease, and the removal is not sent.
+    assert!(ended.1 < Duration::from_secs(45), "{:?}", ended.1);
     assert_eq!(deployment.images(), ["live"]);
-    // What it took to be left of its lease fell with the time since the last renewal, at 0.
     let asked = silent.registry.held.lock().unwrap().clone();
-    assert!(asked.len() > 10, "{asked:?}");
+    assert_eq!(asked.last().map(|(_, left)| *left), Some(Duration::ZERO));
     for (at, left) in asked {
         assert!(at + left < Duration::from_secs(300), "{left:?} at {at:?}");
     }

@@ -234,26 +234,28 @@ impl DirectoryPurge for PostgresDirectoryPurge {
         }
     }
 
-    async fn renew(&self, claim: &Claim, until: i64) -> Result<(), DirectoryPurgeError> {
+    async fn renew(&self, claim: &Claim, lease: i64) -> Result<(), DirectoryPurgeError> {
         let renewal = match &claim.condemned {
             Condemned::Repository { repository, .. } => self
                 .statements
                 .query(
-                    "update repositories set purge_lease_expires_at = $3 \
+                    "update repositories set purge_lease_expires_at = \
+                     floor(extract(epoch from now()))::bigint + $3 \
                      where id = $1 and purge_claim = $2 and (deleted_at is not null or hidden)",
                 )
                 .bind(conversion::repository_column(*repository).map_err(backend)?),
             Condemned::Organisation(organisation) => self
                 .statements
                 .query(
-                    "update organisations set purge_lease_expires_at = $3 \
+                    "update organisations set purge_lease_expires_at = \
+                     floor(extract(epoch from now()))::bigint + $3 \
                      where name = $1 and purge_claim = $2 and deleted_at is not null",
                 )
                 .bind(organisation.as_str()),
         };
         let renewed = renewal
             .bind(token_column(claim.token)?)
-            .bind(until)
+            .bind(lease)
             .execute(&self.pool)
             .await
             .map_err(backend)?

@@ -12,7 +12,7 @@ use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::port::driven::registry::registry_token_issuance::{
     GrantedEntry, IssuedToken, RegistryTokenIssuance, TokenIssuanceError,
 };
-use app::port::driven::registry::repository_images::RepositoryImages;
+use app::port::driven::registry::repository_images::{Holding, RepositoryImages};
 use spiffe_tls::{Svid, SvidFiles};
 use test_support::tls::Authority;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -130,7 +130,9 @@ async fn purge(images: &ZotImages) -> bool {
     let organisation: OrganisationName = "acme".parse().unwrap();
     let repository: RepositoryName = "app".parse().unwrap();
     images
-        .purge_repository(&organisation, &repository, &|| Duration::from_secs(600))
+        .purge_repository(&organisation, &repository, &|| -> Holding<'_> {
+            Box::pin(async { Duration::from_secs(600) })
+        })
         .await
         .is_ok()
 }

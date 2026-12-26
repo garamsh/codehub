@@ -25,11 +25,11 @@ use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCollectionMarks,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
-    PostgresJobQueue, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresInstallation, PostgresJobQueue, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
-use adapter_s3::{S3ObjectStore, S3PackageTarballs};
+use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::access::spiffe::SpiffeGrants;
 use app::domain::source::path::PathError;
 use app::domain::tenancy::deletion::Retention;
@@ -44,6 +44,7 @@ use app::port::driven::registry::repository_images::RepositoryImages;
 use app::port::driven::source::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driven::tenancy::bundle_store::BundleStoreError;
 use app::port::driven::tenancy::directory_changes::DirectoryChanges;
+use app::port::driven::tenancy::ownership::OwnershipError;
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::Assembly;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
@@ -56,6 +57,7 @@ use app::use_case::source::landing_attempts::LandingAttempts;
 use app::use_case::tenancy::backups::Backups;
 use app::use_case::tenancy::export_bundle::ExportError;
 use app::use_case::tenancy::import_bundle::ImportError;
+use app::use_case::tenancy::ownership::{Claimed, NotOwned, Ownership};
 use app::use_case::tenancy::purge::Purger;
 use app::use_case::tenancy::relay::DirectoryRelay;
 use jwt_signer::{FileSigner, Signer, Transit, TransitSigner};
@@ -81,12 +83,13 @@ use readiness::Probe;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
 pub use settings::{
     AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, BackupOptions, BundleBackupOptions, BundleCommand,
-    BundleDeploymentOptions, BundleDestination, BundleDestinationOptions, BundleExportOptions,
-    BundleImportOptions, BundleOptions, Cli, CollectionOptions, DatabaseOptions, DeliveryOptions,
-    DirectoryChangesMode, DirectoryOptions, ExpiryOptions, Identity, IdentityOptions,
-    LandingOptions, ListenOptions, MigrateOptions, ObjectOptions, OwedChecksOptions, PurgeOptions,
-    Role, RunnerApiOptions, RunnerOptions, SignerKind, TransitOptions, WorkerOptions,
+    AuthzenClientOptions, AuthzenProfile, BackupOptions, BucketClaimOptions, BucketCommand,
+    BucketOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
+    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions, Cli,
+    CollectionOptions, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
+    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
+    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
+    SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
     AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, Serving, SignerMode,
@@ -146,6 +149,10 @@ pub enum Error {
     Npm(NpmError),
     /// The store of the npm registries' tarballs could not be configured.
     PackageTarballs(PackageTarballsError),
+    /// The object store's mark could not be configured.
+    StoreMarker(OwnershipError),
+    /// The bucket could not be marked as this installation's.
+    NotOwned(NotOwned),
     /// The listening address could not be bound.
     Bind(SocketAddr, std::io::Error),
     /// Signal handlers could not be installed, the address read, the server run or a command's
@@ -227,6 +234,10 @@ impl fmt::Display for Error {
             Self::PackageTarballs(error) => {
                 write!(f, "configuring the store of npm tarballs failed: {error}")
             }
+            Self::StoreMarker(error) => {
+                write!(f, "configuring the object store's mark failed: {error}")
+            }
+            Self::NotOwned(error) => write!(f, "the bucket was not marked: {error}"),
             Self::Bind(address, error) => write!(f, "binding {address} failed: {error}"),
             Self::Serve(error) => write!(f, "serving failed: {error}"),
             Self::BundleStore(error) => {
@@ -585,6 +596,9 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::Migrate(options) => migrate(&options.database, &options.migration).await,
         Role::Worker(options) => work(&options, telemetry).await,
         Role::Bundle(options) => bundle::run(&options).await,
+        Role::Bucket(options) => match &options.command {
+            BucketCommand::Claim(options) => claim_bucket(options).await,
+        },
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
@@ -722,6 +736,50 @@ fn object_store(
     .map_err(Error::ObjectStore)
 }
 
+/// Marks the bucket as this installation's, or takes it over, and says on the standard output how
+/// it ended.
+async fn claim_bucket(options: &BucketClaimOptions) -> Result<(), Error> {
+    let deployment = &options.deployment;
+    let database = connect(&deployment.database).await?;
+    let ownership = ownership(&database, &deployment.objects, &deployment.timeouts)?;
+    let claimed = if options.take_over {
+        ownership.take_over().await
+    } else {
+        ownership.claim().await
+    }
+    .map_err(Error::NotOwned)?;
+    let said = match claimed {
+        Claimed::Marked => "the bucket is marked as this installation's",
+        Claimed::Already => "the bucket was already marked as this installation's",
+        Claimed::TakenOver => {
+            "the bucket is taken over: the next repositories are numbered past its mark's"
+        }
+    };
+    println!("{said}");
+    Ok(())
+}
+
+/// Whether the bucket `options` names is the installation's own, as `database` records it.
+pub(crate) fn ownership(
+    database: &Database,
+    options: &ObjectOptions,
+    timeouts: &ObjectTimeoutOptions,
+) -> Result<Arc<Ownership>, Error> {
+    let marker = S3StoreMarker::new(
+        &options.s3_endpoint,
+        &options.s3_region,
+        &options.s3_bucket,
+        &options.s3_access_key,
+        &options.s3_secret_key,
+        timeouts.object_timeouts(),
+    )
+    .map_err(Error::StoreMarker)?;
+    Ok(Arc::new(Ownership {
+        installation: Arc::new(PostgresInstallation::new(database)),
+        marker: Arc::new(marker),
+    }))
+}
+
 /// The store of the npm registries' tarballs, beside the objects in the bucket `options` names.
 fn package_tarballs(
     options: &ObjectOptions,
@@ -783,6 +841,7 @@ fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
 fn purging(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
+    ownership: Arc<Ownership>,
     tarballs: Arc<dyn PackageTarballs>,
     images: Option<Arc<dyn RepositoryImages>>,
     retention: Retention,
@@ -791,6 +850,7 @@ fn purging(
     let purger = Purger {
         directory: Arc::new(PostgresDirectoryPurge::new(database)),
         objects,
+        ownership,
         tarballs,
         images,
         retention,
@@ -806,9 +866,38 @@ fn backing_up(backups: Backups<ServerEnvironment>) -> Background {
 }
 
 /// The collection of the objects nothing references (ADR 0083), as a background task.
+/// How long the mark made as the installation starts waits before asking a store that did not
+/// answer again.
+const MARK_RETRY: Duration = Duration::from_secs(30);
+
+/// Marks the bucket where it holds nothing at all, as the installation starts, so that the objects
+/// written before the purge's or the collection's first check are in a store already marked
+/// (issue #468). A store that does not answer is asked again, without holding the start back.
+fn marking(ownership: Arc<Ownership>) -> Background {
+    Box::pin(async move {
+        loop {
+            match ownership.mark_if_empty().await {
+                Ok(true) => {
+                    tracing::info!("the bucket held nothing, and is marked as this installation's");
+                    return;
+                }
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "the bucket could not be marked as this installation starts; asking again"
+                    );
+                    tokio::time::sleep(MARK_RETRY).await;
+                }
+            }
+        }
+    })
+}
+
 fn collecting(
     database: &Database,
     objects: Arc<dyn ObjectStore>,
+    ownership: Arc<Ownership>,
     options: &CollectionOptions,
 ) -> Background {
     let collections = Collections {
@@ -822,6 +911,7 @@ fn collecting(
             queue: Arc::new(PostgresJobQueue::new(database)),
         },
         settings: options.settings(),
+        ownership,
         environment: Arc::new(ServerEnvironment::new("collection")),
     };
     Box::pin(async move { collections.run().await })
@@ -910,12 +1000,20 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         )?
         .map(backing_up),
     );
+    let ownership = ownership(&database, &options.objects, &options.object_timeouts)?;
+    background.push(marking(Arc::clone(&ownership)));
     if options.collection.collection_enabled {
-        background.push(collecting(&database, objects.clone(), &options.collection));
+        background.push(collecting(
+            &database,
+            objects.clone(),
+            Arc::clone(&ownership),
+            &options.collection,
+        ));
     }
     background.push(purging(
         &database,
         objects,
+        ownership,
         Arc::new(package_tarballs(
             &options.objects,
             &options.object_timeouts,
@@ -1057,12 +1155,14 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let expiry = idle_expiry.map(|idle| expiring(&database, idle));
     let tarballs: Arc<dyn PackageTarballs> =
         Arc::new(package_tarballs(object_options, &overload.objects)?);
+    let ownership = ownership(&database, object_options, &overload.objects)?;
     let (purge, purge_svid) = purge.map_or((None, None), |(options, removal)| {
         let (images, svid) =
             removal.map_or((None, None), |removal| (Some(removal.images), removal.svid));
         let purge = purging(
             &database,
             objects.clone(),
+            Arc::clone(&ownership),
             Arc::clone(&tarballs),
             images,
             retention,
@@ -1081,9 +1181,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         None => None,
     }
     .map(backing_up);
+    let marked = marking(Arc::clone(&ownership));
     let collection = collection
         .filter(|options| options.collection_enabled)
-        .map(|options| collecting(&database, objects.clone(), options));
+        .map(|options| collecting(&database, objects.clone(), ownership, options));
     let npm = npm.map(|npm| {
         Arc::new(NpmRegistry {
             packages: Arc::new(PackagesService::new(
@@ -1172,14 +1273,14 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         None => None,
     };
     let (router, runner_mtls, mut background) = match (routes, mtls.is_some()) {
-        (Routes::Api, _) => (adapter_http::api_router(state), None, Vec::new()),
+        (Routes::Api, _) => (adapter_http::api_router(state), None, vec![marked]),
         (Routes::RunnerApi, false) => (adapter_http::runner_router(state), None, Vec::new()),
         (Routes::RunnerApi, true) => {
             let routers = adapter_http::runner_router_with_runner_mtls(state);
             (routers.router, Some(routers.runner_mtls), Vec::new())
         }
         (Routes::All, with_mtls) => {
-            let mut background = vec![delivering(relay)];
+            let mut background = vec![marked, delivering(relay)];
             background.extend(owed_relay.map(queuing_owed));
             background.extend(expiry);
             background.extend(purge);

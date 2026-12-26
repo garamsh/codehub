@@ -135,6 +135,7 @@ version = "0.0.0"
 dependencies = [
  "app",
  "async-trait",
+ "tokio",
 ]
 
 [[package]]
@@ -189,6 +190,8 @@ dependencies = [
  "base64 0.23.1",
  "reqwest",
  "rusty-s3",
+ "serde",
+ "serde_json",
  "test-support",
  "time",
  "tokio",
@@ -1117,6 +1120,7 @@ version = "0.0.0"
 dependencies = [
  "adapter-distribution-token",
  "adapter-garam",
+ "adapter-s3",
  "app",
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1125,6 +1129,7 @@ dependencies = [
  "oci-client",
  "rcgen",
  "reqwest",
+ "rusty-s3",
  "serde",
  "serde_json",
  "sha2",
