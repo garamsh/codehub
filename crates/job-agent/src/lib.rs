@@ -6,6 +6,7 @@
 mod api;
 mod description;
 pub mod executor;
+pub mod identity;
 pub mod job;
 pub mod local;
 
@@ -19,6 +20,7 @@ use tokio::time::Instant;
 
 use crate::api::JobApi;
 use crate::executor::{End, Execution, ExecutorError, Stop};
+use crate::identity::{IdentityFile, IdentityToken};
 use crate::job::{Job, JobId, StopReason};
 use crate::local::LocalExecutor;
 
@@ -198,7 +200,20 @@ async fn agent(settings: &Settings, retry: Retry, stop: Stop) -> Result<u8, Stri
             }
         }
     }
-    let result = execute(settings, &job, http, retry, stop).await;
+    let result = if job.run.is_none() {
+        match identity::fetch(&api).await {
+            Ok(Some(token)) => with_identity(settings, job.clone(), &api, token, http, retry, stop).await,
+            Ok(None) => execute(settings, &job, http, retry, stop).await,
+            Err(error) => {
+                eprintln!(
+                    "job-agent: fetching the job's identity token failed: {error}; giving the job back"
+                );
+                return Ok(GIVE_BACK_CODE);
+            }
+        }
+    } else {
+        execute(settings, &job, http, retry, stop).await
+    };
     if let Ok(Execution {
         objects: Some(counts),
         ..
@@ -218,6 +233,44 @@ async fn agent(settings: &Settings, retry: Retry, stop: Stop) -> Result<u8, Stri
         .await
         .map_err(|error| format!("reporting the job failed: {error}"))?;
     Ok(code)
+}
+
+/// Runs `job` with `token` in a file outside the job's directory, named to the command by
+/// `CODEHUB_ID_TOKEN_FILE` and written again before it expires until the command ends, then
+/// removed. A file that could not be written leaves the command unstarted.
+async fn with_identity(
+    settings: &Settings,
+    mut job: Job,
+    api: &JobApi,
+    token: IdentityToken,
+    http: reqwest::Client,
+    retry: Retry,
+    stop: Stop,
+) -> Result<Execution, ExecutorError> {
+    let file = IdentityFile::new(settings.work_dir.join(format!(
+        "codehub-identity-token-{}-{}",
+        std::process::id(),
+        job.id
+    )));
+    let written = match tokio::fs::create_dir_all(&settings.work_dir).await {
+        Ok(()) => file.write(&token).await,
+        Err(error) => Err(error),
+    };
+    let result = match written {
+        Ok(()) => {
+            job.identity = Some(file.clone());
+            let renewed = identity::renew(api, &file, token.lifetime(), retry.pause);
+            tokio::select! {
+                result = execute(settings, &job, http, retry, stop) => result,
+                never = renewed => match never {},
+            }
+        }
+        Err(error) => Err(ExecutorError::Directory(error)),
+    };
+    if let Err(error) = file.remove().await {
+        eprintln!("job {}: removing the identity token's file failed: {error}", job.id);
+    }
+    result
 }
 
 /// The job token, from its file where one is named and otherwise from its variable.

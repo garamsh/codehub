@@ -7,9 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobSecrets, JobUploadGrants,
-    JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange, RunStream,
-    TransferGrant, Upload, describe_path, result_path, secrets_path, uploads_path,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobIdentityToken, JobSecrets,
+    JobUploadGrants, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced,
+    RunChange, RunStream, TransferGrant, Upload, describe_path, identity_token_path, result_path,
+    secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -152,6 +153,28 @@ impl JobApi {
                 .map(|secret| (secret.name, secret.value))
                 .collect(),
         ))
+    }
+
+    /// A check's job's identity token (ADR 0122). An installation that issues none answers 404,
+    /// and a job it gives none, such as a check in a folder whose name is not UTF-8, 403: both are
+    /// none.
+    pub(crate) async fn identity_token(&self) -> Result<Option<String>, ApiError> {
+        let answer = self
+            .call(
+                Method::GET,
+                &identity_token_path(self.job.value()),
+                None::<&()>,
+            )
+            .await;
+        let response = match answer {
+            Err(ApiError::Status(403 | 404)) => return Ok(None),
+            answer => answer?,
+        };
+        // The body holds the token, so a parse error is not named.
+        let issued: JobIdentityToken = response.json().await.map_err(|_| {
+            ApiError::Malformed("the identity token is not a JobIdentityToken".to_owned())
+        })?;
+        Ok(Some(issued.token))
     }
 
     async fn put(&self, grant: &TransferGrant, bytes: &[u8]) -> Result<(), ApiError> {

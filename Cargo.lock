@@ -1972,6 +1972,7 @@ version = "0.0.0"
 dependencies = [
  "api-spec",
  "axum",
+ "base64 0.23.1",
  "chunking",
  "link-target",
  "object-cache",

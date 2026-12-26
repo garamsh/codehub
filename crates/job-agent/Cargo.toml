@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 api-spec = { path = "../api-spec" }
+base64.workspace = true
 chunking = { path = "../chunking" }
 link-target = { path = "../link-target" }
 object-cache = { path = "../object-cache" }
