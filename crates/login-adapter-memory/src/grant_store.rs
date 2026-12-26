@@ -8,7 +8,7 @@ use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, Refr
 use login::domain::provider::id::GrantId;
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
-use login::port::driven::provider::grant_store::{GrantStore, GrantStoreError};
+use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 
 /// A [`GrantStore`] in memory.
 #[derive(Debug, Default)]
@@ -19,10 +19,22 @@ pub struct MemoryGrantStore {
 #[derive(Debug, Default)]
 struct State {
     devices: Vec<DeviceAuthorization>,
-    codes: Vec<AuthorizationCode>,
+    codes: Vec<KeptCode>,
     grants: HashMap<GrantId, Grant>,
     refresh: HashMap<SecretHash, RefreshToken>,
     access: HashMap<SecretHash, AccessToken>,
+}
+
+/// An authorization code as kept until it expires.
+#[derive(Debug)]
+struct KeptCode {
+    code: AuthorizationCode,
+    /// Whether it was redeemed.
+    redeemed: bool,
+    /// Whether it was presented again after it was redeemed.
+    presented_again: bool,
+    /// The grant created for it.
+    grant: Option<GrantId>,
 }
 
 impl State {
@@ -126,18 +138,34 @@ impl GrantStore for MemoryGrantStore {
         now: i64,
     ) -> Result<(), GrantStoreError> {
         let mut state = self.state();
-        state.codes.retain(|kept| kept.expires_at > now);
-        state.codes.push(code.clone());
+        state.codes.retain(|kept| kept.code.expires_at > now);
+        state.codes.push(KeptCode {
+            code: code.clone(),
+            redeemed: false,
+            presented_again: false,
+            grant: None,
+        });
         Ok(())
     }
 
-    async fn take_authorization_code(
+    async fn redeem_authorization_code(
         &self,
         code: &SecretHash,
-    ) -> Result<Option<AuthorizationCode>, GrantStoreError> {
+    ) -> Result<CodeRedemption, GrantStoreError> {
         let mut state = self.state();
-        let index = state.codes.iter().position(|kept| kept.code == *code);
-        Ok(index.map(|index| state.codes.remove(index)))
+        let State { codes, grants, .. } = &mut *state;
+        let Some(kept) = codes.iter_mut().find(|kept| kept.code.code == *code) else {
+            return Ok(CodeRedemption::Unknown);
+        };
+        if !kept.redeemed {
+            kept.redeemed = true;
+            return Ok(CodeRedemption::Redeemed(kept.code.clone()));
+        }
+        kept.presented_again = true;
+        if let Some(grant) = kept.grant.and_then(|id| grants.get_mut(&id)) {
+            grant.revoked = true;
+        }
+        Ok(CodeRedemption::PresentedAgain)
     }
 
     async fn create_grant(
@@ -145,16 +173,28 @@ impl GrantStore for MemoryGrantStore {
         grant: &Grant,
         refresh: Option<&RefreshToken>,
         access: &AccessToken,
+        code: Option<&SecretHash>,
         now: i64,
-    ) -> Result<(), GrantStoreError> {
+    ) -> Result<bool, GrantStoreError> {
         let mut state = self.state();
+        if let Some(code) = code {
+            let Some(kept) = state.codes.iter_mut().find(|kept| {
+                kept.code.code == *code
+                    && kept.redeemed
+                    && !kept.presented_again
+                    && kept.grant.is_none()
+            }) else {
+                return Ok(false);
+            };
+            kept.grant = Some(grant.id);
+        }
         state.forget_expired_grants(now);
         state.grants.insert(grant.id, grant.clone());
         if let Some(refresh) = refresh {
             state.refresh.insert(refresh.token, refresh.clone());
         }
         state.access.insert(access.token, access.clone());
-        Ok(())
+        Ok(true)
     }
 
     async fn refresh_token(

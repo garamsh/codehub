@@ -5,7 +5,9 @@
 #[cfg(test)]
 pub mod common;
 
-use common::{AUDIENCE, INTROSPECTION, ISSUER, NOW, harness, subject};
+use common::{
+    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, harness, harness_with, subject,
+};
 use login::domain::provider::device::Decision;
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::{
@@ -100,6 +102,28 @@ async fn each_refresh_rotates_the_token_and_a_reused_one_revokes_the_grant() {
     assert_eq!(
         provider
             .exchange(refresh("ch", second_refresh.as_str(), None), NOW + 30)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_that_loses_the_rotation_to_another_use_revokes_the_grant() {
+    let harness = harness_with(Slip::RefreshUsed);
+    let provider = &harness.provider;
+    let first = tokens(provider, "ch", "openid offline_access").await;
+    let first_refresh = first.refresh_token.unwrap();
+
+    assert_eq!(
+        provider
+            .exchange(refresh("ch", first_refresh.as_str(), None), NOW + 10)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+    assert!(!is_active(provider, &first.access_token, NOW + 10).await);
+    assert_eq!(
+        provider
+            .exchange(refresh("ch", SLIPPED_IN_REFRESH, None), NOW + 20)
             .await,
         Err(TokenError::InvalidGrant)
     );

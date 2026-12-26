@@ -10,7 +10,7 @@ use login::domain::provider::id::{GrantId, Subject};
 use login::domain::provider::scope::Scope;
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
-use login::port::driven::provider::grant_store::{GrantStore, GrantStoreError};
+use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use sqlx::{PgConnection, PgPool};
 
 use crate::database::LoginDatabase;
@@ -218,22 +218,32 @@ impl GrantStore for PostgresGrantStore {
         device_code: &SecretHash,
         now: i64,
     ) -> Result<Option<DeviceAuthorization>, GrantStoreError> {
-        // Joined to itself, the table's row in `before` is the one the update found, before it.
+        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        // The row is locked as it is read, so of two concurrent polls the second reads the first's
+        // time and is told to slow down.
         let row: Option<DeviceRow> = sqlx::query_as(
-            "update login.device_authorizations polled set last_polled_at = $2 \
-             from login.device_authorizations before \
-             where polled.device_code_hash = $1 \
-               and before.device_code_hash = polled.device_code_hash \
-             returning before.user_code, before.client_id, before.scope, before.expires_at, \
-               before.poll_interval, before.last_polled_at, before.subject::text, before.denied",
+            "select user_code, client_id, scope, expires_at, poll_interval, last_polled_at, \
+               subject::text, denied \
+             from login.device_authorizations where device_code_hash = $1 for update",
+        )
+        .bind(device_code.as_bytes().as_slice())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "update login.device_authorizations set last_polled_at = $2 \
+             where device_code_hash = $1",
         )
         .bind(device_code.as_bytes().as_slice())
         .bind(now)
-        .fetch_optional(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(unavailable)?;
-        row.map(|row| device_authorization(*device_code, row))
-            .transpose()
+        transaction.commit().await.map_err(unavailable)?;
+        device_authorization(*device_code, row).map(Some)
     }
 
     async fn take_device_authorization(
@@ -280,22 +290,57 @@ impl GrantStore for PostgresGrantStore {
         transaction.commit().await.map_err(unavailable)
     }
 
-    async fn take_authorization_code(
+    async fn redeem_authorization_code(
         &self,
         code: &SecretHash,
-    ) -> Result<Option<AuthorizationCode>, GrantStoreError> {
-        let row: Option<(String, String, String, String, String, i64)> = sqlx::query_as(
-            "delete from login.authorization_codes where code_hash = $1 \
-             returning client_id, redirect_uri, code_challenge, scope, subject::text, expires_at",
+    ) -> Result<CodeRedemption, GrantStoreError> {
+        type Row = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            bool,
+            Option<String>,
+        );
+        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        // The row is locked as it is read, so of two redemptions of one code the second finds it
+        // redeemed, and a grant being created for it is revoked once that commits.
+        let row: Option<Row> = sqlx::query_as(
+            "select client_id, redirect_uri, code_challenge, scope, subject::text, expires_at, \
+               redeemed, grant_id::text \
+             from login.authorization_codes where code_hash = $1 for update",
         )
         .bind(code.as_bytes().as_slice())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(unavailable)?;
-        let Some((client_id, redirect_uri, challenge, scope, subject, expires_at)) = row else {
-            return Ok(None);
+        let Some((client_id, redirect_uri, challenge, scope, subject, expires_at, redeemed, grant)) =
+            row
+        else {
+            return Ok(CodeRedemption::Unknown);
         };
-        Ok(Some(AuthorizationCode {
+        if redeemed {
+            sqlx::query(
+                "update login.authorization_codes set presented_again = true \
+                 where code_hash = $1",
+            )
+            .bind(code.as_bytes().as_slice())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+            if let Some(grant) = grant {
+                sqlx::query("update login.grants set revoked = true where id = $1::uuid")
+                    .bind(grant)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(unavailable)?;
+            }
+            transaction.commit().await.map_err(unavailable)?;
+            return Ok(CodeRedemption::PresentedAgain);
+        }
+        let kept = AuthorizationCode {
             code: *code,
             client_id: parse(&client_id, "client id")?,
             redirect_uri: parse(&redirect_uri, "redirect URI")?,
@@ -304,7 +349,14 @@ impl GrantStore for PostgresGrantStore {
             scope: parse(&scope, "scope")?,
             subject: parse(&subject, "subject")?,
             expires_at,
-        }))
+        };
+        sqlx::query("update login.authorization_codes set redeemed = true where code_hash = $1")
+            .bind(code.as_bytes().as_slice())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(CodeRedemption::Redeemed(kept))
     }
 
     async fn create_grant(
@@ -312,8 +364,9 @@ impl GrantStore for PostgresGrantStore {
         grant: &Grant,
         refresh: Option<&RefreshToken>,
         access: &AccessToken,
+        code: Option<&SecretHash>,
         now: i64,
-    ) -> Result<(), GrantStoreError> {
+    ) -> Result<bool, GrantStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
         // A forgotten grant takes its tokens with it.
         sqlx::query("delete from login.grants where expires_at <= $1")
@@ -339,11 +392,29 @@ impl GrantStore for PostgresGrantStore {
         .execute(&mut *transaction)
         .await
         .map_err(unavailable)?;
+        if let Some(code) = code {
+            // The update locks the code's row: a redemption that found it redeemed before this
+            // revokes the grant once this commits, and one that committed first leaves it
+            // presented again, so nothing is kept.
+            let recorded = sqlx::query(
+                "update login.authorization_codes set grant_id = $2::uuid \
+                 where code_hash = $1 and redeemed and not presented_again and grant_id is null",
+            )
+            .bind(code.as_bytes().as_slice())
+            .bind(grant.id.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+            if recorded.rows_affected() != 1 {
+                return Ok(false);
+            }
+        }
         if let Some(refresh) = refresh {
             insert_refresh_token(&mut transaction, refresh).await?;
         }
         insert_access_token(&mut transaction, access).await?;
-        transaction.commit().await.map_err(unavailable)
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(true)
     }
 
     async fn refresh_token(

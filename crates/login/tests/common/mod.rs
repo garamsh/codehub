@@ -142,7 +142,9 @@ impl GrantStore for Interposed {
         authorization: &DeviceAuthorization,
         now: i64,
     ) -> Result<(), GrantStoreError> {
-        self.inner.put_device_authorization(authorization, now).await
+        self.inner
+            .put_device_authorization(authorization, now)
+            .await
     }
 
     async fn decide_device_authorization(

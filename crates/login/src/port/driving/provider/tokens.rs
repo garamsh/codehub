@@ -234,7 +234,9 @@ mod tests {
             assert!(printed.contains(kept), "{printed}");
         }
         assert_eq!(
-            printed.first().map(|printed| printed.matches("<redacted>").count()),
+            printed
+                .first()
+                .map(|printed| printed.matches("<redacted>").count()),
             Some(2)
         );
         let absent = TokenRequest::DeviceCode {
