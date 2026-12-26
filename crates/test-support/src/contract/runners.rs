@@ -3,7 +3,7 @@
 use crate::contract::runner_deployment::{
     RunnerDeployment, check, definitions, labels, land, land_checks, organisation, runner, text,
 };
-use app::domain::checks::job::{Heartbeat, JobId};
+use app::domain::checks::job::{FIRST_RELEASE_WAIT, Heartbeat, JobId};
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{Isolation, PoolKinds, PoolName, RunnerStatement};
 use app::port::driven::checks::check_definitions::CheckDefinitions;
@@ -584,8 +584,46 @@ pub async fn an_instance_is_listed_with_the_jobs_it_holds_until_it_releases_them
 
     jobs.release(&bot, first, 1).await.unwrap();
     assert_eq!(held().await, [vec![second]]);
-    let again = jobs.claim_as(&bot, &two, 2).await.unwrap().unwrap().job.id;
+    let after_its_wait = 1 + FIRST_RELEASE_WAIT;
+    let again = jobs
+        .claim_as(&bot, &two, after_its_wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .job
+        .id;
 
     assert_eq!(again, first);
     assert_eq!(held().await, [vec![second], vec![first]]);
+}
+
+/// A job given back is not claimed again at once, so the job behind it is taken first; it is
+/// claimed again once its wait has passed, and given back again it waits twice as long (ADR 0111).
+pub async fn a_released_job_waits_while_the_job_behind_it_is_claimed<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks(&repo, &ada, "checks", &[check("unit"), check("lint")]).await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let jobs = harness.jobs();
+    let claim = async |now| {
+        let claimed = jobs.claim(&bot, now).await.unwrap();
+        claimed.map(|claimed| claimed.job.id)
+    };
+    let a = claim(0).await.unwrap();
+
+    jobs.release(&bot, a, 0).await.unwrap();
+
+    let b = claim(0).await.unwrap();
+    assert_ne!(b, a);
+    assert_eq!(claim(FIRST_RELEASE_WAIT - 1).await, None);
+    assert_eq!(claim(FIRST_RELEASE_WAIT).await, Some(a));
+
+    let second_release = FIRST_RELEASE_WAIT;
+    jobs.release(&bot, a, second_release).await.unwrap();
+    // `b` stays held, so only `a` can answer the claims below.
+    jobs.heartbeat(&bot, b, second_release).await.unwrap();
+    let twice_as_long = second_release + 2 * FIRST_RELEASE_WAIT;
+    assert_eq!(claim(twice_as_long - 1).await, None);
+    assert_eq!(claim(twice_as_long).await, Some(a));
 }

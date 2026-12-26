@@ -638,7 +638,7 @@ impl From<SecretsError> for Problem {
             ),
             SecretsError::NotFound(_) => Self::not_found(error.to_string()),
             SecretsError::Sealer(_) => Self::unavailable("the job secrets' key cannot be reached"),
-            SecretsError::Store(_) => Self::internal(),
+            SecretsError::Store(_) => Self::failed(&error),
         }
     }
 }

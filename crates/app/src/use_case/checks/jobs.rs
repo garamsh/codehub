@@ -597,7 +597,7 @@ impl Jobs for JobsService {
     async fn release(&self, caller: &Caller, job: JobId, now: i64) -> Result<(), JobsError> {
         let registrations = self.registrations(caller.principal().id()).await?;
         self.expire(now).await?;
-        Ok(self.queue.release(job, &ids(&registrations)).await?)
+        Ok(self.queue.release(job, &ids(&registrations), now).await?)
     }
 
     async fn held(

@@ -2444,13 +2444,9 @@ async fn releases_a_held_job_and_refuses_its_token() {
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
     assert_eq!(held(json!({"jobs": [id]})).await.body, json!({"held": []}));
 
-    // It is claimed again at once, with a new token; the old one stays refused.
-    let (again, fresh) = claim_with_token(&api, &other).await;
-    assert_eq!(again, id);
-    assert_ne!(fresh, token);
+    // It is not claimed again at once (ADR 0111), and its old token stays refused.
+    assert_eq!(claim(&api, &other).await.status, StatusCode::NO_CONTENT);
     assert_eq!(job_api_statuses(&api, id, &token).await, REFUSED);
-    let described = api.get(&format!("/v1/job/{id}"), &fresh).await;
-    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
 #[tokio::test]
