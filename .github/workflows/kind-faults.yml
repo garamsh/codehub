@@ -37,8 +37,11 @@ jobs:
           key: ${{ hashFiles('Cargo.toml') }}
       # The runner image brings kind, kubectl, helm, docker and the AWS CLI; its label is the mover
       # of their versions. crane is pinned here, by hand, by the .github/ owner.
+      # go install puts it in GOPATH's bin, which is not on the runner's PATH.
       - name: Install crane
-        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+        run: |
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$(go env GOPATH)/bin" >>"$GITHUB_PATH"
       - name: Build the server image and the binaries
         run: make kind-faults-build
       # Here and not in the Makefile, so that a developer's `make kind-faults` keeps their build cache:
