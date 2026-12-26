@@ -3,9 +3,9 @@
 //! the ES256 key codehub signs registry tokens with and the JWKS that names its public half for the
 //! image registry (ADR 0053), a second key no service principal holds, the service keys file that
 //! registers codehub's public key with garam, the key-encryption key of the machine listener, the
-//! development key the api seals Cowork under, and a certificate authority with the certificate
-//! both TLS listeners serve. Nothing here is committed
-//! or printed.
+//! development key the api seals Cowork under, a certificate authority with the certificate both
+//! TLS listeners serve, and the SPIFFE trust bundle of `example.org` with the X.509-SVIDs of the
+//! zot that serves mTLS and of its client. Nothing here is committed or printed.
 
 use std::error::Error;
 use std::fs::OpenOptions;
@@ -19,8 +19,8 @@ use aws_lc_rs::signature::{KeyPair as _, RsaKeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256, RsaKeySize, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256, RsaKeySize, SanType,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -114,6 +114,56 @@ pub fn write_keys(dir: &Path) -> Result<(), Box<dyn Error>> {
     let tls_cert = tls.signed_by(&tls_key, &Issuer::new(ca, ca_key))?;
     write(dir, "tls.crt", &tls_cert.pem())?;
     write(dir, "tls.key", &tls_key.serialize_pem())?;
+
+    write_svids(dir, now, not_after)
+}
+
+/// The trust bundle of `example.org` as `spiffe-bundle.pem`, and the X.509-SVIDs it signs: zot's,
+/// also for its compose service and the loopback address, and its client's; both have a
+/// CommonName in their subject, as some issuers write one.
+fn write_svids(dir: &Path, now: SystemTime, not_after: SystemTime) -> Result<(), Box<dyn Error>> {
+    let key = KeyPair::generate()?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name = common_name("example.org");
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    params.not_before = now.into();
+    params.not_after = not_after.into();
+    let bundle = params.self_signed(&key)?;
+    write(dir, "spiffe-bundle.pem", &bundle.pem())?;
+    let issuer = Issuer::new(params, key);
+
+    let svids = [
+        (
+            "zot",
+            common_name("zot"),
+            vec![
+                SanType::DnsName("registry-mtls".try_into()?),
+                SanType::IpAddress([127, 0, 0, 1].into()),
+            ],
+        ),
+        ("codehub", common_name("codehub"), Vec::new()),
+    ];
+    for (name, subject, mut names) in svids {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::default();
+        params.distinguished_name = subject;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        names.push(SanType::URI(
+            format!("spiffe://example.org/{name}").try_into()?,
+        ));
+        params.subject_alt_names = names;
+        params.not_before = now.into();
+        params.not_after = not_after.into();
+        let certificate = params.signed_by(&key, &issuer)?;
+        write(dir, &format!("{name}-svid.pem"), &certificate.pem())?;
+        write(dir, &format!("{name}-svid-key.pem"), &key.serialize_pem())?;
+    }
     Ok(())
 }
 

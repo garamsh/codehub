@@ -217,10 +217,14 @@ dependencies = [
  "async-trait",
  "axum",
  "reqwest",
+ "rustls",
  "rusty-s3",
  "serde",
  "serde_json",
+ "spiffe-tls",
+ "test-support",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -1114,6 +1118,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 name = "e2e"
 version = "0.0.0"
 dependencies = [
+ "adapter-distribution-token",
  "adapter-garam",
  "adapter-s3",
  "app",
@@ -1128,6 +1133,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spiffe-tls",
  "sqlx",
  "test-support",
  "tokio",

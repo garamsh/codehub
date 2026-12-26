@@ -268,6 +268,7 @@ async fn registry(
         },
         connect: Duration::from_secs(5),
         read: Duration::from_secs(5),
+        tls: None,
     })
     .unwrap();
     (registry, images)
