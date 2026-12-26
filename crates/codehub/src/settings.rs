@@ -92,11 +92,10 @@ pub enum AuthzenProfile {
     Grn,
 }
 
-/// How the AuthZEN adapter authenticates to the token endpoint (ADR 0042).
+/// How the AuthZEN adapter authenticates to the token endpoint (ADR 0042): by a signed assertion
+/// alone, since codehub keeps no shared secret for it (ADR 0124).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub enum AuthzenClientAuthentication {
-    /// A client id and secret, one token for every organisation.
-    ClientSecret,
     /// A signed assertion (`private_key_jwt`), one client and token per organisation.
     PrivateKeyJwt,
 }
@@ -246,7 +245,27 @@ impl Cli {
     where
         I: IntoIterator<Item = OsString>,
     {
-        Self::try_parse_from(with_default_role(args))
+        Self::try_from_args_in(args, |variable| std::env::var_os(variable).is_some())
+    }
+
+    /// [`Self::try_from_args`] in an environment where `is_set` tells which variables are set.
+    ///
+    /// # Errors
+    ///
+    /// The parser's error, and an error naming a setting the server no longer takes where `args`
+    /// or the environment gives one.
+    pub fn try_from_args_in<I>(args: I, is_set: impl Fn(&str) -> bool) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = OsString>,
+    {
+        let args = with_default_role(args);
+        if let Some(message) = removed_setting(&args, is_set) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::UnknownArgument,
+                format!("{message}\n"),
+            ));
+        }
+        Self::try_parse_from(args)
     }
 
     /// Parses the process's command line, printing the message and exiting where it is refused,
@@ -255,6 +274,43 @@ impl Cli {
     pub fn from_args() -> Self {
         Self::try_from_args(std::env::args_os()).unwrap_or_else(|error| error.exit())
     }
+}
+
+/// A setting the server no longer takes, with what takes its place. Given, it is refused by name
+/// at start rather than passed over, since a deployment that still names one meant something by it.
+struct Removed {
+    flag: &'static str,
+    variable: &'static str,
+    instead: &'static str,
+}
+
+/// The settings the server no longer takes (ADR 0124).
+const REMOVED: &[Removed] = &[Removed {
+    flag: "--authzen-client-secret",
+    variable: "CODEHUB_AUTHZEN_CLIENT_SECRET",
+    instead: "the AuthZEN client authenticates by a signed assertion alone, its key given by \
+              CODEHUB_AUTHZEN_KEY_FILE or CODEHUB_AUTHZEN_SIGNER=transit",
+}];
+
+/// The message refusing the first setting of [`REMOVED`] that `args` gives as an option or the
+/// environment as a variable `is_set` says is set; none where neither gives one.
+fn removed_setting(args: &[OsString], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    REMOVED.iter().find_map(|removed| {
+        let named = args.iter().any(|arg| {
+            arg.to_str().is_some_and(|arg| {
+                arg == removed.flag
+                    || arg
+                        .strip_prefix(removed.flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        });
+        (named || is_set(removed.variable)).then(|| {
+            format!(
+                "{} ({}) is no longer a setting: {}; remove it",
+                removed.flag, removed.variable, removed.instead
+            )
+        })
+    })
 }
 
 /// `args` with the role `all` inserted after the program's name where the next argument is an
@@ -813,35 +869,30 @@ pub struct AuthorisationOptions {
 /// shares (ADR 0043).
 #[derive(Args)]
 pub struct AuthzenClientOptions {
-    /// The token endpoint the decision point's bearer token is obtained from by client
-    /// credentials; required with `--authorisation authzen`.
+    /// The token endpoint the decision point's bearer token is obtained from by a signed
+    /// assertion; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_TOKEN_ENDPOINT")]
     pub authzen_token_endpoint: Option<String>,
     /// The client id used at that token endpoint; required with `--authorisation authzen`, except
     /// under `--authzen-profile grn`, where it defaults to
-    /// `grn:{organisation}/iam/installation/codehub`. With
-    /// `--authzen-client-authentication private-key-jwt` it is a template holding
-    /// `{organisation}`.
+    /// `grn:{organisation}/iam/installation/codehub`. It is a template holding `{organisation}`,
+    /// one client per organisation.
     #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_ID")]
     pub authzen_client_id: Option<String>,
-    /// The client secret used at that token endpoint; required with
-    /// `--authzen-client-authentication client-secret`.
-    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_SECRET", hide_env_values = true)]
-    pub authzen_client_secret: Option<String>,
     /// The names the AuthZEN adapter sends: codehub's own (`plain`) or garam's (`grn`, which needs
-    /// `--authorisation authzen` and `--authzen-client-authentication private-key-jwt`).
+    /// `--authorisation authzen`).
     #[arg(long, env = "CODEHUB_AUTHZEN_PROFILE", value_enum, default_value_t = AuthzenProfile::Plain)]
     pub authzen_profile: AuthzenProfile,
-    /// How the adapter authenticates to the token endpoint: by client secret, or by a signed
-    /// assertion of one client per organisation (`private-key-jwt`).
-    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::ClientSecret)]
+    /// How the adapter authenticates to the token endpoint: by a signed assertion of one client
+    /// per organisation (`private-key-jwt`), the only way it has.
+    #[arg(long, env = "CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION", value_enum, default_value_t = AuthzenClientAuthentication::PrivateKeyJwt)]
     pub authzen_client_authentication: AuthzenClientAuthentication,
     /// Where the key that signs the assertions is held: a file (`file`) or OpenBao Transit
-    /// (`transit`, which needs `--authzen-client-authentication private-key-jwt`).
+    /// (`transit`).
     #[arg(long, env = "CODEHUB_AUTHZEN_SIGNER", value_enum, default_value_t = SignerKind::File)]
     pub authzen_signer: SignerKind,
     /// The path of the PEM PKCS#8 private key that signs the assertions; required with
-    /// `--authzen-client-authentication private-key-jwt` and `--authzen-signer file`. The key is
+    /// `--authzen-signer file`. The key is
     /// read from the file, never from a setting's value.
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_FILE")]
     pub authzen_key_file: Option<PathBuf>,
@@ -864,7 +915,7 @@ pub struct AuthzenClientOptions {
     #[arg(long, env = "CODEHUB_AUTHZEN_KEY_ID")]
     pub authzen_key_id: Option<String>,
     /// The issuer identifier of the token endpoint's authorization server, the assertions'
-    /// audience; required with `--authzen-client-authentication private-key-jwt`.
+    /// audience; required with `--authorisation authzen`.
     #[arg(long, env = "CODEHUB_AUTHZEN_ISSUER")]
     pub authzen_issuer: Option<String>,
     /// Sent as the token request's `audience` parameter where given.
@@ -1250,7 +1301,6 @@ impl fmt::Debug for AuthzenClientOptions {
         let Self {
             authzen_token_endpoint,
             authzen_client_id,
-            authzen_client_secret,
             authzen_profile,
             authzen_client_authentication,
             authzen_signer,
@@ -1266,10 +1316,6 @@ impl fmt::Debug for AuthzenClientOptions {
         f.debug_struct("AuthzenClientOptions")
             .field("authzen_token_endpoint", authzen_token_endpoint)
             .field("authzen_client_id", authzen_client_id)
-            .field(
-                "authzen_client_secret",
-                &authzen_client_secret.as_ref().map(|_| REDACTED),
-            )
             .field("authzen_profile", authzen_profile)
             .field(
                 "authzen_client_authentication",
@@ -1369,19 +1415,12 @@ pub(crate) struct AuthzenMode<'a> {
     pub(crate) garam_url: Option<&'a str>,
 }
 
-/// How the token client authenticates, as selected; the composition site builds the signer.
-pub(crate) enum ClientAuthentication {
-    /// HTTP Basic, with a client id and secret that serve every organisation.
-    Secret {
-        client_id: String,
-        client_secret: String,
-    },
-    /// A signed assertion, one client per organisation (`private_key_jwt`).
-    Assertion {
-        client_id_template: String,
-        issuer: String,
-        signer: SignerMode,
-    },
+/// How the token client authenticates, as selected: a signed assertion, one client per
+/// organisation (`private_key_jwt`); the composition site builds the signer.
+pub(crate) struct ClientAuthentication {
+    pub(crate) client_id_template: String,
+    pub(crate) issuer: String,
+    pub(crate) signer: SignerMode,
 }
 
 /// The signer selected for a key, with what it needs.
@@ -1433,8 +1472,8 @@ impl<'a> Serving<'a> {
     /// AuthZEN key file where the selected authentication names one.
     ///
     /// The `grn` profile speaks to a decision point that binds each token to an organisation
-    /// (ADR 0043), so it needs the AuthZEN adapter and `private-key-jwt` (ADR 0042), and so does
-    /// delivering changes to garam.
+    /// (ADR 0043), so it needs the AuthZEN adapter, whose `private-key-jwt` client is one per
+    /// organisation (ADR 0042), and so does delivering changes to garam.
     ///
     /// # Errors
     ///
@@ -1752,28 +1791,6 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
         "--authzen-token-endpoint (CODEHUB_AUTHZEN_TOKEN_ENDPOINT)",
     )?;
     let authentication = match client.authzen_client_authentication {
-        AuthzenClientAuthentication::ClientSecret => {
-            if client.authzen_profile == AuthzenProfile::Grn {
-                return Err(Error::IncompatibleSettings(
-                    "CODEHUB_AUTHZEN_PROFILE=grn needs \
-                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-                ));
-            }
-            if client.authzen_signer == SignerKind::Transit {
-                return Err(Error::IncompatibleSettings(
-                    "CODEHUB_AUTHZEN_SIGNER=transit needs \
-                     CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-                ));
-            }
-            ClientAuthentication::Secret {
-                client_id: require(&client.authzen_client_id, CLIENT_ID_SETTING)?.to_owned(),
-                client_secret: require(
-                    &client.authzen_client_secret,
-                    "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
-                )?
-                .to_owned(),
-            }
-        }
         AuthzenClientAuthentication::PrivateKeyJwt => {
             let issuer = require(
                 &client.authzen_issuer,
@@ -1786,7 +1803,7 @@ fn select_client(client: &AuthzenClientOptions) -> Result<(&str, ClientAuthentic
                     .unwrap_or(GARAM_CLIENT_ID_TEMPLATE),
                 AuthzenProfile::Plain => require(&client.authzen_client_id, CLIENT_ID_SETTING)?,
             };
-            ClientAuthentication::Assertion {
+            ClientAuthentication {
                 client_id_template: client_id_template.to_owned(),
                 issuer: issuer.to_owned(),
                 signer: select_authzen_signer(client)?,
@@ -2115,12 +2132,11 @@ mod tests {
             },
             authzen: AuthzenClientOptions {
                 authzen_token_endpoint: Some("http://issuer.example/token".to_owned()),
-                authzen_client_id: Some("authzen-client-visible".to_owned()),
-                authzen_client_secret: Some("authzen-secret-value".to_owned()),
+                authzen_client_id: Some("authzen-client-visible-{organisation}".to_owned()),
                 authzen_profile: AuthzenProfile::Plain,
-                authzen_client_authentication: AuthzenClientAuthentication::ClientSecret,
+                authzen_client_authentication: AuthzenClientAuthentication::PrivateKeyJwt,
                 authzen_signer: SignerKind::File,
-                authzen_key_file: Some(PathBuf::from("/keys/authzen-key-visible.pem")),
+                authzen_key_file: Some(key_file()),
                 authzen_transit_key: None,
                 authzen_token_ca_file: None,
                 authzen_ca_file: None,
@@ -2401,7 +2417,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 111, "{all:?}");
+        assert_eq!(all.len(), 110, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2729,6 +2745,84 @@ mod tests {
         assert!(message.contains("--directory-garam-url"), "{message}");
     }
 
+    /// The words of an `api` command line that parses, followed by `extra`.
+    fn api_line(extra: &[&str]) -> Vec<OsString> {
+        let words = [
+            "api",
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+            "--oidc-issuer=http://issuer.example",
+            "--oidc-audience=audience",
+        ];
+        command_line(&[&words[..], extra].concat())
+    }
+
+    /// The message refusing `line` in an environment where only `set` is set, empty where it
+    /// parses.
+    fn refused_in(line: Vec<OsString>, set: Option<&str>) -> String {
+        Cli::try_from_args_in(line, |variable| Some(variable) == set)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn refuses_the_removed_authzen_client_secret_by_name_as_an_option_or_a_variable() {
+        let named = "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET) is no longer a \
+                     setting";
+        for (case, extra, set) in [
+            (
+                "the option",
+                &["--authzen-client-secret", "s3cr3t"][..],
+                None,
+            ),
+            (
+                "the option with =",
+                &["--authzen-client-secret=s3cr3t"][..],
+                None,
+            ),
+            (
+                "the variable",
+                &[][..],
+                Some("CODEHUB_AUTHZEN_CLIENT_SECRET"),
+            ),
+        ] {
+            let message = refused_in(api_line(extra), set);
+            assert!(message.contains(named), "{case}: {message}");
+            assert!(!message.contains("s3cr3t"), "{case}: the value is repeated");
+        }
+        // The control: the same command line parses beside another variable of the client.
+        assert_eq!(
+            refused_in(api_line(&[]), Some("CODEHUB_AUTHZEN_CLIENT_ID")),
+            ""
+        );
+    }
+
+    #[test]
+    fn refuses_the_removed_client_secret_authentication_by_name() {
+        let message = refused_in(
+            api_line(&["--authzen-client-authentication", "client-secret"]),
+            None,
+        );
+        assert!(message.contains("'client-secret'"), "{message}");
+        assert!(
+            message.contains("--authzen-client-authentication"),
+            "{message}"
+        );
+        // The control: the one way left is taken.
+        assert_eq!(
+            refused_in(
+                api_line(&["--authzen-client-authentication", "private-key-jwt"]),
+                None
+            ),
+            ""
+        );
+    }
+
     #[test]
     fn debug_output_hides_the_secrets_and_keeps_the_rest() {
         let shown = format!(
@@ -2738,7 +2832,6 @@ mod tests {
         assert!(!shown.contains("s3-secret-value"), "{shown}");
         assert!(!shown.contains("pg-secret-value"), "{shown}");
         assert!(!shown.contains("introspection-secret-value"), "{shown}");
-        assert!(!shown.contains("authzen-secret-value"), "{shown}");
         assert!(!shown.contains("replica-secret-value"), "{shown}");
         assert!(!shown.contains("migrate-secret-value"), "{shown}");
         assert!(!shown.contains("bundle-secret-value"), "{shown}");
@@ -2821,10 +2914,9 @@ mod tests {
             .map(|error| error.to_string())
     }
 
-    /// Settings of the `grn` profile with `private-key-jwt`, delivering to garam.
+    /// Settings of the `grn` profile, delivering to garam.
     fn grn(config: &mut AllOptions) {
         config.authzen.authzen_profile = AuthzenProfile::Grn;
-        config.authzen.authzen_client_authentication = AuthzenClientAuthentication::PrivateKeyJwt;
         config.authzen.authzen_key_file = Some(key_file());
         config.directory.directory_changes = DirectoryChangesMode::Garam;
     }
@@ -2877,9 +2969,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_transit_signer_beside_a_key_file_or_a_client_secret() {
+    fn refuses_a_transit_signer_beside_a_key_file() {
         assert_eq!(refusal(transit), None);
-        let cases: [(&str, Change, &str); 3] = [
+        let cases: [(&str, Change, &str); 2] = [
             (
                 "a key file",
                 |config| {
@@ -2896,18 +2988,6 @@ mod tests {
                 },
                 "CODEHUB_AUTHZEN_KEY_ID names a key file; \
                  CODEHUB_AUTHZEN_SIGNER=transit names its keys by thumbprint",
-            ),
-            (
-                "a client secret",
-                |config| {
-                    transit(config);
-                    config.authzen.authzen_profile = AuthzenProfile::Plain;
-                    config.directory.directory_changes = DirectoryChangesMode::None;
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
-                },
-                "CODEHUB_AUTHZEN_SIGNER=transit needs \
-                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
             ),
         ];
         for (case, change, expected) in cases {
@@ -3002,9 +3082,9 @@ mod tests {
                 "--authzen-client-id (CODEHUB_AUTHZEN_CLIENT_ID)",
             ),
             (
-                "authzen client secret",
-                |config| config.authzen.authzen_client_secret = None,
-                "--authzen-client-secret (CODEHUB_AUTHZEN_CLIENT_SECRET)",
+                "authzen key file under the plain profile",
+                |config| config.authzen.authzen_key_file = None,
+                "--authzen-key-file (CODEHUB_AUTHZEN_KEY_FILE)",
             ),
             (
                 "authzen key file",
@@ -3043,7 +3123,7 @@ mod tests {
             refusal(|config| {
                 config.authorisation.authorisation = Authorisation::Postgres;
                 config.authorisation.authzen_url = None;
-                config.authzen.authzen_client_secret = None;
+                config.authzen.authzen_key_file = None;
             }),
             None
         );
@@ -3059,7 +3139,7 @@ mod tests {
     #[test]
     fn refuses_settings_that_cannot_go_together_and_accepts_the_grn_profile_beside_them() {
         assert_eq!(refusal(grn), None);
-        let cases: [(&str, Change, &str); 4] = [
+        let cases: [(&str, Change, &str); 3] = [
             (
                 "grn with built-in authorisation",
                 |config| {
@@ -3069,22 +3149,10 @@ mod tests {
                 "CODEHUB_AUTHZEN_PROFILE=grn needs CODEHUB_AUTHORISATION=authzen",
             ),
             (
-                "grn with a client secret",
-                |config| {
-                    grn(config);
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
-                },
-                "CODEHUB_AUTHZEN_PROFILE=grn needs \
-                 CODEHUB_AUTHZEN_CLIENT_AUTHENTICATION=private-key-jwt",
-            ),
-            (
                 "garam under the plain profile",
                 |config| {
                     grn(config);
                     config.authzen.authzen_profile = AuthzenProfile::Plain;
-                    config.authzen.authzen_client_authentication =
-                        AuthzenClientAuthentication::ClientSecret;
                 },
                 "CODEHUB_DIRECTORY_CHANGES=garam needs CODEHUB_AUTHZEN_PROFILE=grn",
             ),
@@ -3385,7 +3453,7 @@ mod tests {
             assert!(
                 matches!(
                     mode.authentication,
-                    ClientAuthentication::Assertion { ref client_id_template, .. }
+                    ClientAuthentication { ref client_id_template, .. }
                         if client_id_template == expected
                 ),
                 "{set:?}"
@@ -3406,7 +3474,7 @@ mod tests {
         };
         assert!(matches!(
             mode.authentication,
-            ClientAuthentication::Assertion {
+            ClientAuthentication {
                 signer: SignerMode::File { ref pem, .. },
                 ..
             } if pem == b"key-bytes"

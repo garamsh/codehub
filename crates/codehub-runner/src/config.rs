@@ -176,6 +176,52 @@ pub struct CheckExecutor {
     pub kubernetes: Kubernetes,
 }
 
+/// A setting the runner no longer takes. Given, it is refused by name at start rather than passed
+/// over, since a runner that still names one meant something by it.
+struct Removed {
+    flag: &'static str,
+    variable: &'static str,
+}
+
+/// The settings of the client-credentials grant, which the runner no longer takes: it keeps no
+/// shared secret, and names itself by `--token-file` or its X.509-SVID alone (ADR 0124).
+const REMOVED: [Removed; 3] = [
+    Removed {
+        flag: "--token-endpoint",
+        variable: "CODEHUB_RUNNER_TOKEN_ENDPOINT",
+    },
+    Removed {
+        flag: "--client-id",
+        variable: "CODEHUB_RUNNER_CLIENT_ID",
+    },
+    Removed {
+        flag: "--client-secret-env",
+        variable: "CODEHUB_RUNNER_CLIENT_SECRET_ENV",
+    },
+];
+
+/// The message refusing the first setting of [`REMOVED`] that `args` gives as an option or the
+/// environment as a variable `is_set` says is set; none where neither gives one.
+fn removed_setting(args: &[String], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    // What follows `--` is a command's words, not the runner's options.
+    let options = args.split(|arg| arg == "--").next().unwrap_or_default();
+    REMOVED.iter().find_map(|removed| {
+        let named = options.iter().any(|arg| {
+            arg == removed.flag
+                || arg
+                    .strip_prefix(removed.flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+        });
+        (named || is_set(removed.variable)).then(|| {
+            format!(
+                "{} ({}) is no longer a setting: the runner keeps no client secret and names \
+                 itself by --token-file or its X.509-SVID (--spiffe-certificate); remove it",
+                removed.flag, removed.variable
+            )
+        })
+    })
+}
+
 /// The runner's settings.
 #[derive(Parser)]
 #[command(
@@ -184,7 +230,7 @@ pub struct CheckExecutor {
     subcommand_negates_reqs = true,
     group = ArgGroup::new("credentials")
         .required(true)
-        .args(["token_file", "token_endpoint", "spiffe_certificate"]),
+        .args(["token_file", "spiffe_certificate"]),
 )]
 pub struct Config {
     /// A mode other than claiming jobs.
@@ -198,26 +244,6 @@ pub struct Config {
     /// A file holding the bearer token, read again before each request.
     #[arg(long, env = "CODEHUB_RUNNER_TOKEN_FILE")]
     pub token_file: Option<PathBuf>,
-
-    /// The OAuth token endpoint to ask for tokens with the client-credentials grant.
-    #[arg(
-        long,
-        env = "CODEHUB_RUNNER_TOKEN_ENDPOINT",
-        requires_all = ["client_id", "client_secret_env"]
-    )]
-    pub token_endpoint: Option<String>,
-
-    /// The OAuth client id.
-    #[arg(long, env = "CODEHUB_RUNNER_CLIENT_ID", requires = "token_endpoint")]
-    pub client_id: Option<String>,
-
-    /// The name of the environment variable that holds the OAuth client secret.
-    #[arg(
-        long,
-        env = "CODEHUB_RUNNER_CLIENT_SECRET_ENV",
-        requires = "token_endpoint"
-    )]
-    pub client_secret_env: Option<String>,
 
     /// A file holding this runner's X.509-SVID, PEM, leaf first, presented to the server's SPIFFE
     /// mTLS listener in place of a bearer token (ADR 0093); read again when it changes. The
@@ -354,15 +380,53 @@ fn instance_name(text: &str) -> Result<String, String> {
     }
 }
 
+impl Config {
+    /// Parses the process's command line, printing the message and exiting where it is refused,
+    /// and where help or the version is asked for.
+    #[must_use]
+    pub fn from_args() -> Self {
+        Self::try_from_args_in(std::env::args_os(), |variable| {
+            std::env::var_os(variable).is_some()
+        })
+        .unwrap_or_else(|error| error.exit())
+    }
+
+    /// Parses the command line `args` holds, the first being the program's name, in an
+    /// environment where `is_set` tells which variables are set.
+    ///
+    /// # Errors
+    ///
+    /// The parser's error, and an error naming a setting the runner no longer takes where `args`
+    /// or the environment gives one.
+    pub fn try_from_args_in<I, T>(
+        args: I,
+        is_set: impl Fn(&str) -> bool,
+    ) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString>,
+    {
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        let words: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        if let Some(message) = removed_setting(&words, is_set) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::UnknownArgument,
+                format!("{message}\n"),
+            ));
+        }
+        Self::try_parse_from(args)
+    }
+}
+
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             command,
             server,
             token_file,
-            token_endpoint,
-            client_id,
-            client_secret_env,
             spiffe_certificate,
             spiffe_key,
             spiffe_bundle,
@@ -385,9 +449,6 @@ impl fmt::Debug for Config {
             .field("command", command)
             .field("server", server)
             .field("token_file", token_file)
-            .field("token_endpoint", token_endpoint)
-            .field("client_id", client_id)
-            .field("client_secret_env", client_secret_env)
             .field("spiffe_certificate", spiffe_certificate)
             .field("spiffe_key", spiffe_key)
             .field("spiffe_bundle", spiffe_bundle)
@@ -467,42 +528,42 @@ mod tests {
     }
 
     #[test]
-    fn a_token_endpoint_needs_its_client() {
-        let args = ["--server", "http://s", "--token-endpoint", "http://t"];
-        assert!(parse(&args).is_err());
-        let full = [
-            "--server",
-            "http://s",
-            "--token-endpoint",
-            "http://t",
-            "--client-id",
-            "id",
-            "--client-secret-env",
-            "SECRET",
-        ];
-        assert!(parse(&full).is_ok());
-    }
-
-    #[test]
-    fn the_client_credentials_come_whole() {
-        let without_secret = [
-            "--server",
-            "http://s",
-            "--token-endpoint",
-            "http://t",
-            "--client-id",
-            "id",
-        ];
-        assert!(parse(&without_secret).is_err());
-        let without_id = [
-            "--server",
-            "http://s",
-            "--token-endpoint",
-            "http://t",
-            "--client-secret-env",
-            "S",
-        ];
-        assert!(parse(&without_id).is_err());
+    fn refuses_each_removed_setting_of_the_client_credentials_by_name() {
+        fn line(extra: &[&str]) -> Vec<String> {
+            [
+                "codehub-runner",
+                "--server",
+                "http://s",
+                "--token-file",
+                "/t",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|word| (*word).to_owned())
+            .collect()
+        }
+        let refused = |args: Vec<String>, set: Option<&str>| {
+            Config::try_from_args_in(args, |variable| Some(variable) == set)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        };
+        for (flag, variable) in [
+            ("--token-endpoint", "CODEHUB_RUNNER_TOKEN_ENDPOINT"),
+            ("--client-id", "CODEHUB_RUNNER_CLIENT_ID"),
+            ("--client-secret-env", "CODEHUB_RUNNER_CLIENT_SECRET_ENV"),
+        ] {
+            let named = format!("{flag} ({variable}) is no longer a setting");
+            let as_option = refused(line(&[flag, "x"]), None);
+            assert!(as_option.contains(&named), "{as_option}");
+            let with_equals = format!("{flag}=x");
+            let as_equals = refused(line(&[&with_equals]), None);
+            assert!(as_equals.contains(&named), "{as_equals}");
+            let as_variable = refused(line(&[]), Some(variable));
+            assert!(as_variable.contains(&named), "{as_variable}");
+        }
+        // The control: the same line parses beside another variable of the runner.
+        assert_eq!(refused(line(&[]), Some("CODEHUB_RUNNER_TOKEN_FILE")), "");
     }
 
     #[test]
@@ -541,15 +602,19 @@ mod tests {
         assert!(parse(&["--server", "http://s"]).is_err());
         let both = [
             "--server",
-            "http://s",
+            "https://s:8443",
             "--token-file",
             "/t",
-            "--token-endpoint",
-            "http://t",
-            "--client-id",
-            "id",
-            "--client-secret-env",
-            "S",
+            "--spiffe-certificate",
+            "/c",
+            "--spiffe-key",
+            "/k",
+            "--spiffe-bundle",
+            "/b",
+            "--server-spiffe-id",
+            "spiffe://example.org/runner-api",
+            "--job-server-url",
+            "http://s:8080",
         ];
         assert!(parse(&both).is_err());
     }
