@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::domain::provider::device::Decision;
+use crate::domain::provider::device::{Decision, DeviceRequest};
 use crate::domain::provider::scope::InvalidScope;
 use crate::domain::provider::secret::Secret;
 use crate::domain::provider::user_code::UserCode;
@@ -26,6 +26,19 @@ pub trait DeviceFlow: Send + Sync {
         scope: Option<&str>,
         now: i64,
     ) -> Result<DeviceStart, DeviceStartError>;
+
+    /// What the pending device authorization whose user code is `user_code` asks, for a person to
+    /// see before deciding it.
+    ///
+    /// # Errors
+    ///
+    /// [`DeviceDecisionError::UnknownCode`] where no pending authorization that has not expired
+    /// holds that code, and [`DeviceDecisionError::Store`] where the store fails.
+    async fn pending(
+        &self,
+        user_code: &str,
+        now: i64,
+    ) -> Result<DeviceRequest, DeviceDecisionError>;
 
     /// Records a person's `decision` on the device authorization whose user code is `user_code`.
     ///
