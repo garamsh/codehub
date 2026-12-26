@@ -378,6 +378,26 @@ async fn a_run_reports_no_deletion_of_a_file_held_back() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+#[tokio::test]
+async fn a_run_that_makes_a_file_where_a_folder_held_back_would_stand_reports_no_change_of_it() {
+    let work = scratch();
+    let (config, data) = (serve(b"hooks").await, serve(b"data").await);
+    let job = run_of(
+        "touch .git && rm data.txt",
+        vec![
+            file(".git/config", b"hooks", &config, false),
+            file("data.txt", b"data", &data, false),
+        ],
+        &[],
+    );
+    let execution = run(&executor(&work), &job).await.unwrap();
+    let outcome = outcome(&execution);
+    // The control: the file the command removed is still a deletion.
+    assert!(deleted(outcome, "data.txt"));
+    assert_eq!(outcome.changes.len(), 1, "{:?}", outcome.changes);
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 /// A filesystem that folds names, over the one the test runs on, where a hard link stands at
 /// `.0` for a name it takes for another: the path resolves and reads as the file it is taken for,
 /// and its folder does not list it.
