@@ -2,6 +2,7 @@
 //! secret, names itself by its id, and proves an authorization code is its own by PKCE.
 
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::str::FromStr;
 
 /// A client's id (RFC 6749, section 2.2): one or more visible ASCII characters or spaces.
@@ -46,7 +47,9 @@ impl fmt::Display for ClientId {
 }
 
 /// A redirect URI a client registered. A request's is compared with it character for character
-/// (RFC 6749, section 3.1.2.3, and RFC 9700, section 4.1.3, which asks for an exact match).
+/// (RFC 6749, section 3.1.2.3, and RFC 9700, section 4.1.3, which asks for an exact match). It is
+/// https, or http to this machine alone (RFC 8252, section 7.3), so that no code crosses a network
+/// in the clear.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RedirectUri(String);
 
@@ -57,8 +60,12 @@ pub enum InvalidRedirectUri {
     NotAbsolute,
     /// The URI carries a fragment, which a redirect URI may not (RFC 6749, section 3.1.2).
     Fragment,
-    /// The URI holds whitespace or a control character.
+    /// The URI holds whitespace, a control character or one outside ASCII.
     Form,
+    /// The URI is not https, nor http to a loopback address or `localhost`.
+    Scheme,
+    /// The URI's authority is more than a host and a port.
+    Authority,
 }
 
 impl fmt::Display for InvalidRedirectUri {
@@ -66,7 +73,9 @@ impl fmt::Display for InvalidRedirectUri {
         f.write_str(match self {
             Self::NotAbsolute => "a redirect URI is absolute, with a scheme and an authority",
             Self::Fragment => "a redirect URI has no fragment",
-            Self::Form => "a redirect URI holds no whitespace or control character",
+            Self::Form => "a redirect URI holds only visible ASCII characters",
+            Self::Scheme => "a redirect URI is https, or http to a loopback address or localhost",
+            Self::Authority => "a redirect URI names a host and, after a colon, a port, no more",
         })
     }
 }
@@ -77,10 +86,7 @@ impl FromStr for RedirectUri {
     type Err = InvalidRedirectUri;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
-        {
+        if !text.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(InvalidRedirectUri::Form);
         }
         let (scheme, rest) = text
@@ -99,11 +105,55 @@ impl FromStr for RedirectUri {
         if text.contains('#') {
             return Err(InvalidRedirectUri::Fragment);
         }
+        let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+        let host = host(authority).ok_or(InvalidRedirectUri::Authority)?;
+        let to_this_machine = host == "localhost"
+            || host == "[::1]"
+            || host.parse::<Ipv4Addr>().is_ok_and(|v4| v4.is_loopback());
+        match scheme {
+            "https" => {}
+            "http" if to_this_machine => {}
+            _ => return Err(InvalidRedirectUri::Scheme),
+        }
         Ok(Self(text.to_owned()))
     }
 }
 
+/// The host of `authority`, a name, an IPv4 address or an IPv6 one in brackets, before a port where
+/// it has one; `None` where it holds anything else, as a user name.
+fn host(authority: &str) -> Option<&str> {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    let port_is_valid = port.is_none_or(|port| {
+        port.parse::<u16>()
+            .is_ok_and(|_| port.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    let is_bracketed = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok());
+    let is_plain = !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'));
+    (port_is_valid && (is_plain || is_bracketed)).then_some(host)
+}
+
 impl RedirectUri {
+    /// The URI's scheme, host and port, `https://app.example.com:8443`.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        let authority = self.0.find("://").map_or(0, |at| at + "://".len());
+        let end = self
+            .0
+            .get(authority..)
+            .and_then(|rest| rest.find(['/', '?']))
+            .map_or(self.0.len(), |at| authority + at);
+        self.0.get(..end).unwrap_or(&self.0)
+    }
+
     /// The URI as the client registered it.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -264,6 +314,65 @@ mod tests {
         assert_eq!(
             "https://app.example.com/callback#done".parse::<RedirectUri>(),
             Err(InvalidRedirectUri::Fragment)
+        );
+    }
+
+    #[test]
+    fn takes_https_anywhere_and_http_only_to_this_machine() {
+        for (taken, origin) in [
+            (
+                "https://app.example.com/callback",
+                "https://app.example.com",
+            ),
+            (
+                "https://app.example.com:8443?a=b",
+                "https://app.example.com:8443",
+            ),
+            ("https://app.example.com", "https://app.example.com"),
+            ("http://127.0.0.1:8400/callback", "http://127.0.0.1:8400"),
+            ("http://[::1]:8400/callback", "http://[::1]:8400"),
+            ("http://[::1]/callback", "http://[::1]"),
+            ("http://localhost/callback", "http://localhost"),
+        ] {
+            let uri: RedirectUri = taken.parse().unwrap();
+            assert_eq!(uri.origin(), origin);
+        }
+        for refused in [
+            "http://app.example.com/callback",
+            "http://localhost.example.com/callback",
+            "http://10.0.0.1/callback",
+            "http://[2001:db8::1]/callback",
+            "myapp://callback",
+        ] {
+            assert_eq!(
+                refused.parse::<RedirectUri>(),
+                Err(InvalidRedirectUri::Scheme),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_an_authority_that_is_more_than_a_host_and_a_port() {
+        for refused in [
+            "https://app.example.com@evil.example/callback",
+            "https://app.example.com;script-src/callback",
+            "https://app.example.com:/callback",
+            "https://app.example.com:+443/callback",
+            "https://app.example.com:70000/callback",
+            "https://app.example.com\\@evil.example/",
+            "https://*/callback",
+            "https://[::1/callback",
+        ] {
+            assert_eq!(
+                refused.parse::<RedirectUri>(),
+                Err(InvalidRedirectUri::Authority),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            "https://app.example.com/c\u{e9}".parse::<RedirectUri>(),
+            Err(InvalidRedirectUri::Form)
         );
     }
 

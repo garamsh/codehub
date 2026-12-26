@@ -8,8 +8,8 @@ pub mod common;
 use std::sync::Arc;
 
 use common::{
-    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, UnreadableSuspensions, harness,
-    harness_reading, harness_with, subject,
+    AUDIENCE, INTROSPECTION, ISSUER, NOW, SLIPPED_IN_REFRESH, Slip, UnreadableDirectory, harness,
+    harness_reading, harness_with, here, settings, subject,
 };
 use login::domain::people::person::Person;
 use login::domain::provider::device::Decision;
@@ -19,11 +19,15 @@ use login::port::driving::provider::introspection::{
 };
 use login::port::driving::provider::tokens::{TokenAnswer, TokenError, TokenRequest, Tokens};
 use login::use_case::provider::Provider;
+use login_adapter_memory::{MemoryGrantStore, RecordingTokenSigning};
 
 /// The tokens `client_id`, a device client, gets for subject 1 with `scope`, approved at [`NOW`].
 #[cfg(test)]
 async fn tokens(provider: &Provider, client_id: &str, scope: &str) -> TokenAnswer {
-    let started = provider.start(client_id, Some(scope), NOW).await.unwrap();
+    let started = provider
+        .start(client_id, Some(scope), here(), NOW)
+        .await
+        .unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -102,9 +106,55 @@ async fn a_refresh_token_of_a_suspended_person_is_refused_while_their_grant_stan
 }
 
 #[tokio::test]
+async fn nothing_is_issued_to_a_person_suspended_after_their_standing_was_read() {
+    // The directory names nobody suspended, as one read before the suspension; the store that
+    // keeps the grants knows.
+    let grants = Arc::new(MemoryGrantStore::new());
+    let provider = Provider::new(
+        grants.clone(),
+        Arc::new(RecordingTokenSigning::new()),
+        harness().people,
+        settings(),
+    );
+    let kept = tokens(&provider, "ch", "openid offline_access").await;
+    let refresh_token = kept.refresh_token.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
+    let approved = Decision::Approve(subject(1));
+    provider
+        .decide(&started.user_code.to_string(), approved, NOW)
+        .await
+        .unwrap();
+
+    grants.suspend(&subject(1));
+
+    let polled = TokenRequest::DeviceCode {
+        client_id: Some("ch"),
+        device_code: Some(started.device_code.as_str()),
+    };
+    assert_eq!(
+        provider.exchange(polled, NOW + 10).await,
+        Err(TokenError::InvalidGrant)
+    );
+    assert_eq!(
+        provider
+            .exchange(refresh("ch", refresh_token.as_str(), None), NOW + 10)
+            .await,
+        Err(TokenError::InvalidGrant)
+    );
+    // The control: once the suspension ends, a grant is kept for them again.
+    grants.unsuspend(&subject(1));
+    assert!(
+        tokens(&provider, "ch", "openid offline_access")
+            .await
+            .refresh_token
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn nothing_is_issued_where_the_suspensions_cannot_be_read() {
-    let provider = harness_reading(Arc::new(UnreadableSuspensions));
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let provider = harness_reading(Arc::new(UnreadableDirectory));
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -124,7 +174,7 @@ async fn nothing_is_issued_where_the_suspensions_cannot_be_read() {
         )
         .await;
 
-    assert!(matches!(answer, Err(TokenError::Suspensions(_))));
+    assert!(matches!(answer, Err(TokenError::Directory(_))));
 }
 
 #[tokio::test]

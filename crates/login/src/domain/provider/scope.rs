@@ -9,6 +9,8 @@ use std::str::FromStr;
 pub enum ScopeValue {
     /// `openid`: the request is an OpenID Connect request (OpenID Connect Core 1.0, section 3.1.2.1).
     OpenId,
+    /// `profile`: the ID token carries the person's name (OpenID Connect Core 1.0, section 5.4).
+    Profile,
     /// `offline_access`: a refresh token is asked for (OpenID Connect Core 1.0, section 11).
     OfflineAccess,
 }
@@ -19,6 +21,7 @@ impl ScopeValue {
     pub const fn name(self) -> &'static str {
         match self {
             Self::OpenId => "openid",
+            Self::Profile => "profile",
             Self::OfflineAccess => "offline_access",
         }
     }
@@ -26,6 +29,7 @@ impl ScopeValue {
     fn of(name: &str) -> Option<Self> {
         match name {
             "openid" => Some(Self::OpenId),
+            "profile" => Some(Self::Profile),
             "offline_access" => Some(Self::OfflineAccess),
             _ => None,
         }
@@ -114,9 +118,9 @@ mod tests {
 
     #[test]
     fn reads_values_in_any_order_and_writes_them_in_one() {
-        let scope: Scope = "offline_access openid".parse().unwrap();
+        let scope: Scope = "offline_access profile openid".parse().unwrap();
 
-        assert_eq!(scope.to_string(), "openid offline_access");
+        assert_eq!(scope.to_string(), "openid profile offline_access");
         assert!(scope.contains(ScopeValue::OfflineAccess));
     }
 

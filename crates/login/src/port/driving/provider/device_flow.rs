@@ -2,28 +2,34 @@
 
 use std::fmt;
 
+use crate::domain::people::attempt::RequestSource;
 use crate::domain::provider::device::{Decision, DeviceRequest};
 use crate::domain::provider::scope::InvalidScope;
 use crate::domain::provider::secret::Secret;
 use crate::domain::provider::user_code::UserCode;
+use crate::port::driven::provider::directory::DirectoryError;
 use crate::port::driven::provider::grant_store::GrantStoreError;
 
 /// What the outside asks of a device authorization.
 #[async_trait::async_trait]
 pub trait DeviceFlow: Send + Sync {
     /// Starts a device authorization for the client `client_id` asking for `scope`, at `now`
-    /// (RFC 8628, section 3.1).
+    /// (RFC 8628, section 3.1). Nobody is signed in, so each one kept is counted against `source`,
+    /// where the request came from.
     ///
     /// # Errors
     ///
     /// [`DeviceStartError::InvalidClient`] where no client has that id,
     /// [`DeviceStartError::UnauthorizedClient`] where the client may not use this grant,
-    /// [`DeviceStartError::InvalidScope`] where the scope is not one the provider grants, and
-    /// [`DeviceStartError::Entropy`] or [`DeviceStartError::Store`] where nothing could be kept.
+    /// [`DeviceStartError::InvalidScope`] where the scope is not one the provider grants,
+    /// [`DeviceStartError::TooManyRequests`] where `source` started too many lately, and
+    /// [`DeviceStartError::Entropy`], [`DeviceStartError::Store`] or
+    /// [`DeviceStartError::Directory`] where nothing could be kept.
     async fn start(
         &self,
         client_id: &str,
         scope: Option<&str>,
+        source: RequestSource,
         now: i64,
     ) -> Result<DeviceStart, DeviceStartError>;
 
@@ -81,10 +87,18 @@ pub enum DeviceStartError {
     UnauthorizedClient,
     /// The scope is not one the provider grants: `invalid_scope`.
     InvalidScope(InvalidScope),
+    /// The source started too many lately. It may start another once those counted are older than
+    /// `window` seconds.
+    TooManyRequests {
+        /// The limit's window, in seconds.
+        window: u32,
+    },
     /// The system's random number generator failed.
     Entropy,
     /// The store failed.
     Store(GrantStoreError),
+    /// The source's requests could not be counted.
+    Directory(DirectoryError),
 }
 
 impl fmt::Display for DeviceStartError {
@@ -95,8 +109,13 @@ impl fmt::Display for DeviceStartError {
                 f.write_str("the client may not use the device authorization grant")
             }
             Self::InvalidScope(error) => write!(f, "{error}"),
+            Self::TooManyRequests { window } => write!(
+                f,
+                "too many device authorizations were started from this address within {window} seconds"
+            ),
             Self::Entropy => f.write_str("no random bytes for the codes"),
             Self::Store(error) => write!(f, "{error}"),
+            Self::Directory(error) => write!(f, "{error}"),
         }
     }
 }

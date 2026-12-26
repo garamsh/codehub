@@ -1,19 +1,19 @@
 //! The people's state in the tables of schema `login`, which answer the provider's
-//! [`Suspensions`] too.
+//! [`Directory`] too.
 
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
-use login::domain::people::person::Person;
+use login::domain::people::person::{Person, PersonName};
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
-use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
+use login::port::driven::provider::directory::{Directory, DirectoryError};
 use sqlx::{PgConnection, PgPool};
 
 use crate::database::LoginDatabase;
 
-/// A [`PeopleStore`] in PostgreSQL, which serves [`Suspensions`] from table `people`.
+/// A [`PeopleStore`] in PostgreSQL, which serves [`Directory`] from table `people`.
 #[derive(Clone, Debug)]
 pub struct PostgresPeopleStore {
     pool: PgPool,
@@ -119,11 +119,13 @@ async fn start_session(
         .await
         .map_err(unavailable)?;
     sqlx::query(
-        "insert into login.sessions (token_hash, subject, expires_at) values ($1, $2::uuid, $3)",
+        "insert into login.sessions (token_hash, subject, expires_at, authenticated_at) \
+         values ($1, $2::uuid, $3, $4)",
     )
     .bind(session.token.as_bytes().as_slice())
     .bind(subject.to_string())
     .bind(session.expires_at)
+    .bind(session.authenticated_at)
     .execute(connection)
     .await
     .map_err(unavailable)?;
@@ -336,8 +338,9 @@ impl PeopleStore for PostgresPeopleStore {
         token: &SecretHash,
         now: i64,
     ) -> Result<Option<(Session, Person)>, PeopleStoreError> {
-        let row: Option<(i64, String, String, bool, bool, i64)> = sqlx::query_as(
-            "select s.expires_at, p.subject::text, p.name, p.admin, p.suspended, p.created_at \
+        let row: Option<(i64, Option<i64>, String, String, bool, bool, i64)> = sqlx::query_as(
+            "select s.expires_at, s.authenticated_at, \
+               p.subject::text, p.name, p.admin, p.suspended, p.created_at \
              from login.sessions s join login.people p on p.subject = s.subject \
              where s.token_hash = $1 and s.expires_at > $2 and not p.suspended",
         )
@@ -346,13 +349,15 @@ impl PeopleStore for PostgresPeopleStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(unavailable)?;
-        let Some((expires_at, subject, name, admin, suspended, created_at)) = row else {
+        let Some((expires_at, authenticated_at, subject, name, admin, suspended, created_at)) = row
+        else {
             return Ok(None);
         };
         let person = person((subject, name, admin, suspended, created_at))?;
         let session = Session {
             token: *token,
             subject: person.subject,
+            authenticated_at,
             expires_at,
         };
         Ok(Some((session, person)))
@@ -481,14 +486,32 @@ impl PeopleStore for PostgresPeopleStore {
 }
 
 #[async_trait::async_trait]
-impl Suspensions for PostgresPeopleStore {
-    async fn suspended(&self, subject: &Subject) -> Result<bool, SuspensionsError> {
+impl Directory for PostgresPeopleStore {
+    async fn suspended(&self, subject: &Subject) -> Result<bool, DirectoryError> {
         let suspended: Option<bool> =
             sqlx::query_scalar("select suspended from login.people where subject = $1::uuid")
                 .bind(subject.to_string())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(|error| SuspensionsError(error.to_string()))?;
+                .map_err(|error| DirectoryError(error.to_string()))?;
         Ok(suspended == Some(true))
+    }
+
+    async fn name(&self, subject: &Subject) -> Result<Option<PersonName>, DirectoryError> {
+        let person = PeopleStore::person(self, subject)
+            .await
+            .map_err(|error| DirectoryError(error.to_string()))?;
+        Ok(person.map(|person| person.name))
+    }
+
+    async fn admit(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, DirectoryError> {
+        self.admit_attempt(key, limit, now)
+            .await
+            .map_err(|error| DirectoryError(error.to_string()))
     }
 }

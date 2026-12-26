@@ -47,10 +47,13 @@ pub(crate) async fn exchange(State(routes): State<Arc<LoginRoutes>>, body: Bytes
                 "expires_in": answer.expires_in,
                 "scope": answer.scope.to_string(),
             });
-            if let (Some(refresh), Some(fields)) =
-                (answer.refresh_token.as_ref(), body.as_object_mut())
-            {
-                fields.insert("refresh_token".to_owned(), json!(refresh.as_str()));
+            if let Some(fields) = body.as_object_mut() {
+                if let Some(refresh) = &answer.refresh_token {
+                    fields.insert("refresh_token".to_owned(), json!(refresh.as_str()));
+                }
+                if let Some(id_token) = &answer.id_token {
+                    fields.insert("id_token".to_owned(), json!(id_token));
+                }
             }
             json(StatusCode::OK, &body)
         }
