@@ -1,6 +1,6 @@
 # ADR 0056: the server exports metrics at `/metrics` and traces over OTLP, and logs structured lines that name their trace
 
-> Status: accepted
+> Status: accepted; "on the role's listening address" of `/metrics` is superseded by ADR 0125
 > Date: 2026-11-16
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

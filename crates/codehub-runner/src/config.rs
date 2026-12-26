@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use driver_kubernetes::objects::{NodeSelector, Tolerations};
 
 /// Where a job's environment holds its job token, where no other place is given.
 pub const DEFAULT_JOB_TOKEN_FILE: &str = "/run/codehub/job-token";
@@ -99,6 +100,31 @@ pub struct Kubernetes {
         default_value = DEFAULT_KUBERNETES_EPHEMERAL_STORAGE
     )]
     pub kubernetes_ephemeral_storage: String,
+
+    /// The most each job's working directory holds, as a Kubernetes quantity; past it the kubelet
+    /// evicts the job's Pod. Only the ephemeral storage bounds it where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_WORK_SIZE_LIMIT")]
+    pub kubernetes_work_size_limit: Option<String>,
+
+    /// The most each job's object cache holds, as a Kubernetes quantity; past it the kubelet
+    /// evicts the job's Pod. Only the ephemeral storage bounds it where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_CACHE_SIZE_LIMIT")]
+    pub kubernetes_cache_size_limit: Option<String>,
+
+    /// The labels of the nodes each job's Pod may run on, as a JSON object of label names to
+    /// values; any node where absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_NODE_SELECTOR")]
+    pub kubernetes_node_selector: Option<NodeSelector>,
+
+    /// The taints each job's Pod tolerates, as a JSON array of Kubernetes tolerations; none where
+    /// absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_TOLERATIONS")]
+    pub kubernetes_tolerations: Option<Tolerations>,
+
+    /// The PriorityClass each job's Pod is scheduled and preempted by; the cluster's default where
+    /// absent.
+    #[arg(long, env = "CODEHUB_RUNNER_KUBERNETES_PRIORITY_CLASS_NAME")]
+    pub kubernetes_priority_class_name: Option<String>,
 
     /// The API server's base URL; where absent, the one `KUBERNETES_SERVICE_HOST` and
     /// `KUBERNETES_SERVICE_PORT` give inside a cluster.
@@ -591,6 +617,16 @@ mod tests {
         );
         assert_eq!(kubernetes.kubernetes_api_server, None);
         assert_eq!(
+            (
+                &kubernetes.kubernetes_work_size_limit,
+                &kubernetes.kubernetes_cache_size_limit,
+                &kubernetes.kubernetes_priority_class_name,
+            ),
+            (&None, &None, &None)
+        );
+        assert_eq!(kubernetes.kubernetes_node_selector, None);
+        assert_eq!(kubernetes.kubernetes_tolerations, None);
+        assert_eq!(
             kubernetes.kubernetes_token_file,
             PathBuf::from("/var/run/secrets/kubernetes.io/serviceaccount/token")
         );
@@ -607,6 +643,59 @@ mod tests {
             "0",
         ];
         assert!(parse(&root).is_err(), "a job never runs as root");
+    }
+
+    #[test]
+    fn the_kubernetes_executor_takes_where_its_jobs_run_and_how_much_their_directories_hold() {
+        let base = [
+            "--server",
+            "http://s",
+            "--token-file",
+            "/t",
+            "--executor",
+            "kubernetes",
+        ];
+        let given = [
+            "--kubernetes-node-selector",
+            r#"{"pool": "jobs"}"#,
+            "--kubernetes-tolerations",
+            r#"[{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}]"#,
+            "--kubernetes-priority-class-name",
+            "codehub-jobs",
+            "--kubernetes-work-size-limit",
+            "5Gi",
+            "--kubernetes-cache-size-limit",
+            "2Gi",
+        ];
+        let config = parse(&[base.as_slice(), given.as_slice()].concat()).unwrap();
+        let kubernetes = config.kubernetes;
+        assert_eq!(
+            kubernetes.kubernetes_node_selector,
+            Some(r#"{"pool": "jobs"}"#.parse().unwrap())
+        );
+        assert_eq!(
+            kubernetes.kubernetes_tolerations,
+            Some(
+                r#"[{"key": "jobs", "operator": "Exists", "effect": "NoSchedule"}]"#
+                    .parse()
+                    .unwrap()
+            )
+        );
+        assert_eq!(
+            kubernetes.kubernetes_priority_class_name.as_deref(),
+            Some("codehub-jobs")
+        );
+        assert_eq!(
+            kubernetes.kubernetes_work_size_limit.as_deref(),
+            Some("5Gi")
+        );
+        assert_eq!(
+            kubernetes.kubernetes_cache_size_limit.as_deref(),
+            Some("2Gi")
+        );
+        // A selector that is not a JSON object of strings is refused where it is read.
+        let not_json = ["--kubernetes-node-selector", "pool=jobs"];
+        assert!(parse(&[base.as_slice(), not_json.as_slice()].concat()).is_err());
     }
 
     #[test]

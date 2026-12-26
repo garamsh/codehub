@@ -579,7 +579,7 @@ enum Routes {
 /// What a role that serves routes is built from.
 struct Http<'a> {
     routes: Routes,
-    listen: SocketAddr,
+    listen: &'a ListenOptions,
     database: &'a DatabaseOptions,
     /// The read replica serving the immutable reads, if any.
     read_url: Option<&'a str>,
@@ -644,7 +644,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
@@ -672,7 +672,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::RunnerApi(options) => {
             serve(Http {
                 routes: Routes::RunnerApi,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
@@ -700,7 +700,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::All(options) => {
             serve(Http {
                 routes: Routes::All,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
@@ -1107,11 +1107,10 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         schema: Arc::new(database),
         objects: Some(probed),
     };
-    let router = adapter_http::health_router(Arc::new(readiness))
-        .merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(
-        options.listen.listen,
-        router,
+        &options.listen,
+        adapter_http::health_router(Arc::new(readiness)),
+        adapter_http::metrics_router(telemetry.scrape()),
         None,
         background,
         options.timing.shutdown_deadline(),
@@ -1461,10 +1460,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         _ => router,
     };
-    let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(
         listen,
         router,
+        adapter_http::metrics_router(telemetry.scrape()),
         runner_mtls,
         background,
         timing.shutdown_deadline(),
@@ -1479,20 +1478,29 @@ struct Served {
     router: axum::Router,
 }
 
-/// Binds `listen` and serves `router`, and the runner API on its mTLS listener where it has one,
-/// with the `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests
-/// in flight finish for up to `deadline` and returns, dropping any still open.
+/// Binds the listening address and serves `router`, `metrics` beside it or on the metrics address
+/// where one is given, and the runner API on its mTLS listener where it has one, with the
+/// `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests in flight
+/// finish for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
-    listen: SocketAddr,
+    listen: &ListenOptions,
     router: axum::Router,
+    metrics: axum::Router,
     runner_mtls: Option<Served>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|error| Error::Bind(listen, error))?;
+    let bind = |address: SocketAddr| async move {
+        TcpListener::bind(address)
+            .await
+            .map_err(|error| Error::Bind(address, error))
+    };
+    let listener = bind(listen.listen).await?;
     let address = listener.local_addr().map_err(Error::Serve)?;
+    let (router, metrics) = match listen.metrics_listen {
+        Some(address) => (router, Some((bind(address).await?, metrics))),
+        None => (router.merge(metrics), None),
+    };
     let mut terminate = signal(SignalKind::terminate()).map_err(Error::Serve)?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
@@ -1503,6 +1511,10 @@ async fn listen_and_serve(
             "codehub serving the runner API over SPIFFE mTLS on {}",
             served.listen
         );
+    }
+    if let Some((listener, _)) = &metrics {
+        let address = listener.local_addr().map_err(Error::Serve)?;
+        let _ = writeln!(std::io::stderr(), "codehub serving /metrics on {address}");
     }
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let stopped = move || {
@@ -1521,15 +1533,20 @@ async fn listen_and_serve(
         let _ = stop.send(true);
     });
     let http = serve_until(listener, router, stopped(), deadline);
-    let served = match runner_mtls {
-        Some(served) => {
-            let mtls = serve_until(served.listener, served.router, stopped(), deadline);
-            let (http, mtls) = tokio::join!(http, mtls);
-            http.and(mtls)
+    let mtls = async {
+        match runner_mtls {
+            Some(served) => serve_until(served.listener, served.router, stopped(), deadline).await,
+            None => Ok(()),
         }
-        None => http.await,
-    }
-    .map_err(Error::Serve);
+    };
+    let metrics = async {
+        match metrics {
+            Some((listener, router)) => serve_until(listener, router, stopped(), deadline).await,
+            None => Ok(()),
+        }
+    };
+    let (http, mtls, metrics) = tokio::join!(http, mtls, metrics);
+    let served = http.and(mtls).and(metrics).map_err(Error::Serve);
     signalled.abort();
     for task in background {
         task.abort();

@@ -39,11 +39,11 @@ fn text<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
-/// `reason: message`, or the one of the two there is.
+/// `reason: message`, or the one of the two there is, each without the spaces around it.
 fn explained(reason: Option<&str>, message: Option<&str>) -> Option<String> {
     match (
-        reason.filter(|r| !r.is_empty()),
-        message.filter(|m| !m.is_empty()),
+        reason.map(str::trim).filter(|r| !r.is_empty()),
+        message.map(str::trim).filter(|m| !m.is_empty()),
     ) {
         (Some(reason), Some(message)) => Some(format!("{reason}: {message}")),
         (Some(text), None) | (None, Some(text)) => Some(text.to_owned()),
@@ -66,8 +66,8 @@ pub fn seen(pod: &Value) -> Seen {
         });
     let state = container.and_then(|container| container.get("state"));
     let terminated = state.and_then(|state| state.get("terminated"));
-    // A reason the Pod itself gives, such as `DeadlineExceeded` or `Evicted`, explains its end
-    // better than the container's.
+    // A reason the Pod itself gives, such as `DeadlineExceeded` or `Evicted` (an empty directory
+    // past its size limit among its causes), explains its end better than the container's.
     let pod_reason = explained(text(status, &["reason"]), text(status, &["message"]));
     if let Some(terminated) = terminated {
         let code = terminated
