@@ -742,6 +742,10 @@ pub struct ListenOptions {
     /// The address to listen on; port 0 takes any free port.
     #[arg(long, env = "CODEHUB_LISTEN", default_value = "127.0.0.1:8080")]
     pub listen: SocketAddr,
+    /// The address `/metrics` is served on, alone; the listening address then answers it 404.
+    /// Where absent, the listening address serves it.
+    #[arg(long, env = "CODEHUB_METRICS_LISTEN")]
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 /// The database every role reaches.
@@ -795,8 +799,9 @@ pub struct ObjectOptions {
     pub grant_expiry_seconds: u64,
 }
 
-/// Where the clients of the user API reach the object store (issue #495).
-#[derive(Args, Debug, Default)]
+/// Where the clients of the user API reach the object store (issue #495), and the keys their
+/// grants are signed with (issue #606).
+#[derive(Args, Default)]
 pub struct PublicObjectOptions {
     /// The URL of the object store as clients of the user API reach it, such as `ch` outside the
     /// cluster; `https`, or `http` for a loopback host only. Where given, the upload and download
@@ -804,16 +809,75 @@ pub struct PublicObjectOptions {
     /// own requests stay at `--s3-endpoint`.
     #[arg(long, env = "CODEHUB_S3_PUBLIC_ENDPOINT")]
     pub s3_public_endpoint: Option<String>,
+    /// The access key the grants for `--s3-public-endpoint` are signed with instead of
+    /// `--s3-access-key`: one that may only get `objects/*` and put `incoming/*`. Given with
+    /// `--s3-public-secret-key` and `--s3-public-endpoint`, or not at all.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_ACCESS_KEY")]
+    pub s3_public_access_key: Option<String>,
+    /// The secret key of `--s3-public-access-key`.
+    #[arg(long, env = "CODEHUB_S3_PUBLIC_SECRET_KEY", hide_env_values = true)]
+    pub s3_public_secret_key: Option<String>,
+}
+
+/// The address clients of the user API reach the object store at, and the keys the grants for it
+/// are signed with where they are not the store's own.
+#[derive(Clone, Copy)]
+pub(crate) struct PublicObjects<'a> {
+    pub(crate) endpoint: &'a str,
+    pub(crate) keys: Option<PublicKeys<'a>>,
+}
+
+/// The access key and secret key of [`PublicObjects`].
+#[derive(Clone, Copy)]
+pub(crate) struct PublicKeys<'a> {
+    pub(crate) access_key: &'a str,
+    pub(crate) secret_key: &'a str,
 }
 
 impl PublicObjectOptions {
     /// The public endpoint, where one is given: an empty value is none, as where the variable is
     /// set to nothing.
     pub fn endpoint(&self) -> Option<&str> {
-        self.s3_public_endpoint
-            .as_deref()
-            .filter(|endpoint| !endpoint.is_empty())
+        given(self.s3_public_endpoint.as_ref())
     }
+
+    /// The public endpoint and its keys, none where no endpoint is given. An empty value is none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::IncompatibleSettings`] where one of the two keys is given without the other, or
+    /// both without the endpoint.
+    pub(crate) fn select(&self) -> Result<Option<PublicObjects<'_>>, Error> {
+        let keys = match (
+            given(self.s3_public_access_key.as_ref()),
+            given(self.s3_public_secret_key.as_ref()),
+        ) {
+            (Some(access_key), Some(secret_key)) => Some(PublicKeys {
+                access_key,
+                secret_key,
+            }),
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(Error::IncompatibleSettings(
+                    "CODEHUB_S3_PUBLIC_ACCESS_KEY and CODEHUB_S3_PUBLIC_SECRET_KEY are given \
+                     together or not at all",
+                ));
+            }
+        };
+        match (self.endpoint(), keys) {
+            (Some(endpoint), keys) => Ok(Some(PublicObjects { endpoint, keys })),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(Error::IncompatibleSettings(
+                "CODEHUB_S3_PUBLIC_ACCESS_KEY and CODEHUB_S3_PUBLIC_SECRET_KEY sign only the \
+                 grants for CODEHUB_S3_PUBLIC_ENDPOINT, which is not given",
+            )),
+        }
+    }
+}
+
+/// `value`, where it is given and not empty.
+fn given(value: Option<&String>) -> Option<&str> {
+    value.map(String::as_str).filter(|value| !value.is_empty())
 }
 
 /// How callers are verified.
@@ -1254,6 +1318,24 @@ impl fmt::Debug for ObjectOptions {
     }
 }
 
+impl fmt::Debug for PublicObjectOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            s3_public_endpoint,
+            s3_public_access_key,
+            s3_public_secret_key,
+        } = self;
+        f.debug_struct("PublicObjectOptions")
+            .field("s3_public_endpoint", s3_public_endpoint)
+            .field("s3_public_access_key", s3_public_access_key)
+            .field(
+                "s3_public_secret_key",
+                &s3_public_secret_key.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
+}
+
 impl fmt::Debug for BundleDestinationOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
@@ -1473,6 +1555,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) runner: Option<&'a RunnerOptions>,
     /// The runner API over SPIFFE mTLS, none for a role that serves no runner.
     pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
+    /// The login module's settings, none for a role that runs no login module.
+    pub(crate) login: Option<&'a LoginOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1555,6 +1639,7 @@ impl<'a> Serving<'a> {
                  login module's",
             ));
         }
+        self.refuse_the_login_issuer(issuer)?;
         let audience = require(
             &tokens.job_token_audience,
             "--job-token-audience (CODEHUB_JOB_TOKEN_AUDIENCE)",
@@ -1589,6 +1674,20 @@ impl<'a> Serving<'a> {
             lifetime: tokens.job_token_lifetime_seconds,
             signer,
         }))
+    }
+
+    /// Refuses a job token issuer that is the login module's issuer, where this role runs the
+    /// module: the two would publish their discovery documents at one URL (ADR 0122). The login
+    /// issuer is compared without a trailing slash, as the job token issuer has none.
+    fn refuse_the_login_issuer(&self, issuer: &str) -> Result<(), Error> {
+        let login = self.login.and_then(|login| login.login_issuer.as_deref());
+        if login.is_some_and(|login| login.trim_end_matches('/') == issuer) {
+            return Err(Error::IncompatibleSettings(
+                "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer publishes \
+                 a discovery document of its own",
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses a job token key file that holds the AuthZEN client's or the registry's key: a leak
@@ -1935,6 +2034,7 @@ impl AllOptions {
             directory: Some(&self.directory),
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: Some(self.login.as_ref()),
         }
     }
 }
@@ -1952,6 +2052,7 @@ impl ApiOptions {
             directory: Some(&self.directory),
             runner: None,
             runner_mtls: None,
+            login: None,
         }
     }
 }
@@ -1969,6 +2070,7 @@ impl RunnerApiOptions {
             directory: None,
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
+            login: None,
         }
     }
 }
@@ -2072,6 +2174,7 @@ mod tests {
             },
             listen: ListenOptions {
                 listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+                metrics_listen: None,
             },
             database: DatabaseOptions {
                 postgres_url: postgres_url.to_owned(),
@@ -2082,7 +2185,11 @@ mod tests {
                     postgres_statement_cache: 100,
                 },
             },
-            public_objects: PublicObjectOptions::default(),
+            public_objects: PublicObjectOptions {
+                s3_public_endpoint: Some("https://objects.example".to_owned()),
+                s3_public_access_key: Some("public-access-visible".to_owned()),
+                s3_public_secret_key: Some("public-secret-value".to_owned()),
+            },
             replica: ReplicaOptions {
                 postgres_read_url: Some(
                     "postgres://reader:replica-secret-value@replica.example/db".to_owned(),
@@ -2288,6 +2395,67 @@ mod tests {
     }
 
     #[test]
+    fn refuses_one_public_key_without_the_other_and_the_keys_without_the_public_endpoint() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let endpoint = "--s3-public-endpoint=https://objects.example";
+        let access = "--s3-public-access-key=outside";
+        let secret = "--s3-public-secret-key=outside-secret-value";
+        let selected = |extra: &[&str]| {
+            let options = parse(&[&required[..], extra].concat());
+            options
+                .public_objects
+                .select()
+                .map(|public| {
+                    public.map(|public| {
+                        (
+                            public.endpoint.to_owned(),
+                            public.keys.map(|keys| {
+                                (keys.access_key.to_owned(), keys.secret_key.to_owned())
+                            }),
+                        )
+                    })
+                })
+                .map_err(|error| error.to_string())
+        };
+        let apart = "CODEHUB_S3_PUBLIC_ACCESS_KEY and CODEHUB_S3_PUBLIC_SECRET_KEY are given \
+                     together or not at all";
+        let alone = "CODEHUB_S3_PUBLIC_ACCESS_KEY and CODEHUB_S3_PUBLIC_SECRET_KEY sign only the \
+                     grants for CODEHUB_S3_PUBLIC_ENDPOINT, which is not given";
+        assert_eq!(selected(&[endpoint, access]), Err(apart.to_owned()));
+        assert_eq!(selected(&[endpoint, secret]), Err(apart.to_owned()));
+        assert_eq!(
+            selected(&[endpoint, access, "--s3-public-secret-key="]),
+            Err(apart.to_owned())
+        );
+        assert_eq!(selected(&[access, secret]), Err(alone.to_owned()));
+        assert_eq!(
+            selected(&["--s3-public-endpoint=", access, secret]),
+            Err(alone.to_owned())
+        );
+
+        // The controls: both keys with the endpoint are taken, and neither leaves the store's own.
+        assert_eq!(
+            selected(&[endpoint, access, secret]),
+            Ok(Some((
+                "https://objects.example".to_owned(),
+                Some(("outside".to_owned(), "outside-secret-value".to_owned()))
+            )))
+        );
+        assert_eq!(
+            selected(&[endpoint]),
+            Ok(Some(("https://objects.example".to_owned(), None)))
+        );
+        assert_eq!(selected(&[]), Ok(None));
+    }
+
+    #[test]
     fn leaves_access_evaluations_off_by_default_and_turns_them_on_by_flag() {
         let required = [
             "--postgres-url=postgres://db.example/codehub",
@@ -2445,7 +2613,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 125, "{all:?}");
+        assert_eq!(all.len(), 128, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2497,7 +2665,11 @@ mod tests {
         let expiry = ["workspace-idle-days"];
         let retention = ["deletion-retention-seconds"];
         let replica = ["postgres-read-url"];
-        let public_objects = ["s3-public-endpoint"];
+        let public_objects = [
+            "s3-public-endpoint",
+            "s3-public-access-key",
+            "s3-public-secret-key",
+        ];
         let migration = ["postgres-migrate-url"];
         let backlog = ["backlog-interval"];
         let overload_settings = [
@@ -2886,6 +3058,7 @@ mod tests {
             config("postgres://dbuser:pg-secret-value@db.example:5432/codehub")
         );
         assert!(!shown.contains("s3-secret-value"), "{shown}");
+        assert!(!shown.contains("public-secret-value"), "{shown}");
         assert!(!shown.contains("pg-secret-value"), "{shown}");
         assert!(!shown.contains("introspection-secret-value"), "{shown}");
         assert!(!shown.contains("replica-secret-value"), "{shown}");
@@ -2897,6 +3070,7 @@ mod tests {
         assert!(shown.contains("authzen-client-visible"), "{shown}");
         assert!(shown.contains("bucket-visible"), "{shown}");
         assert!(shown.contains("access-visible"), "{shown}");
+        assert!(shown.contains("public-access-visible"), "{shown}");
         assert!(
             shown.contains("postgres://dbuser:<redacted>@db.example:5432/codehub"),
             "{shown}"
@@ -3294,6 +3468,28 @@ mod tests {
         ] {
             assert_eq!(refusal(issuer).as_deref(), Some(bare), "{issuer}");
         }
+    }
+
+    #[test]
+    fn refuses_a_job_token_issuer_that_is_the_login_issuer() {
+        let refusal = |login: &str| {
+            let mut config = config("postgres://db.example/codehub");
+            config.login.login_issuer = Some(login.to_owned());
+            config.job_tokens.job_token_issuer = Some("https://codehub.example".to_owned());
+            config.job_tokens.job_token_audience = Some("sts.example".to_owned());
+            config.job_tokens.job_token_signer = SignerKind::Transit;
+            config
+                .serving()
+                .select()
+                .err()
+                .map(|error| error.to_string())
+        };
+        let same = "CODEHUB_JOB_TOKEN_ISSUER may not be CODEHUB_LOGIN_ISSUER: each issuer \
+                    publishes a discovery document of its own";
+        assert_eq!(refusal("https://codehub.example").as_deref(), Some(same));
+        assert_eq!(refusal("https://codehub.example/").as_deref(), Some(same));
+        // The control: a login module of another issuer starts.
+        assert_eq!(refusal("https://login.codehub.example"), None);
     }
 
     #[test]

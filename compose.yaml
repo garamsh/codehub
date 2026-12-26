@@ -82,19 +82,30 @@ services:
     ports:
       - "127.0.0.1:19000:9000"
 
-  # One-shot: creates the bucket once the store answers, then exits 0. The store has no setting
-  # that creates a bucket, so curl does it, signing the S3 request itself (--aws-sigv4) and retrying
-  # a refused connection or a 503 while the store starts.
+  # One-shot: creates the bucket once the store answers, then the user of the public keys, which may
+  # only get `objects/*` and put `incoming/*` (issue #606), then exits 0. The store has no setting
+  # that creates either, so curl does it through the store's S3 and admin APIs, signing each request
+  # itself (--aws-sigv4) and retrying a refused connection or a 503 while the store starts. A user
+  # that exists already is kept, and its policy set again.
   s3-init:
     image: &curl quay.io/curl/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
     entrypoint: ["sh", "-c"]
     command:
       - >-
-        curl -sf -o /dev/null -I $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
-        || curl -sf -o /dev/null -X PUT $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
-    environment: &s3-environment
-      S3: --aws-sigv4 aws:amz:${CODEHUB_TEST_S3_REGION:?set from dev/test.env}:s3 --user ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}:${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
-      BUCKET_URL: http://s3:9000/${CODEHUB_TEST_S3_BUCKET:?set from dev/test.env}
+        (curl -sf -o /dev/null -I $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1
+        || curl -sf -o /dev/null -X PUT $$S3 $$BUCKET_URL --retry 30 --retry-connrefused --retry-delay 1)
+        && curl -sf -o /dev/null -X PUT $$S3 --data-binary "$$PUBLIC_POLICY" "$$ADMIN/add-canned-policy?name=codehub-public"
+        && (curl -sf -o /dev/null $$S3 "$$ADMIN/user-info?accessKey=$$PUBLIC_ACCESS_KEY"
+        || curl -sf -o /dev/null -X PUT $$S3 --data-binary "$$PUBLIC_USER" "$$ADMIN/add-user?accessKey=$$PUBLIC_ACCESS_KEY")
+        && curl -sf -o /dev/null -X PUT $$S3 "$$ADMIN/set-user-or-group-policy?policyName=codehub-public&userOrGroup=$$PUBLIC_ACCESS_KEY&isGroup=false"
+    environment:
+      <<: &s3-environment
+        S3: --aws-sigv4 aws:amz:${CODEHUB_TEST_S3_REGION:?set from dev/test.env}:s3 --user ${CODEHUB_TEST_S3_ACCESS_KEY:?set from dev/test.env}:${CODEHUB_TEST_S3_SECRET_KEY:?set from dev/test.env}
+        BUCKET_URL: http://s3:9000/${CODEHUB_TEST_S3_BUCKET:?set from dev/test.env}
+      ADMIN: http://s3:9000/rustfs/admin/v3
+      PUBLIC_ACCESS_KEY: ${CODEHUB_TEST_S3_PUBLIC_ACCESS_KEY:?set from dev/test.env}
+      PUBLIC_USER: '{"secretKey":"${CODEHUB_TEST_S3_PUBLIC_SECRET_KEY:?set from dev/test.env}","status":"enabled"}'
+      PUBLIC_POLICY: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::${CODEHUB_TEST_S3_BUCKET}/objects/*"]},{"Effect":"Allow","Action":["s3:PutObject"],"Resource":["arn:aws:s3:::${CODEHUB_TEST_S3_BUCKET}/incoming/*"]}]}'
     depends_on:
       s3:
         condition: service_started
@@ -342,7 +353,9 @@ configs:
   # signs, by the JWKS of their one key, for the service and from the issuer codehub names
   # (ADR 0053). Its garbage collection runs online, within `oci/`, on zot's default delays. It
   # takes Docker's schema2 manifests and manifest lists besides OCI's (`compat`), as `docker push`
-  # sends them.
+  # sends them. It gives a request and its answer an hour each (`readTimeout`, `writeTimeout`), as
+  # the chart does, where its default of 60 seconds cuts off a large layer on a slow link. It logs
+  # from `warn`, as the chart does, so that no request is logged with its headers (issue #608).
   registry:
     content: |
       {
@@ -365,6 +378,8 @@ configs:
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
+          "readTimeout": "3600s",
+          "writeTimeout": "3600s",
           "compat": ["docker2s2"],
           "auth": {
             "bearer": {
@@ -376,7 +391,7 @@ configs:
           }
         },
         "log": {
-          "level": "info"
+          "level": "warn"
         }
       }
   # registry-mtls's configuration: the registry's bearer tokens, over TLS presenting zot's SVID and
@@ -394,6 +409,8 @@ configs:
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
+          "readTimeout": "3600s",
+          "writeTimeout": "3600s",
           "tls": {
             "cert": "/keys/zot-svid.pem",
             "key": "/keys/zot-svid-key.pem",
@@ -416,6 +433,6 @@ configs:
           }
         },
         "log": {
-          "level": "info"
+          "level": "warn"
         }
       }

@@ -126,7 +126,8 @@ impl KubernetesDriver {
     ///
     /// # Errors
     ///
-    /// A description where the pool's name is not a label value, or the user is root.
+    /// A description where the pool's name is not a label value, the user is root, a resource or a
+    /// size limit is not a quantity, or the PriorityClass's name is empty.
     pub fn new(api: ApiClient, template: Template) -> Result<Self, String> {
         if !objects::valid_label_value(&template.pool) {
             return Err(format!(
@@ -139,16 +140,24 @@ impl KubernetesDriver {
             return Err("the job's user is root; give a user other than 0".to_owned());
         }
         let resources = &template.resources;
+        let volumes = &template.volumes;
         for (what, quantity) in [
-            ("CPU", &resources.cpu),
-            ("memory", &resources.memory),
-            ("ephemeral storage", &resources.ephemeral_storage),
+            ("CPU", Some(&resources.cpu)),
+            ("memory", Some(&resources.memory)),
+            ("ephemeral storage", Some(&resources.ephemeral_storage)),
+            ("working directory's size limit", volumes.work.as_ref()),
+            ("object cache's size limit", volumes.cache.as_ref()),
         ] {
-            if !objects::valid_quantity(quantity) {
+            if let Some(quantity) = quantity
+                && !objects::valid_quantity(quantity)
+            {
                 return Err(format!(
                     "the {what} {quantity:?} is not a Kubernetes quantity such as 500m or 2Gi"
                 ));
             }
+        }
+        if template.placement.priority_class_name.as_deref() == Some("") {
+            return Err("the PriorityClass's name is empty; give a name or none".to_owned());
         }
         Ok(Self {
             api,

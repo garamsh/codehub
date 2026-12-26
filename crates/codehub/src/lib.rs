@@ -106,8 +106,8 @@ pub use settings::{
     SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
 };
 use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, SealerMode, Serving,
-    SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, PublicObjects, SealerMode,
+    Serving, SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
@@ -573,16 +573,16 @@ enum Routes {
 /// What a role that serves routes is built from.
 struct Http<'a> {
     routes: Routes,
-    listen: SocketAddr,
+    listen: &'a ListenOptions,
     database: &'a DatabaseOptions,
     /// The read replica serving the immutable reads, if any.
     read_url: Option<&'a str>,
     /// Where migrations are applied, for the role that migrates.
     migration: Option<&'a MigrationOptions>,
     objects: &'a ObjectOptions,
-    /// The address clients of the user API reach the object store at, for a role that serves the
-    /// user API and was given one (issue #495).
-    public_objects: Option<&'a str>,
+    /// The address clients of the user API reach the object store at, and the keys its grants are
+    /// signed with, for a role that serves the user API and was given one (issues #495, #606).
+    public_objects: Option<PublicObjects<'a>>,
     landing: &'a LandingOptions,
     /// The owed-checks relay's options, for the role that runs the background work.
     owed_checks: Option<&'a OwedChecksOptions>,
@@ -639,10 +639,16 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
             Ok(())
         }
         Role::Login(options) => {
-            let (listen, router) = login_role::server(&options.login, telemetry.scrape()).await?;
-            listen_and_serve(
+            let (listen, router) = login_role::server(&options.login).await?;
+            // The login role takes no metrics address: it serves `/metrics` where it listens.
+            let listen = ListenOptions {
                 listen,
+                metrics_listen: None,
+            };
+            listen_and_serve(
+                &listen,
                 router,
+                adapter_http::metrics_router(telemetry.scrape()),
                 None,
                 Vec::new(),
                 login_role::SHUTDOWN_DEADLINE,
@@ -657,12 +663,12 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::Api(options) => {
             serve(Http {
                 routes: Routes::Api,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
                 objects: &options.objects,
-                public_objects: options.public_objects.endpoint(),
+                public_objects: options.public_objects.select()?,
                 landing: &options.landing,
                 owed_checks: None,
                 idle_expiry: options.expiry.idle(),
@@ -686,7 +692,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::RunnerApi(options) => {
             serve(Http {
                 routes: Routes::RunnerApi,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: None,
@@ -715,12 +721,12 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
         Role::All(options) => {
             serve(Http {
                 routes: Routes::All,
-                listen: options.listen.listen,
+                listen: &options.listen,
                 database: &options.database,
                 read_url: options.replica.postgres_read_url.as_deref(),
                 migration: Some(&options.migration),
                 objects: &options.objects,
-                public_objects: options.public_objects.endpoint(),
+                public_objects: options.public_objects.select()?,
                 landing: &options.landing,
                 owed_checks: Some(&options.owed_checks),
                 idle_expiry: options.expiry.idle(),
@@ -1155,11 +1161,10 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         schema: Arc::new(database),
         objects: Some(probed),
     };
-    let router = adapter_http::health_router(Arc::new(readiness))
-        .merge(adapter_http::metrics_router(telemetry.scrape()));
     listen_and_serve(
-        options.listen.listen,
-        router,
+        &options.listen,
+        adapter_http::health_router(Arc::new(readiness)),
+        adapter_http::metrics_router(telemetry.scrape()),
         None,
         background,
         options.timing.shutdown_deadline(),
@@ -1254,7 +1259,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
     }
     let login = match login {
-        Some(options) => Some(login_role::server(options, telemetry.scrape()).await?),
+        Some(options) => Some(login_role::server(options).await?),
         None => None,
     };
     let database = postgres::open(database_options, read_url).await?;
@@ -1292,12 +1297,19 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         };
     let relay = relay(&database, Arc::clone(&changes), delivery_wait);
     // The grants the user API answers are signed for the address its clients reach the store at,
-    // where it has one; the job API's and the server's own requests stay at the endpoint.
+    // where it has one, with the keys given for it; the job API's and the server's own requests
+    // stay at the endpoint, with the store's own keys.
     let store = || {
         let store = object_store(object_options, &overload.objects)?;
-        match public_objects {
-            Some(endpoint) => store
-                .with_public_endpoint(endpoint)
+        let Some(public) = public_objects else {
+            return Ok(store);
+        };
+        let store = store
+            .with_public_endpoint(public.endpoint)
+            .map_err(Error::ObjectStore)?;
+        match public.keys {
+            Some(keys) => store
+                .with_public_credentials(keys.access_key, keys.secret_key)
                 .map_err(Error::ObjectStore),
             None => Ok(store),
         }
@@ -1527,13 +1539,13 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         _ => router,
     };
-    let router = router.merge(adapter_http::metrics_router(telemetry.scrape()));
     if let Some((login_listen, login_router)) = login {
         background.push(serving_login(login_listen, login_router).await?);
     }
     listen_and_serve(
         listen,
         router,
+        adapter_http::metrics_router(telemetry.scrape()),
         runner_mtls,
         background,
         timing.shutdown_deadline(),
@@ -1567,20 +1579,29 @@ struct Served {
     router: axum::Router,
 }
 
-/// Binds `listen` and serves `router`, and the runner API on its mTLS listener where it has one,
-/// with the `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests
-/// in flight finish for up to `deadline` and returns, dropping any still open.
+/// Binds the listening address and serves `router`, `metrics` beside it or on the metrics address
+/// where one is given, and the runner API on its mTLS listener where it has one, with the
+/// `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests in flight
+/// finish for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
-    listen: SocketAddr,
+    listen: &ListenOptions,
     router: axum::Router,
+    metrics: axum::Router,
     runner_mtls: Option<Served>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|error| Error::Bind(listen, error))?;
+    let bind = |address: SocketAddr| async move {
+        TcpListener::bind(address)
+            .await
+            .map_err(|error| Error::Bind(address, error))
+    };
+    let listener = bind(listen.listen).await?;
     let address = listener.local_addr().map_err(Error::Serve)?;
+    let (router, metrics) = match listen.metrics_listen {
+        Some(address) => (router, Some((bind(address).await?, metrics))),
+        None => (router.merge(metrics), None),
+    };
     let mut terminate = signal(SignalKind::terminate()).map_err(Error::Serve)?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
@@ -1591,6 +1612,10 @@ async fn listen_and_serve(
             "codehub serving the runner API over SPIFFE mTLS on {}",
             served.listen
         );
+    }
+    if let Some((listener, _)) = &metrics {
+        let address = listener.local_addr().map_err(Error::Serve)?;
+        let _ = writeln!(std::io::stderr(), "codehub serving /metrics on {address}");
     }
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let stopped = move || {
@@ -1609,15 +1634,20 @@ async fn listen_and_serve(
         let _ = stop.send(true);
     });
     let http = serve_until(listener, router, stopped(), deadline);
-    let served = match runner_mtls {
-        Some(served) => {
-            let mtls = serve_until(served.listener, served.router, stopped(), deadline);
-            let (http, mtls) = tokio::join!(http, mtls);
-            http.and(mtls)
+    let mtls = async {
+        match runner_mtls {
+            Some(served) => serve_until(served.listener, served.router, stopped(), deadline).await,
+            None => Ok(()),
         }
-        None => http.await,
-    }
-    .map_err(Error::Serve);
+    };
+    let metrics = async {
+        match metrics {
+            Some((listener, router)) => serve_until(listener, router, stopped(), deadline).await,
+            None => Ok(()),
+        }
+    };
+    let (http, mtls, metrics) = tokio::join!(http, mtls, metrics);
+    let served = http.and(mtls).and(metrics).map_err(Error::Serve);
     signalled.abort();
     for task in background {
         task.abort();

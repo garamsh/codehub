@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
-use login::domain::provider::id::GrantId;
+use login::domain::provider::id::{GrantId, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
@@ -55,6 +55,15 @@ impl MemoryGrantStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Revokes every grant that names `subject`, as a suspension of that person does.
+    pub fn revoke_grants_of(&self, subject: &Subject) {
+        for grant in self.state().grants.values_mut() {
+            if grant.subject == *subject {
+                grant.revoked = true;
+            }
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

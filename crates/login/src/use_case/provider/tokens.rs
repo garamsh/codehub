@@ -150,8 +150,8 @@ impl Provider {
     }
 
     /// Rotates the refresh token `presented`: it is marked used and a new one issued with a new
-    /// access token. A used token presented again revokes its grant, since one of its holders
-    /// copied it (RFC 9700, section 4.14.2).
+    /// access token, unless the person its grant names is suspended. A used token presented again
+    /// revokes its grant, since one of its holders copied it (RFC 9700, section 4.14.2).
     async fn refresh(
         &self,
         client: &Client,
@@ -181,6 +181,7 @@ impl Provider {
         if grant.revoked || now >= token.expires_at {
             return Err(TokenError::InvalidGrant);
         }
+        self.refuse_suspended(&grant.subject).await?;
         let scope = match scope {
             None => grant.scope.clone(),
             Some(asked) => {
@@ -220,10 +221,26 @@ impl Provider {
         })
     }
 
+    /// Refuses the person named `subject` where they are suspended, with
+    /// [`TokenError::InvalidGrant`], and where that cannot be read, with
+    /// [`TokenError::Suspensions`]: nothing is issued to them either way.
+    async fn refuse_suspended(&self, subject: &Subject) -> Result<(), TokenError> {
+        if self
+            .suspensions
+            .suspended(subject)
+            .await
+            .map_err(TokenError::Suspensions)?
+        {
+            Err(TokenError::InvalidGrant)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Creates a grant for `subject` and `client_id` with `scope`, and issues its first access
-    /// token and, where the scope holds `offline_access`, its first refresh token. Where the grant
-    /// is created for the authorization code that hashes to `code`, nothing is issued once that
-    /// code was presented again.
+    /// token and, where the scope holds `offline_access`, its first refresh token; nothing is
+    /// issued to a suspended person. Where the grant is created for the authorization code that
+    /// hashes to `code`, nothing is issued once that code was presented again.
     async fn issue(
         &self,
         subject: Subject,
@@ -232,6 +249,7 @@ impl Provider {
         code: Option<&SecretHash>,
         now: i64,
     ) -> Result<TokenAnswer, TokenError> {
+        self.refuse_suspended(&subject).await?;
         let lifetimes = self.settings.lifetimes;
         let id = GrantId::new_v7(unix_millis(now), random().ok_or(TokenError::Entropy)?);
         let refresh = if scope.contains(ScopeValue::OfflineAccess) {

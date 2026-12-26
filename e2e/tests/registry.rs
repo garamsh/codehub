@@ -4,7 +4,7 @@
 //! unknown repository and the catalogue are answered, a deletion, zot started again over the same
 //! bucket, Docker's schema2 manifests and manifest lists pushed and pulled, and a purge that leaves
 //! nothing of the old images, OCI or Docker, to a new repository of the same name, by tag or by
-//! digest.
+//! digest, and zot's log without the address a proxy forwarded a request for.
 //!
 //! These tests need the registry that `make e2e` starts and stops with the keys it generates. They
 //! share the registry's one token realm, the port `codehub` listens on, so all of it is
@@ -664,4 +664,52 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{reference} after the purge");
     }
     assert_eq!(pull(&bob, "acme/pushonly").await.unwrap(), LAYER);
+
+    // Step 11: requests that a proxy forwarded, answered 200, 401 and 404, leave the address they
+    // were forwarded for out of zot's log, which starts at `warn` (issue #608).
+    let forwarded = "203.0.113.77";
+    let token = token_for(&server, &bob, "repository:acme/pushonly/web:pull").await;
+    let answered = |token: Option<String>, path: &'static str| {
+        let request = reqwest::Client::new()
+            .get(format!("{host}{path}"))
+            .header("X-Forwarded-For", forwarded);
+        let request = match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        async move { request.send().await.unwrap().status() }
+    };
+    let statuses = [
+        answered(Some(token.clone()), "/v2/acme/pushonly/web/tags/list").await,
+        answered(None, "/v2/acme/pushonly/web/tags/list").await,
+        answered(Some(token), "/v2/acme/pushonly/web/manifests/absent").await,
+    ];
+    let logs = tokio::process::Command::new("docker")
+        .args(["compose", "--env-file"])
+        .arg(env("CODEHUB_E2E_COMPOSE_ENV"))
+        .arg("-f")
+        .arg(env("CODEHUB_E2E_COMPOSE"))
+        .args(["--profile", "registry", "logs", "--no-color", "registry"])
+        .output()
+        .await
+        .unwrap();
+    let logged = format!(
+        "{}{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    eprintln!(
+        "step 11: answered {statuses:?}; zot logged {} bytes",
+        logged.len()
+    );
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND
+        ]
+    );
+    assert!(logs.status.success(), "zot's log was not read: {logged}");
+    assert!(!logged.contains(forwarded), "{logged}");
 }

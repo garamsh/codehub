@@ -15,6 +15,7 @@ use crate::domain::provider::issuer::{Audience, Issuer};
 use crate::domain::provider::secret::SecretHash;
 use crate::port::driven::provider::access_token_signing::AccessTokenSigning;
 use crate::port::driven::provider::grant_store::GrantStore;
+use crate::port::driven::provider::suspensions::Suspensions;
 
 /// How long what the provider issues stays valid, in seconds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,8 +92,8 @@ pub struct ProviderSettings {
 }
 
 /// The OpenID Connect provider: it serves [`DeviceFlow`], [`AuthorizationFlow`], [`Tokens`] and
-/// [`Introspection`] over a [`GrantStore`], and signs access tokens through
-/// [`AccessTokenSigning`].
+/// [`Introspection`] over a [`GrantStore`], signs access tokens through [`AccessTokenSigning`],
+/// and reads through [`Suspensions`] whether the person a token names is suspended.
 ///
 /// [`DeviceFlow`]: crate::port::driving::provider::device_flow::DeviceFlow
 /// [`AuthorizationFlow`]: crate::port::driving::provider::authorization_flow::AuthorizationFlow
@@ -101,34 +102,38 @@ pub struct ProviderSettings {
 pub struct Provider {
     store: Arc<dyn GrantStore>,
     signing: Arc<dyn AccessTokenSigning>,
+    suspensions: Arc<dyn Suspensions>,
     settings: ProviderSettings,
 }
 
 impl Provider {
-    /// The provider keeping its state in `store` and signing with `signing`, as `settings` say.
+    /// The provider keeping its state in `store`, signing with `signing` and reading whether a
+    /// person is suspended from `suspensions`, as `settings` say.
     #[must_use]
     pub fn new(
         store: Arc<dyn GrantStore>,
         signing: Arc<dyn AccessTokenSigning>,
+        suspensions: Arc<dyn Suspensions>,
         settings: ProviderSettings,
     ) -> Self {
         Self {
             store,
             signing,
+            suspensions,
             settings,
         }
     }
 }
 
 /// `N` bytes from the system's random number generator, or `None` where it fails.
-fn random<const N: usize>() -> Option<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0_u8; N];
     aws_lc_rs::rand::fill(&mut bytes).ok()?;
     Some(bytes)
 }
 
 /// The Unix time `now`, in seconds, in milliseconds; a time before 1970 is 1970.
-fn unix_millis(now: i64) -> u64 {
+pub(crate) fn unix_millis(now: i64) -> u64 {
     u64::try_from(now).unwrap_or(0).saturating_mul(1_000)
 }
 

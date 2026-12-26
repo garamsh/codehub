@@ -1148,6 +1148,7 @@ dependencies = [
  "reqwest",
  "runner",
  "rustix",
+ "serde",
  "serde_json",
  "tokio",
 ]
