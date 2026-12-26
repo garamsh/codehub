@@ -265,6 +265,47 @@ async fn blob(token: &str, digest: &str) -> Vec<u8> {
     response.bytes().await.unwrap().to_vec()
 }
 
+/// Marks the test bucket as the installation `database` records, as an operator would: the mark
+/// another test's installation left is taken away first, and `codehub bucket claim` marks the
+/// bucket, which holds the other tests' objects. The purge deletes nothing from the bucket of
+/// another installation (issue #468).
+#[cfg(test)]
+async fn claim_the_bucket(database: &TestDatabase) {
+    let bucket = rusty_s3::Bucket::new(
+        env("CODEHUB_TEST_S3_ENDPOINT").parse().unwrap(),
+        rusty_s3::UrlStyle::Path,
+        env("CODEHUB_TEST_S3_BUCKET"),
+        env("CODEHUB_TEST_S3_REGION"),
+    )
+    .unwrap();
+    let credentials = rusty_s3::Credentials::new(
+        env("CODEHUB_TEST_S3_ACCESS_KEY"),
+        env("CODEHUB_TEST_S3_SECRET_KEY"),
+    );
+    let url = rusty_s3::S3Action::sign(
+        &bucket.delete_object(Some(&credentials), adapter_s3::MARK),
+        Duration::from_secs(60),
+    );
+    let erased = reqwest::Client::new().delete(url).send().await.unwrap();
+    assert!(erased.status().is_success(), "{}", erased.status());
+    let claimed = tokio::process::Command::new(common::binary("codehub"))
+        .args(["bucket", "claim"])
+        .env("CODEHUB_POSTGRES_URL", database.url())
+        .env("CODEHUB_S3_ENDPOINT", env("CODEHUB_TEST_S3_ENDPOINT"))
+        .env("CODEHUB_S3_REGION", env("CODEHUB_TEST_S3_REGION"))
+        .env("CODEHUB_S3_BUCKET", env("CODEHUB_TEST_S3_BUCKET"))
+        .env("CODEHUB_S3_ACCESS_KEY", env("CODEHUB_TEST_S3_ACCESS_KEY"))
+        .env("CODEHUB_S3_SECRET_KEY", env("CODEHUB_TEST_S3_SECRET_KEY"))
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        claimed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claimed.stderr)
+    );
+}
+
 #[tokio::test]
 async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
     let keys = PathBuf::from(env("CODEHUB_REGISTRY_E2E_DIR"));
@@ -551,6 +592,7 @@ async fn registry_accepts_what_codehub_grants_and_refuses_the_rest() {
             "{reference} before the purge"
         );
     }
+    claim_the_bucket(&database).await;
     alice.ok(&["repo", "delete", "acme/app"]).await;
     let lowest: i64 = sqlx::query_scalar("select min(id) from repositories")
         .fetch_one(&mut connection)

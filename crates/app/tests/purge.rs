@@ -23,8 +23,10 @@ use app::port::driven::source::object_store::ObjectStore;
 use app::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DirectoryPurgeError, DueBefore,
 };
+use app::port::driven::tenancy::ownership::{Marked, Stamp, StoreMark, StoreMarker};
 use app::port::driven::tenancy::repository_directory::RepositoryDirectory;
 use app::use_case::environment::BackgroundEnvironment;
+use app::use_case::tenancy::ownership::{Claimed, Ownership};
 use app::use_case::tenancy::purge::{Purged, Purger};
 
 /// A time after every claim these tests make has lapsed or been recorded.
@@ -280,9 +282,16 @@ impl Deployment {
             .delete_repository(&organisation, &name, &deletion)
             .await
             .unwrap();
+        let objects = Arc::new(MemoryObjectStore::default());
+        // Marked while it holds nothing, as by the first check of the installation's worker.
+        let deployment = Ownership {
+            installation: Arc::new(directory.installation()),
+            marker: Arc::new(objects.marker()),
+        };
+        deployment.check().await.unwrap();
         Self {
             directory,
-            objects: Arc::new(MemoryObjectStore::default()),
+            objects,
             tarballs: Arc::new(MemoryPackageTarballs::default()),
             images: Arc::new(Mutex::new(vec!["old"])),
             clock: Arc::new(Clock(tokio::time::Instant::now())),
@@ -305,6 +314,7 @@ impl Deployment {
             purger: Purger {
                 directory: connection.clone(),
                 objects: self.objects.clone(),
+                ownership: Arc::new(self.ownership()),
                 tarballs: self.tarballs.clone(),
                 images: Some(registry.clone()),
                 retention: Retention::new(0),
@@ -313,6 +323,14 @@ impl Deployment {
             },
             registry,
             connection,
+        }
+    }
+
+    /// Whether the store is this deployment's.
+    fn ownership(&self) -> Ownership {
+        Ownership {
+            installation: Arc::new(self.directory.installation()),
+            marker: Arc::new(self.objects.marker()),
         }
     }
 
@@ -354,6 +372,130 @@ async fn a_purge_removes_the_repositorys_chunks_and_keeps_the_same_ones_of_anoth
     }
     assert!(deployment.images().is_empty());
     assert_eq!(worker.purger.pass().await, Purged::Idle);
+}
+
+/// The repository's objects and images are left where the store is not this installation's, and
+/// nothing is claimed.
+#[cfg(test)]
+async fn a_purge_that_removes_nothing(deployment: &Deployment) {
+    let purged = deployment.repository;
+    let objects = &deployment.objects;
+    let address = objects.put(purged, b"kept".to_vec()).await.unwrap();
+    let worker = deployment.worker(Answer::Removes);
+
+    assert_eq!(worker.purger.pass().await, Purged::Refused);
+
+    assert!(objects.exists(purged, address).await.unwrap());
+    assert_eq!(deployment.images(), ["old"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_another_installation_marked_removes_nothing() {
+    let deployment = Deployment::new().await;
+    // Another installation, with a database of its own, marked the store first.
+    let marker = deployment.objects.marker();
+    marker.erase();
+    let another = Ownership {
+        installation: Arc::new(MemoryRepositoryDirectory::default().installation()),
+        marker: Arc::new(marker),
+    };
+    assert_eq!(another.claim().await, Ok(Claimed::Marked));
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_by_a_database_behind_the_stores_mark_removes_nothing() {
+    let deployment = Deployment::new().await;
+    let marker = deployment.objects.marker();
+    let Marked::Present(mark, version) = marker.read().await.unwrap() else {
+        panic!("the store is not marked");
+    };
+    // The mark of the same installation as raised before the database was restored.
+    let raised = StoreMark {
+        highest_repository: deployment.repository.value() + 5,
+        ..mark
+    };
+    assert!(marker.replace(&raised, &version).await.unwrap());
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_whose_mark_cannot_be_read_removes_nothing() {
+    let deployment = Deployment::new().await;
+    deployment.objects.marker().scribble();
+
+    a_purge_that_removes_nothing(&deployment).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_purge_in_a_store_holding_objects_and_no_mark_removes_nothing_until_it_is_claimed() {
+    let deployment = Deployment::new().await;
+    deployment.objects.marker().erase();
+
+    a_purge_that_removes_nothing(&deployment).await;
+
+    // The operator's claim; the refused pass claimed nothing, so the next purges at once.
+    assert_eq!(deployment.ownership().claim().await, Ok(Claimed::Marked));
+    let worker = deployment.worker(Answer::Removes);
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+    assert!(deployment.images().is_empty());
+}
+
+/// The stamp the store's mark holds now.
+#[cfg(test)]
+async fn stamp(deployment: &Deployment) -> Stamp {
+    match deployment.objects.marker().read().await.unwrap() {
+        Marked::Present(mark, _) => mark.stamp,
+        other @ (Marked::Absent | Marked::Unreadable(_)) => panic!("not marked: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_with_nothing_due_still_writes_the_mark_again() {
+    let deployment = Deployment::new().await;
+    let worker = deployment.worker(Answer::Removes);
+    assert_eq!(worker.purger.pass().await, Purged::Removed);
+
+    let before = stamp(&deployment).await;
+    assert_eq!(worker.purger.pass().await, Purged::Idle);
+    assert_ne!(stamp(&deployment).await, before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_database_restored_to_an_earlier_point_purges_nothing_until_it_takes_the_store_over() {
+    let deployment = Deployment::new().await;
+    // Backed up, then checked again by the worker before the database is restored.
+    let installation = deployment.directory.installation();
+    let backup = installation.snapshot();
+    deployment.ownership().check().await.unwrap();
+    installation.restore(&backup);
+
+    a_purge_that_removes_nothing(&deployment).await;
+    // Neither new repositories nor a lapsed lease let it through.
+    let (organisation, _) = names();
+    deployment
+        .directory
+        .create_repository(&organisation, &"web".parse().unwrap())
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Refused
+    );
+    assert_eq!(deployment.images(), ["old"]);
+
+    assert_eq!(
+        deployment.ownership().take_over().await,
+        Ok(Claimed::TakenOver)
+    );
+    assert_eq!(
+        deployment.worker(Answer::Removes).purger.pass().await,
+        Purged::Removed
+    );
+    assert!(deployment.images().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

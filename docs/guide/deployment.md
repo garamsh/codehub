@@ -10,6 +10,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - Exporting and importing a repository
 - Backing up the repositories
 - Collecting unreferenced objects
+- The object store's mark
 - Kubernetes
 - Secret contract
 - Server settings
@@ -63,6 +64,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
+| `bucket` | `bucket claim`: marks the object store as this installation's, or with `--take-over` takes it over, then exits (below); it is run by an operator, not deployed. |
 
 - With no role, `codehub` runs `all`, so a deployment of one process is unchanged.
 - Only `migrate` and `all` change the schema. Run `migrate` once, before `api`, `runner-api` and `worker` of a new version start.
@@ -101,9 +103,9 @@ With `--backup-destination` (`CODEHUB_BACKUP_DESTINATION`) set to a directory or
 
 ## Collecting unreferenced objects
 
-The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), where `--collection-enabled` is given. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
+The `worker` and `all` roles delete the objects of a repository that nothing references (ADR 0083), unless `--collection-enabled` is `false`. An abandoned upload, or a file staged in a workspace and changed again before it landed, takes space until then.
 
-- The collection is off by default. An installation cannot yet tell that its object store is its own, so two installations given one bucket, as a staging copy pointed at production's, would each delete the objects only the other references. Turn it on only where the bucket holds this installation's objects alone; it will be on by default once an installation checks that (issue #468).
+- The collection is on by default. Before each sweep it checks that the object store is marked as this installation's (below), and sweeps nothing where it is not, so that two installations given one bucket, as a staging copy pointed at production's, do not delete the objects only the other references (issue #468).
 
 - A repository is swept every `--collection-interval-hours`, 24 by default, by one worker at a time under a lease in PostgreSQL; one whose sweep fails is tried again within an hour.
 - A sweep marks each object written more than `--collection-grace-days` ago, 7 by default and at least 2, that nothing references, and deletes a marked object at the first sweep a grace later that still finds it unreferenced.
@@ -114,7 +116,24 @@ The `worker` and `all` roles delete the objects of a repository that nothing ref
 - A database restored to a point older than the grace may name objects a sweep has deleted since. Keep `--collection-grace-days` longer than the database's backups are kept, so that every point a restore can reach is younger than the grace.
 - A sweep renews its lease as it reads and checks it anew before each batch of deletions, so a sweep that stalled past its lease deletes nothing more once another worker holds the repository.
 - Only `objects/<repository id>/<sha256 hex>` keys are listed and deleted; backups and bundles under `bundles/` are never touched.
-- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped` or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
+- `codehub_collection_sweeps_total` counts the passes by `outcome`: `swept`, `skipped` (a deleted repository, left for its purge), `stopped`, `refused` (the store is not marked as this installation's) or `failed`; `codehub_collection_objects_total` counts the objects `marked`, `deleted`, or `kept` because they were referenced again.
+
+## The object store's mark
+
+The object store holds a mark at `installation/mark.json`: the id of the installation that owns it, the one in the database's `installation` row, the highest repository id that installation had handed out when it last looked, and a stamp, a random value that each check replaces and the database records (issue #468). Before a sweep deletes anything, and at each pass of the purge whether or not anything is due, the `worker` checks the mark: it reads it, records a new stamp in the database as the one it is about to write, writes the mark again with it over the mark it read, and records it as the mark's. A check refuses where:
+
+- the mark names another installation, as where a staging copy with a database of its own is given production's bucket;
+- the mark holds a stamp the database does not record, as where the database was restored to an earlier point, or a copy of the database, which keeps the installation's id, is given the same bucket and checked it since;
+- the database's highest repository id is below the mark's, as where the database was restored to an earlier point, so a new repository would be numbered as one whose objects the store still holds;
+- the mark cannot be read or does not decode;
+- there is no mark and the store holds objects, as in a bucket from before the mark, or one the mark was deleted from.
+
+A refused sweep or purge deletes and claims nothing, is logged, counted in `codehub_object_store_refusals_total` by `reason` (`another_installation`, `stamp`, `database_behind`, `unreadable_mark`, `unmarked` or `unavailable`), and tried again later. A refusal for a stamp or a highest id stays until an operator takes the store over: new repositories do not lift it. Alert on `reason="stamp"`: where production is left refused while a copy of its database checks the same bucket, the copy's checks pass, and once the grace has passed its collection may delete objects production wrote since, which the copy's database does not know. The `api`, `worker` and `all` roles mark the store as they start where it holds nothing at all, whatever `--collection-enabled` says, so a new installation's first objects land in a marked store; where the store does not answer, they start anyway and ask again every 30 seconds. Checks of one installation wait for one another: each holds a lock on one connection of its pool while it writes on another, so `--postgres-pool-size` is 2 or more, and a process given 1 refuses to start. The database records a stamp as about to be written only where it still holds the one the check read, and the mark is written with a conditional PUT, so two workers checking at once leave one mark; the store must support `If-None-Match` and `If-Match` on PUT, as S3 does. A check cut short between its writes, its write of the mark failing or timing out, leaves the stamp it was about to write in the database, and the next check writes that same stamp again rather than a new one; so a write that reaches the store late holds the stamp the database records, and the next check passes.
+
+- **An existing bucket** holds objects and no mark, so after the upgrade the collection and the purge refuse it until an operator runs `codehub bucket claim` with the database's and the object store's settings (`--postgres-url` and the `--s3-*` options of the `bundle` role). It marks a store with no mark as this installation's whatever it holds, and otherwise checks the mark as a sweep would, and refuses as a sweep would. Claim a bucket only where it holds this installation's objects alone.
+- **Restoring the database to an earlier point**: stop the `worker` and every other installation using the bucket, restore the database, and run `codehub bucket claim --take-over`, which numbers the next repositories past the mark's highest id and writes the mark again with a new stamp. Only then check the tombstones, with the `worker` still stopped: a repository undeleted after that point is deleted again in the restored database, and the purge would remove it once its retention passes, so undelete it (`ch repo undelete <org>/<repo>`, or `ch org undelete <org>`); a repository deleted after that point shows again, and may miss the objects its purge removed. Undeleting first would leave a repository created before the take-over to take an id whose objects the store still holds. Then start the `worker`. Until the take-over the store is refused as `stamp` or `database_behind`.
+- **A copy of the database**, as for staging, keeps the installation's id: give it a bucket of its own, and change its bucket before it starts, since just after the copy is made it records the same stamp as production and its first check would pass. Given the same bucket by mistake, whichever of the two checks first may delete, and the other is refused as `stamp` and stops. Stop the copy, then run `codehub bucket claim --take-over` against production's database. `--take-over` takes nothing from another installation, nor a mark that cannot be read.
+- **A new database for an old bucket** is a new installation, which the mark refuses as `another_installation`. Give it a bucket of its own and import its repositories from their bundles.
 
 ## Kubernetes
 
@@ -196,7 +215,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 |---|---|---|---|---|
 | `--listen` | `CODEHUB_LISTEN` | no | api, runner-api, worker, all | The address to listen on. |
 | `--postgres-url` | `CODEHUB_POSTGRES_URL` | yes | api, runner-api, worker, migrate, all | The PostgreSQL database holding the metadata. |
-| `--postgres-pool-size` | `CODEHUB_POSTGRES_POOL_SIZE` | no | api, runner-api, worker, migrate, all | Connections each server process holds; the sum over processes stays below PostgreSQL's `max_connections` (ADR 0037). |
+| `--postgres-pool-size` | `CODEHUB_POSTGRES_POOL_SIZE` | no | api, runner-api, worker, migrate, all | Connections each server process holds, 2 or more; the sum over processes stays below PostgreSQL's `max_connections` (ADR 0037). |
 | `--postgres-acquire-timeout` | `CODEHUB_POSTGRES_ACQUIRE_TIMEOUT` | no | api, runner-api, worker, migrate, all | Seconds taking a connection from the pool waits before the request fails; 1 to 3600, default 5. |
 | `--postgres-statement-timeout` | `CODEHUB_POSTGRES_STATEMENT_TIMEOUT` | no | api, runner-api, worker, migrate, all | Seconds one statement may run before PostgreSQL cancels it; 0 sets no limit, default 30. Sent as a startup option; behind PgBouncer set `ignore_startup_parameters=options` and set it on the role. Needs no privilege. |
 | `--postgres-statement-cache` | `CODEHUB_POSTGRES_STATEMENT_CACHE` | no | api, runner-api, worker, migrate, all | Prepared statements kept per connection, default 100. Behind a transaction-mode pooler it must be 1 or more and the pooler must track prepared statements (PgBouncer 1.21 or later, `max_prepared_statements` above it). 0 sends every statement unnamed, for a direct connection or a session-mode pooler; it fails behind a transaction pooler (ADR 0054). |
@@ -290,7 +309,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--bundle-s3-region` | `CODEHUB_BUNDLE_S3_REGION` | no | worker, all | Its region; the object store's where unset. |
 | `--bundle-s3-access-key` | `CODEHUB_BUNDLE_S3_ACCESS_KEY` | no | worker, all | Its access key; the object store's where unset. |
 | `--bundle-s3-secret-key` | `CODEHUB_BUNDLE_S3_SECRET_KEY` | yes | worker, all | Its secret key; the object store's where unset. |
-| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083); off by default. |
+| `--collection-enabled` | `CODEHUB_COLLECTION_ENABLED` | no | worker, all | Sweeps the repositories' objects and deletes those nothing references (ADR 0083), where the object store is marked as this installation's; `true` by default, `false` turns it off. |
 | `--collection-interval-hours` | `CODEHUB_COLLECTION_INTERVAL_HOURS` | no | worker, all | Hours, 1 to 8760, default 24, from one sweep of a repository's objects to its next (ADR 0083). |
 | `--collection-grace-days` | `CODEHUB_COLLECTION_GRACE_DAYS` | no | worker, all | Days, 2 to 36500, default 7, an unreferenced object is kept before it is marked, and a mark before its object is deleted. |
 
@@ -358,7 +377,7 @@ With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the f
 
 - **PostgreSQL 18 or later** reachable at `CODEHUB_POSTGRES_URL`. `migrate` and `all` migrate the schema forward (ADR 0022), so the user they connect as needs the right to create and alter tables in its database; the other roles need only the rights to use it.
 - **An S3-compatible object store** at `CODEHUB_S3_ENDPOINT`, with the bucket `CODEHUB_S3_BUCKET` already made: the server does not create it. Clients and runners move object bytes to and from the store by presigned URL, so the endpoint must be reachable by them as well as by the server (ADR 0015). Where clients reach the store at another address than the server and the jobs do, such as `ch` outside a cluster whose endpoint is a name inside it, set `CODEHUB_S3_PUBLIC_ENDPOINT` (the chart's `s3.publicEndpoint`) to that address: the user API's grants are then signed for it, and the job API's stay at the endpoint.
-  Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket.
+  Give each deployment, that is each database, a bucket of its own. Objects are keyed by repository id, which two databases number alike, so the purge of one deployment would remove the other's objects from a shared bucket. The store's mark (above) makes the collection and the purge of a second deployment refuse a bucket another one marked, and of a copy of a database refuse it once the other has checked it.
   Its image registry stores under `oci/` of the same bucket, so each deployment has its own registry too. Images are named `<org>/<repo>/<name>`, so where two deployments shared a registry the purge of `acme/app` in one would remove the images of `acme/app` in the other.
   The identity needs `s3:ListBucket` on the bucket as well as object access, `s3:DeleteObject` for the purge included: without it, S3 answers a missing key with 403, and `/readyz` stays 503.
 - **An identity provider**, and in the external mode a decision point, as the next section states.

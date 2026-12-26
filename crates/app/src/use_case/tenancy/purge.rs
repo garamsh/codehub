@@ -6,6 +6,10 @@
 //! repository. Each step is safe to repeat, so a purge that fails or is stopped is claimed again
 //! once its lease lapses.
 //!
+//! Each pass first asks whether the object store is this installation's own ([`Ownership`]), whether
+//! or not anything is due, so that the mark's stamp moves on soon after the database is backed up;
+//! a store that is not leaves everything as it is, unclaimed.
+//!
 //! The images are the one step that goes by name in a store that knows no claim. So the holder also
 //! keeps its own deadline, counted from its last successful renewal, and removes no image past it.
 
@@ -22,6 +26,7 @@ use crate::port::driven::tenancy::directory_purge::{
     Claim, ClaimToken, Condemned, DirectoryPurge, DueBefore,
 };
 use crate::use_case::environment::BackgroundEnvironment;
+use crate::use_case::tenancy::ownership::Ownership;
 use crate::use_case::tenancy::relay::within;
 
 /// How long a claim lasts. It is renewed before each bounded step, and is also how long a purge
@@ -48,6 +53,9 @@ pub enum Purged {
     Removed,
     /// A step failed; what was claimed waits for its lease to lapse.
     Failed,
+    /// The object store is not known to be this installation's, so nothing was claimed or
+    /// removed.
+    Refused,
 }
 
 /// Purges what is past its retention.
@@ -56,6 +64,8 @@ pub struct Purger<E> {
     pub directory: Arc<dyn DirectoryPurge>,
     /// The repositories' objects.
     pub objects: Arc<dyn ObjectStore>,
+    /// Whether the object store is this installation's own.
+    pub ownership: Arc<Ownership>,
     /// The repositories' images; `None` where the deployment runs no registry.
     pub images: Option<Arc<dyn RepositoryImages>>,
     /// The repositories' package tarballs, every one of them, whether a row names it or not.
@@ -99,7 +109,9 @@ where
     pub async fn run(&self) {
         loop {
             match self.pass().await {
-                Purged::Idle | Purged::Unavailable => self.environment.sleep(IDLE_WAIT).await,
+                Purged::Idle | Purged::Unavailable | Purged::Refused => {
+                    self.environment.sleep(IDLE_WAIT).await;
+                }
                 Purged::Removed | Purged::Failed => {}
             }
         }
@@ -124,8 +136,13 @@ where
         monotonic.min(Duration::from_secs(u64::try_from(wall).unwrap_or(0)))
     }
 
-    /// Claims one due deletion and removes it.
+    /// Asks whether the store is this installation's, then claims one due deletion and removes it.
     pub async fn pass(&self) -> Purged {
+        if let Err(refused) = self.ownership.check().await {
+            self.environment
+                .log(&format!("nothing is purged: {refused}"));
+            return Purged::Refused;
+        }
         let deadline = self.deadline();
         let now = self.environment.now();
         let due = DueBefore {
