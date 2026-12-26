@@ -133,17 +133,19 @@ async fn forward(State(shared): State<Arc<Shared>>, request: Request) -> Respons
 }
 
 /// A TCP proxy to one upstream address, listening on a port of its own until dropped. What a client
-/// sends reaches the upstream `delay` later, and each client write that follows an answer counts as
+/// sends reaches the upstream a delay later, and each client write that follows an answer counts as
 /// one round trip; the answers pass back undelayed.
 pub struct Relay {
     round_trips: Arc<AtomicU64>,
+    /// The delay in nanoseconds, read for each piece a client sends.
+    delay: Arc<AtomicU64>,
     /// The `host:port` to point a client at.
     pub address: String,
     task: JoinHandle<()>,
 }
 
 impl Relay {
-    /// Starts a relay to `upstream`, a `host:port`, on a free port.
+    /// Starts a relay to `upstream`, a `host:port`, on a free port, delaying by `delay`.
     ///
     /// # Errors
     ///
@@ -152,24 +154,31 @@ impl Relay {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?.to_string();
         let round_trips = Arc::new(AtomicU64::new(0));
+        let delay = Arc::new(AtomicU64::new(nanos(delay)));
         let upstream = upstream.to_owned();
-        let counter = round_trips.clone();
+        let (counter, held) = (round_trips.clone(), delay.clone());
         let task = tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let upstream = upstream.clone();
-                let counter = counter.clone();
+                let (counter, held) = (counter.clone(), held.clone());
                 tokio::spawn(async move {
                     if let Ok(server) = TcpStream::connect(&upstream).await {
-                        connect(client, server, delay, counter).await;
+                        connect(client, server, held, counter).await;
                     }
                 });
             }
         });
         Ok(Self {
             round_trips,
+            delay,
             address,
             task,
         })
+    }
+
+    /// Delays what clients send from now on by `delay`, on the connections already open too.
+    pub fn set_delay(&self, delay: Duration) {
+        self.delay.store(nanos(delay), Ordering::Relaxed);
     }
 
     /// How many round trips have been made, over every connection.
@@ -184,6 +193,11 @@ impl Drop for Relay {
     }
 }
 
+/// `delay` in whole nanoseconds, at most `u64::MAX`.
+fn nanos(delay: Duration) -> u64 {
+    u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// The largest piece read from either side at once.
 const CHUNK: usize = 64 * 1024;
 
@@ -191,7 +205,7 @@ const CHUNK: usize = 64 * 1024;
 async fn connect(
     client: TcpStream,
     server: TcpStream,
-    delay: Duration,
+    delay: Arc<AtomicU64>,
     round_trips: Arc<AtomicU64>,
 ) {
     let _ = client.set_nodelay(true);
@@ -212,7 +226,7 @@ async fn connect(
 async fn requests(
     mut from: OwnedReadHalf,
     to: mpsc::UnboundedSender<(Instant, Vec<u8>)>,
-    delay: Duration,
+    delay: Arc<AtomicU64>,
     answered: Arc<AtomicBool>,
     round_trips: Arc<AtomicU64>,
 ) {
@@ -224,7 +238,8 @@ async fn requests(
         if answered.swap(false, Ordering::Relaxed) {
             round_trips.fetch_add(1, Ordering::Relaxed);
         }
-        if to.send((Instant::now() + delay, piece.to_vec())).is_err() {
+        let due = Instant::now() + Duration::from_nanos(delay.load(Ordering::Relaxed));
+        if to.send((due, piece.to_vec())).is_err() {
             break;
         }
     }
@@ -368,9 +383,9 @@ mod tests {
             assert!(started.elapsed() >= delay, "{:?}", started.elapsed());
         }
 
-        // The control: the same exchange through a relay with no delay is answered sooner.
-        let direct = Relay::start(&upstream, Duration::ZERO).await.unwrap();
-        let mut stream = TcpStream::connect(&direct.address).await.unwrap();
+        // The control: the same exchange on the same connection, once the delay is set to none,
+        // is answered sooner.
+        delayed.set_delay(Duration::ZERO);
         let started = Instant::now();
         assert_eq!(exchange(&mut stream, b"ping").await, b"ping");
         assert!(started.elapsed() < delay, "{:?}", started.elapsed());

@@ -322,7 +322,8 @@ async fn measure(
 
     let landing_rate = scenario == Scenario::LandingRate;
     let relay = if landing_rate {
-        Some(Relay::start(&database.address()?, plan.database_delay).await?)
+        // The delay starts after the seed, which it would only slow.
+        Some(Relay::start(&database.address()?, Duration::ZERO).await?)
     } else {
         None
     };
@@ -349,6 +350,7 @@ async fn measure(
     prepare(&context).await?;
     let probe = if let Some(relay) = &relay {
         seed_repository(&context).await?;
+        relay.set_delay(plan.database_delay);
         probe(&context, relay).await?
     } else {
         Vec::new()

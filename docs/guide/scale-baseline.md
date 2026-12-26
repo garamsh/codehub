@@ -74,7 +74,7 @@ The scenario `landing-rate` (`make loadtest-rate`) measures landing at the rates
 
 - **Open loop.** A landing starts every `1 / rate` seconds whether or not the ones before have answered, and its time is counted from when it was due to start, so a server that falls behind shows as latency and not as a lower rate.
 - **A repository of a chosen size.** Before the run the repository is seeded with `--files` files, a hundred to a folder, landed in drafts of 1,000, 16 at once. Each landing then changes `--paths-per-landing` (20) of those files, each landing different ones.
-- **A delay to the database.** The two replicas reach PostgreSQL through a relay in the harness, which holds what a replica sends for `--database-delay-ms` before passing it on, so each round trip takes that much longer. The answers are not held.
+- **A delay to the database.** The two replicas reach PostgreSQL through a relay in the harness, which holds what a replica sends for `--database-delay-ms` before passing it on, so each round trip takes that much longer. The answers are not held, and the seed runs before the delay starts.
 - **Round trips.** The relay counts a round trip each time a replica writes after an answer. Before the run, 10 landings are landed one at a time and the round trips of each land request alone are counted: the least, the median and the most are printed. Every round trip of the run, staging and the replicas' background work included, is also divided by the landings that succeeded.
 - **Its own window.** A landing that starts in the window runs to its end; none is cut at the deadline. A run fails where any landing does not succeed.
 - `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds and 1 ms of delay, in the debug build.
