@@ -270,6 +270,15 @@ impl PeopleStore for FailingWithdrawals {
             .await
     }
 
+    async fn start_session(
+        &self,
+        subject: &Subject,
+        session: &SessionStart,
+        now: i64,
+    ) -> Result<bool, PeopleStoreError> {
+        self.0.start_session(subject, session, now).await
+    }
+
     async fn replace_recovery_codes(
         &self,
         subject: &Subject,
