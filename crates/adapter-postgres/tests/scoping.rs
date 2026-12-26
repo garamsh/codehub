@@ -45,8 +45,9 @@ async fn landing_removes_the_draft() {
 }
 
 #[tokio::test]
-async fn a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload() {
-    scoping::a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload::<Harness>().await;
+async fn a_bot_whose_scope_names_no_write_is_granted_accepted_and_staged_nothing() {
+    scoping::a_bot_whose_scope_names_no_write_is_granted_accepted_and_staged_nothing::<Harness>()
+        .await;
 }
 
 #[tokio::test]

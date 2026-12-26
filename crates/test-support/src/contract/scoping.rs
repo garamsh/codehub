@@ -334,9 +334,12 @@ pub async fn landing_removes_the_draft<H: Deployment>() {
     assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
 }
 
-/// A bot whose scope names no write is granted no upload and has none accepted, as it may not
-/// work in a draft (ADR 0102, ADR 0105); its owner is granted the same content.
-pub async fn a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload<H: Deployment>() {
+/// A bot whose scope names no write is granted no upload, has none accepted and stages nothing, as
+/// it may not work in a draft (ADR 0102, ADR 0105); its owner is granted the same content, and
+/// stages it.
+pub async fn a_bot_whose_scope_names_no_write_is_granted_accepted_and_staged_nothing<
+    H: Deployment,
+>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -364,12 +367,32 @@ pub async fn a_bot_whose_scope_names_no_write_is_granted_and_accepted_no_upload<
         )
         .await;
     assert_eq!(accepted.map(|_| ()), denied);
-    // The control: the owner is granted the same content for the same draft.
+    // Content the owner's draft holds, so that only the scope keeps the bot from staging it.
+    let held = repo.upload_for(&ada, &draft("work"), "held").await;
+    let file = Change::File(File {
+        chunked: false,
+        kind: FileKind::Regular,
+        content: held,
+    });
+    let work = draft("work");
+    let stage = |caller| {
+        source_control.stage(
+            caller,
+            repo.id,
+            &work,
+            "a".parse().unwrap(),
+            file,
+            Vec::new(),
+        )
+    };
+    assert_eq!(stage(&reader).await, denied);
+    // The control: the owner is granted the same content for the same draft, and stages it.
     let answers = source_control
         .request_uploads(&ada, repo.id, &draft("work"), contents, 0)
         .await
         .unwrap();
     assert!(matches!(answers[..], [UploadAnswer::Granted { .. }]));
+    assert_eq!(stage(&ada).await, Ok(()));
 }
 
 /// An upload grant above the maximum size is refused.
