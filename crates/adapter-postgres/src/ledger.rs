@@ -5,19 +5,20 @@
 //! was taken in, then takes its attempt id by its unique key, and only then reads and writes. A
 //! takeover takes the term's lock exclusive.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
 use ledger::domain::body::{Body, named_exactly};
 use ledger::domain::digest::{BodyDigest, EditsDigest, RecordDigest};
-use ledger::domain::field::{Bytes, Count, Id, Text, Time, Word};
+use ledger::domain::field::{Bytes, Count, Id, Spelled, Text, Time, Word};
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::{
-    About, ChangeGeneration, ChangeRecord, Commit, Content, EditsRead, FORM, Filled, Header, Kind,
-    Made, MoveRecord, NewChange, NewMove, NewRemoval, NewSession, NewStatement, NewTakeover,
-    NewVersion, Reason, Recorded, RefPosition, RemovalRecord, Request, SessionRecord,
-    StatementRecord, TakeoverRecord, VersionRecord, VersionRef, Vouched,
+    About, ChangeGeneration, ChangeRecord, Commit, Content, EditsRead, FORM, Header, Kind, Made,
+    MoveRecord, NewChange, NewMove, NewRemoval, NewSession, NewStatement, NewTakeover, NewVersion,
+    Reason, Recorded, RefPosition, RemovalRecord, Request, SessionRecord, StatementRecord,
+    TakeoverRecord, VersionRecord, VersionRef, Vouched,
 };
 use ledger::domain::who::{Actor, Proof, Who};
 use ledger::port::driven::ledger::{
@@ -28,6 +29,9 @@ use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::database::Database;
 use crate::statements::{Statement, Statements};
+
+/// The statements that filled each requirement of a move.
+type Filled = BTreeMap<Text, BTreeSet<RecordDigest>>;
 
 /// The ledger's records in PostgreSQL.
 pub struct PostgresLedger {
@@ -216,7 +220,7 @@ fn who_some(row: &PgRow, prefix: &str) -> Result<Option<Who>, LedgerError> {
         (Some(issuer), Some(subject)) => Some(Actor { issuer, subject }),
         _ => None,
     };
-    let proof = match parsed::<Word>(row, &column("proof_method"))? {
+    let proof = match parsed::<Spelled<_>>(row, &column("proof_method"))? {
         None => None,
         Some(method) => Some(Proof {
             method,
@@ -434,7 +438,7 @@ fn vouched<T>(
     value: Option<T>,
 ) -> Result<Option<Vouched<T>>, LedgerError> {
     let by = format!("{column}_vouched_by");
-    Ok(match (value, parsed::<Word>(row, &by)?) {
+    Ok(match (value, parsed::<Spelled<_>>(row, &by)?) {
         (Some(value), Some(vouched_by)) => Some(Vouched { value, vouched_by }),
         _ => None,
     })
@@ -445,7 +449,7 @@ fn session_from(row: &PgRow) -> Result<Recorded<SessionRecord>, LedgerError> {
         .map(|ids| {
             ids.iter()
                 .map(|id| id.parse().map_err(|error| unparsed("steered_by", error)))
-                .collect::<Result<Vec<Id>, _>>()
+                .collect::<Result<BTreeSet<Id>, _>>()
         })
         .transpose()?;
     let sources = match (
@@ -466,7 +470,7 @@ fn session_from(row: &PgRow) -> Result<Recorded<SessionRecord>, LedgerError> {
                             .map_err(|error| unparsed("sources_digests", error))?,
                     })
                 })
-                .collect::<Result<Vec<_>, LedgerError>>()?,
+                .collect::<Result<BTreeSet<_>, LedgerError>>()?,
         ),
         _ => None,
     };
@@ -501,7 +505,7 @@ fn version_refs(
     row: &PgRow,
     changes: &str,
     versions: &str,
-) -> Result<Vec<VersionRef>, LedgerError> {
+) -> Result<BTreeSet<VersionRef>, LedgerError> {
     Ok(counts(row, changes)?
         .into_iter()
         .zip(counts(row, versions)?)
@@ -509,7 +513,7 @@ fn version_refs(
         .collect())
 }
 
-fn move_from(row: &PgRow, filled: Vec<Filled>) -> Result<Recorded<MoveRecord>, LedgerError> {
+fn move_from(row: &PgRow, filled: Filled) -> Result<Recorded<MoveRecord>, LedgerError> {
     let previous = get::<Option<Vec<u8>>>(row, "previous")?
         .map(|bytes| digest_bytes("previous", bytes))
         .transpose()?;
@@ -534,7 +538,7 @@ fn move_from(row: &PgRow, filled: Vec<Filled>) -> Result<Recorded<MoveRecord>, L
                 count,
             })
         })
-        .collect::<Result<Vec<_>, LedgerError>>()?;
+        .collect::<Result<BTreeSet<_>, LedgerError>>()?;
     Ok(Recorded {
         record: MoveRecord {
             term: count(row, "term")?,
@@ -881,7 +885,7 @@ impl PostgresLedger {
         repository: Count,
         reference: &Text,
         after: Count,
-    ) -> Result<Vec<(Count, Filled)>, LedgerError> {
+    ) -> Result<Vec<(Count, Text, BTreeSet<RecordDigest>)>, LedgerError> {
         let rows: Vec<(i64, Vec<u8>, Vec<Vec<u8>>)> = self
             .statements
             .query_as(
@@ -899,13 +903,11 @@ impl PostgresLedger {
             .map(|(position, requirement, statements)| {
                 Ok((
                     Count::try_from(position).map_err(backend)?,
-                    Filled {
-                        requirement: Text::new(requirement),
-                        statements: statements
-                            .into_iter()
-                            .map(|bytes| digest_bytes("statements", bytes))
-                            .collect::<Result<_, _>>()?,
-                    },
+                    Text::new(requirement),
+                    statements
+                        .into_iter()
+                        .map(|bytes| digest_bytes("statements", bytes))
+                        .collect::<Result<_, _>>()?,
                 ))
             })
             .collect()
@@ -937,6 +939,7 @@ impl Ledger for PostgresLedger {
         attempt: Option<Attempt>,
         change: NewChange,
     ) -> Result<Recorded<ChangeRecord>, LedgerError> {
+        change.spelled()?;
         let (mut transaction, term) = self.begin(change.header.at).await?;
         if let Some(done) = self
             .claim(
@@ -986,6 +989,7 @@ impl Ledger for PostgresLedger {
         attempt: Option<Attempt>,
         version: NewVersion,
     ) -> Result<Recorded<VersionRecord>, LedgerError> {
+        version.spelled()?;
         let (mut transaction, term) = self.begin(version.header.at).await?;
         if let Some(done) = self
             .claim(
@@ -1131,6 +1135,7 @@ impl Ledger for PostgresLedger {
         statement: NewStatement,
         bodies: Vec<Body>,
     ) -> Result<Recorded<StatementRecord>, LedgerError> {
+        statement.spelled()?;
         if !named_exactly(&[statement.body, statement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
@@ -1259,7 +1264,7 @@ impl Ledger for PostgresLedger {
         .bind(about_change)
         .bind(about_id)
         .bind(given.kind.as_str().to_owned())
-        .bind(given.content.conclusion.as_ref().map(Word::to_string))
+        .bind(given.content.conclusion.as_ref().map(Spelled::to_string))
         .bind(given.replaces.map(|id| id.to_string()))
         .bind(given.body.map(|body| body.to_string()))
         .bind(given.used.map(|used| used.to_string()))
@@ -1295,6 +1300,7 @@ impl Ledger for PostgresLedger {
         attempt: Option<Attempt>,
         session: NewSession,
     ) -> Result<Recorded<SessionRecord>, LedgerError> {
+        session.spelled()?;
         let (mut transaction, term) = self.begin(session.header.at).await?;
         if let Some(done) = self
             .claim(
@@ -1386,6 +1392,7 @@ impl Ledger for PostgresLedger {
         movement: NewMove,
         bodies: Vec<Body>,
     ) -> Result<Recorded<MoveRecord>, LedgerError> {
+        movement.spelled()?;
         if !named_exactly(&[movement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
@@ -1406,8 +1413,8 @@ impl Ledger for PostgresLedger {
                 .filled(movement.header.repository, &movement.reference, before)
                 .await?
                 .into_iter()
-                .filter(|(at, _)| *at == position)
-                .map(|(_, filled)| filled)
+                .filter(|(at, _, _)| *at == position)
+                .map(|(_, requirement, statements)| (requirement, statements))
                 .collect();
             return move_from(&row, filled);
         }
@@ -1516,10 +1523,10 @@ impl Ledger for PostgresLedger {
                 who_values(28)
             ),
         );
-        let changes = |refs: &[VersionRef]| -> Vec<i64> {
+        let changes = |refs: &BTreeSet<VersionRef>| -> Vec<i64> {
             refs.iter().map(|at| i64::from(at.change)).collect()
         };
-        let versions = |refs: &[VersionRef]| -> Vec<i64> {
+        let versions = |refs: &BTreeSet<VersionRef>| -> Vec<i64> {
             refs.iter().map(|at| i64::from(at.version)).collect()
         };
         let query = bind_base(
@@ -1600,7 +1607,7 @@ impl Ledger for PostgresLedger {
             .execute(&mut *transaction)
             .await
             .map_err(backend)?;
-        for (ordinal, filled) in given.filled.iter().enumerate() {
+        for (ordinal, (requirement, statements)) in given.filled.iter().enumerate() {
             self.statements
                 .query(
                     "insert into ledger.move_filled \
@@ -1611,10 +1618,9 @@ impl Ledger for PostgresLedger {
                 .bind(reference.clone())
                 .bind(i64::from(position))
                 .bind(i32::try_from(ordinal).map_err(backend)?)
-                .bind(filled.requirement.as_bytes().to_vec())
+                .bind(requirement.as_bytes().to_vec())
                 .bind(
-                    filled
-                        .statements
+                    statements
                         .iter()
                         .map(|digest| digest.bytes().to_vec())
                         .collect::<Vec<_>>(),
@@ -1639,6 +1645,7 @@ impl Ledger for PostgresLedger {
         &self,
         removal: NewRemoval,
     ) -> Result<Recorded<RemovalRecord>, LedgerError> {
+        removal.spelled()?;
         let (mut transaction, term) = self.begin(removal.header.at).await?;
         let kept: Option<bool> = self
             .statements
@@ -1702,6 +1709,7 @@ impl Ledger for PostgresLedger {
         &self,
         takeover: NewTakeover,
     ) -> Result<Recorded<TakeoverRecord>, LedgerError> {
+        takeover.spelled()?;
         self.take_over(takeover, false).await?.ok_or_else(|| {
             LedgerError::Backend("the operator's takeover was not recorded".to_owned())
         })
@@ -1794,15 +1802,15 @@ impl Ledger for PostgresLedger {
         rows.iter()
             .map(|row| {
                 let position = count(row, "position")?;
-                let mut own = Vec::new();
-                while let Some((at, _)) = filled.peek() {
+                let mut own = Filled::new();
+                while let Some((at, _, _)) = filled.peek() {
                     if *at > position {
                         break;
                     }
-                    if let Some((at, one)) = filled.next()
+                    if let Some((at, requirement, statements)) = filled.next()
                         && at == position
                     {
-                        own.push(one);
+                        own.insert(requirement, statements);
                     }
                 }
                 move_from(row, own)

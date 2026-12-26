@@ -17,6 +17,7 @@ adapter-filesystem = { path = "../adapter-filesystem" }
 adapter-garam = { path = "../adapter-garam", optional = true }
 adapter-http = { path = "../adapter-http" }
 adapter-introspection = { path = "../adapter-introspection" }
+adapter-jwt = { path = "../adapter-jwt" }
 adapter-oci-layout = { path = "../adapter-oci-layout" }
 adapter-oidc = { path = "../adapter-oidc" }
 adapter-openbao = { path = "../adapter-openbao" }

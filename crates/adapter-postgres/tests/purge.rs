@@ -84,11 +84,14 @@ async fn removing_a_claimed_import_frees_its_name() {
     while purge.remove_rows(id, token).await.unwrap() > 0 {}
     purge.remove_repository(id, token).await.unwrap();
 
-    harness
+    let again = harness
         .directory
         .create_hidden_repository(&organisation, &name)
         .await
         .unwrap();
+    // The name's next repository is told apart from the purged one by its identifier, which a
+    // job identity token's `sub` carries (ADR 0122).
+    assert_ne!(again, id);
 }
 
 /// A row in every table that names the repository `id` of `acme`, `$r` standing for the id. The

@@ -1,6 +1,6 @@
 # ADR 0094: The server issues a check job an identity token with fixed claims, signed through the signer of ADR 0068
 
-> Status: accepted
+> Status: accepted; the form of `sub` superseded by ADR-0122
 > Date: 2026-12-20
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

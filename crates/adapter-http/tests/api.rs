@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adapter_memory::MemoryIdentityTokenIssuance;
 use app::domain::access::principal::PrincipalId;
 use app::domain::source::address::Address;
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
@@ -876,6 +877,7 @@ async fn documents_every_route_and_routes_every_documented_operation() {
         .chain(adapter_http::METRICS_ROUTES)
         .chain(adapter_http::JWKS_ROUTES)
         .chain(adapter_http::REGISTRY_JWKS_ROUTES)
+        .chain(adapter_http::JOB_KEYS_ROUTES)
         .flat_map(|(path, methods)| {
             methods.iter().map(|method| {
                 let path = path
@@ -906,8 +908,8 @@ async fn documents_every_route_and_routes_every_documented_operation() {
             assert_eq!(scrape("/metrics").await.0, StatusCode::OK);
             continue;
         }
-        if uri == "/.well-known/jwks.json" || uri == "/registry/jwks.json" {
-            // Its router holds a signer, not the API: the JWKS tests read it.
+        if uri.starts_with("/.well-known/") || uri == "/registry/jwks.json" {
+            // Their routers hold a signer, not the API: the JWKS tests read them.
             continue;
         }
         let probe = uri == "/healthz" || uri == "/readyz";
@@ -2618,6 +2620,64 @@ async fn refuses_job_secrets_to_a_principal_without_the_secrets_action() {
     grant_whole(&api, &ada, "bob", "secrets").await;
     let set = api.put(&uri, &bob, json!({"value": "v"})).await;
     assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+}
+
+#[tokio::test]
+async fn issues_a_check_job_its_identity_token_uncached_and_refuses_a_run() {
+    let issuance = Arc::new(MemoryIdentityTokenIssuance::default());
+    let api = Api::issuing_identity_tokens(Arc::clone(&issuance), "sts.example.com");
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let issued = api
+        .get(&format!("/v1/job/{id}/identity-token"), &token)
+        .await;
+    assert_eq!(issued.status, StatusCode::OK, "{}", issued.body);
+    assert_eq!(issued.cache_control, "no-store");
+    let claims = issuance
+        .carried_by(issued.body["token"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        (claims.job.value(), claims.audience.as_str(), claims.trusted),
+        (id, "sts.example.com", true)
+    );
+
+    api.stage(&ada, "acme", "work", "src/b.txt", "b\n").await;
+    let started = api
+        .post(
+            &format!("{RUNS}/drafts/work/runs"),
+            &ada,
+            json!({"command": "make"}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let bot = register_runner(&api, &ada, "bot", &[]).await;
+    let (run, run_token) = claim_with_token(&api, &bot).await;
+    let refused = api
+        .get(&format!("/v1/job/{run}/identity-token"), &run_token)
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.content_type, PROBLEM);
+}
+
+#[tokio::test]
+async fn answers_404_for_an_identity_token_where_none_is_issued() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    landed_with_a_check(&api, &ada).await;
+    let runner = register_runner(&api, &ada, "r1", &["linux"]).await;
+    let (id, token) = claim_with_token(&api, &runner).await;
+
+    let refused = api
+        .get(&format!("/v1/job/{id}/identity-token"), &token)
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    assert_eq!(refused.content_type, PROBLEM);
+    // The control: the same claim's token is taken by the job API.
+    let described = api.get(&format!("/v1/job/{id}"), &token).await;
+    assert_eq!(described.status, StatusCode::OK, "{}", described.body);
 }
 
 #[tokio::test]

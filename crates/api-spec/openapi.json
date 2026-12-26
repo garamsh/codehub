@@ -7524,6 +7524,76 @@
           }
         }
       }
+    },
+    "/.well-known/job-jwks.json": {
+      "get": {
+        "summary": "The public keys codehub signs job identity tokens with, as a JWK Set (RFC 7517): the newest two versions of the job token key, each named by its RFC 7638 thumbprint, apart from the keys of /.well-known/jwks.json. Needs no token; it is outside /v1, served by the api and all roles only where a key signs job identity tokens and answering 404 elsewhere, and may be cached for the max-age of its Cache-Control (ADR 0068, ADR 0122).",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JwkSet"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "summary": "The OpenID discovery document of the job identity token's issuer, the server's URL: its `issuer`, its `jwks_uri` naming /.well-known/job-jwks.json, the algorithms of the keys published now and the claims a token carries. Needs no token; it is outside /v1, served by the api and all roles only where a key signs job identity tokens and answering 404 elsewhere, and may be cached for the max-age of its Cache-Control (ADR 0122).",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "headers": {
+              "Cache-Control": {
+                "description": "public, max-age=300",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenIdConfiguration"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No key has been read yet and none can be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10131,6 +10201,55 @@
             },
             "minProperties": 1,
             "maxProperties": 1
+          }
+        }
+      },
+      "OpenIdConfiguration": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "jwks_uri",
+          "response_types_supported",
+          "subject_types_supported",
+          "id_token_signing_alg_values_supported",
+          "claims_supported"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The job identity token's `iss`, the server's URL."
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "The issuer followed by /.well-known/job-jwks.json."
+          },
+          "response_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`id_token`."
+          },
+          "subject_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`public`."
+          },
+          "id_token_signing_alg_values_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The algorithms of the keys published now: `RS256`, `ES256` or both."
+          },
+          "claims_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The claims a job identity token carries (ADR 0094)."
           }
         }
       }
