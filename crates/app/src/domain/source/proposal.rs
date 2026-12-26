@@ -55,4 +55,11 @@ mod tests {
             Err(RefNameError::InvalidByte(b' '))
         );
     }
+
+    #[test]
+    fn a_proposal_name_reads_back_as_written() {
+        let name: ProposalName = "fix/login".parse().unwrap();
+
+        assert_eq!(name.as_str(), "fix/login");
+    }
 }
