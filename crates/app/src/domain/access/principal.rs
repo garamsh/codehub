@@ -33,9 +33,9 @@ impl PrincipalId {
             d,
             e,
             f,
-            0x70 | (r0 & 0x0f),
+            0x70 + r0 % 0x10,
             r1,
-            0x80 | (r2 & 0x3f),
+            0x80 + r2 % 0x40,
             r3,
             r4,
             r5,
@@ -78,22 +78,21 @@ impl FromStr for PrincipalId {
         if text.len() != 36 {
             return Err(InvalidPrincipalId::Form);
         }
-        let mut digits = Vec::with_capacity(32);
+        let mut digits = String::with_capacity(32);
         for (position, character) in text.chars().enumerate() {
             if HYPHENS.contains(&position) {
                 if character != '-' {
                     return Err(InvalidPrincipalId::Form);
                 }
+            } else if character.is_ascii_hexdigit() {
+                digits.push(character);
             } else {
-                let digit = character.to_digit(16).ok_or(InvalidPrincipalId::Form)?;
-                digits.push(u8::try_from(digit).map_err(|_| InvalidPrincipalId::Form)?);
+                return Err(InvalidPrincipalId::Form);
             }
         }
-        let mut bytes = [0; 16];
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (high << 4) | low;
-        }
+        let bytes = u128::from_str_radix(&digits, 16)
+            .map_err(|_| InvalidPrincipalId::Form)?
+            .to_be_bytes();
         let [_, _, _, _, _, _, six, _, eight, ..] = bytes;
         if six >> 4 != 7 || eight >> 6 != 0b10 {
             return Err(InvalidPrincipalId::Version);
