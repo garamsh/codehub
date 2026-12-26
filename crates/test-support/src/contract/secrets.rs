@@ -9,8 +9,8 @@ use crate::contract::access::Admin;
 use crate::contract::runner_deployment::{
     RunnerDeployment, check, land_checks, organisation, runner,
 };
-use crate::contract::{Deployment, draft};
-use app::domain::access::principal::{Caller, Principal};
+use crate::contract::{Deployment, draft, scoped_bot};
+use app::domain::access::principal::Caller;
 use app::domain::checks::check::Command;
 use app::domain::checks::secret::{
     REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, SECRET_VALUE_LIMIT, SecretName,
@@ -207,45 +207,52 @@ pub async fn a_repository_holds_secrets_within_its_limits<H: RunnerDeployment>()
         .unwrap();
 }
 
-/// A decision point that counts every question asked of it and answers as `inner` does.
+/// A decision point that counts the questions of `secrets` asked of it and answers as `inner`
+/// does.
 struct CountsQuestions {
     inner: Arc<dyn AuthorisationDecision>,
     asked: AtomicU32,
+}
+
+impl CountsQuestions {
+    fn count(&self, action: Action) {
+        if action == Action::Secrets {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl AuthorisationDecision for CountsQuestions {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.count(action);
         self.inner.decide(subject, action, resource).await
     }
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.count(action);
         self.inner.decide_all(subject, action, resources).await
     }
 }
 
-/// A bot acting for a holder of `secrets` lists, sets and removes no secret, refused before the
-/// decision point is asked: until a bot token's scopes are checked (issue #474), the decision
-/// point would answer for its principal's grants. The principal itself is let through.
-pub async fn a_bot_administers_no_secrets_and_the_decision_point_is_not_asked<
-    H: RunnerDeployment,
->() {
+/// A bot acting for a holder of `secrets` lists, sets and removes no secret where its token's
+/// scope does not name `codehub:repo.secrets`, denied before the decision point is asked of
+/// `secrets` (ADR 0102); the same bot whose scope names it is let through.
+pub async fn a_bot_administers_secrets_only_where_its_scope_names_them<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await.id;
-    let bot = harness.bot("ada", "deployer").await;
+    let reader = scoped_bot(&ada, "codehub:repo.read");
     let counted = Arc::new(CountsQuestions {
         inner: harness.authorisation().clone(),
         asked: AtomicU32::new(0),
@@ -256,26 +263,32 @@ pub async fn a_bot_administers_no_secrets_and_the_decision_point_is_not_asked<
         ..harness.assembly()
     }
     .secrets(harness.vault());
+    let denied = SecretsError::Access(AccessError::Denied(Action::Secrets));
 
     assert_eq!(
-        port.set(&bot, repo, &name("TOKEN"), value("v")).await,
-        Err(SecretsError::Acting)
+        port.set(&reader, repo, &name("TOKEN"), value("v")).await,
+        Err(denied.clone())
     );
     assert_eq!(
-        port.list(&bot, repo).await.map(|names| names.len()),
-        Err(SecretsError::Acting)
+        port.list(&reader, repo).await.map(|names| names.len()),
+        Err(denied.clone())
     );
     assert_eq!(
-        port.remove(&bot, repo, &name("TOKEN")).await,
-        Err(SecretsError::Acting)
+        port.remove(&reader, repo, &name("TOKEN")).await,
+        Err(denied)
     );
     assert_eq!(counted.asked.load(Ordering::SeqCst), 0);
     assert!(harness.job_secrets().names(repo).await.unwrap().is_empty());
 
-    port.set(&ada, repo, &name("TOKEN"), value("v"))
+    let administrator = scoped_bot(&ada, "codehub:repo.read codehub:repo.secrets");
+    port.set(&administrator, repo, &name("TOKEN"), value("v"))
         .await
         .unwrap();
     assert!(counted.asked.load(Ordering::SeqCst) > 0);
+    assert_eq!(
+        port.list(&administrator, repo).await.unwrap(),
+        [name("TOKEN")]
+    );
 }
 
 /// With no key configured a secret cannot be set, and one already kept can still be removed.

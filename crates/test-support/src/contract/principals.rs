@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::access::spiffe::SpiffeId;
 use app::domain::tenancy::name::OrganisationName;
@@ -55,11 +56,11 @@ pub async fn a_second_identity_linked_to_a_principal_authenticates_as_it<H: Depl
 
     harness.principals().link(id, &elsewhere).await.unwrap();
 
-    let credential = "token-ada-elsewhere".parse().unwrap();
+    let credential: Credential = "token-ada-elsewhere".parse().unwrap();
     harness.identity().register(&credential, elsewhere.clone());
     let linked = harness
         .authentication()
-        .authenticate(&credential)
+        .authenticate(&Presentation::bearer(credential))
         .await
         .unwrap();
     assert_eq!(linked.principal().id(), id);
@@ -503,11 +504,14 @@ pub async fn a_bearer_token_issued_by_a_trust_domain_is_refused<H: Deployment>()
         ("token-spiffe-upper", "SPIFFE://example.org"),
     ] {
         let identity = Identity::new(issuer, "spiffe://example.org/runner/linux").unwrap();
-        let credential = credential.parse().unwrap();
+        let credential: Credential = credential.parse().unwrap();
         harness.identity().register(&credential, identity.clone());
         assert!(
             matches!(
-                harness.authentication().authenticate(&credential).await,
+                harness
+                    .authentication()
+                    .authenticate(&Presentation::bearer(credential))
+                    .await,
                 Err(AuthenticationError::Identity(IdentityError::Rejected))
             ),
             "{issuer}"
@@ -520,11 +524,11 @@ pub async fn a_bearer_token_issued_by_a_trust_domain_is_refused<H: Deployment>()
     }
     // The control: the same subject from another issuer authenticates.
     let identity = Identity::new("https://id.test", "spiffe://example.org/runner/linux").unwrap();
-    let credential = "token-https".parse().unwrap();
+    let credential: Credential = "token-https".parse().unwrap();
     harness.identity().register(&credential, identity.clone());
     let caller = harness
         .authentication()
-        .authenticate(&credential)
+        .authenticate(&Presentation::bearer(credential))
         .await
         .unwrap();
     assert_eq!(caller.principal().identity(), &identity);

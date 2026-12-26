@@ -27,6 +27,11 @@ async fn an_unreadable_checks_file_gives_one_failed_blocking_job() {
 }
 
 #[tokio::test]
+async fn a_bot_acting_for_a_runner_claims_and_reports_no_job() {
+    checks::a_bot_acting_for_a_runner_claims_and_reports_no_job::<Harness>().await;
+}
+
+#[tokio::test]
 async fn last_green_moves_once_every_blocking_check_passed() {
     checks::last_green_moves_once_every_blocking_check_passed::<Harness>().await;
 }

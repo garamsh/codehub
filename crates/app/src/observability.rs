@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 use crate::domain::access::credential::Credential;
-use crate::domain::access::principal::Principal;
+use crate::domain::access::principal::Caller;
 use crate::domain::source::address::Address;
 use crate::domain::tenancy::repository::RepositoryId;
 use crate::port::driven::access::authorisation_decision::{
@@ -137,7 +137,7 @@ impl<T> Observed<T> {
 impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
     async fn decide(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
@@ -152,7 +152,7 @@ impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
 
     async fn decide_all(
         &self,
-        subject: &Principal,
+        subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {

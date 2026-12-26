@@ -446,13 +446,7 @@ impl<P> SourceControlService<P> {
         caller: &Caller,
         repository: RepositoryId,
     ) -> Result<(OrganisationName, RepositoryName), AccessError> {
-        readable_repository(
-            &*self.directory,
-            &*self.authorisation,
-            caller.principal(),
-            repository,
-        )
-        .await
+        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await
     }
 
     /// Requires `access` for `caller` on `path` in `repository`.
@@ -466,7 +460,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -488,7 +482,7 @@ impl<P> SourceControlService<P> {
         require_draft_paths(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -512,7 +506,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -531,7 +525,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::Release,
             &Resource::Repository {
                 organisation,
@@ -552,7 +546,7 @@ impl<P> SourceControlService<P> {
         let (organisation, name) = self.names(caller, repository).await?;
         require(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             Action::Propose,
             &Resource::Repository {
                 organisation: organisation.clone(),
@@ -595,7 +589,7 @@ impl<P> SourceControlService<P> {
             .map_err(WorkspaceError::from)?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             organisation,
             name,
             repository,
@@ -631,7 +625,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -703,7 +697,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation: organisation.clone(),
                 name: name.clone(),
@@ -752,7 +746,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -778,7 +772,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         require_drafting(
             &*self.authorisation,
             self.proposers_draft,
-            caller.principal(),
+            caller,
             &Resource::Repository {
                 organisation,
                 name,
@@ -897,7 +891,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         changed.retain(|one| path.is_none_or(|wanted| one.path == wanted));
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -926,7 +920,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .map_err(ListFilesError::from)?;
         let readable = allowed_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -973,7 +967,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             .map_err(LandError::from)?;
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -1116,7 +1110,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         let mut releases = releases.map_err(ReleaseError::from)?;
         let readable = allowed_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &name,
             repository,
@@ -1188,7 +1182,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         // puts forward.
         require_paths(
             &*self.authorisation,
-            caller.principal(),
+            caller,
             &organisation,
             &repository_name,
             repository,

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adapter_garam::GrnAuthorisationDecision;
-use app::domain::access::principal::{Identity, Principal, PrincipalId};
+use app::domain::access::actor::{Act, ActEntry};
+use app::domain::access::principal::{Caller, Identity, Principal, PrincipalId};
 use app::domain::source::path::{Component, Path};
 use app::domain::tenancy::name::{OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -59,11 +60,11 @@ fn path(organisation_name: &str, name: &str, path: &str) -> Resource {
 /// A principal known by the identity `subject` of `issuer`. Its id is fixed: the adapter sends the
 /// identity and never the id.
 #[cfg(test)]
-fn principal_of(issuer: &str, subject: &str) -> Principal {
-    Principal::new(
+fn principal_of(issuer: &str, subject: &str) -> Caller {
+    Caller::from(Principal::new(
         PrincipalId::new_v7(1, [0; 10]),
         Identity::new(issuer, subject).unwrap(),
-    )
+    ))
 }
 
 /// A token client for `token_endpoint` that authenticates as `client_id` with `secret`.
@@ -205,7 +206,7 @@ fn host_of(request: &str) -> String {
 }
 
 #[cfg(test)]
-fn user() -> Principal {
+fn user() -> Caller {
     principal_of("https://issuer.example", "user-1")
 }
 
@@ -1125,6 +1126,66 @@ async fn names_a_bot_by_its_grn_alone_in_every_action_of_the_grn_profile() {
             .collect();
         assert_eq!(keys, HashSet::from(["subject", "action", "resource"]));
     }
+}
+
+/// `user-1` with the bot `grn:acme/iam/bot/b`, of the issuer `https://login.example`, acting for
+/// it.
+#[cfg(test)]
+fn users_bot() -> Caller {
+    let act = Act::from_entries(
+        "https://issuer.example",
+        [ActEntry {
+            issuer: Some("https://login.example"),
+            subject: "grn:acme/iam/bot/b",
+        }],
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    Caller::acting(user().principal().clone(), act)
+}
+
+#[tokio::test]
+async fn sends_a_bots_call_for_its_owner_with_the_bot_as_context_actor_beside_the_path() {
+    let fixture = fixture(&ec_key(), Options::default()).await;
+    let actor = json!({
+        "type": "bot",
+        "id": "grn:acme/iam/bot/b",
+        "properties": {"iss": "https://login.example"},
+    });
+
+    for caller in [users_bot(), user()] {
+        fixture
+            .adapter
+            .decide(&caller, Action::Read, &path("acme", "app", "docs/a"))
+            .await
+            .unwrap();
+        fixture
+            .adapter
+            .decide(&caller, Action::Run, &repository("acme", "app"))
+            .await
+            .unwrap();
+    }
+
+    let sent: Vec<Value> = fixture
+        .stub
+        .requests_to("/access/v1/evaluation")
+        .iter()
+        .map(|request| body_of(request))
+        .collect();
+    assert_eq!(sent.len(), 4);
+    for body in &sent {
+        assert_eq!(body["subject"], json!({"type": "grn", "id": "user-1"}));
+    }
+    assert_eq!(
+        sent[0]["context"],
+        json!({"path": "docs/a", "actor": actor})
+    );
+    assert_eq!(sent[1]["context"], json!({"actor": actor}));
+    // The control: the owner's own calls carry the path alone, and no context without one.
+    assert_eq!(sent[2]["context"], json!({"path": "docs/a"}));
+    assert!(sent[3].get("context").is_none(), "{}", sent[3]);
 }
 
 /// A path whose second component is not valid UTF-8.

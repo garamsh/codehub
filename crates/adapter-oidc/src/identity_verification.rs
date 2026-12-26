@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use app::domain::access::actor::{Act, ActEntry};
 use app::domain::access::credential::Credential;
+use app::domain::access::delegation::{Binding, Scope, TokenTerms};
 use app::domain::access::principal::Identity;
 use app::port::driven::access::identity_verification::{
     IdentityError, IdentityVerification, Verified,
@@ -27,6 +28,7 @@ const LEEWAY_SECONDS: u64 = 60;
 pub struct OidcIdentityVerification {
     http: reqwest::Client,
     issuer: String,
+    audience: String,
     validation: Validation,
     min_refetch_interval: Duration,
     keys: Arc<Mutex<Keys>>,
@@ -69,6 +71,20 @@ struct Claims {
     /// The workspace or run the token was obtained for, recorded where it is a string.
     #[serde(default)]
     bot_run: Option<Value>,
+    /// The audiences, read to tell codehub's one audience from several (ADR 0102); `Validation`
+    /// has checked that codehub's is among them.
+    #[serde(default)]
+    aud: Option<Value>,
+    #[serde(default)]
+    iat: Option<Value>,
+    #[serde(default)]
+    exp: Option<Value>,
+    #[serde(default)]
+    scope: Option<Value>,
+    /// The key the token is bound to (RFC 7800), read whatever its shape so that a malformed one
+    /// is refused rather than taken for none.
+    #[serde(default, deserialize_with = "present")]
+    cnf: Option<Value>,
 }
 
 /// A claim that is present, `null` included, as `Some`; an absent one takes the default, `None`.
@@ -82,6 +98,36 @@ fn text(claim: Option<Value>) -> Option<String> {
         Some(Value::String(text)) => Some(text),
         _ => None,
     }
+}
+
+/// The key `cnf` binds a token to: a string `jkt` (RFC 9449) or a string `x5t#S256` (RFC 8705),
+/// one and not both. Anything else is a `cnf` no request can prove, and its token is rejected.
+fn binding(cnf: &Value) -> Result<Binding, IdentityError> {
+    let object = cnf.as_object().ok_or(IdentityError::Rejected)?;
+    let key = object.get("jkt");
+    let certificate = object.get("x5t#S256");
+    if let (Some(Value::String(thumbprint)), None) = (key, certificate) {
+        return Ok(Binding::Key(thumbprint.clone()));
+    }
+    if let (None, Some(Value::String(thumbprint))) = (key, certificate) {
+        return Ok(Binding::Certificate(thumbprint.clone()));
+    }
+    Err(IdentityError::Rejected)
+}
+
+/// What `claims` say of the token's audience, life, scope and binding.
+fn terms(claims: &Claims, audience: &str) -> Result<TokenTerms, IdentityError> {
+    Ok(TokenTerms {
+        sole_audience: claims.aud.as_ref().and_then(Value::as_str) == Some(audience),
+        issued_at: claims.iat.as_ref().and_then(Value::as_u64),
+        expires_at: claims.exp.as_ref().and_then(Value::as_u64),
+        scope: claims
+            .scope
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(Scope::parse),
+        binding: claims.cnf.as_ref().map(binding).transpose()?,
+    })
 }
 
 /// The `act` objects of `act`, outermost first: each an object with a string `sub` and, where it
@@ -132,6 +178,7 @@ impl OidcIdentityVerification {
         Ok(Self {
             http,
             issuer: issuer.to_owned(),
+            audience: audience.to_owned(),
             validation,
             min_refetch_interval,
             keys: Arc::default(),
@@ -246,6 +293,7 @@ impl IdentityVerification for OidcIdentityVerification {
             .claims;
         let identity =
             Identity::new(&claims.iss, &claims.sub).map_err(|_| IdentityError::Rejected)?;
+        let token_terms = terms(&claims, &self.audience)?;
         let act = match &claims.act {
             None => None,
             Some(act) => Act::from_entries(
@@ -254,9 +302,20 @@ impl IdentityVerification for OidcIdentityVerification {
                 text(claims.client_id),
                 text(claims.bot_run),
             )
-            .map_err(|_| IdentityError::Rejected)?,
+            .map_err(|_| IdentityError::Rejected)?
+            .map(|act| {
+                token_terms
+                    .delegation()
+                    .map(|delegation| act.delegated(delegation))
+                    .map_err(|_| IdentityError::Rejected)
+            })
+            .transpose()?,
         };
-        Ok(Verified { identity, act })
+        Ok(Verified {
+            identity,
+            act,
+            binding: token_terms.binding,
+        })
     }
 }
 

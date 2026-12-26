@@ -1266,6 +1266,9 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
             owed,
         )
     });
+    // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
+    // proof names (ADR 0102).
+    let public_url = npm.as_ref().map(|registry| registry.public_url.clone());
     let vault = JobSecretVault {
         store: Arc::new(PostgresJobSecrets::new(&database)),
         sealer,
@@ -1301,6 +1304,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }),
         limits: overload.limits(rate_allowance),
         npm,
+        public_url,
     };
     let mtls = match runner_mtls {
         Some(options) => mtls::bind(options).await?,

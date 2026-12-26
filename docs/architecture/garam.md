@@ -17,13 +17,13 @@ What codehub holds of garam: the AuthZEN `grn` profile that speaks garam's contr
 ## Built
 
 - **The adapter** `crates/adapter-garam`: the decision port in the `grn` profile (`src/authorisation_decision.rs`, `GrnAuthorisationDecision`) and the directory changes (`src/directory_changes.rs`, `GaramDirectoryChanges`), tested against stand-ins that speak garam's contract (`tests/authorisation_decision.rs`, `tests/directory_changes.rs`).
+- **`context.actor` on a bot's call in the `grn` profile** (ADR 0102), beside `context.path` where a path is sent (`crates/adapter-garam/src/authorisation_decision.rs`), with the rest of ADR 0102's checks in `access.md`.
 - **The shared AuthZEN client** `crates/authzen-client`, used by `crates/adapter-authzen` for the plain profile and by `crates/adapter-garam` for the `grn` profile, over the token client of `crates/oauth-client`.
 - **The feature** `garam` in `crates/codehub/Cargo.toml`, the composition in `crates/codehub/src/lib.rs` (`grn_decider`, `garam_changes`), and `make without-garam`, part of `make ci`, which builds codehub without it and runs its unit tests there.
 - **The run against garam itself**: `make e2e-garam` (`e2e/tests/garam.rs`) runs codehub with garam as its OIDC issuer and decision point, from garam's published images (`compose.garam.yaml`), in the `garam-e2e` workflow.
 
 ## Decided, not built
 
-- **`context.actor` on a bot's call in the `grn` profile** (ADR 0102), with the rest of ADR 0102's checks in `access.md`.
 - **garam's answers kept for up to 60 seconds** (ADR 0117), each for one principal, action, resource and whole context, `path` and `actor` included. codehub goes on that long for what was just asked; a landing on other paths asks garam each time. Access taken away works for up to 60 seconds after garam's policy service has the change, and how long a change takes to get there is garam's. garam sends no list of grants, since its policies do not reduce to one; a notice that an organisation's permissions changed has a place.
 
 ## Rationale
