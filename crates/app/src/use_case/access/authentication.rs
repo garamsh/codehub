@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::domain::access::actor::Act;
 use crate::domain::access::credential::Credential;
 use crate::domain::access::principal::{Caller, PRINCIPAL_ID_RANDOM_BYTES, Principal, PrincipalId};
-use crate::port::driven::access::identity_verification::{IdentityVerification, Verified};
+use crate::domain::access::spiffe::{SpiffeId, is_trust_domain_issuer};
+use crate::port::driven::access::identity_verification::{
+    IdentityError, IdentityVerification, Verified,
+};
 use crate::port::driven::access::principal_directory::PrincipalDirectory;
 use crate::port::driving::access::authentication::{Authentication, AuthenticationError};
 
@@ -34,7 +37,11 @@ impl AuthenticationService {
 }
 
 /// A new principal's id, issued now.
-fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
+///
+/// # Errors
+///
+/// [`AuthenticationError::Entropy`] where the system's random number generator fails.
+pub(crate) fn new_principal_id() -> Result<PrincipalId, AuthenticationError> {
     let mut random = [0; PRINCIPAL_ID_RANDOM_BYTES];
     aws_lc_rs::rand::fill(&mut random).map_err(|_| AuthenticationError::Entropy)?;
     // A clock set before 1970 issues ids at the epoch; ids stay unique by their random bits.
@@ -67,6 +74,9 @@ fn audit_act(id: PrincipalId, act: &Act) {
 impl Authentication for AuthenticationService {
     async fn authenticate(&self, credential: &Credential) -> Result<Caller, AuthenticationError> {
         let Verified { identity, act } = self.identity.verify(credential).await?;
+        if is_trust_domain_issuer(identity.issuer()) {
+            return Err(AuthenticationError::Identity(IdentityError::Rejected));
+        }
         let id = self
             .principals
             .resolve(&identity, new_principal_id()?)
@@ -75,5 +85,18 @@ impl Authentication for AuthenticationService {
             audit_act(id, act);
         }
         Ok(Caller::new(Principal::new(id, identity), act))
+    }
+
+    async fn authenticate_workload(&self, id: &SpiffeId) -> Result<Caller, AuthenticationError> {
+        let identity = id.identity();
+        let principal = self
+            .principals
+            .find(identity)
+            .await?
+            .ok_or(AuthenticationError::Identity(IdentityError::Rejected))?;
+        Ok(Caller::new(
+            Principal::new(principal, identity.clone()),
+            None,
+        ))
     }
 }

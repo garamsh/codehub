@@ -97,9 +97,24 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_not_printed() {
+    fn a_hash_matches_only_one_with_every_byte_the_same() {
+        let hash = JobTokenHash::new([0; 32]);
+        let mut first_and_last = [0; 32];
+        first_and_last[0] = 1;
+        first_and_last[31] = 1;
+
+        assert!(hash.matches(&JobTokenHash::new([0; 32])));
+        // Two bytes that differ alike cancel out under XOR; one different byte is the last compared.
+        assert!(!hash.matches(&JobTokenHash::new(first_and_last)));
+        let mut last = [0; 32];
+        last[31] = 0xff;
+        assert!(!hash.matches(&JobTokenHash::new(last)));
+    }
+
+    #[test]
+    fn a_token_is_printed_redacted() {
         let token = JobToken::from_random([7; JOB_TOKEN_BYTES]);
 
-        assert!(!format!("{token:?}").contains(token.expose()));
+        assert_eq!(format!("{token:?}"), "JobToken(redacted)");
     }
 }

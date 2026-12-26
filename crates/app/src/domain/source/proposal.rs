@@ -75,4 +75,11 @@ mod tests {
         let control: ProposalName = "fix/login-1.2".parse().unwrap();
         assert_eq!(control.check_new(), Ok(()));
     }
+
+    #[test]
+    fn a_proposal_name_reads_back_as_written() {
+        let name: ProposalName = "fix/login".parse().unwrap();
+
+        assert_eq!(name.as_str(), "fix/login");
+    }
 }
