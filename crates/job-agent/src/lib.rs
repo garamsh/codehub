@@ -202,7 +202,9 @@ async fn agent(settings: &Settings, retry: Retry, stop: Stop) -> Result<u8, Stri
     }
     let result = if job.run.is_none() {
         match identity::fetch(&api).await {
-            Ok(Some(token)) => with_identity(settings, job.clone(), &api, token, http, retry, stop).await,
+            Ok(Some(token)) => {
+                with_identity(settings, job.clone(), &api, token, http, retry, stop).await
+            }
             Ok(None) => execute(settings, &job, http, retry, stop).await,
             Err(error) => {
                 eprintln!(
@@ -268,7 +270,10 @@ async fn with_identity(
         Err(error) => Err(ExecutorError::Directory(error)),
     };
     if let Err(error) = file.remove().await {
-        eprintln!("job {}: removing the identity token's file failed: {error}", job.id);
+        eprintln!(
+            "job {}: removing the identity token's file failed: {error}",
+            job.id
+        );
     }
     result
 }

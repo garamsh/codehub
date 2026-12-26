@@ -65,8 +65,8 @@ impl TryFrom<String> for IdentityToken {
         let claims = URL_SAFE_NO_PAD
             .decode(claims)
             .map_err(|_| malformed("has claims that are not base64url"))?;
-        let claims: Lifetime = serde_json::from_slice(&claims)
-            .map_err(|_| malformed("has no numeric iat and exp"))?;
+        let claims: Lifetime =
+            serde_json::from_slice(&claims).map_err(|_| malformed("has no numeric iat and exp"))?;
         let lifetime = claims
             .exp
             .checked_sub(claims.iat)
@@ -188,7 +188,10 @@ fn remove(path: &Path) -> std::io::Result<()> {
 ///
 /// The [`ApiError`] of a call that failed beyond its retries.
 pub(crate) async fn fetch(api: &JobApi) -> Result<Option<IdentityToken>, ApiError> {
-    api.identity_token().await?.map(IdentityToken::try_from).transpose()
+    api.identity_token()
+        .await?
+        .map(IdentityToken::try_from)
+        .transpose()
 }
 
 /// Writes a new token to `file` each time half the lifetime of the last one has passed, starting
@@ -226,7 +229,10 @@ mod tests {
     use super::*;
 
     fn jwt(claims: &str) -> String {
-        format!("eyJhbGciOiJSUzI1NiJ9.{}.c2ln", URL_SAFE_NO_PAD.encode(claims))
+        format!(
+            "eyJhbGciOiJSUzI1NiJ9.{}.c2ln",
+            URL_SAFE_NO_PAD.encode(claims)
+        )
     }
 
     #[test]

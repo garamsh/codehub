@@ -91,13 +91,17 @@ async fn answer(
             Some(secrets) => (StatusCode::OK, serde_json::to_vec(secrets).unwrap()),
             None => (StatusCode::NOT_FOUND, Vec::new()),
         },
-        ("GET", "/v1/job/7/identity-token") => match (stub.identity_status, stub.identity_lifetime) {
+        ("GET", "/v1/job/7/identity-token") => match (stub.identity_status, stub.identity_lifetime)
+        {
             (Some(status), _) => (status, Vec::new()),
             (None, None) => (StatusCode::NOT_FOUND, Vec::new()),
             (None, Some(lifetime)) => {
                 let token = identity_token(stub.issued.len(), lifetime);
                 stub.issued.push((token.clone(), std::time::Instant::now()));
-                (StatusCode::OK, serde_json::to_vec(&json!({"token": token})).unwrap())
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&json!({"token": token})).unwrap(),
+                )
             }
         },
         ("POST", "/v1/job/7/uploads") => {
