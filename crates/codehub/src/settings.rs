@@ -26,6 +26,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jwt_signer::TransitSettings;
 use oauth_client::PinnedCa;
 
+use crate::login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
@@ -345,6 +346,9 @@ pub enum Role {
     All(AllOptions),
     /// Export a repository as a bundle, or import one, and exit.
     Bundle(BundleOptions),
+    /// Serve the login module's OpenID Connect provider on its own address and database
+    /// connection (ADR 0108).
+    Login(LoginRoleOptions),
     /// Mark the object store as this installation's, and exit.
     Bucket(BucketOptions),
 }
@@ -483,6 +487,8 @@ pub struct MigrateOptions {
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
     pub(crate) migration: MigrationOptions,
+    #[command(flatten)]
+    pub(crate) login: LoginMigrationOptions,
 }
 
 /// The options of `all`, which is every option there is.
@@ -498,6 +504,8 @@ pub struct AllOptions {
     pub(crate) database: DatabaseOptions,
     #[command(flatten)]
     pub(crate) migration: MigrationOptions,
+    #[command(flatten)]
+    pub(crate) login: Box<LoginOptions>,
     #[command(flatten)]
     pub(crate) objects: ObjectOptions,
     #[command(flatten)]
@@ -1975,7 +1983,7 @@ fn garam_needs_grn() -> Error {
 }
 
 /// What stands where a secret would print.
-const REDACTED: &str = "<redacted>";
+pub(crate) const REDACTED: &str = "<redacted>";
 
 /// The URL with the password of its userinfo, and any `password` query parameter, replaced by
 /// `<redacted>`. A string that is not `scheme://authority...` is returned as `<redacted>` whole,
@@ -2090,6 +2098,22 @@ mod tests {
                     "postgres://migrator:migrate-secret-value@direct.example/db".to_owned(),
                 ),
             },
+            login: Box::new(LoginOptions {
+                login_listen: "127.0.0.1:0".parse().unwrap(),
+                login_issuer: None,
+                login_audience: None,
+                login_postgres_url: Some(
+                    "postgres://login:login-secret-value@db.example/codehub".to_owned(),
+                ),
+                login_postgres_pool_size: 1,
+                login_key_file: None,
+                login_key_id: None,
+                login_introspection_client_id: None,
+                login_introspection_client_secret: Some("login-introspection-secret".to_owned()),
+                login_access_token_lifetime: 3_600,
+                login_request_timeout_seconds: 60,
+                login_max_in_flight: crate::overload::DEFAULT_IN_FLIGHT,
+            }),
             owed_checks: OwedChecksOptions {
                 owed_checks_grace_seconds: 1,
             },
@@ -2230,6 +2254,7 @@ mod tests {
             | Role::Worker(_)
             | Role::Migrate(_)
             | Role::Bundle(_)
+            | Role::Login(_)
             | Role::Bucket(_)) => {
                 panic!("not the all role: {other:?}")
             }
@@ -2422,7 +2447,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 111, "{all:?}");
+        assert_eq!(all.len(), 123, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2502,6 +2527,20 @@ mod tests {
             "collection-interval-hours",
             "collection-grace-days",
         ];
+        let login = [
+            "login-listen",
+            "login-issuer",
+            "login-audience",
+            "login-postgres-url",
+            "login-postgres-pool-size",
+            "login-key-file",
+            "login-key-id",
+            "login-introspection-client-id",
+            "login-introspection-client-secret",
+            "login-access-token-lifetime",
+            "login-request-timeout-seconds",
+            "login-max-in-flight",
+        ];
         let secrets = ["secrets-sealer", "secrets-key-file", "secrets-transit-key"];
         let job_tokens = [
             "job-token-issuer",
@@ -2525,6 +2564,7 @@ mod tests {
                 &purge,
                 &backup,
                 &collection,
+                &login,
             ]),
         );
         without(
@@ -2543,6 +2583,7 @@ mod tests {
                 &owed_checks,
                 &backup,
                 &collection,
+                &login,
                 &public_objects,
             ]),
         );
@@ -2557,6 +2598,7 @@ mod tests {
                 &overload_settings,
                 &replica,
                 &migration,
+                &login,
                 &secrets,
                 &job_tokens,
                 &npm,
@@ -2568,6 +2610,7 @@ mod tests {
             [
                 "log-filter",
                 "log-format",
+                "login-issuer",
                 "postgres-acquire-timeout",
                 "postgres-migrate-url",
                 "postgres-pool-size",
@@ -2576,6 +2619,12 @@ mod tests {
                 "postgres-url"
             ]
         );
+        let mut login_role: Vec<&str> = ["log-filter", "log-format"]
+            .into_iter()
+            .chain(login)
+            .collect();
+        login_role.sort_unstable();
+        assert_eq!(options_of("login"), login_role);
     }
 
     #[test]
@@ -2728,6 +2777,7 @@ mod tests {
                 | Role::Migrate(_)
                 | Role::All(_)
                 | Role::Bundle(_)
+                | Role::Login(_)
                 | Role::Bucket(_)) => {
                     panic!("not the worker role: {other:?}")
                 }
@@ -2840,6 +2890,8 @@ mod tests {
         assert!(!shown.contains("replica-secret-value"), "{shown}");
         assert!(!shown.contains("migrate-secret-value"), "{shown}");
         assert!(!shown.contains("bundle-secret-value"), "{shown}");
+        assert!(!shown.contains("login-secret-value"), "{shown}");
+        assert!(!shown.contains("login-introspection-secret"), "{shown}");
         assert!(shown.contains("introspection-client-visible"), "{shown}");
         assert!(shown.contains("authzen-client-visible"), "{shown}");
         assert!(shown.contains("bucket-visible"), "{shown}");

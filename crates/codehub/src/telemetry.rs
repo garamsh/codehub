@@ -100,6 +100,7 @@ impl Role {
             Self::Migrate(options) => &options.telemetry,
             Self::All(options) => &options.telemetry,
             Self::Bundle(options) => options.telemetry(),
+            Self::Login(options) => &options.telemetry,
             Self::Bucket(options) => match &options.command {
                 BucketCommand::Claim(options) => &options.deployment.telemetry,
             },
@@ -115,6 +116,7 @@ impl Role {
             Self::Migrate(_) => "migrate",
             Self::All(_) => "all",
             Self::Bundle(_) => "bundle",
+            Self::Login(_) => "login",
             Self::Bucket(_) => "bucket",
         }
     }

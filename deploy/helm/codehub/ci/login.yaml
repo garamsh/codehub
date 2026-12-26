@@ -1,0 +1,18 @@
+# The login role on (ADR 0108), beside the minimal values.
+postgres:
+  urlSecret: {name: pg, key: url}
+s3:
+  endpoint: http://rustfs:9000
+  region: us-east-1
+  bucket: codehub
+  accessKey: access
+  secretKeySecret: {name: s3, key: secret-key}
+login:
+  enabled: true
+  issuer: https://login.example.com
+  audience: codehub
+  postgresUrlSecret: {name: login-pg, key: url}
+  keySecret: {name: login-key, key: key.pem}
+  introspection:
+    clientId: codehub
+    secretSecret: {name: login-introspection, key: secret}

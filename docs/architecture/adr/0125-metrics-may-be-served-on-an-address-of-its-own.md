@@ -19,7 +19,7 @@ Choices considered and not taken:
 
 ## Decision
 
-- **`--metrics-listen` (`CODEHUB_METRICS_LISTEN`) gives `/metrics` an address of its own** on every role that serves, `api`, `runner-api`, `worker` and `all`. Where it is given, that address serves `/metrics` alone and the listening address answers `/metrics` 404; where it is absent, the listening address serves it, as ADR 0056 says. This replaces ADR 0056's "on the role's listening address" and nothing else of it: the route is still unauthenticated, outside `/v1`, in the OpenAPI document and unmeasured.
+- **`--metrics-listen` (`CODEHUB_METRICS_LISTEN`) gives `/metrics` an address of its own** on every role that serves, `api`, `runner-api`, `worker` and `all`. Where it is given, that address serves `/metrics` alone and the listening address answers `/metrics` 404; where it is absent, the listening address serves it, as ADR 0056 says. The `login` role takes no such address and serves `/metrics` on its own listening address, `CODEHUB_LOGIN_LISTEN`; in `all`, the login module's listener serves no `/metrics`, which `all` serves on its own addresses. This replaces ADR 0056's "on the role's listening address" and nothing else of it: the route is still unauthenticated, outside `/v1`, in the OpenAPI document and unmeasured.
 - **The chart sets it by default**, `metrics.port` 9090, names the port `metrics` on each role's pod and on the `api` and `runner-api` Services, and points the scrape annotations at it. The jobs' `NetworkPolicy` still opens `runner-api`'s http port alone, so a job does not reach the scrape. An empty `metrics.port` serves it on the serving port, and a `metrics.port` that a role already serves on fails the render.
 
 ## Consequences
