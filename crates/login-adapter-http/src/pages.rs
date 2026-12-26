@@ -3,7 +3,7 @@
 //! (issue #470, lead decisions of 2026-12-26 and 2026-12-27), and the refusal of a
 //! state-changing request from another origin.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -18,18 +18,28 @@ pub(crate) const PASSKEY_SCRIPT_PATH: &str = "/assets/passkey.js";
 /// The script that runs the passkey ceremonies in the browser.
 const PASSKEY_SCRIPT: &str = include_str!("passkey.js");
 
-/// Scripts only from the module's own origin, so no inline script runs; no frame; forms posted
-/// only back to it.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// Scripts only from the module's own origin, so no inline script runs; no frame; forms posted, and
+/// their answers redirected, only to `form_action`.
+pub(crate) fn content_security_policy(form_action: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action {form_action}; frame-ancestors 'none'; base-uri 'none'"
+    )
+}
 
-/// The headers every page and every answer of its routes carries. The referrer is sent to the
-/// module's own origin alone: under `no-referrer` a browser posts a page's form with `Origin`
-/// `null`, which [`same_origin`] refuses.
+/// The policy of a page whose forms stay with the module.
+static OWN_POLICY: LazyLock<Option<HeaderValue>> =
+    LazyLock::new(|| HeaderValue::from_str(&content_security_policy("'self'")).ok());
+
+/// The headers every page and every answer of its routes carries, but the policy where a page set
+/// one of its own. The referrer is sent to the module's own origin alone: under `no-referrer` a
+/// browser posts a page's form with `Origin` `null`, which [`same_origin`] refuses.
 fn guard(headers: &mut HeaderMap) {
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
+    if let (false, Some(policy)) = (
+        headers.contains_key(header::CONTENT_SECURITY_POLICY),
+        &*OWN_POLICY,
+    ) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy.clone());
+    }
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("same-origin"),
@@ -123,7 +133,8 @@ pub(crate) fn page(status: StatusCode, title: &str, body: &str) -> Response {
         .into_response()
 }
 
-/// A redirect to `location`, a path of this module, after a POST or for a GET.
+/// A redirect to `location`, a path of this module or a client's registered redirect URI, after a
+/// POST or for a GET.
 pub(crate) fn see_other(location: &str) -> Response {
     match HeaderValue::from_str(location) {
         Ok(location) => (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response(),

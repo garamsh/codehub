@@ -132,6 +132,7 @@ mod tests {
             | Role::All(_)
             | Role::Bundle(_)
             | Role::Login(_)
+            | Role::LoginInviteAdmin(_)
             | Role::Web(_)
             | Role::Bucket(_)) => {
                 panic!("not the migrate role: {other:?}")

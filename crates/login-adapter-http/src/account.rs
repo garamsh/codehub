@@ -48,7 +48,7 @@ pub(crate) async fn person(
         None => Ok(None),
     };
     match signed_in {
-        Ok(Some(person)) => Ok(person),
+        Ok(Some(signed_in)) => Ok(signed_in.person),
         Ok(None) => Err(Away::NotSignedIn(Next::of(Some(here)))),
         Err(error) => Err(Away::Failed(error)),
     }

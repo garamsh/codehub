@@ -9,12 +9,11 @@ use axum::response::{IntoResponse as _, Response};
 use login::domain::provider::id::Subject;
 use login::port::driving::people::accounts::PeopleError;
 
-use crate::LoginRoutes;
 use crate::account::person;
 use crate::form::Form;
-use crate::invitation::INVITATION_PATH;
 use crate::pages::{escape, failed, form, page, see_other};
 use crate::sign_in::{Next, bad_form, session};
+use crate::{INVITATION_PATH, LoginRoutes};
 
 /// The admins' page.
 pub(crate) const PEOPLE_PATH: &str = "/people";

@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use axum::http::HeaderMap;
-use login::domain::people::attempt::RecoverySource;
+use login::domain::people::attempt::RequestSource;
 
 /// The header a proxy appends the address it was reached from to.
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
@@ -30,8 +30,8 @@ impl TrustedProxies {
     }
 
     /// Where a request from `peer` with `headers` counts as coming from.
-    pub(crate) fn source(&self, peer: IpAddr, headers: &HeaderMap) -> RecoverySource {
-        RecoverySource::of(peer, &forwarded(headers), |address| self.trust(address))
+    pub(crate) fn source(&self, peer: IpAddr, headers: &HeaderMap) -> RequestSource {
+        RequestSource::of(peer, &forwarded(headers), |address| self.trust(address))
     }
 }
 
@@ -78,7 +78,7 @@ impl FromStr for ProxyRange {
     type Err = InvalidProxyRange;
 
     /// An IPv4 or IPv6 address, with `/` and a prefix length up to 32 or 128. An IPv4 address
-    /// written as IPv6 is taken as IPv4, as [`RecoverySource::of`] asks of it.
+    /// written as IPv6 is taken as IPv4, as [`RequestSource::of`] asks of it.
     fn from_str(written: &str) -> Result<Self, Self::Err> {
         let invalid = || InvalidProxyRange(written.to_owned());
         let (address, prefix) = match written.split_once('/') {
@@ -253,11 +253,11 @@ mod tests {
         let line = headers(&["198.51.100.1, 192.0.2.8"]);
         assert_eq!(
             trusted.source("192.0.2.7".parse().unwrap(), &line),
-            RecoverySource::from("198.51.100.1".parse::<IpAddr>().unwrap())
+            RequestSource::from("198.51.100.1".parse::<IpAddr>().unwrap())
         );
         assert_eq!(
             TrustedProxies::default().source("192.0.2.7".parse().unwrap(), &line),
-            RecoverySource::from("192.0.2.7".parse::<IpAddr>().unwrap())
+            RequestSource::from("192.0.2.7".parse::<IpAddr>().unwrap())
         );
     }
 }

@@ -1,5 +1,6 @@
 //! The authorization code grant (RFC 6749, section 4.1) with PKCE (RFC 7636): a request is
-//! checked, then approved by a person signed in as a subject.
+//! checked, then approved by a person signed in as a subject. The parameters OpenID Connect adds
+//! are taken with it (OpenID Connect Core 1.0, section 3.1.2.1).
 
 use std::fmt;
 
@@ -25,8 +26,9 @@ pub trait AuthorizationFlow: Send + Sync {
         request: &AuthorizationRequest<'_>,
     ) -> Result<CheckedAuthorization, AuthorizationError>;
 
-    /// Approves a checked request for `subject`, the subject the person signed in as, at `now`,
-    /// and returns the code to send to its redirect URI.
+    /// Approves a checked request for `subject`, the subject the person signed in as at
+    /// `authenticated_at` where that is known, at `now`, and returns the code to send to its
+    /// redirect URI.
     ///
     /// # Errors
     ///
@@ -35,6 +37,7 @@ pub trait AuthorizationFlow: Send + Sync {
         &self,
         authorization: CheckedAuthorization,
         subject: Subject,
+        authenticated_at: Option<i64>,
         now: i64,
     ) -> Result<Approved, ApprovalError>;
 }
@@ -56,6 +59,18 @@ pub struct AuthorizationRequest<'a> {
     pub code_challenge: Option<&'a str>,
     /// `code_challenge_method`.
     pub code_challenge_method: Option<&'a str>,
+    /// `response_mode`.
+    pub response_mode: Option<&'a str>,
+    /// `nonce`.
+    pub nonce: Option<&'a str>,
+    /// `prompt`.
+    pub prompt: Option<&'a str>,
+    /// `max_age`.
+    pub max_age: Option<&'a str>,
+    /// `request`, a request object, which is not taken.
+    pub request: Option<&'a str>,
+    /// `request_uri`, where a request object is, which is not taken.
+    pub request_uri: Option<&'a str>,
 }
 
 /// A request found valid, waiting for a person's approval.
@@ -71,6 +86,70 @@ pub struct CheckedAuthorization {
     pub challenge: CodeChallenge,
     /// The client's `state`, sent back with the answer.
     pub state: Option<String>,
+    /// The `nonce` the ID token repeats.
+    pub nonce: Option<String>,
+    /// What the client asks of the person besides their approval.
+    pub prompt: Prompt,
+    /// How many seconds ago the person may have signed in, at most, where the client says.
+    pub max_age: Option<u32>,
+}
+
+/// What a request's `prompt` asks (OpenID Connect Core 1.0, section 3.1.2.1). Approval is asked for
+/// every request, so `consent` asks nothing more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prompt {
+    /// Whatever the request needs: signing in where nobody is, and the approval.
+    AsNeeded,
+    /// `none`: no page may be shown.
+    Nothing,
+    /// `login`, or `select_account`: the person signs in again though they are signed in.
+    SignIn,
+}
+
+impl Prompt {
+    /// The prompt `text` asks for, or the description of why it is refused.
+    ///
+    /// # Errors
+    ///
+    /// Where a value is not one OpenID Connect names, or `none` is not alone.
+    pub fn from_request(text: Option<&str>) -> Result<Self, &'static str> {
+        let Some(text) = text else {
+            return Ok(Self::AsNeeded);
+        };
+        let mut prompt = Self::AsNeeded;
+        for value in text.split(' ') {
+            match value {
+                "none" if text == "none" => prompt = Self::Nothing,
+                "none" => return Err("prompt none is asked alone"),
+                "login" | "select_account" => prompt = Self::SignIn,
+                "consent" => {}
+                _ => return Err("prompt holds a value that is not known"),
+            }
+        }
+        Ok(prompt)
+    }
+}
+
+impl CheckedAuthorization {
+    /// Whether a person who signed in at `authenticated_at`, `None` where that is not known, may
+    /// answer the request at `now` without signing in again. Where they were sent to sign in for
+    /// this request at `sent_at`, only a sign-in since then will do, and it does whatever the
+    /// `prompt` and `max_age` that sent them, so that they are sent once.
+    #[must_use]
+    pub fn takes_sign_in_at(
+        &self,
+        authenticated_at: Option<i64>,
+        sent_at: Option<i64>,
+        now: i64,
+    ) -> bool {
+        if let Some(sent_at) = sent_at {
+            return authenticated_at.is_some_and(|at| at >= sent_at);
+        }
+        let is_recent = self.max_age.is_none_or(|max_age| {
+            authenticated_at.is_some_and(|at| now.saturating_sub(at) <= i64::from(max_age))
+        });
+        self.prompt != Prompt::SignIn && is_recent
+    }
 }
 
 /// An approved request: the code and where to send it. Its `Debug` prints the code as
@@ -123,7 +202,8 @@ pub struct RedirectedError {
     pub error: RedirectError,
 }
 
-/// The refusals an authorization request is answered at its redirect URI with.
+/// The refusals an authorization request is answered at its redirect URI with (RFC 6749, section
+/// 4.1.2.1; OpenID Connect Core 1.0, section 3.1.2.6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RedirectError {
     /// `invalid_request`, with a description: a parameter is missing or not taken, a code
@@ -133,6 +213,16 @@ pub enum RedirectError {
     UnsupportedResponseType,
     /// `invalid_scope`: the scope is not one the provider grants.
     InvalidScope,
+    /// `access_denied`: the person refused the request.
+    AccessDenied,
+    /// `login_required`: the person must sign in, and the request lets no page be shown.
+    LoginRequired,
+    /// `consent_required`: the person must approve, and the request lets no page be shown.
+    ConsentRequired,
+    /// `request_not_supported`: the request carries a request object.
+    RequestNotSupported,
+    /// `request_uri_not_supported`: the request names where a request object is.
+    RequestUriNotSupported,
 }
 
 impl RedirectError {
@@ -143,6 +233,11 @@ impl RedirectError {
             Self::InvalidRequest(_) => "invalid_request",
             Self::UnsupportedResponseType => "unsupported_response_type",
             Self::InvalidScope => "invalid_scope",
+            Self::AccessDenied => "access_denied",
+            Self::LoginRequired => "login_required",
+            Self::ConsentRequired => "consent_required",
+            Self::RequestNotSupported => "request_not_supported",
+            Self::RequestUriNotSupported => "request_uri_not_supported",
         }
     }
 
@@ -151,7 +246,13 @@ impl RedirectError {
     pub const fn description(self) -> Option<&'static str> {
         match self {
             Self::InvalidRequest(description) => Some(description),
-            Self::UnsupportedResponseType | Self::InvalidScope => None,
+            Self::UnsupportedResponseType
+            | Self::InvalidScope
+            | Self::AccessDenied
+            | Self::LoginRequired
+            | Self::ConsentRequired
+            | Self::RequestNotSupported
+            | Self::RequestUriNotSupported => None,
         }
     }
 }
@@ -194,5 +295,51 @@ mod tests {
         assert!(!printed.contains(code.as_str()), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
         assert!(printed.contains("xyz"), "{printed}");
+    }
+
+    #[test]
+    fn a_prompt_is_read_by_its_values_and_none_stands_alone() {
+        for (text, prompt) in [
+            (None, Prompt::AsNeeded),
+            (Some("consent"), Prompt::AsNeeded),
+            (Some("none"), Prompt::Nothing),
+            (Some("login"), Prompt::SignIn),
+            (Some("select_account consent"), Prompt::SignIn),
+        ] {
+            assert_eq!(Prompt::from_request(text), Ok(prompt), "{text:?}");
+        }
+        for refused in ["none login", "login none", "create", "login  consent"] {
+            assert!(Prompt::from_request(Some(refused)).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_answers_a_request_while_it_is_as_recent_as_asked() {
+        let checked = |prompt, max_age| CheckedAuthorization {
+            client_id: "web".parse().unwrap(),
+            redirect_uri: "https://app.example.com/callback".parse().unwrap(),
+            scope: Scope::default(),
+            challenge: CodeChallenge::from_stored("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+                .unwrap(),
+            state: None,
+            nonce: None,
+            prompt,
+            max_age,
+        };
+        let any = checked(Prompt::AsNeeded, None);
+        assert!(any.takes_sign_in_at(Some(1), None, 1_000));
+        assert!(any.takes_sign_in_at(None, None, 1_000));
+
+        let recent = checked(Prompt::AsNeeded, Some(60));
+        assert!(recent.takes_sign_in_at(Some(940), None, 1_000));
+        assert!(!recent.takes_sign_in_at(Some(939), None, 1_000));
+        assert!(!recent.takes_sign_in_at(None, None, 1_000));
+
+        let again = checked(Prompt::SignIn, None);
+        assert!(!again.takes_sign_in_at(Some(1_000), None, 1_000));
+        // Sent to sign in at 990, a sign-in since then answers and one before it does not.
+        assert!(again.takes_sign_in_at(Some(990), Some(990), 1_000));
+        assert!(!again.takes_sign_in_at(Some(989), Some(990), 1_000));
+        assert!(!again.takes_sign_in_at(None, Some(990), 1_000));
     }
 }
