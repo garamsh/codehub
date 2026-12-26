@@ -1031,6 +1031,59 @@ fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
     assert!(helm(&["-f", RUNNER_SPIFFE]).is_ok());
 }
 
+/// The values that route runners outside the cluster to runner-api's mTLS port.
+#[cfg(test)]
+const TLS_ROUTE: [&str; 6] = [
+    "--set",
+    "runnerApi.mtls.tlsRoute.enabled=true",
+    "--set",
+    "runnerApi.mtls.tlsRoute.hostnames[0]=runners.example.org",
+    "--set",
+    "runnerApi.mtls.tlsRoute.parentRefs[0].name=public",
+];
+
+#[test]
+fn passes_runners_tls_through_the_gateway_to_runner_apis_mtls_port() {
+    let mut arguments = vec!["-f", RUNNER_SPIFFE];
+    arguments.extend(TLS_ROUTE);
+    let objects = render(&arguments);
+    let route = object(&objects, "TLSRoute", "codehub-runner-mtls");
+    assert_eq!(route["apiVersion"], "gateway.networking.k8s.io/v1alpha2");
+    assert_eq!(route["spec"]["hostnames"][0], "runners.example.org");
+    assert_eq!(route["spec"]["parentRefs"][0]["name"], "public");
+    let backend = &route["spec"]["rules"][0]["backendRefs"][0];
+    assert_eq!(backend["name"], "codehub-runner-api");
+    assert_eq!(backend["port"], 8443);
+
+    // The control: without the switch there is no TLSRoute.
+    let objects = render(&["-f", RUNNER_SPIFFE]);
+    assert!(!objects.iter().any(|o| o["kind"] == "TLSRoute"));
+}
+
+#[test]
+fn refuses_a_tls_route_without_runner_apis_mtls_or_its_hosts_and_parents() {
+    for (set, refusal) in [
+        (
+            "runnerApi.mtls.enabled=false",
+            "runnerApi.mtls.tlsRoute needs runnerApi.mtls.enabled",
+        ),
+        (
+            "runnerApi.mtls.tlsRoute.hostnames=null",
+            "runnerApi.mtls.tlsRoute.hostnames is required",
+        ),
+        (
+            "runnerApi.mtls.tlsRoute.parentRefs=null",
+            "runnerApi.mtls.tlsRoute.parentRefs is required",
+        ),
+    ] {
+        let mut arguments = vec!["-f", RUNNER_SPIFFE];
+        arguments.extend(TLS_ROUTE);
+        arguments.extend(["--set", set]);
+        let error = helm(&arguments).unwrap_err();
+        assert!(error.contains(refusal), "{set}: {error}");
+    }
+}
+
 /// The value the first container of `pod` gives the variable `name`, none where it sets none.
 #[cfg(test)]
 fn variable<'a>(pod: &'a Value, name: &str) -> Option<&'a str> {
