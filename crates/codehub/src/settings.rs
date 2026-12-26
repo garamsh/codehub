@@ -602,6 +602,16 @@ pub struct PublicObjectOptions {
     pub s3_public_endpoint: Option<String>,
 }
 
+impl PublicObjectOptions {
+    /// The public endpoint, where one is given: an empty value is none, as where the variable is
+    /// set to nothing.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.s3_public_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.is_empty())
+    }
+}
+
 /// How callers are verified.
 #[derive(Args)]
 pub struct IdentityOptions {
@@ -1745,6 +1755,34 @@ mod tests {
                 panic!("not the all role: {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn takes_an_empty_public_endpoint_of_the_object_store_as_none() {
+        let required = [
+            "--postgres-url=postgres://db.example/codehub",
+            "--s3-endpoint=http://objects.example:9000",
+            "--s3-region=eu-test-1",
+            "--s3-bucket=bucket",
+            "--s3-access-key=access",
+            "--s3-secret-key=secret",
+        ];
+        let unset = parse(&required);
+        let empty = parse(&[&required[..], &["--s3-public-endpoint="]].concat());
+        let given = parse(
+            &[
+                &required[..],
+                &["--s3-public-endpoint=https://objects.example"],
+            ]
+            .concat(),
+        );
+
+        assert_eq!(unset.public_objects.endpoint(), None);
+        assert_eq!(empty.public_objects.endpoint(), None);
+        assert_eq!(
+            given.public_objects.endpoint(),
+            Some("https://objects.example")
+        );
     }
 
     #[test]
