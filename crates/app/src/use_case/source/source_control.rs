@@ -707,6 +707,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             &self.uploads(),
             repository,
             &HeldBy::Draft(draft_id(caller, draft)),
+            &BTreeSet::new(),
             Holder::Client,
             &contents,
             self.max_upload_size,

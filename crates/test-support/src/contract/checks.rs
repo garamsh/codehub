@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
 use app::domain::checks::job::{
-    CacheRef, Heartbeat, Job, JobId, JobResult, JobState, Outcome, Produced, ProducedFile,
+    CacheRef, End, Heartbeat, Job, JobId, JobResult, JobState, Outcome, Produced, ProducedFile,
     StopReason, empty_output_tree,
 };
 use app::domain::source::address::Address;
@@ -31,7 +31,7 @@ use app::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::source::derived_data::DerivedData;
 use app::port::driven::source::object_store::{Holder, ObjectStore};
 use app::port::driving::access::members::Members;
-use app::port::driving::checks::job_api::JobApi;
+use app::port::driving::checks::job_api::{AgentReport, JobApi};
 use app::port::driving::checks::jobs::{Claimed, Jobs, JobsError, Upload, UploadAnswer};
 use app::port::driving::checks::{
     Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck, RunReason,
@@ -1828,6 +1828,93 @@ pub async fn a_pass_naming_content_the_job_neither_holds_nor_was_sent_is_a_failu
     report(claimed.job.id).await;
     let after = jobs(&harness, &ada, &repo, second, 3).await;
     assert_eq!(job_of(&after, "a:build").state, JobState::Passed);
+}
+
+/// A cache file a job was told it holds, as one it was sent, stays its to report once another job
+/// of the check has moved the cache ref to a tree without it (issue #502): two jobs of one check,
+/// at two landings, are sent the same cache; the later passes first and leaves another file there;
+/// the earlier then reports the file it was sent, and passes.
+pub async fn a_cache_file_a_job_was_told_it_holds_stays_reportable_after_the_cache_ref_moves<
+    H: RunnerDeployment,
+>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let folders: &[(&str, &[Spec])] = &[(
+        "lib",
+        &[check("build").reading(&["src/**"]).caching(&["target"])],
+    )];
+    land_checks_with(&repo, &ada, "first", folders, &[("lib/src/a", "1\n")]).await;
+    let first = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    report_caching(&harness, &repo, &bot, &first, Outcome::Passed, b"one\n").await;
+    let earlier = land(&repo, &ada, "second", &[("lib/src/a", "2\n")])
+        .await
+        .unwrap();
+    let later = land(&repo, &ada, "third", &[("lib/src/a", "3\n")])
+        .await
+        .unwrap();
+    let mut claimed = Vec::new();
+    while let Some(next) = harness.jobs().claim(&bot, 2).await.unwrap() {
+        claimed.push(next);
+    }
+    let (a, b) = match &claimed[..] {
+        [x, y] if x.job.changeset == earlier => (x, y),
+        [x, y] => (y, x),
+        _ => panic!("two jobs were not claimed: {}", claimed.len()),
+    };
+    assert_eq!(b.job.changeset, later);
+    let cached = Address::of(b"one\n");
+    assert!(
+        a.files.iter().any(|file| file.address == cached),
+        "A is sent the cache"
+    );
+    let told = harness
+        .jobs()
+        .grant_uploads(
+            a.job.id,
+            &a.token,
+            vec![Upload {
+                address: cached,
+                size: 4,
+            }],
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(told, [UploadAnswer::Held(cached)]);
+    report_caching(&harness, &repo, &bot, b, Outcome::Passed, b"two\n").await;
+    let moved = cache_ref_of(&harness, &repo, "lib", "target")
+        .await
+        .unwrap();
+    assert_eq!(
+        moved.changeset, later,
+        "B moved the ref to a tree without it"
+    );
+
+    let produced = Produced {
+        outputs: Vec::new(),
+        caches: vec![ProducedFile {
+            path: "lib/target/out".parse().unwrap(),
+            file: File {
+                chunked: false,
+                kind: FileKind::Regular,
+                content: cached,
+            },
+        }],
+    };
+    let report = AgentReport::Check {
+        end: End::Exited(0),
+        output: Vec::new(),
+        produced,
+    };
+    harness
+        .jobs()
+        .report_job(a.job.id, &a.token, report, 3)
+        .await
+        .unwrap();
+    let after = jobs(&harness, &ada, &repo, earlier, 4).await;
+    assert_eq!(job_of(&after, "lib:build").state, JobState::Passed);
 }
 
 /// The cache ref of `path` of the check at `folder` in `repo`.

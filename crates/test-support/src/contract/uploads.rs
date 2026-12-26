@@ -1,6 +1,7 @@
 //! Uploads and holds (ADR 0113): what a holder is granted, what an acceptance answers and holds,
 //! and what the sweep of uploads removes.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
@@ -64,6 +65,7 @@ pub async fn ask_at<D: Deployment>(
         &ports(repo.harness),
         repo.id,
         held_by,
+        &BTreeSet::new(),
         Holder::Client,
         &contents,
         MAX_SIZE,
@@ -381,6 +383,7 @@ pub async fn content_larger_than_one_acceptance_takes_is_refused_at_its_grant<D:
                 &ports,
                 id,
                 &work,
+                &BTreeSet::new(),
                 Holder::Client,
                 &[Upload {
                     address: Address::of(b"large"),

@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use adapter_memory::MemoryObjectStore;
@@ -204,6 +204,7 @@ async fn an_upload_makes_the_same_calls_to_the_store_whether_or_not_it_holds_the
             &ports,
             repo.id,
             &work,
+            &BTreeSet::new(),
             Holder::Client,
             &[Upload {
                 address,

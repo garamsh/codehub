@@ -61,19 +61,25 @@ fn new_upload() -> Result<UploadId, UploadsError> {
 const ACCEPT_STEP: usize = 100;
 
 /// What `held_by` is told of each of `contents`, by address and size, in their order and once
-/// each, at `now`, in seconds since 1970-01-01T00:00:00Z: what it holds already is not granted
-/// again, and its hold is taken anew at `now`, so that the sweep leaves it until `held_by` records
-/// it; every other is granted an upload of its own, for `holder` to send, whether or not the store
-/// holds the content. The rows of the grants are written before any grant is answered.
+/// each, at `now`, in seconds since 1970-01-01T00:00:00Z: what it holds already, or may read
+/// without holding (`readable`), is not granted again, and its hold is taken at `now`, so that the
+/// sweep leaves it until `held_by` records it, and it stays nameable once it is no longer
+/// readable; every other is granted an upload of its own, for `holder` to send, whether or not the
+/// store holds the content. The rows of the grants are written before any grant is answered.
 ///
 /// # Errors
 ///
 /// [`UploadsError::TooLarge`] where a size exceeds `max_size` or what one acceptance takes
 /// ([`ACCEPT_BYTES`]), and otherwise the failure of a port; then no grant is answered.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate fact of the request, and its two callers pass each once"
+)]
 pub async fn grant_uploads(
     ports: &UploadPorts,
     repository: RepositoryId,
     held_by: &HeldBy,
+    readable: &BTreeSet<Address>,
     holder: Holder,
     contents: &[Upload],
     max_size: u64,
@@ -86,8 +92,12 @@ pub async fn grant_uploads(
             max_size,
         });
     }
-    let addresses: Vec<Address> = contents.iter().map(|upload| upload.address).collect();
-    let held = ports.holds.held(repository, held_by, &addresses).await?;
+    let (read, unread): (Vec<Address>, Vec<Address>) = contents
+        .iter()
+        .map(|upload| upload.address)
+        .partition(|address| readable.contains(address));
+    let mut held = ports.holds.held(repository, held_by, &unread).await?;
+    held.extend(read);
     let mut answers = Vec::new();
     let mut rows = Vec::new();
     let mut answered = BTreeSet::new();

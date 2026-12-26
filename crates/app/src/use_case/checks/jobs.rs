@@ -336,8 +336,9 @@ impl JobsService {
     }
 
     /// What `job` of `repository` is told of each of `files`, in their order and once each:
-    /// what it was sent, `sent`, or holds is not granted again, and every other is granted an
-    /// upload of its own for a job to send (ADR 0113).
+    /// what it was sent, `sent`, or holds is not granted again, and is held from now, so that it
+    /// may be reported after a cache ref moves away from it; every other is granted an upload of
+    /// its own for a job to send (ADR 0113).
     async fn grants(
         &self,
         repository: RepositoryId,
@@ -346,37 +347,17 @@ impl JobsService {
         files: Vec<Upload>,
         now: i64,
     ) -> Result<Vec<UploadAnswer>, JobsError> {
-        let unsent: Vec<Upload> = files
-            .iter()
-            .filter(|file| !sent.contains(&file.address))
-            .copied()
-            .collect();
-        let granted = grant_uploads(
+        Ok(grant_uploads(
             &self.uploads(),
             repository,
             &HeldBy::Job(job),
+            sent,
             Holder::Job,
-            &unsent,
+            &files,
             self.max_file_size,
             now,
         )
-        .await?;
-        let mut granted: BTreeMap<Address, UploadAnswer> = granted
-            .into_iter()
-            .map(|answer| (answer.address(), answer))
-            .collect();
-        let mut answered = BTreeSet::new();
-        Ok(files
-            .into_iter()
-            .filter(|file| answered.insert(file.address))
-            .filter_map(|file| {
-                if sent.contains(&file.address) {
-                    Some(UploadAnswer::Held(file.address))
-                } else {
-                    granted.remove(&file.address)
-                }
-            })
-            .collect())
+        .await?)
     }
 
     /// What `held`, a running check's job, was sent: the files it is granted, and each chunk of
