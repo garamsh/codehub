@@ -336,7 +336,7 @@ where
 pub enum Role {
     /// Serve the `/v1` user and agent API, except `/v1/runner/` and `/v1/job/`.
     Api(ApiOptions),
-    /// Serve `/v1/runner/` (claim, heartbeat, result and uploads) and the job API, `/v1/job/`.
+    /// Serve `/v1/runner/` (claim, heartbeat, result and release) and the job API, `/v1/job/`.
     RunnerApi(RunnerApiOptions),
     /// Run the background work: deliver the directory outbox and queue owed checks.
     Worker(WorkerOptions),
@@ -2223,6 +2223,8 @@ mod tests {
                 rate_limit_per_second: NonZeroU32::MIN,
                 rate_limit_burst: NonZeroU32::MIN,
                 rate_limit_scope: RateScope::Process,
+                accept_rate_per_second: NonZeroU32::MIN,
+                accept_rate_burst: NonZeroU32::MIN,
                 max_body_size: NonZeroUsize::MIN,
                 request_timeout_seconds: 1,
                 max_in_flight: NonZeroUsize::MIN,
@@ -2442,7 +2444,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 122, "{all:?}");
+        assert_eq!(all.len(), 124, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2500,6 +2502,8 @@ mod tests {
         let overload_settings = [
             "rate-limit-per-second",
             "rate-limit-burst",
+            "accept-rate-per-second",
+            "accept-rate-burst",
             "rate-limit-scope",
             "max-body-size",
             "request-timeout-seconds",

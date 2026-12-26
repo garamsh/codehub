@@ -7,10 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use api_spec::job::{
-    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobIdentityToken, JobSecrets,
-    JobUploadGrants, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced,
-    RunChange, RunStream, TransferGrant, Upload, describe_path, identity_token_path, result_path,
-    secrets_path, uploads_path,
+    AgentCheckReport, AgentRunReport, ChangeKind, End as WireEnd, JobAcceptance, JobIdentityToken,
+    JobSecrets, JobUploads, ObjectCounts as WireObjects, ProducedFile as WireProduced, RunChange,
+    RunStream, TransferGrant, Upload, UploadAcceptance, UploadGrants, accept_path, describe_path,
+    identity_token_path, result_path, secrets_path, uploads_path,
 };
 use reqwest::{Method, Response};
 use serde::Serialize;
@@ -22,11 +22,37 @@ use crate::job::{
     Address, Change, Job, JobId, Produced, ProducedFile, RunOutcome, Secrets, Stream,
 };
 
-/// How long one call of the job API may take.
+/// How long one call of the job API may take, other than an acceptance or a report.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one acceptance or one report may take. Each reads the store for every object it names,
+/// so it is given longer than the server's own request limit (60 seconds by default), which then
+/// answers first and has the call made again.
+const ENDING_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How many times an acceptance or a report is made where it fails in a way another attempt may
+/// not, however long each took: one attempt alone may outlast the retry window.
+const ENDING_TRIES: u32 = 5;
 
 /// How long one upload to the object store may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How many objects one batch of uploads names at most: one request for grants, their uploads and
+/// one acceptance, which the server reads within its request limit.
+const BATCH_LIMIT: usize = 200;
+
+/// How many bytes the objects of one batch hold at most; an object larger is a batch of its own.
+const BATCH_BYTES: u64 = 32 << 20;
+
+/// How a call of the job API is made again where it failed in a way another attempt may not.
+#[derive(Clone, Copy)]
+enum Call {
+    /// Within the retry window, each attempt taking at most [`CALL_TIMEOUT`].
+    Brief,
+    /// An acceptance or a report: up to [`ENDING_TRIES`] times, each attempt taking at most
+    /// [`ENDING_TIMEOUT`].
+    Ending,
+}
 
 /// Why a call of the job API failed.
 #[derive(Debug)]
@@ -37,6 +63,8 @@ pub(crate) enum ApiError {
     Status(u16),
     /// The answer is not what the job API describes.
     Malformed(String),
+    /// The server did not accept the upload of the object at this address.
+    Unaccepted(String),
 }
 
 impl fmt::Display for ApiError {
@@ -45,6 +73,9 @@ impl fmt::Display for ApiError {
             Self::Transport(reason) => write!(f, "the call failed: {reason}"),
             Self::Status(status) => write!(f, "the server answered {status}"),
             Self::Malformed(reason) => write!(f, "the answer is malformed: {reason}"),
+            Self::Unaccepted(address) => {
+                write!(f, "the server did not accept the upload of {address}")
+            }
         }
     }
 }
@@ -142,14 +173,15 @@ impl JobApi {
         }
     }
 
-    /// One call of `path`, answered with a success.
+    /// One call of `path`, answered with a success, made again as `call` says.
     async fn call(
         &self,
         method: Method,
         path: &str,
+        call: Call,
         body: Option<&impl Serialize>,
     ) -> Result<Response, ApiError> {
-        self.call_keeping(method, path, body, None).await
+        self.call_keeping(method, path, call, body, None).await
     }
 
     /// [`Self::call`], answering a response of status `kept` as one that succeeded.
@@ -157,28 +189,40 @@ impl JobApi {
         &self,
         method: Method,
         path: &str,
+        call: Call,
         body: Option<&impl Serialize>,
         kept: Option<u16>,
     ) -> Result<Response, ApiError> {
         let url = format!("{}{path}", self.server);
-        self.retry
-            .call(transient, || {
-                let mut request = self
-                    .http
-                    .request(method.clone(), &url)
-                    .bearer_auth(&self.token)
-                    .timeout(CALL_TIMEOUT);
-                if let Some(body) = body {
-                    request = request.json(body);
-                }
-                send_keeping(request, kept)
-            })
-            .await
+        let timeout = match call {
+            Call::Brief => CALL_TIMEOUT,
+            Call::Ending => ENDING_TIMEOUT,
+        };
+        let attempt = || {
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .bearer_auth(&self.token)
+                .timeout(timeout);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            send_keeping(request, kept)
+        };
+        match call {
+            Call::Brief => self.retry.call(transient, attempt).await,
+            Call::Ending => self.retry.tries(ENDING_TRIES, transient, attempt).await,
+        }
     }
 
     pub(crate) async fn describe(&self) -> Result<Job, ApiError> {
         let body = self
-            .call(Method::GET, &describe_path(self.job.value()), None::<&()>)
+            .call(
+                Method::GET,
+                &describe_path(self.job.value()),
+                Call::Brief,
+                None::<&()>,
+            )
             .await?
             .bytes()
             .await
@@ -190,7 +234,12 @@ impl JobApi {
     /// 404 and keeps no secret, so that is none.
     pub(crate) async fn secrets(&self) -> Result<Secrets, ApiError> {
         let answer = self
-            .call(Method::GET, &secrets_path(self.job.value()), None::<&()>)
+            .call(
+                Method::GET,
+                &secrets_path(self.job.value()),
+                Call::Brief,
+                None::<&()>,
+            )
             .await;
         let response = match answer {
             Err(ApiError::Status(404)) => return Ok(Secrets::default()),
@@ -218,6 +267,7 @@ impl JobApi {
             .call_keeping(
                 Method::GET,
                 &identity_token_path(self.job.value()),
+                Call::Brief,
                 None::<&()>,
                 Some(403),
             )
@@ -259,18 +309,19 @@ impl JobApi {
             .map(|_| ())
     }
 
-    /// Uploads the objects among `objects` that the object store lacks, each once.
-    async fn upload(&self, objects: &[(Address, Cow<'_, [u8]>)]) -> Result<(), ApiError> {
-        let mut seen = HashSet::new();
-        let objects: Vec<&(Address, Cow<'_, [u8]>)> = objects
-            .iter()
-            .filter(|(address, _)| seen.insert(address.to_string()))
-            .collect();
-        if objects.is_empty() {
-            return Ok(());
+    /// Uploads the objects among `objects` that the job neither holds nor was sent, each once, and
+    /// has the server accept them (ADR 0113), one batch at a time ([`batches`]).
+    async fn upload(&self, objects: &[Object<'_>]) -> Result<(), ApiError> {
+        for batch in batches(objects) {
+            self.upload_batch(&batch).await?;
         }
+        Ok(())
+    }
+
+    /// Asks for grants for `batch`, uploads what is granted and has the server accept it.
+    async fn upload_batch(&self, batch: &[&Object<'_>]) -> Result<(), ApiError> {
         let request = JobUploads {
-            files: objects
+            files: batch
                 .iter()
                 .map(|(address, bytes)| Upload {
                     address: address.to_string(),
@@ -278,23 +329,60 @@ impl JobApi {
                 })
                 .collect(),
         };
-        let granted: JobUploadGrants = self
+        let granted: UploadGrants = self
             .call(
                 Method::POST,
                 &uploads_path(self.job.value()),
+                Call::Brief,
                 Some(&request),
             )
             .await?
             .json()
             .await
             .map_err(|error| ApiError::Malformed(error.to_string()))?;
+        let mut uploads = Vec::new();
         for grant in granted.grants {
             let wanted = address(&grant.address)?;
-            if let Some((_, bytes)) = objects.iter().find(|(address, _)| *address == wanted) {
-                self.put(&grant.grant, bytes).await?;
-            }
+            let Some((_, bytes)) = batch.iter().find(|(address, _)| *address == wanted) else {
+                continue;
+            };
+            self.put(&grant.grant, bytes).await?;
+            uploads.push((grant.upload, grant.address));
         }
-        Ok(())
+        self.accept(uploads).await
+    }
+
+    /// Has the server accept `uploads`, each an upload's id with its object's address.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unaccepted`] naming the first object whose upload the server did not accept.
+    async fn accept(&self, uploads: Vec<(String, String)>) -> Result<(), ApiError> {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        let request = JobAcceptance {
+            uploads: uploads.iter().map(|(upload, _)| upload.clone()).collect(),
+        };
+        let accepted: UploadAcceptance = self
+            .call(
+                Method::POST,
+                &accept_path(self.job.value()),
+                Call::Ending,
+                Some(&request),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(|error| ApiError::Malformed(error.to_string()))?;
+        let accepted: HashSet<String> = accepted.accepted.into_iter().collect();
+        match uploads
+            .into_iter()
+            .find(|(upload, _)| !accepted.contains(upload))
+        {
+            Some((_, address)) => Err(ApiError::Unaccepted(address)),
+            None => Ok(()),
+        }
     }
 
     /// Uploads what the report of `job` names, then reports. A report names only objects the
@@ -338,7 +426,8 @@ impl JobApi {
                 outputs,
                 caches,
             };
-            self.call(Method::POST, &path, Some(&body)).await?;
+            self.call(Method::POST, &path, Call::Ending, Some(&body))
+                .await?;
         } else {
             let run = run.unwrap_or_default();
             let counts = objects.unwrap_or_default();
@@ -355,10 +444,41 @@ impl JobApi {
                 changes: run.changes.iter().map(change_of).collect(),
                 refused: run.refused,
             };
-            self.call(Method::POST, &path, Some(&body)).await?;
+            self.call(Method::POST, &path, Call::Ending, Some(&body))
+                .await?;
         }
         Ok(())
     }
+}
+
+/// An object a report names, with its bytes.
+type Object<'a> = (Address, Cow<'a, [u8]>);
+
+/// `objects` once each by address, in batches of at most [`BATCH_LIMIT`] objects and
+/// [`BATCH_BYTES`]; an object larger than that is a batch of its own.
+fn batches<'o, 'a>(objects: &'o [Object<'a>]) -> Vec<Vec<&'o Object<'a>>> {
+    let mut seen = HashSet::new();
+    let mut batches: Vec<Vec<&Object<'a>>> = Vec::new();
+    let mut bytes = 0_u64;
+    for object in objects {
+        if !seen.insert(object.0.to_string()) {
+            continue;
+        }
+        let size = object.1.len() as u64;
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < BATCH_LIMIT && bytes.saturating_add(size) <= BATCH_BYTES =>
+            {
+                bytes = bytes.saturating_add(size);
+                batch.push(object);
+            }
+            Some(_) | None => {
+                bytes = size;
+                batches.push(vec![object]);
+            }
+        }
+    }
+    batches
 }
 
 fn produced_of(files: &[ProducedFile]) -> Vec<WireProduced> {
@@ -402,10 +522,7 @@ fn change_of(change: &Change) -> RunChange {
 }
 
 /// Every object a report names, with its bytes: a chunked file's chunks and their list.
-fn objects_of<'a>(
-    produced: &'a Produced,
-    run: Option<&'a RunOutcome>,
-) -> Vec<(Address, Cow<'a, [u8]>)> {
+fn objects_of<'a>(produced: &'a Produced, run: Option<&'a RunOutcome>) -> Vec<Object<'a>> {
     let changed = run
         .iter()
         .flat_map(|run| &run.changes)
@@ -413,7 +530,7 @@ fn objects_of<'a>(
             Change::Written(file) => Some(file),
             Change::Deleted(_) => None,
         });
-    let mut objects: Vec<(Address, Cow<'a, [u8]>)> = produced
+    let mut objects: Vec<Object<'a>> = produced
         .outputs
         .iter()
         .chain(&produced.caches)

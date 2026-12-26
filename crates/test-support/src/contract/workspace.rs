@@ -16,6 +16,7 @@ use app::domain::source::diff::{ContentDiff, KindChange};
 use app::domain::source::draft::{ChangeStatus, Draft, DraftId, Edit, Instance, Precondition};
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Path, Prefix};
+use app::domain::source::upload::HeldBy;
 use app::domain::tenancy::repository::RepositoryId;
 use app::port::driven::access::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
@@ -100,6 +101,7 @@ async fn snapshot_if<H: Deployment>(
     edits: Vec<(&str, Edit)>,
     preconditions: Vec<Precondition>,
 ) -> Result<(), SourceControlError> {
+    hold_edits(repo, caller, name, &edits).await;
     source_control
         .snapshot(
             caller,
@@ -112,6 +114,37 @@ async fn snapshot_if<H: Deployment>(
             preconditions,
         )
         .await
+}
+
+/// Writes that `caller`'s draft `name` holds what `edits` record, and each chunk of a chunked
+/// file whose list is stored, as the acceptance of its uploads would (ADR 0113).
+async fn hold_edits<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+    edits: &[(&str, Edit)],
+) {
+    let held_by = HeldBy::Draft(DraftId {
+        principal: caller.principal().id(),
+        name: draft(name),
+    });
+    for (_, edit) in edits {
+        let Edit::Record(Change::File(file)) = edit else {
+            continue;
+        };
+        hold_file(repo, &held_by, file).await;
+    }
+}
+
+/// Writes that `held_by` holds `file`'s content, and each chunk its list names, as an acceptance
+/// of their uploads does (ADR 0113).
+async fn hold_file<H: Deployment>(repo: &Repo<'_, H>, held_by: &HeldBy, file: &File) {
+    repo.hold(held_by, file.content).await;
+    let list = repo.harness.objects().get(repo.id, file.content).await;
+    let chunks = list.ok().and_then(|list| ChunkList::decode(&list).ok());
+    for chunk in chunks.iter().flat_map(ChunkList::chunks) {
+        repo.hold(held_by, Address::from_digest(chunk.digest)).await;
+    }
 }
 
 /// A `path` precondition: the draft holds `text` as the regular file of `content`, or holds
@@ -374,7 +407,7 @@ pub async fn a_snapshot_with_content_that_was_not_uploaded_changes_nothing<H: De
     assert_eq!(workspace(&repo, &ada, "w").await.changes, []);
 
     // Control: once uploaded, the same snapshot applies.
-    let uploaded = repo.upload("never uploaded").await;
+    let uploaded = repo.upload_for(&ada, &draft("w"), "never uploaded").await;
     assert_eq!(uploaded, missing);
     snapshot(
         &repo,
@@ -649,6 +682,8 @@ fn deciding_by<H: Deployment>(
     SourceControlService::new(
         SourceControlAdapters {
             objects: harness.objects().clone(),
+            incoming: harness.objects().clone(),
+            holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
             drafts: harness.drafts().clone(),
@@ -1474,6 +1509,8 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
     let racing = SourceControlService::new(
         SourceControlAdapters {
             objects: assembly.objects,
+            incoming: assembly.incoming,
+            holds: assembly.holds,
             log: assembly.log,
             derived: assembly.derived,
             drafts: Arc::new(RecordsAfterFirstGet {
@@ -1813,6 +1850,11 @@ pub async fn a_stage_with_a_precondition_is_recorded_only_where_it_holds<H: Depl
         let ada = &ada;
         async move {
             let file = upload(repo, content.as_bytes(), FileKind::Regular).await;
+            let held_by = HeldBy::Draft(DraftId {
+                principal: ada.principal().id(),
+                name: draft("s"),
+            });
+            hold_file(repo, &held_by, &file).await;
             repo.harness
                 .source_control()
                 .stage(
@@ -1915,6 +1957,8 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
         SourceControlService::new(
             SourceControlAdapters {
                 objects: assembly.objects,
+                incoming: assembly.incoming,
+                holds: assembly.holds,
                 log: assembly.log,
                 derived: assembly.derived,
                 drafts: Arc::new(RecordsAfterFirstGet {

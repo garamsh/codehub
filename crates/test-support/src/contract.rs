@@ -51,12 +51,14 @@ use app::domain::access::credential::{Credential, Presentation};
 use app::domain::access::delegation::{Delegation, Scope};
 use app::domain::access::principal::{Caller, Identity, PrincipalId};
 use app::domain::checks::check::{CheckId, CheckScope};
-use app::domain::checks::job::CacheKey;
+use app::domain::checks::job::{CacheKey, JobId};
 use app::domain::source::address::Address;
 use app::domain::source::changeset::Change;
+use app::domain::source::draft::DraftId;
 use app::domain::source::file::{File, FileKind};
 use app::domain::source::path::{Path, Prefix};
 use app::domain::source::tree::Entry;
+use app::domain::source::upload::HeldBy;
 use app::domain::tenancy::deletion::Retention;
 use app::domain::tenancy::name::{DraftName, OrganisationName, RepositoryName};
 use app::domain::tenancy::repository::RepositoryId;
@@ -251,6 +253,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn assembly(&self) -> Assembly {
         Assembly {
             objects: self.objects().clone(),
+            incoming: self.objects().clone(),
+            holds: self.holds().clone(),
             marks: self.marks().clone(),
             log: self.log().clone(),
             owed: self.owed().clone(),
@@ -304,6 +308,8 @@ pub trait Deployment: Sized + Send + Sync {
         SourceControlService::new(
             SourceControlAdapters {
                 objects: assembly.objects,
+                incoming: assembly.incoming,
+                holds: assembly.holds,
                 log: assembly.log,
                 derived: assembly.derived,
                 drafts: assembly.drafts,
@@ -599,10 +605,48 @@ impl<H: Deployment> Repo<'_, H> {
             .unwrap()
     }
 
+    /// Stands in for `caller` uploading `content` for its draft `draft` and the server accepting
+    /// it: puts the bytes at their own key, and writes that the draft holds them (ADR 0113).
+    pub async fn upload_for(&self, caller: &Caller, draft: &DraftName, content: &str) -> Address {
+        let address = self.upload(content).await;
+        self.hold_for(caller, draft, address).await;
+        address
+    }
+
+    /// Writes that `caller`'s draft `draft` holds `address`, as an acceptance of its upload does.
+    pub async fn hold_for(&self, caller: &Caller, draft: &DraftName, address: Address) {
+        let held_by = HeldBy::Draft(DraftId {
+            principal: caller.principal().id(),
+            name: draft.clone(),
+        });
+        self.hold(&held_by, address).await;
+    }
+
+    /// Stands in for `held_by` uploading `content` and the server accepting it.
+    pub async fn upload_by(&self, held_by: &HeldBy, content: &str) -> Address {
+        let address = self.upload(content).await;
+        self.hold(held_by, address).await;
+        address
+    }
+
+    /// Stands in for the job or run `job` uploading `content` and the server accepting it.
+    pub async fn upload_for_job(&self, job: u64, content: &str) -> Address {
+        self.upload_by(&HeldBy::Job(JobId::new(job)), content).await
+    }
+
+    /// Writes that `held_by` holds `address`, as an acceptance of its upload does.
+    pub async fn hold(&self, held_by: &HeldBy, address: Address) {
+        self.harness
+            .holds()
+            .hold(self.id, held_by, &[address], 0)
+            .await
+            .unwrap();
+    }
+
     /// Uploads and stages each `(path, content)` as a regular file in `caller`'s draft `draft`.
     pub async fn stage(&self, caller: &Caller, draft: &DraftName, files: &[(&str, &str)]) {
         for (path, content) in files {
-            let content = self.upload(content).await;
+            let content = self.upload_for(caller, draft, content).await;
             let file = File {
                 chunked: false,
                 kind: FileKind::Regular,

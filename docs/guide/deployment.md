@@ -60,7 +60,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | Role | Runs |
 |---|---|
 | `api` | The `/v1` API of users and agents, except `/v1/runner/` and `/v1/job/`. |
-| `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result and uploads), and the `/v1/job/` API a job's agent calls with its job token. |
+| `runner-api` | The `/v1/runner/` API runners call (claim, heartbeat, result, release and held), and the `/v1/job/` API a job's agent calls with its job token. |
 | `worker` | The background work: delivering the directory outbox (ADR 0044), queuing the checks a landing left unqueued (ADR 0076), and backing the repositories up where a destination is set (ADR 0071). |
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
@@ -233,6 +233,8 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--rate-limit-per-second` | `CODEHUB_RATE_LIMIT_PER_SECOND` | no | api, runner-api, all | Requests a second each caller of the user API may make (default 100), counted over what `--rate-limit-scope` names; runner routes are not limited (ADR 0055). |
 | `--rate-limit-burst` | `CODEHUB_RATE_LIMIT_BURST` | no | api, runner-api, all | Requests a caller may make at once before the rate applies (default 200). |
 | `--rate-limit-scope` | `CODEHUB_RATE_LIMIT_SCOPE` | no | api, runner-api, all | `process` (default): each process keeps its own limit. `replicas`: every process sharing the database keeps one limit between them, and limits by itself while the database does not answer (ADR 0063). |
+| `--accept-rate-per-second` | `CODEHUB_ACCEPT_RATE_PER_SECOND` | no | api, runner-api, all | Acceptances of uploads a second each principal may ask for in one repository, and each job for itself (default 20; ADR 0113). Each process keeps its own count, so with several servers a caller may ask for that many from each. |
+| `--accept-rate-burst` | `CODEHUB_ACCEPT_RATE_BURST` | no | api, runner-api, all | Acceptances a principal may ask for at once in one repository, or a job for itself, before the rate applies (default 100). |
 | `--max-body-size` | `CODEHUB_MAX_BODY_SIZE` | no | api, runner-api, all | The largest request body in bytes, default 1048576; larger is answered 413. |
 | `--request-timeout-seconds` | `CODEHUB_REQUEST_TIMEOUT_SECONDS` | no | api, runner-api, all | Seconds a request may take before 503, default 60, 1 to 3600; the claim and the landing are exempt. |
 | `--max-in-flight` | `CODEHUB_MAX_IN_FLIGHT` | no | api, runner-api, all | Requests served at once by a process, default 512; one more is answered 503 with `Retry-After`. |
@@ -411,6 +413,8 @@ The chart's example runner renders all of it with `runner.executor: kubernetes` 
 `job-agent` is its own binary, which every driver, host included, starts in a job's environment (ADR 0096); it is not for a person to run. The runner's host driver starts the program `--job-agent-command` names, so a host runner needs it installed beside `codehub-runner`. It reads the server's base URL from `CODEHUB_SERVER`, the job's number from `CODEHUB_JOB`, the job token from the file `CODEHUB_JOB_TOKEN_FILE` names or else from `CODEHUB_JOB_TOKEN`, and keeps the job's files in the object cache at `CODEHUB_CACHE_DIR`, at most the bytes `CODEHUB_CACHE_MAX_BYTES` gives between jobs, 10 GiB where it is unset: after each job it removes the partial files a killed agent left an hour before, then the least recently used objects until the cache fits; it refuses to run, naming what is missing, without the job or the token. It calls only the job API and the object store's granted URLs, and makes a failed call again for up to 30 seconds. It never contacts the runner. It exits with the command's code, 128 plus the signal's number where a signal ended it, 125 where the command did not run, 143 where it was stopped with `SIGTERM`, which ends the command and reports nothing, and 1 where it could not describe the job or report its end. A job token refused at the describe ends it before the command runs. The command is given the job's `CODEHUB_*` variables and none of the agent's own.
 
 With `CODEHUB_SERVER` unset, `CODEHUB_JOB` names a file holding the job in the form the job API describes one, which `check-executor` places; the agent prints the end of the command's output on standard output and reports nothing.
+
+**Upgrading to the release that accepts uploads (ADR 0113).** A job agent of an earlier release reports files it never had accepted, which this server refuses, so its jobs fail. Drain the runners before the server is upgraded, by stopping them with `SIGTERM` (`--drain-timeout`), and start them again only at this release, with its job agent, the image `runner.kubernetes.jobAgentImage` names included, as the server is upgraded.
 
 ## What the server needs
 

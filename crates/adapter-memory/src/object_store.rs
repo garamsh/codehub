@@ -161,22 +161,6 @@ impl ObjectStore for MemoryObjectStore {
         Ok(lock(&self.objects).contains_key(&(repository, address)))
     }
 
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        Ok(grant(
-            repository,
-            address,
-            GrantMethod::Put,
-            vec![("content-length".to_owned(), size.to_string())],
-            holder,
-        ))
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,

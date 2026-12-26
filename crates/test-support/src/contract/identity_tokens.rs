@@ -168,7 +168,7 @@ pub async fn a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token<H: R
     let file = harness.definitions().file().components().to_vec();
     let path = Path::new([vec![folder], file].concat()).unwrap();
     let work = draft("work");
-    let content = repo.upload(&body).await;
+    let content = repo.upload_for(&ada, &work, &body).await;
     let staged = File {
         chunked: false,
         kind: FileKind::Regular,

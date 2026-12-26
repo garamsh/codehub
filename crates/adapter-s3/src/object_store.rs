@@ -514,24 +514,6 @@ impl ObjectStore for S3ObjectStore {
         }
     }
 
-    /// Signs the object's size and checksum into the URL, so the store takes only bytes of that
-    /// size that hash to `address`. A `size` above the configured maximum is refused as
-    /// [`ObjectStoreError::Backend`], since the port has no variant for it.
-    async fn upload_grant(
-        &self,
-        repository: RepositoryId,
-        address: Address,
-        size: u64,
-        holder: Holder,
-    ) -> Result<Grant, ObjectStoreError> {
-        self.upload(
-            self.signing(holder),
-            &Self::key(repository, address),
-            address,
-            size,
-        )
-    }
-
     async fn download_grant(
         &self,
         repository: RepositoryId,
@@ -641,10 +623,16 @@ mod tests {
             .unwrap();
         let (repository, address) = (RepositoryId::new(7), Address::of(b"x"));
         for holder in [Holder::Client, Holder::Job] {
-            let upload = store
-                .upload_grant(repository, address, 1, holder)
-                .await
-                .unwrap();
+            let upload = IncomingUploads::grant(
+                &store,
+                repository,
+                UploadId::from_bytes([1; 16]),
+                address,
+                1,
+                holder,
+            )
+            .await
+            .unwrap();
             let download = store
                 .download_grant(repository, address, holder)
                 .await

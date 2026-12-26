@@ -3,21 +3,32 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::domain::access::principal::Caller;
+use crate::domain::source::address::Address;
 use crate::domain::source::changeset::Change;
 use crate::domain::source::diff::{self, ContentDiff, Side};
 use crate::domain::source::draft::{ChangeStatus, Draft, DraftId, Edit, Precondition};
 use crate::domain::source::file::{File, FileKind};
 use crate::domain::source::path::Path;
+use crate::domain::source::upload::HeldBy;
+use crate::domain::tenancy::name::{OrganisationName, RepositoryName};
 use crate::domain::tenancy::repository::RepositoryId;
+use crate::port::driven::access::authorisation_decision::AuthorisationDecision;
+use crate::port::driven::access::membership::Access;
+use crate::port::driven::source::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::source::collection_marks::CollectionMarks;
+use crate::port::driven::source::content_holds::ContentHolds;
 use crate::port::driven::source::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::source::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driven::source::object_store::{Holder, ObjectStore};
+use crate::port::driven::source::object_store::{Holder, ObjectStore, ObjectStoreError};
 use crate::port::driving::source::source_control::{
-    ChangedPath, PathDiff, Workspace, WorkspaceError,
+    ChangedPath, PathDiff, SourceControlError, Workspace, WorkspaceError,
 };
+use crate::use_case::access::allowed_paths;
 use crate::use_case::source::read_file::file_at;
-use crate::use_case::source::stored_file::{Defect, chunk_downloads, first_defect};
+use crate::use_case::source::stored_file::{
+    Defect, Nameable, chunk_addresses, chunk_downloads, first_defect,
+};
 
 /// One path a draft changes against its base.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,24 +290,132 @@ async fn failed(
     Ok(failed)
 }
 
-/// Requires that every file `edits` records may enter a tree, with its content and chunks in
-/// `repository`'s object store, so that a snapshot applies whole or not at all.
+/// The ports a caller's change to its draft is checked against before it is recorded, and who the
+/// caller is: what it may read decides what it may name without holding it.
+pub(crate) struct Recording<'a> {
+    pub(crate) objects: &'a dyn ObjectStore,
+    pub(crate) marks: &'a dyn CollectionMarks,
+    pub(crate) holds: &'a dyn ContentHolds,
+    pub(crate) drafts: &'a dyn DraftStore,
+    pub(crate) derived: &'a dyn DerivedData,
+    pub(crate) log: &'a dyn ChangesetLog,
+    pub(crate) authorisation: &'a dyn AuthorisationDecision,
+    pub(crate) caller: &'a Caller,
+    pub(crate) organisation: &'a OrganisationName,
+    pub(crate) name: &'a RepositoryName,
+}
+
+/// Requires that every file `edits` records in `draft` may enter a tree, with its content and
+/// chunks in `repository`'s object store and each one the draft may name (ADR 0113), so that a
+/// snapshot applies whole or not at all. Content the draft does not hold, or does not read at the
+/// path it is recorded at, is missing whether or not it is stored.
 pub(crate) async fn require_uploaded(
-    objects: &dyn ObjectStore,
-    marks: &dyn CollectionMarks,
+    ports: &Recording<'_>,
     repository: RepositoryId,
+    draft: &DraftId,
     edits: &BTreeMap<Path, Edit>,
     max_file_size: u64,
-) -> Result<(), WorkspaceError> {
-    let files = edits.iter().filter_map(|(path, edit)| match edit {
-        Edit::Record(Change::File(file)) => Some((path, *file)),
-        Edit::Record(Change::Deletion) | Edit::Restore => None,
-    });
-    match first_defect(objects, marks, repository, files, max_file_size).await? {
+) -> Result<(), SourceControlError> {
+    let files: Vec<(&Path, File)> = edits
+        .iter()
+        .filter_map(|(path, edit)| match edit {
+            Edit::Record(Change::File(file)) => Some((path, *file)),
+            Edit::Record(Change::Deletion) | Edit::Restore => None,
+        })
+        .collect();
+    let nameable = Nameable {
+        holds: ports.holds,
+        held_by: HeldBy::Draft(draft.clone()),
+        readable: readable(ports, repository, draft, &files).await?,
+    };
+    let defect = first_defect(
+        ports.objects,
+        ports.marks,
+        repository,
+        files.iter().copied(),
+        max_file_size,
+        &nameable,
+    )
+    .await
+    .map_err(WorkspaceError::from)?;
+    match defect {
         None => Ok(()),
-        Some((_, Defect::Missing(address))) => Err(WorkspaceError::ObjectMissing(address)),
+        Some((_, Defect::Missing(address))) => Err(WorkspaceError::ObjectMissing(address).into()),
         Some((file, Defect::Refused(refusal))) => {
-            Err(WorkspaceError::FileRefused(file.content, refusal))
+            Err(WorkspaceError::FileRefused(file.content, refusal).into())
         }
     }
+}
+
+/// What `draft` reads at the paths of `files` it may need to name without holding: those whose
+/// content it does not hold, and those chunked, whose chunks a version before may keep, where the
+/// caller may read them. That is the file the draft holds at the path, and the one its base holds
+/// there, or `main` where the draft is not open; for a chunked one, its chunks too.
+async fn readable(
+    ports: &Recording<'_>,
+    repository: RepositoryId,
+    draft: &DraftId,
+    files: &[(&Path, File)],
+) -> Result<BTreeSet<Address>, SourceControlError> {
+    let contents: Vec<Address> = files.iter().map(|(_, file)| file.content).collect();
+    let held = ports
+        .holds
+        .held(repository, &HeldBy::Draft(draft.clone()), &contents)
+        .await
+        .map_err(|error| WorkspaceError::Objects(ObjectStoreError::Backend(error.to_string())))?;
+    let wanted: Vec<&Path> = files
+        .iter()
+        .filter(|(_, file)| file.chunked || !held.contains(&file.content))
+        .map(|(path, _)| *path)
+        .collect();
+    let mut readable = BTreeSet::new();
+    if wanted.is_empty() {
+        return Ok(readable);
+    }
+    let paths = allowed_paths(
+        ports.authorisation,
+        ports.caller,
+        ports.organisation,
+        ports.name,
+        repository,
+        Access::Read,
+        wanted,
+    )
+    .await?;
+    let (open, base) = match ports.drafts.get(repository, draft).await {
+        Ok(open) => {
+            let base = open.base;
+            (Some(open), base)
+        }
+        Err(DraftStoreError::NotFound(_)) => {
+            let main = ports.log.read_ref(repository, Ref::Main).await;
+            (None, main.map_err(WorkspaceError::from)?)
+        }
+        Err(error) => return Err(WorkspaceError::from(error).into()),
+    };
+    let root = match base {
+        Some(base) => Some(
+            ports
+                .derived
+                .root(repository, base)
+                .await
+                .map_err(WorkspaceError::from)?,
+        ),
+        None => None,
+    };
+    for path in &paths {
+        let drafted = open.as_ref().and_then(|open| match open.changes.get(path) {
+            Some(Change::File(file)) => Some(*file),
+            Some(Change::Deletion) | None => None,
+        });
+        let based = file_at(ports.derived, repository, root, path)
+            .await
+            .map_err(WorkspaceError::from)?;
+        for file in drafted.into_iter().chain(based) {
+            readable.insert(file.content);
+            let chunks = chunk_addresses(ports.objects, repository, file).await;
+            readable.extend(chunks.map_err(WorkspaceError::from)?);
+        }
+    }
+    Ok(readable)
 }

@@ -119,6 +119,53 @@ pub struct Upload {
     pub size: u64,
 }
 
+/// A request for grants to upload content for a draft (ADR 0113).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DraftUploads {
+    /// The name of the caller's draft that holds what is accepted.
+    pub draft: String,
+    /// The content to upload.
+    pub contents: Vec<Upload>,
+}
+
+/// What a draft holds already of the content it asked about, and a grant for each other.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UploadGrants {
+    /// One grant of an upload of its own for each content the draft does not hold.
+    pub grants: Vec<UploadGrant>,
+    /// The addresses of the content the draft holds, which needs no upload.
+    pub held: Vec<String>,
+}
+
+/// One grant of [`UploadGrants`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UploadGrant {
+    /// The content's address.
+    pub address: String,
+    /// The upload's own id, which its acceptance names.
+    pub upload: String,
+    /// Where to send the bytes.
+    pub grant: TransferGrant,
+}
+
+/// A request to accept uploads granted to a draft.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DraftAcceptance {
+    /// The name of the caller's draft the uploads were granted to.
+    pub draft: String,
+    /// The uploads' ids.
+    pub uploads: Vec<String>,
+}
+
+/// Each upload asked to be accepted, accepted or missing.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UploadAcceptance {
+    /// The uploads accepted, whose content the draft now holds.
+    pub accepted: Vec<String>,
+    /// The uploads not accepted.
+    pub missing: Vec<String>,
+}
+
 /// The method of a transfer grant.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]

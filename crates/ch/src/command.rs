@@ -267,12 +267,9 @@ async fn put(context: &Context, arguments: &Put) -> Result<(), Failure> {
     match (arguments.delete, &arguments.file) {
         (false, Some(file)) => {
             let identity = identify_file(file)?;
-            let store = Store {
-                context,
-                api: &api,
-                repository,
-            };
-            store.upload_file(file, &identity, BTreeSet::new()).await?;
+            let mut store = Store::new(context, &api, repository, &arguments.draft);
+            store.add_file(file, &identity, BTreeSet::new())?;
+            store.send().await?;
             let staged = StagedFile {
                 kind: if arguments.executable {
                     Kind::Executable

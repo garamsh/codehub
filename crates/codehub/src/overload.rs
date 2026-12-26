@@ -6,7 +6,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_http::{Admission, InFlight, Limits};
+use adapter_http::{AcceptRate, Admission, InFlight, Limits};
 use adapter_s3::Timeouts;
 use app::port::driven::access::rate_allowance::{BucketShape, RateAllowance};
 use app::use_case::tenancy::relay::LEASE;
@@ -27,6 +27,12 @@ const DEFAULT_RATE: NonZeroU32 = NonZeroU32::MIN.saturating_add(99);
 
 /// The default of `--rate-limit-burst`.
 const DEFAULT_BURST: NonZeroU32 = NonZeroU32::MIN.saturating_add(199);
+
+/// The default of `--accept-rate-per-second`.
+const DEFAULT_ACCEPT_RATE: NonZeroU32 = NonZeroU32::MIN.saturating_add(19);
+
+/// The default of `--accept-rate-burst`.
+const DEFAULT_ACCEPT_BURST: NonZeroU32 = NonZeroU32::MIN.saturating_add(99);
 
 /// The default of `--max-body-size`, one mebibyte.
 const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 1024 - 1);
@@ -84,6 +90,14 @@ pub struct OverloadOptions {
         default_value = "process"
     )]
     pub rate_limit_scope: RateScope,
+    /// The acceptances of uploads a second each caller may ask for in one repository, and each
+    /// job, counted in this process alone: with several server processes a caller is admitted as
+    /// often in each (issue #502).
+    #[arg(long, env = "CODEHUB_ACCEPT_RATE_PER_SECOND", default_value_t = DEFAULT_ACCEPT_RATE)]
+    pub accept_rate_per_second: NonZeroU32,
+    /// The acceptances a caller may ask for at once before their rate applies.
+    #[arg(long, env = "CODEHUB_ACCEPT_RATE_BURST", default_value_t = DEFAULT_ACCEPT_BURST)]
+    pub accept_rate_burst: NonZeroU32,
     /// The largest request body the server reads, in bytes; a larger one is answered 413. Objects
     /// do not pass through the API, so this bounds JSON and the runner's results, not
     /// `CODEHUB_MAX_OBJECT_SIZE`.
@@ -117,6 +131,7 @@ impl OverloadOptions {
                 RateScope::Process => Admission::per_process(shape),
                 RateScope::Replicas => Admission::across_replicas(shape, allowance),
             },
+            accepts: AcceptRate::new(self.accept_rate_per_second, self.accept_rate_burst),
             in_flight: InFlight::new(self.max_in_flight),
             request_timeout: Duration::from_secs(self.request_timeout_seconds),
             body_bytes: self.max_body_size.get(),

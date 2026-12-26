@@ -1,6 +1,7 @@
 //! Uploads and holds (ADR 0113): what a holder is granted, what an acceptance answers and holds,
 //! and what the sweep of uploads removes.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use app::domain::access::principal::Caller;
@@ -10,9 +11,11 @@ use app::domain::source::draft::DraftId;
 use app::domain::source::upload::{HeldBy, UploadId};
 use app::port::driven::source::content_holds::ContentHolds;
 use app::port::driven::source::object_store::Holder;
+use app::port::driving::source::upload::{
+    ACCEPT_BYTES, Acceptance, Upload, UploadAnswer, UploadsError,
+};
 use app::use_case::source::upload::{
-    ABANDONED_AFTER, Acceptance, HOLD_OUTLIVES, SweepPorts, UploadAnswer, UploadPorts, UploadSweep,
-    accept, grant_uploads,
+    ABANDONED_AFTER, HOLD_OUTLIVES, SweepPorts, UploadPorts, UploadSweep, accept, grant_uploads,
 };
 
 use crate::contract::{At, Deployment, Repo, draft};
@@ -44,14 +47,29 @@ pub async fn ask<D: Deployment>(
     held_by: &HeldBy,
     content: &str,
 ) -> UploadAnswer {
-    let contents = [(Address::of(content.as_bytes()), content.len() as u64)];
+    ask_at(repo, held_by, content, 0).await
+}
+
+/// What `held_by` is told when it asks to upload `content` at `now`.
+pub async fn ask_at<D: Deployment>(
+    repo: &Repo<'_, D>,
+    held_by: &HeldBy,
+    content: &str,
+    now: i64,
+) -> UploadAnswer {
+    let contents = [Upload {
+        address: Address::of(content.as_bytes()),
+        size: content.len() as u64,
+    }];
     let mut answers = grant_uploads(
         &ports(repo.harness),
         repo.id,
         held_by,
+        &BTreeSet::new(),
         Holder::Client,
         &contents,
         MAX_SIZE,
+        now,
     )
     .await
     .unwrap();
@@ -324,6 +342,71 @@ pub async fn a_hold_accepted_again_keeps_the_later_time<D: Deployment>() {
 
     sweep(&deployment, 5_000 + day + 1).sweep().await;
     assert!(!holds(&repo, &closed, "held").await);
+}
+
+/// A holder told it holds content takes its hold anew, so that the sweep leaves the hold until the
+/// holder records the content, though the draft is not open and the hold was a day old.
+pub async fn a_held_answer_takes_the_hold_anew_so_the_sweep_leaves_it<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let closed = draft_of(&ada, "closed");
+    let uploaded = upload(&repo, &closed, "held").await;
+    accepted(&repo, &closed, uploaded, 1_000).await;
+    let day = seconds(HOLD_OUTLIVES);
+    let asked = 1_000 + day;
+
+    assert_eq!(
+        ask_at(&repo, &closed, "held", asked).await,
+        UploadAnswer::Held(Address::of(b"held"))
+    );
+    sweep(&deployment, 1_000 + day + 1).sweep().await;
+    assert!(holds(&repo, &closed, "held").await);
+
+    // The control: a day after it was asked, the hold goes.
+    sweep(&deployment, asked + day + 1).sweep().await;
+    assert!(!holds(&repo, &closed, "held").await);
+}
+
+/// A content larger than one acceptance takes is refused when it asks for its grant, whatever the
+/// largest file the server takes; one of that size is granted.
+pub async fn content_larger_than_one_acceptance_takes_is_refused_at_its_grant<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let grant = |size: u64| {
+        let ports = ports(&deployment);
+        let work = draft_of(&ada, "work");
+        let id = repo.id;
+        async move {
+            grant_uploads(
+                &ports,
+                id,
+                &work,
+                &BTreeSet::new(),
+                Holder::Client,
+                &[Upload {
+                    address: Address::of(b"large"),
+                    size,
+                }],
+                u64::MAX,
+                0,
+            )
+            .await
+        }
+    };
+
+    assert_eq!(
+        grant(ACCEPT_BYTES + 1).await,
+        Err(UploadsError::TooLarge {
+            size: ACCEPT_BYTES + 1,
+            max_size: ACCEPT_BYTES,
+        })
+    );
+    assert!(matches!(
+        grant(ACCEPT_BYTES).await.as_deref(),
+        Ok([UploadAnswer::Granted { .. }])
+    ));
 }
 
 /// What one repository grants and holds is not another's.
