@@ -105,7 +105,7 @@ pub struct AttemptLimit {
 mod tests {
     use std::net::IpAddr;
 
-    use super::RequestSource;
+    use super::{AttemptKey, RequestSource};
 
     fn ip(address: &str) -> IpAddr {
         address.parse().unwrap()
@@ -159,6 +159,15 @@ mod tests {
             RequestSource::of(ip("10.0.0.9"), &[], trusted),
             RequestSource::from(ip("10.0.0.9"))
         );
+    }
+
+    #[test]
+    fn what_one_source_does_of_each_kind_is_counted_apart() {
+        let source = RequestSource::from(ip("198.51.100.1"));
+        let recovery = AttemptKey::recovery(source);
+        let device = AttemptKey::device_authorization(source);
+        let passkey = AttemptKey::passkey_sign_in(source);
+        assert!(recovery != device && device != passkey && passkey != recovery);
     }
 
     #[test]

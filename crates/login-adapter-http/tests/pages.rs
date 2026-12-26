@@ -1289,6 +1289,21 @@ async fn a_request_for_a_new_sign_in_is_shown_only_after_one() {
 }
 
 #[tokio::test]
+async fn a_time_to_come_that_a_request_names_as_its_sign_in_is_taken_as_now() {
+    let harness = harness();
+    let asked = authorization(REDIRECT_URI, &[("signed_in_since", "99999999999")]);
+
+    let sent = send(&harness.router, page(&format!("/authorize?{asked}"), None)).await;
+
+    // A sign-in can follow now, where none would ever follow the time named.
+    let sign_in = location(&sent).unwrap();
+    assert!(
+        sign_in.ends_with(&format!("signed_in_since%3D{NOW}")),
+        "{sign_in}"
+    );
+}
+
+#[tokio::test]
 async fn a_request_too_long_to_return_to_is_refused_before_the_sign_in() {
     let harness = harness();
     let request = authorization(REDIRECT_URI, &[("login_hint", "x"), ("max_age", "1")])
