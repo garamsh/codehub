@@ -300,7 +300,8 @@ impl LocalExecutor {
         let mut made = Made::default();
         let mut held = Vec::new();
         for file in &job.files {
-            if let Some(why) = self.fetch(job, file, dir, dir, &mut made, counts).await? {
+            let fetched = self.fetch(job, file, dir, dir, entry::lay_out, &mut made, counts);
+            if let Some(why) = fetched.await? {
                 held.push((file.path.clone(), why));
             }
         }
@@ -322,7 +323,10 @@ impl LocalExecutor {
                 })?;
             made.add(dir, &base);
             for file in &cache.files {
-                if let Some(why) = self.fetch(job, file, dir, &base, &mut made, counts).await? {
+                // The cache's own `.git` entries are laid out (`entry::lay_out_in_cache`).
+                let rule = entry::lay_out_in_cache;
+                let fetched = self.fetch(job, file, dir, &base, rule, &mut made, counts);
+                if let Some(why) = fetched.await? {
                     let path = format!("{}/{}", cache.path, file.path);
                     let path = path
                         .parse()
@@ -347,15 +351,20 @@ impl LocalExecutor {
     }
 
     /// Writes the file into `base`, under the job's directory `dir`, putting a chunked one
-    /// together from its chunks and making a link where it is one, unless the layout rules hold
-    /// it back (ADR 0112), which it then says why. Nothing is written through a link, nor under a
-    /// name the filesystem takes for one already laid out.
+    /// together from its chunks and making a link where it is one, unless the layout rules
+    /// `rule` hold it back (ADR 0112), which it then says why. Nothing is written through a link,
+    /// nor under a name the filesystem takes for one already laid out.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the rule is the one thing a cache's file is fetched by apart from the job's"
+    )]
     async fn fetch(
         &self,
         job: &Job,
         file: &JobFile,
         dir: &Path,
         base: &Path,
+        rule: Rule,
         made: &mut Made,
         counts: &mut ObjectCounts,
     ) -> Result<Option<HeldBack>, ExecutorError> {
@@ -372,7 +381,7 @@ impl LocalExecutor {
             (false, true) => Kind::Executable,
             (false, false) => Kind::File,
         };
-        if let Layout::HoldBack(why) = entry::lay_out(&parts, kind, None) {
+        if let Layout::HoldBack(why) = rule(&parts, kind, None) {
             return Ok(Some(why));
         }
         if matches!(place(base, path).await?, Place::Linked) {
@@ -386,7 +395,9 @@ impl LocalExecutor {
             tokio::fs::create_dir_all(parent).await.map_err(failed)?;
         }
         if file.symlink {
-            let held = self.fetch_link(job, file, &parts, &target, counts).await?;
+            let held = self
+                .fetch_link(job, file, &parts, &target, rule, counts)
+                .await?;
             if held.is_none() {
                 made.add(dir, &target);
             }
@@ -422,6 +433,7 @@ impl LocalExecutor {
         file: &JobFile,
         parts: &[&[u8]],
         target: &Path,
+        rule: Rule,
         counts: &mut ObjectCounts,
     ) -> Result<Option<HeldBack>, ExecutorError> {
         let path = &file.path;
@@ -440,7 +452,7 @@ impl LocalExecutor {
             );
         }
         let bytes = read.map_err(|error| download_failed(path, &error))?;
-        if let Layout::HoldBack(why) = entry::lay_out(parts, Kind::Link, Some(&bytes)) {
+        if let Layout::HoldBack(why) = rule(parts, Kind::Link, Some(&bytes)) {
             return Ok(Some(why));
         }
         tokio::fs::symlink(OsStr::from_bytes(&bytes), target)
@@ -936,6 +948,10 @@ impl Made {
         self.0.contains(&dir.join(relative))
     }
 }
+
+/// The layout rules an entry is laid out by: the tree's, [`entry::lay_out`], or a cache's,
+/// [`entry::lay_out_in_cache`].
+type Rule = fn(&[&[u8]], Kind, Option<&[u8]>) -> Layout;
 
 /// Why a file is not written where a link stands in the way.
 const THROUGH_A_LINK: &str = "a directory on its way is a symbolic link";

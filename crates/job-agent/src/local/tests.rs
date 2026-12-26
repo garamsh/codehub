@@ -428,6 +428,42 @@ async fn a_run_reports_no_change_of_a_name_held_back_that_the_filesystem_takes_f
 }
 
 #[tokio::test]
+async fn a_cache_lays_out_its_git_checkouts_and_holds_back_a_link_out_of_the_job() {
+    let work = scratch();
+    let (head, out) = (serve(b"ref").await, serve(b"../../../etc").await);
+    let config = serve(b"hooks").await;
+    // The control: the workspace's own `.git` is held back.
+    let mut job = run_of(
+        "test ! -e .git && test \"$(cat target/dep/.git/HEAD)\" = ref && test ! -e target/dep/out && test ! -L target/dep/out",
+        vec![file(".git/config", b"hooks", &config, false)],
+        &[],
+    );
+    job.caches = vec!["target".parse().unwrap()];
+    if let Some(run) = &mut job.run {
+        run.caches = vec![RunCache {
+            path: "target".parse().unwrap(),
+            files: vec![
+                file("dep/.git/HEAD", b"ref", &head, false),
+                link("dep/out", b"../../../etc", &out),
+            ],
+        }];
+    }
+    let execution = run(&executor(&work), &job).await.unwrap();
+    assert_eq!(execution.end, End::Exited(0), "{}", execution.output);
+    let stderr =
+        String::from_utf8_lossy(&outcome(&execution).stderr.as_ref().unwrap().bytes).into_owned();
+    assert!(
+        stderr.starts_with("codehub: .git/config was not laid out: a part of its path is `.git`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("codehub: target/dep/out was not laid out: a link's target climbs above"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+#[tokio::test]
 async fn a_download_the_server_refuses_fails_the_job() {
     let work = scratch();
     let url = serve(b"x").await;
