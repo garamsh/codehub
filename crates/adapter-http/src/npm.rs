@@ -100,16 +100,10 @@ fn problem(error: PackagesError) -> Problem {
             | PackageIndexError::VersionExists
             | PackageIndexError::NoVersion
             | PackageIndexError::Backend(_)),
-        ) => {
-            tracing::error!(%error, "the npm registry failed");
-            Problem::internal()
-        }
+        ) => Problem::failed(&error),
         PackagesError::Tarballs(
             error @ (PackageTarballsError::NotFound | PackageTarballsError::Backend(_)),
-        ) => {
-            tracing::error!(%error, "the npm registry failed");
-            Problem::internal()
-        }
+        ) => Problem::failed(&error),
     };
     problem.for_npm()
 }

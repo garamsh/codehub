@@ -18,6 +18,10 @@ const REPLICA_COOL_DOWN: Duration = Duration::from_secs(5);
 /// The longest the replica pool waits for a connection before the read falls back to the primary.
 const REPLICA_ACQUIRE: Duration = Duration::from_secs(2);
 
+/// The oldest server the migrations run on, as `server_version_num` gives it: PostgreSQL 18
+/// (ADR 0022). Migration 0028 calls `uuidv7()`, which 17 lacks.
+const MINIMUM_SERVER_VERSION: i32 = 180_000;
+
 /// What a [`Database`] is opened with (ADR 0054).
 #[derive(Clone, Copy, Debug)]
 pub struct PostgresOptions<'a> {
@@ -97,6 +101,13 @@ pub enum DatabaseError {
     Connect(String),
     /// Applying the migrations failed; carries a description.
     Migrate(String),
+    /// The server is older than the migrations need, nothing having been applied.
+    ServerTooOld {
+        /// The server's `server_version_num`.
+        found: i32,
+        /// The oldest `server_version_num` the migrations run on.
+        needed: i32,
+    },
 }
 
 impl fmt::Display for DatabaseError {
@@ -106,8 +117,27 @@ impl fmt::Display for DatabaseError {
                 write!(f, "connecting to the database failed: {description}")
             }
             Self::Migrate(description) => write!(f, "migrating the database failed: {description}"),
+            Self::ServerTooOld { found, needed } => write!(
+                f,
+                "the database server is PostgreSQL {}; codehub needs {} or later",
+                release(*found),
+                release(*needed)
+            ),
         }
     }
+}
+
+/// The release a `server_version_num` names, major and minor (`170006` is `17.6`).
+fn release(version_num: i32) -> String {
+    format!("{}.{}", version_num / 10_000, version_num % 10_000)
+}
+
+/// Refuses a server whose `server_version_num` is below `needed`.
+fn require_version(found: i32, needed: i32) -> Result<(), DatabaseError> {
+    if found < needed {
+        return Err(DatabaseError::ServerTooOld { found, needed });
+    }
+    Ok(())
 }
 
 impl std::error::Error for DatabaseError {}
@@ -321,12 +351,27 @@ impl Database {
     }
 
     /// Applies the migrations the database has not yet had, in order; a migration already
-    /// applied is not applied again.
+    /// applied is not applied again. A server older than PostgreSQL 18 is refused before anything
+    /// is applied.
     ///
     /// # Errors
     ///
-    /// [`DatabaseError::Migrate`] where a migration fails or an applied one has changed.
+    /// [`DatabaseError::ServerTooOld`] where the server is older than PostgreSQL 18,
+    /// [`DatabaseError::Connect`] where it does not answer, and [`DatabaseError::Migrate`] where a
+    /// migration fails or an applied one has changed.
     pub async fn migrate(&self) -> Result<(), DatabaseError> {
+        self.migrate_on(MINIMUM_SERVER_VERSION).await
+    }
+
+    /// [`Self::migrate`], refusing a server whose `server_version_num` is below `needed`.
+    async fn migrate_on(&self, needed: i32) -> Result<(), DatabaseError> {
+        let found = self
+            .statements
+            .query_scalar::<i32>("select current_setting('server_version_num')::int")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| DatabaseError::Connect(error.to_string()))?;
+        require_version(found, needed)?;
         sqlx::migrate!("./migrations")
             .run(&self.pool)
             .await
@@ -428,6 +473,74 @@ mod tests {
         .await
         .unwrap();
         (database, pool)
+    }
+
+    #[test]
+    fn a_server_older_than_postgresql_18_is_refused_and_18_is_accepted() {
+        assert_eq!(
+            require_version(170_006, MINIMUM_SERVER_VERSION),
+            Err(DatabaseError::ServerTooOld {
+                found: 170_006,
+                needed: MINIMUM_SERVER_VERSION
+            })
+        );
+        assert_eq!(require_version(180_000, MINIMUM_SERVER_VERSION), Ok(()));
+        assert_eq!(require_version(190_001, MINIMUM_SERVER_VERSION), Ok(()));
+    }
+
+    #[test]
+    fn the_refusal_names_the_release_found_and_the_one_needed() {
+        let refusal = DatabaseError::ServerTooOld {
+            found: 170_006,
+            needed: MINIMUM_SERVER_VERSION,
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            "the database server is PostgreSQL 17.6; codehub needs 18.0 or later"
+        );
+    }
+
+    /// The tables in the database's `public` schema.
+    async fn tables(database: &Database) -> Vec<String> {
+        database
+            .statements
+            .query_scalar::<String>(
+                "select tablename::text from pg_tables where schemaname = 'public' order by 1",
+            )
+            .fetch_all(&database.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refused_server_is_left_without_a_table_and_an_accepted_one_is_migrated() {
+        let (_test, database) = open(Duration::ZERO).await;
+        let found = database
+            .statements
+            .query_scalar::<i32>("select current_setting('server_version_num')::int")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+
+        let refused = database.migrate_on(found + 1).await;
+
+        assert_eq!(
+            refused,
+            Err(DatabaseError::ServerTooOld {
+                found,
+                needed: found + 1
+            })
+        );
+        assert_eq!(tables(&database).await, Vec::<String>::new());
+
+        database.migrate_on(found).await.unwrap();
+
+        assert!(
+            tables(&database)
+                .await
+                .contains(&"_sqlx_migrations".to_owned())
+        );
     }
 
     #[tokio::test]
