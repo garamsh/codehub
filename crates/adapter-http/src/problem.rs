@@ -610,6 +610,7 @@ impl From<ProposalError> for Problem {
         match error {
             ProposalError::Moved { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ProposalError::Missing(_) => Self::not_found(error.to_string()),
+            ProposalError::Name(_) => Self::bad_request(error.to_string()),
             ProposalError::Drafts(error) => error.into(),
             ProposalError::Changeset(LandError::Conflicts(conflicts)) => Self::naming(
                 StatusCode::CONFLICT,
@@ -627,9 +628,11 @@ impl From<ReleaseError> for Problem {
     fn from(error: ReleaseError) -> Self {
         match error {
             ReleaseError::Moved { .. }
+            | ReleaseError::Nested(_)
             | ReleaseError::Backward { .. }
             | ReleaseError::NotGreen { .. } => Self::new(StatusCode::CONFLICT, error.to_string()),
             ReleaseError::Missing(_) => Self::not_found(error.to_string()),
+            ReleaseError::Name(_) => Self::bad_request(error.to_string()),
             ReleaseError::Log(error) => error.into(),
             ReleaseError::Derived(error) => error.into(),
             ReleaseError::Refs(_) => Self::failed(&error),
