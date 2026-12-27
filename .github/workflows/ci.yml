@@ -2,6 +2,7 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, "goal/**"]
 
@@ -13,6 +14,8 @@ concurrency:
 
 jobs:
   ci:
+    # A draft pull request takes no runner: the job is skipped until the pull request is marked ready.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
     steps:

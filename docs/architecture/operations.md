@@ -1,6 +1,6 @@
 # Operations
 
-How the server is run in production: what bounds a process under load, what it reports about itself, how the chart deploys its roles, and how the claim that no acknowledged landing is lost is tested. Roles and PostgreSQL modes are `ADR 0052` and `ADR 0054`; this file holds what an operator and a reviewer of the deployment need to know now.
+How the server is run in production: what bounds a process under load, what it reports about itself, how the chart deploys its roles, and how the claim that no acknowledged landing is lost is tested. Roles and PostgreSQL modes are `ADR 0052` and `ADR 0054`; this file holds what an operator and a reviewer of the deployment need to know now, and when the pipeline runs its checks.
 
 ## Current decisions
 
@@ -42,7 +42,7 @@ How the server is run in production: what bounds a process under load, what it r
   - **One runner Deployment per pool.** A job more than one pool admits is counted in each of them, and a pool whose registrations offer different labels, or whose least isolation is above what that Deployment's runner states, counts jobs the Deployment's runners cannot claim, which scales it up for nothing. A pool scaled by one Deployment whose runners all register the same labels and state at least the pool's isolation counts only what they take.
 - **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in `registry.garam.sh`, which refuses to overwrite a tag, where aurora pins it by digest (ADR 0061, ADR 0110).
 - **`web`** deploys the web role (ADR 0127), off by default: a Deployment and a Service, the sealing key file from a Secret or the ServiceAccount's token for Transit, and the built app from the server image; while it is off the chart renders as before, and with it on an empty `metrics.port` fails the render. Its pods fetch file content at `s3.publicEndpoint` where that is given, since `/v1`'s download URLs are signed for it.
-- **`login`** deploys the login role (ADR 0108), off by default: a Deployment and a Service on its own port, with the same probes and `/metrics` as the other serving roles, a database URL and a signing key of its own from Secrets, none of the core's configuration, and the migrate Job given `CODEHUB_LOGIN_ISSUER` so that it migrates schema `login` too. The routes do not carry it; the cluster routes the issuer's URL to its Service.
+- **`login`** deploys the login role (ADR 0108), off by default: a Deployment and a Service on its own port, with the same probes and `/metrics` as the other serving roles, a database URL and a signing key of its own from Secrets, none of the core's configuration, and the migrate Job given `CODEHUB_LOGIN_ISSUER` so that it migrates schema `login` too. An issuer that is more than an https origin fails the render, and `login.trustedProxies` names the proxies in front, without which everyone behind them counts as one address. The routes do not carry it; the cluster routes the issuer's URL to its Service.
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
 ### Fault runs
@@ -54,8 +54,17 @@ How the server is run in production: what bounds a process under load, what it r
 - **The limits are sums of their parts** derived from the settings in force, and are raised only with the part that explains it. The runs lift the rate limit (a test setting, not a bound) and set `synchronous` replication, without which a failover loses acknowledged landings.
 - **A run fails with evidence:** the disk, the events, the pods' state and every pod's logs are printed and written to files before its cluster is deleted, a file that holds a credential the run made emptied first, and the workflow uploads them as an artifact; every step prints the free disk; and it refuses to start where a cluster of its name exists.
 
+### The checks of a change
+
+- **Three workflows check a change:** `ci` (`make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it.
+- **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
+- **`ci` runs on every pull request that is ready.** `images` and `garam-e2e` do not start for one that changes only paths their run does not read, which each workflow lists under `paths-ignore`; a path not listed runs them, and a push is not filtered.
+- **Neither `images` nor `garam-e2e` can be a required status check as they stand:** GitHub leaves the check of a workflow skipped by a path filter pending, which would block the merge.
+- **Dependabot groups the minor and patch versions of each ecosystem** into one pull request and leaves a major version its own (`.github/dependabot.yml`).
+
 ## Built
 
+- **The checks of a change**: `.github/workflows/ci.yml`, `images.yml` and `garam-e2e.yml`, and the groups in `.github/dependabot.yml`.
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/organisation/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The metrics address** `--metrics-listen` in `listen_and_serve` (`crates/codehub/src/lib.rs`), asserted per role by `crates/codehub/tests/roles.rs`.

@@ -51,7 +51,7 @@ impl std::error::Error for InvalidRelyingParty {}
 impl RelyingParty {
     /// The relying party of the login module's issuer (issue #470, lead decision of 2026-12-26):
     /// its origin is the issuer's scheme, host and port, where its pages are served, without the
-    /// default port and the issuer's path, and its RP ID the issuer's host, in lower case.
+    /// default port, and its RP ID the issuer's host, in lower case.
     ///
     /// # Errors
     ///
@@ -63,7 +63,7 @@ impl RelyingParty {
             .as_str()
             .strip_prefix("https://")
             .unwrap_or(issuer.as_str());
-        let authority = rest.split('/').next().unwrap_or(rest).to_ascii_lowercase();
+        let authority = rest.to_ascii_lowercase();
         let authority = authority
             .strip_suffix(":443")
             .map_or(authority.clone(), str::to_owned);
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn the_issuers_host_is_the_rp_id_and_its_origin_the_pages_origin() {
-        let party = of("https://Login.Example.com/oidc").unwrap();
+        let party = of("https://Login.Example.com").unwrap();
         assert_eq!(party.id(), "login.example.com");
         assert_eq!(party.origin(), "https://login.example.com");
 
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(with_port.origin(), "https://login.example.com:8443");
 
         // An origin is serialised without its scheme's default port.
-        let default_port = of("https://login.example.com:443/oidc").unwrap();
+        let default_port = of("https://login.example.com:443").unwrap();
         assert_eq!(default_port.origin(), "https://login.example.com");
     }
 
@@ -177,10 +177,6 @@ mod tests {
     fn a_colon_with_no_port_gives_no_relying_party() {
         assert_eq!(
             of("https://a.example:"),
-            Err(InvalidRelyingParty::EmptyPort)
-        );
-        assert_eq!(
-            of("https://a.example:/oidc"),
             Err(InvalidRelyingParty::EmptyPort)
         );
         // The control: a port after the colon is kept.

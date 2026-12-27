@@ -231,6 +231,7 @@ async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
     let (_, people, database) = stores().await;
     let start = |token: &str| SessionStart {
         token: SecretHash::of(token),
+        authenticated_at: NOW,
         expires_at: NOW + 100,
     };
 

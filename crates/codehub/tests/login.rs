@@ -13,7 +13,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use common::{Server, TestDatabase};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -115,7 +115,7 @@ fn start_with_login(
 const ADMIN_CODE: &str = "ADM1-ADM1-ADM1-ADM1";
 
 /// Keeps an admin called Admin in schema `login` of `database`, with [`ADMIN_CODE`] as their one
-/// recovery code, as the operator's command for the first admin will.
+/// recovery code, as an accepted invitation of the operator's command does.
 #[cfg(test)]
 async fn put_admin(database: &TestDatabase) {
     let mut connection = PgConnection::connect(&database.url()).await.unwrap();
@@ -400,5 +400,136 @@ async fn all_serves_the_login_modules_pages_on_the_login_modules_address() {
         .unwrap();
     assert_eq!(account.status(), StatusCode::OK);
     assert!(account.text().await.unwrap().contains("Signed in as Admin"));
+    std::fs::remove_file(key).unwrap();
+}
+
+/// Runs `codehub login-invite-admin` for `name` on `database`: its standard output and error.
+#[cfg(test)]
+fn invite_admin(database: &TestDatabase, name: &str) -> (String, String) {
+    let output = Command::new(BINARY)
+        .args(["login-invite-admin", "--name", name])
+        .env("CODEHUB_LOGIN_ISSUER", ISSUER)
+        .env("CODEHUB_LOGIN_POSTGRES_URL", database.url())
+        // Every line, so that the link would be logged if anything logged it.
+        .env("CODEHUB_LOG", "trace")
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{error}");
+    (String::from_utf8(output.stdout).unwrap(), error)
+}
+
+#[tokio::test]
+async fn the_operators_command_prints_one_link_that_makes_an_admin_once_and_logs_only_its_run() {
+    let database = TestDatabase::new().await;
+    migrate(&database, true);
+    // An admin is kept already, which does not keep the operator from inviting another.
+    put_admin(&database).await;
+
+    let (printed, logged) = invite_admin(&database, "Ada");
+
+    let token = printed
+        .strip_prefix(&format!("{ISSUER}/invitation?token="))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("not one link: {printed:?}"));
+    assert!(!token.contains(char::is_whitespace), "{printed:?}");
+    assert!(
+        logged.contains("an admin was invited by the operator's command"),
+        "{logged}"
+    );
+    assert!(!logged.contains(token), "the log holds the link");
+    let mut connection = PgConnection::connect(&database.url()).await.unwrap();
+    let kept: Vec<u8> = sqlx::query_scalar("select token_hash from login.invitations")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(kept, digest(&SHA256, token.as_bytes()).as_ref());
+
+    let key = key_file();
+    let server = login_role(&database, &key);
+    let form = format!("token={token}");
+    let accepted = post_page(&server.base, "/invitation", &form, None).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let admin: bool = sqlx::query_scalar("select admin from login.people where name = 'Ada'")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert!(admin);
+    let again = post_page(&server.base, "/invitation", &form, None).await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    std::fs::remove_file(key).unwrap();
+}
+
+/// The claims `token`, a JWT, carries, and its header; its signature is not checked.
+#[cfg(test)]
+fn jwt(token: &str) -> (Value, Value) {
+    let part = |index: usize| -> Value {
+        let part = token.split('.').nth(index).unwrap();
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).unwrap()).unwrap()
+    };
+    (part(0), part(1))
+}
+
+#[tokio::test]
+async fn the_login_role_signs_the_web_client_in_where_its_redirect_uri_is_given() {
+    let database = TestDatabase::new().await;
+    migrate(&database, true);
+    put_admin(&database).await;
+    let key = key_file();
+    let callback = "https://codehub.example.com/auth/callback";
+    let request = format!(
+        "response_type=code&client_id=codehub-web&redirect_uri={callback}\
+         &scope=openid+profile+offline_access&state=s-1&nonce=n-1\
+         &code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+    );
+    // The control: without a redirect URI there is no such client.
+    let without = login_role(&database, &key);
+    let (status, _) = get(&without, &format!("/authorize?{request}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let server = start_with_login(
+        "login",
+        &database,
+        &key,
+        &[("CODEHUB_LOGIN_WEB_REDIRECT_URIS", callback)],
+    );
+    let session = admin_session(&server.base).await;
+    let approved = post_page(
+        &server.base,
+        "/authorize",
+        &format!("{request}&decision=approve"),
+        Some(&session),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::SEE_OTHER);
+    let location = approved.headers()["location"].to_str().unwrap();
+    let code = location
+        .strip_prefix(&format!("{callback}?code="))
+        .and_then(|rest| rest.strip_suffix("&state=s-1"))
+        .unwrap_or_else(|| panic!("{location}"));
+    let (status, issued) = post(
+        &server,
+        "/oauth/token",
+        &format!(
+            "grant_type=authorization_code&client_id=codehub-web&redirect_uri={callback}\
+             &code={code}&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    assert!(issued["refresh_token"].is_string());
+
+    let (header, claims) = jwt(issued["id_token"].as_str().unwrap());
+    assert_eq!(header["typ"], json!("JWT"));
+    assert_eq!(header["alg"], json!("ES256"));
+    assert_eq!(claims["iss"], json!(ISSUER));
+    assert_eq!(claims["aud"], json!("codehub-web"));
+    assert_eq!(claims["nonce"], json!("n-1"));
+    assert_eq!(claims["name"], json!("Admin"));
+    assert!(claims["auth_time"].is_i64());
+    let (_, access) = jwt(issued["access_token"].as_str().unwrap());
+    assert_eq!(access["aud"], json!("codehub-test"));
+    assert_eq!(access["sub"], claims["sub"]);
     std::fs::remove_file(key).unwrap();
 }

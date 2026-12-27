@@ -9,6 +9,7 @@ use crate::domain::passkey::ceremony::{
 use crate::domain::passkey::credential::{Credential, CredentialId, PasskeyName};
 use crate::domain::passkey::public_key::ALGORITHMS;
 use crate::domain::passkey::relying_party::RelyingParty;
+use crate::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use crate::domain::people::person::Person;
 use crate::domain::people::session::SessionStart;
 use crate::domain::provider::secret::{Secret, SecretHash};
@@ -28,18 +29,25 @@ pub struct PasskeySettings {
     pub ceremony_lifetime: u32,
     /// How long a session a passkey signs in lasts, in seconds.
     pub session_lifetime: u32,
+    /// The sign-ins one source may start.
+    pub sign_in_starts: AttemptLimit,
 }
 
 impl PasskeySettings {
     /// The settings of `relying_party`, with five minutes to finish a ceremony, the default
     /// WebAuthn Level 3 recommends ("Recommended Range for Ceremony Timeouts"), and 12 hours for a
-    /// session, as long as one a recovery code signs in.
+    /// session, as long as one a recovery code signs in; one source starts 60 sign-ins in five
+    /// minutes (issue #618).
     #[must_use]
     pub fn new(relying_party: RelyingParty) -> Self {
         Self {
             relying_party,
             ceremony_lifetime: 5 * 60,
             session_lifetime: 12 * 3_600,
+            sign_in_starts: AttemptLimit {
+                max: 60,
+                window: 5 * 60,
+            },
         }
     }
 }
@@ -188,7 +196,22 @@ impl Ceremonies for Passkeys {
         }
     }
 
-    async fn begin_sign_in(&self, now: i64) -> Result<SignInStart, PasskeyError> {
+    async fn begin_sign_in(
+        &self,
+        source: RequestSource,
+        now: i64,
+    ) -> Result<SignInStart, PasskeyError> {
+        let limit = self.settings.sign_in_starts;
+        if !self
+            .people
+            .admit_attempt(&AttemptKey::passkey_sign_in(source), limit, now)
+            .await
+            .map_err(PasskeyError::People)?
+        {
+            return Err(PasskeyError::TooManyRequests {
+                window: limit.window,
+            });
+        }
         let ceremony = Secret::from_random(random().ok_or(PasskeyError::Entropy)?);
         let challenge = self.start(ceremony.hash(), Purpose::SignIn, now).await?;
         Ok(SignInStart {
@@ -245,6 +268,7 @@ impl Ceremonies for Passkeys {
         let token = Secret::from_random(random().ok_or(PasskeyError::Entropy)?);
         let session = SessionStart {
             token: token.hash(),
+            authenticated_at: now,
             expires_at: now + i64::from(self.settings.session_lifetime),
         };
         if self

@@ -4,8 +4,8 @@
 use std::fmt;
 
 use crate::domain::provider::grant::AccessTokenClaims;
+use crate::port::driven::provider::directory::DirectoryError;
 use crate::port::driven::provider::grant_store::GrantStoreError;
-use crate::port::driven::provider::suspensions::SuspensionsError;
 
 /// What a protected resource asks of an access token.
 #[async_trait::async_trait]
@@ -17,7 +17,7 @@ pub trait Introspection: Send + Sync {
     ///
     /// [`IntrospectionError::Unauthenticated`] where the client is not the one introspection is
     /// configured for or its secret is wrong, [`IntrospectionError::Store`] where the store fails,
-    /// and [`IntrospectionError::Suspensions`] where the suspensions cannot be read.
+    /// and [`IntrospectionError::Directory`] where whether the person is suspended cannot be read.
     async fn introspect(
         &self,
         client_id: &str,
@@ -46,7 +46,7 @@ pub enum IntrospectionError {
     /// The store failed.
     Store(GrantStoreError),
     /// Whether the person the token names is suspended could not be read.
-    Suspensions(SuspensionsError),
+    Directory(DirectoryError),
 }
 
 impl fmt::Display for IntrospectionError {
@@ -54,7 +54,7 @@ impl fmt::Display for IntrospectionError {
         match self {
             Self::Unauthenticated => f.write_str("the introspecting client is not authenticated"),
             Self::Store(error) => write!(f, "{error}"),
-            Self::Suspensions(error) => write!(f, "{error}"),
+            Self::Directory(error) => write!(f, "{error}"),
         }
     }
 }
