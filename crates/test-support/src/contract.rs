@@ -34,6 +34,7 @@ pub mod partial_reader;
 pub mod permissions;
 pub mod principals;
 mod recorded_derived;
+pub mod recorded_landing;
 pub mod registry_token;
 pub mod release_refs;
 pub mod reverts;
@@ -78,7 +79,9 @@ use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::index::derived_data::DerivedData;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::ledger::release_refs::ReleaseRefs;
-use app::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use app::port::driven::organisation::authorisation_decision::{
+    AuthorisationDecision, OUTSIDE_LIMIT,
+};
 use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, RepositoryChange,
 };
@@ -282,6 +285,7 @@ pub trait Deployment: Sized + Send + Sync {
             owed: self.owed().clone(),
             derived: self.derived().clone(),
             commits: self.commits().clone(),
+            landings: self.landings(),
             drafts: self.drafts().clone(),
             directory: self.directory().clone(),
             authorisation: self.authorisation().clone(),
@@ -301,6 +305,8 @@ pub trait Deployment: Sized + Send + Sync {
             max_upload_size: MAX_UPLOAD_SIZE,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
+            outside_limit: OUTSIDE_LIMIT,
+            pause: |time| Box::pin(tokio::time::sleep(time)),
             lease: LEASE,
             idle_expiry: None,
             spiffe: SPIFFE_GRANTS.parse().unwrap(),
@@ -336,6 +342,7 @@ pub trait Deployment: Sized + Send + Sync {
                 log: assembly.log,
                 derived: assembly.derived,
                 commits: assembly.commits,
+                landings: assembly.landings,
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
@@ -751,8 +758,9 @@ impl<H: Deployment> Repo<'_, H> {
         };
         self.harness
             .source_control()
-            .land(caller, self.id, draft, landing)
+            .land(caller, self.id, draft, landing, None)
             .await
+            .map(|landed| landed.changeset)
     }
 
     /// Where `main` points.

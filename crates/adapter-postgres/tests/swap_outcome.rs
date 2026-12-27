@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_postgres::{Database, PostgresChangesetLog};
+use adapter_postgres::{Database, PostgresChangesetLog, PostgresLedger};
 use app::domain::ledger::changeset::Changeset;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
@@ -35,9 +35,9 @@ fn changeset(parent: Option<Address>, n: i64) -> Changeset {
     }
 }
 
-/// A changeset log over a pool whose connections go through a proxy to the harness's database.
+/// A pool whose connections go through a proxy to the harness's database.
 #[cfg(test)]
-async fn through_a_proxy(harness: &Harness) -> (Proxy, Arc<PostgresChangesetLog>) {
+async fn database_through_a_proxy(harness: &Harness) -> (Proxy, Database) {
     let url = harness.url();
     let options = PgConnectOptions::from_str(&url).unwrap();
     let upstream = format!("{}:{}", options.get_host(), options.get_port());
@@ -45,6 +45,13 @@ async fn through_a_proxy(harness: &Harness) -> (Proxy, Arc<PostgresChangesetLog>
     let database = Database::connect(&proxy.url(&url, &upstream), 2)
         .await
         .unwrap();
+    (proxy, database)
+}
+
+/// A changeset log over such a pool.
+#[cfg(test)]
+async fn through_a_proxy(harness: &Harness) -> (Proxy, Arc<PostgresChangesetLog>) {
+    let (proxy, database) = database_through_a_proxy(harness).await;
     (proxy, Arc::new(PostgresChangesetLog::new(&database)))
 }
 
@@ -157,9 +164,9 @@ async fn a_swap_that_never_reached_the_server_finds_main_moved_by_another() {
 }
 
 #[tokio::test]
-async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered_as_landed() {
+async fn a_landing_that_committed_before_the_connection_failed_is_answered_as_landed() {
     let harness = Harness::new().await;
-    let (proxy, log) = through_a_proxy(&harness).await;
+    let (proxy, database) = database_through_a_proxy(&harness).await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let (seed, late) = (draft("seed"), draft("late"));
@@ -171,9 +178,10 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
             objects: harness.objects().clone(),
             incoming: harness.objects().clone(),
             holds: harness.holds().clone(),
-            log,
+            log: harness.log().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: Arc::new(PostgresLedger::new(&database)),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -185,15 +193,19 @@ async fn a_landing_whose_swap_committed_before_the_connection_failed_is_answered
         MAX_UPLOAD_SIZE,
     );
 
-    proxy.arm(Fault::Reply(b"INSERT 0 1\0"));
+    proxy.arm(Fault::Reply(b"landed"));
     let landing = Landing {
         message: "late".to_owned(),
         timestamp: 0,
     };
-    let landed = service.land(&ada, repo.id, &late, landing).await.unwrap();
+    let landed = service
+        .land(&ada, repo.id, &late, landing, None)
+        .await
+        .unwrap();
 
     assert!(proxy.spent(), "the connection was failed");
-    assert_eq!(repo.main().await, Some(landed));
+    assert_eq!(repo.main().await, Some(landed.changeset));
+    assert_eq!(landed.position, 2);
     assert_eq!(repo.read("b").await.as_deref(), Some("b1\n"));
 }
 
