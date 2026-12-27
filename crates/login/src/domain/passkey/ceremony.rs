@@ -409,7 +409,8 @@ pub fn verify_assertion(
 #[cfg(test)]
 mod tests {
     //! The published vectors are recordings of real authenticators kept as test data by
-    //! webauthn-rs-core 0.6.3 (crates.io), `src/core.rs`, each named here by its test there.
+    //! webauthn-rs-core 0.6.3 (crates.io), `src/core.rs`, each named here by its test there, and
+    //! those of `level_3` the examples of the WebAuthn specification itself.
 
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -536,6 +537,369 @@ mod tests {
         );
     }
 
+    /// The published vectors of WebAuthn Level 3, section 16 (W3C Recommendation of 25 August 2026,
+    /// <https://www.w3.org/TR/2026/REC-webauthn-3-20260825/#sctn-test-vectors>), of the algorithms
+    /// taken. Each names its own subsection.
+    mod level_3 {
+        pub const RP_ID: &str = "example.org";
+        pub const ORIGIN: &str = "https://example.org";
+
+        /// One credential's registration and authentication, in hex.
+        pub struct Vector {
+            pub section: &'static str,
+            pub registration_challenge: &'static str,
+            pub registration_client_data: &'static str,
+            pub attestation_object: &'static str,
+            pub assertion_challenge: &'static str,
+            pub authenticator_data: &'static str,
+            pub assertion_client_data: &'static str,
+            pub signature: &'static str,
+        }
+
+        /// ES256, attestation `none`, no UV.
+        pub const ES256_NONE: Vector = Vector {
+            section: "16.2",
+            registration_challenge: "00c30fb78531c464d2b6771dab8d7b603c01162f2fa486bea70f283ae556e130",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a22414d4d",
+                "507434557878475453746e63647134313759447742466938767049612d7077386f4f755657345441222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062",
+                "6520657874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066",
+                "75747572652c207375636820617320746869733a20426b5165446a646354427258426941774a544c4535",
+                "51227d",
+            ),
+            attestation_object: concat!(
+                "a363666d74646e6f6e656761747453746d74a068617574684461746158a4bfabc37432958b063360d3ad",
+                "6461c9c4735ae7f8edd46592a5e0f01452b2e4b559000000008446ccb9ab1db374750b2367ff6f3a1f00",
+                "20f91f391db4c9b2fde0ea70189cba3fb63f579ba6122b33ad94ff3ec330084be4a50102032620012158",
+                "20afefa16f97ca9b2d23eb86ccb64098d20db90856062eb249c33a9b672f26df61225820930a56b87a2f",
+                "ca66334b03458abf879717c12cc68ed73290af2e2664796b9220",
+            ),
+            assertion_challenge: "39c0e7521417ba54d43e8dc95174f423dee9bf3cd804ff6d65c857c9abf4d408",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b51900000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a224f63446e5568",
+                "5158756c5455506f334a5558543049393770767a7a59425039745a63685879617630314167222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73657d",
+            ),
+            signature: concat!(
+                "3046022100f50a4e2e4409249c4a853ba361282f09841df4dd4547a13a87780218deffcd380221008480",
+                "ac0f0b93538174f575bf11a1dd5d78c6e486013f937295ea13653e331e87",
+            ),
+        };
+
+        /// ES256, self attestation, UV at the registration alone.
+        pub const ES256_SELF: Vector = Vector {
+            section: "16.3",
+            registration_challenge: "7869c2b772d4b58eba9378cf8f29e26cf935aa77df0da89fa99c0bdc0a76f7e5",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a2265476e",
+                "4374334c55745936366b336a506a796e6962506b31716e666644616966715a774c33417032392d55222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062",
+                "6520657874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066",
+                "75747572652c207375636820617320746869733a205539685458764b453255526b4d6e625f3078594856",
+                "67227d",
+            ),
+            attestation_object: concat!(
+                "a363666d74667061636b65646761747453746d74a263616c672663736967584630440220067a20754ab9",
+                "25005dbf378097c92120031581c73228d1fb4f5b881bcd7da98302207fc7b147558c7c0eba3af18bd9d1",
+                "21fa3d3a26d17fe3f220272178f473b6006d68617574684461746158a4bfabc37432958b063360d3ad64",
+                "61c9c4735ae7f8edd46592a5e0f01452b2e4b55d00000000df850e09db6afbdfab51697791506cfc0020",
+                "455ef34e2043a87db3d4afeb39bbcb6cc32df9347c789a865ecdca129cbef58ca5010203262001215820",
+                "eb151c8176b225cc651559fecf07af450fd85802046656b34c18f6cf193843c5225820927b8aa427a2be",
+                "1b8834d233a2d34f61f13bfd44119c325d5896e183fee484f2",
+            ),
+            assertion_challenge: "4478a10b1352348dd160c1353b0d469b5db19eb91c27f7dfa6fed39fe26af20b",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b50900000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22524869684378",
+                "4e534e493352594d45314f7731476d3132786e726b634a5f6666707637546e2d4a71386773222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062652065",
+                "7874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066757475",
+                "72652c207375636820617320746869733a206754623533727a36456853576f6d58477a696d433151227d",
+            ),
+            signature: concat!(
+                "304402203310b9431903c401f1be2bdc8d23a4007682dbbddcf846994947b7f465daf84002204e94dd00",
+                "047b316061b3b99772b7efd95994a83ef584b3b6b825ea3550251b66",
+            ),
+        };
+
+        /// ES256, attestation `none`, a credential id of 1023 bytes, UV at the authentication alone.
+        pub const ES256_LONG_ID: Vector = Vector {
+            section: "16.6",
+            registration_challenge: "1113c7265ccf5e65124282fa1d7819a7a14cb8539aa4cdbec7487e5f35d8ec6c",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a22455250",
+                "484a6c7a50586d5553516f4c364858675a7036464d75464f61704d322d7830682d587a5859374777222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73657d",
+            ),
+            attestation_object: concat!(
+                "a363666d74646e6f6e656761747453746d74a0686175746844617461590483bfabc37432958b063360d3",
+                "ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b549000000008f3360c2cd1b0ac14ffe0795c5d2638e",
+                "03ff3a761a4e1674ad6c4305869435c0eee9c286172c229bb91b48b4ada140c0863417031305cce5b4a2",
+                "7a88d7fe728a5f5a627de771b4b40e77f187980c124f9fe832d7136010436a056cce716680587d23187c",
+                "f1fc2c62ae86fc3e508ee9617ffc74fbc10488ec16ec5e9096328669a898709b655e549738c666c1ae62",
+                "81dc3b5f733c251d3eefb76ee70a3805ca91bcc18e49c8dc7f63ebcb486ba8c3d6ab52b88ff72c6a5bb4",
+                "7c32f3ee8683a3ddc8abf60870448ec8a21b5bdcb183c7dead870255575a6df96eb1b6a2a1019780cba9",
+                "e4887b17ff1164bbbcc10eb0d86ed75984cd3fa3419103024507dfd9ce8f92c56af7914cb0bb50b87ba8",
+                "2a312bb7dcd93028dbdcd6adb266979667158335171e3682d37755701edbf9d872846a291d49e57ef09d",
+                "a1ec637f5052ed2aa7407f7e61827468e94b461844f4c67be5fa9c6055a566f8fdfc29d4bf78a9ff275f",
+                "552cc68ba543fa3962eea36fd1ea8453764577d021d0a181efc1f6100ab2e4110039e21ee16970bda743",
+                "2b6134492155afc126295b3a2eccd12c66a68e340969e995e3e8c9c476e395cfc21203414110779474f1",
+                "c9797406637dbe414f132519d3bf0ce4f01734ef0e1a12c3ad604ff15d766b1624db6a5a7ccbff7bc35c",
+                "9908df94aba277e0af48f04ff3d16381c47e5a37ed3988a67a3b1ecaa926336b33391fff04128f869991",
+                "c9fabd905b6fe3ceef5f8b630ec1c5d2636d5b1961ad5ca5004170f6f5e482792aad989b0287fe91e5c4",
+                "79403397152f1fa56aa79b156eb47e6c8ea3eb175c34cfb38ad8e772874639b1023d4d01395c94e55831",
+                "671cc022aa6fa1e02a02c2e4abc776f6960e51f83b71a8c0f207b6a347573977812c9aa5480b0011aa73",
+                "9bd4b76c18c000cc4757cceccb920f007c40c00e37e5ab21476cd9f6054a8fffb55a108f5c706e2cea20",
+                "49d81fd321ff47d2a5761b0800955ab1d4f4889f55a84e2601c684f17a4ade7453ea49591d0b59c8d9a7",
+                "65052f62219cf6ef4a5dd9539f0617d6ebbebce7c000455475d18449e25c49ef9a1e3efe18c09082ebe2",
+                "058d7c347defaa92f0664553b805c7d76bbfce5f330aca220ac90a789380fc479ea0d8793205813cca59",
+                "0a912f699ad52f991a1bc0a503c3ec4b2a696719e3c26591a87127f7305cc7e72f4c8e39355ebb06a5b1",
+                "042990f38710ee7aa612ee4374bb82e878585a70a96c2a6b47f101a4ff154be4fd76a3167577a5cc54d9",
+                "167c154c69ac35485e44cc898b719e1be3cc9c0fb5624b8f8a0dae10947a41bf848b6c1bb33d1006ec07",
+                "7d7e286e3f2a7b4843716390119449fe2721e81a5ed2333d331c7120765da58fadae73c19d9a8c4509cf",
+                "8ac1e9d98b799a5274509069739b5823f3fb496663820033426988eefca53e580e0f9e0dfe0992fc2e53",
+                "a97e053639f98577058f995bdbd41cefdba50102032620012158203b8176b7504489cc593046d7988abb",
+                "7905a742de6ac2cdc748a873c663e90cb12258201436d5edc9a75f23999eef9d5950a5c2455514ee1014",
+                "084720f841a06b828a11",
+            ),
+            assertion_challenge: "ef1deba56dce48f674a447ccf63b9599258ce87648e5c396f2ef0ca1da460e3b",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b50d00000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22377833727057",
+                "334f53505a307045664d396a75566d53574d36485a4935634f573875384d6f647047446a73222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73657d",
+            ),
+            signature: concat!(
+                "304502203ecef83fb12a0cae7841055f9f87103a99fd14b424194bbf06c4623d3ee6e3fd022100d2ace3",
+                "46db262b1374a6b70faa51f518a42ddca13a4125ce6f5052a75bac9fb6",
+            ),
+        };
+
+        /// ES256, attestation `packed` with a certificate, UV at both.
+        pub const ES256_PACKED: Vector = Vector {
+            section: "16.7",
+            registration_challenge: "c1184a5fddf8045e13dc47f54b61f5a656b666b59018f16d870e9256e9952012",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a22775268",
+                "4b58393334424634543345663153324831706c61325a725751475046746877365356756d56494249222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062",
+                "6520657874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066",
+                "75747572652c207375636820617320746869733a20396138624e596a4b436757724258552d66436c3161",
+                "67227d",
+            ),
+            attestation_object: concat!(
+                "a363666d74667061636b65646761747453746d74a363616c6726637369675847304502203f19ec4b229f",
+                "46ab8c45eff29b904ff10c0390dc40bf1216f04a78f4ceba3425022100fe7041a32759aff05a0f9f26c7",
+                "0a999c7a284451ba89234a1d3483c25e21925b637835638159022530820221308201c8a0030201020211",
+                "0088c220f83c8ef1feafe94deae45faad0300a06082a8648ce3d0403023062311e301c06035504030c15",
+                "576562417574686e207465737420766563746f7273310c300a060355040a0c0357334331253023060355",
+                "040b0c1c41757468656e74696361746f72204174746573746174696f6e204341310b3009060355040613",
+                "0241413020170d3234303130313030303030305a180f33303234303130313030303030305a305f311e30",
+                "1c06035504030c15576562417574686e207465737420766563746f7273310c300a060355040a0c035733",
+                "4331223020060355040b0c1941757468656e74696361746f72204174746573746174696f6e310b300906",
+                "03550406130241413059301306072a8648ce3d020106082a8648ce3d03010703420004a91ba4389409dd",
+                "38a428141940ca8feb1ac0d7b4350558104a3777a49322f3798440f378b3398ab2d3bb7bf91322c92eb2",
+                "3556f59ad0a836fec4c7663b0e4dc3a360305e300c0603551d130101ff04023000300e0603551d0f0101",
+                "ff040403020780301d0603551d0e04160414a589ba72d060842ab11f74fb246bdedab16f9b9b301f0603",
+                "551d2304183016801445aff715b0dd786741fee996ebc16547a3931b1e300a06082a8648ce3d04030203",
+                "4700304402201726b9d85ecd8a5ed51163722ca3a20886fd9b242a0aa0453d442116075defd502207ef4",
+                "71e530ac87961a88a7f0d0c17b091ffc6b9238d30f79f635b417be5910e768617574684461746158a4bf",
+                "abc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b54d00000000876ca4f52071",
+                "c3e9b25509ef2cdf7ed60020c9a6f5b3462d02873fea0c56862234f99f081728084e511bb7760201a890",
+                "54a5a50102032620012158201cf27f25da591208a4239c2e324f104f585525479a29edeedd830f48e77a",
+                "eae522582059e4b7da6c0106e206ce390c93ab98a15a5ec3887e57f0cc2bece803b920c423",
+            ),
+            assertion_challenge: "b1106fa46a57bef1781511c0557dc898a03413d5f0f17d244630c194c7e1adb5",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b50d00000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22735242767047",
+                "70587676463446524841565833496d4b4130453958773858306b526a44426c4d6668726255222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062652065",
+                "7874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066757475",
+                "72652c207375636820617320746869733a20415a4d77794d78496244382d756775464e7036723851227d",
+            ),
+            signature: concat!(
+                "30450220694969d3ee928de6f02ef23a9c644d7d779916451734a94b432542f498a1ebe90221008b0819",
+                "c824218a97152cd099c55bfb1477b29d900a49a64018314f9bfccda163",
+            ),
+        };
+
+        /// RS256, attestation `packed` with a certificate, UV at the registration alone.
+        pub const RS256_PACKED: Vector = Vector {
+            section: "16.10",
+            registration_challenge: "bea8f0770009bd57f2c0df6fea9f743a27e4b61bbe923c862c7aad7a9fc8e4a6",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a2276716a",
+                "776477414a76566679774e3976367039304f69666b7468752d6b6a79474c48717465705f49354b59222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73657d",
+            ),
+            attestation_object: concat!(
+                "a363666d74667061636b65646761747453746d74a363616c672663736967584730450221008b8c5c6ea8",
+                "c142c032e0be69e1353d44461c5c9109941cdda951b976eb95b6b302204d52f406c19e254b3ff9589bd1",
+                "8070fb055ac8db12fdd0a6734bea9d7168e900637835638159022630820222308201c7a0030201020210",
+                "1f6fb7a5ece81b45896b983a995da5f3300a06082a8648ce3d0403023062311e301c06035504030c1557",
+                "6562417574686e207465737420766563746f7273310c300a060355040a0c035733433125302306035504",
+                "0b0c1c41757468656e74696361746f72204174746573746174696f6e204341310b300906035504061302",
+                "41413020170d3234303130313030303030305a180f33303234303130313030303030305a305f311e301c",
+                "06035504030c15576562417574686e207465737420766563746f7273310c300a060355040a0c03573343",
+                "31223020060355040b0c1941757468656e74696361746f72204174746573746174696f6e310b30090603",
+                "550406130241413059301306072a8648ce3d020106082a8648ce3d03010703420004b7b36b7542a11120",
+                "b443c794d0c99fdc25a06b76586413d81e086163ef6fe147a557afc34e2861d9057d6d465d4705a03105",
+                "50bdeeb5f35ee35b9425ab859981a360305e300c0603551d130101ff04023000300e0603551d0f0101ff",
+                "040403020780301d0603551d0e04160414fb37b647bccfb9e54d989eaaacc1633868703fb3301f060355",
+                "1d2304183016801445aff715b0dd786741fee996ebc16547a3931b1e300a06082a8648ce3d0403020349",
+                "003046022100b86bc129d92afca7d9869a39f70f139a305b4073a39eb654d81424bed5757d91022100cf",
+                "9f7c60cab7c4a7d3e7f0020f281a93d4fd0a9f95121b989f56932a68885fba6861757468446174615902",
+                "1bbfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b55d00000000428f8878",
+                "298b9862a36ad8c7527bfef20020992a18acc83f67533600c1138a4b4c4bd236de13629cf025ed17cb00",
+                "b00b74dfa4010303390100205901b403ffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "fffffffffffffff7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff800000",
+                "000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                "000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                "000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                "000000000000000000000000000000000000000000000000000000000000012143010001",
+            ),
+            assertion_challenge: "295f59f5fa8fe62c5aca9e27626c78c8da376ae6d8cd2dd29aebad601e1bc4c5",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b51900000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a224b56395a3966",
+                "7150356978617970346e596d7834794e6f33617562597a5333536d75757459423462784d55222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73657d",
+            ),
+            signature: concat!(
+                "01063d52d7c39b4d432fc7063c5d93e582bdcb16889cd71f888d67d880ea730a428498d3bc8e1ee11f2b",
+                "1ecbe6c292b118c55ffaaddefa8cad0a54dd137c51f1eec673f1bb6c4d1789d6826a222b22d0f585fc90",
+                "1fdc933212e579d199b89d672aa44891333e6a1355536025e82b25590256c3538229b55737083b2f6b93",
+                "77e49e2472f11952f79fdd0da180b5ffd901b4049a8f081bb40711bef76c62aed943571f2d0575304cb5",
+                "49d68d8892f95086a30f93716aee818f8dc06e96c0d5e0ed4cfa9fd8773d90464b68cf140f7986666ff9",
+                "c9e3302acd0535d60d769f465e2ab57ef8aabc89fccfef7ba32a64154a8b3d26be2298f470b8cc5377db",
+                "e3dfd4b0b45f8f01e63bde6cfc76b62771f9b70aa27cf40152cad93aa5acd784fd4b90f676e2ea828d0b",
+                "f2400aebbaae4153e5838f537f88b6228346782a93a899be66ec77de45b3efcf311da6321c92e6b0cd11",
+                "bfe653bf3e98cee8e341f02d67dbb6f9c98d9e8178090cfb5b70fbc6d541599ac794ae2f1d4de1286ec8",
+                "de8c2daf7b1d15c8438e90d924df5c19045220a4c8438c1b979bbe016cf3d0eeec23c3999d4882cc645b",
+                "776de930756612cdc6dd398160ff02a6",
+            ),
+        };
+
+        /// Ed25519, attestation `packed` with a certificate, no UV.
+        pub const ED25519_PACKED: Vector = Vector {
+            section: "16.11",
+            registration_challenge: "a8abf9dabdc6b0df63466b39bda9e8a34a34e185337a59f1c579990676d3b3bd",
+            registration_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a22714b76",
+                "3532723347734e396a526d733576616e6f6f306f303459557a656c6e7878586d5a426e6254733730222c",
+                "226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f72696769",
+                "6e223a66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d61792062",
+                "6520657874656e6465642077697468206164646974696f6e616c206669656c647320696e207468652066",
+                "75747572652c207375636820617320746869733a20425f44543567375a445f2d394f544c595835497645",
+                "51227d",
+            ),
+            attestation_object: concat!(
+                "a363666d74667061636b65646761747453746d74a363616c67266373696758483046022100d83f60bd80",
+                "269537583218858aefb03ac57d45fa06e42feaae332d187f62da9f022100a02bd3cb6f7e1d283c93bad1",
+                "f3f4b5a4c0494463da7fdbf256949116754d1f17637835638159022730820223308201c8a00302010202",
+                "1100b2cfc9ea33c8643b0e1a760463eaf164300a06082a8648ce3d0403023062311e301c06035504030c",
+                "15576562417574686e207465737420766563746f7273310c300a060355040a0c03573343312530230603",
+                "55040b0c1c41757468656e74696361746f72204174746573746174696f6e204341310b30090603550406",
+                "130241413020170d3234303130313030303030305a180f33303234303130313030303030305a305f311e",
+                "301c06035504030c15576562417574686e207465737420766563746f7273310c300a060355040a0c0357",
+                "334331223020060355040b0c1941757468656e74696361746f72204174746573746174696f6e310b3009",
+                "0603550406130241413059301306072a8648ce3d020106082a8648ce3d03010703420004dd2b7a564b73",
+                "b8c0b81c4c62e521925c4d1198ec9f583dbf1eebe364b65cd9c29a9bdf346aaa81fb6b9507e5249a52fd",
+                "af8e39e26b0b7dc45992a7e233b70f70a360305e300c0603551d130101ff04023000300e0603551d0f01",
+                "01ff040403020780301d0603551d0e041604140ae27546bc7eccb1b4b597bd354f0c0b1f1f8f8e301f06",
+                "03551d2304183016801445aff715b0dd786741fee996ebc16547a3931b1e300a06082a8648ce3d040302",
+                "0349003046022100a0d434ecb5fc3bfd7da5f41904517ad2836249f561bd834ba7a438a8ab7a4ce80221",
+                "00fac845bb7a02513b58e9f319654dbe49b0f02b95835bac568c71f8a18cdde9ab686175746844617461",
+                "5881bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b54100000000d5aa33",
+                "581e8ca478e20fe713f5d32ff20020ce9f840ed96599580cd140fbc7bb3230633f50f61041aff73308ae",
+                "71caa8a2bda401010327200621582044e06ddd331c36a8dc667bab52bcae63486c916aa5e339e6acebaa",
+                "84934bf832",
+            ),
+            assertion_challenge: "895957e01c633a698348a2d8a31a54b7db27e8c1c43b2080d79ae2190267bfd2",
+            authenticator_data: "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b50100000000",
+            assertion_client_data: concat!(
+                "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2269566c583442",
+                "786a4f6d6d44534b4c596f7870557439736e364d48454f7943413135726947514a6e763949222c226f72",
+                "6967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967696e223a",
+                "66616c73657d",
+            ),
+            signature: concat!(
+                "f5c59c7e46c34f6f8cc197101ddf9934fa2595f68eb1913a637e8419eb9ba4cfdfc48f85393bc0d40b01",
+                "1f0d6fecb097d6607525713223a0dc0d453993dae00b",
+            ),
+        };
+    }
+
+    impl level_3::Vector {
+        fn party() -> RelyingParty {
+            RelyingParty::new(level_3::RP_ID, level_3::ORIGIN)
+        }
+
+        /// The registration of `attestation_object`.
+        fn register(&self, attestation_object: Vec<u8>) -> Result<RegisteredPasskey, Refusal> {
+            verify_registration(
+                &Self::party(),
+                &challenge(&hex(self.registration_challenge)),
+                &RegistrationResponse {
+                    client_data_json: hex(self.registration_client_data),
+                    attestation_object,
+                    transports: Vec::new(),
+                },
+            )
+        }
+
+        /// The authentication by the passkey of `public_key` with `signature`.
+        fn sign_in(
+            &self,
+            public_key: &CredentialPublicKey,
+            backup_eligible: bool,
+            signature: Vec<u8>,
+        ) -> Result<VerifiedAssertion, Refusal> {
+            verify_assertion(
+                &Self::party(),
+                &challenge(&hex(self.assertion_challenge)),
+                Asserted {
+                    public_key,
+                    user_handle: b"person",
+                    sign_count: 0,
+                    backup_eligible,
+                },
+                &AssertionResponse {
+                    credential_id: Vec::new(),
+                    client_data_json: hex(self.assertion_client_data),
+                    authenticator_data: hex(self.authenticator_data),
+                    signature,
+                    user_handle: Some(b"person".to_vec()),
+                },
+            )
+        }
+
+        /// The signature with one byte changed.
+        fn forged_signature(&self) -> Vec<u8> {
+            let mut forged = hex(self.signature);
+            *forged.last_mut().unwrap() ^= 0x01;
+            forged
+        }
+    }
+
     fn base64(text: &str) -> Vec<u8> {
         URL_SAFE_NO_PAD.decode(text).unwrap()
     }
@@ -655,7 +1019,8 @@ mod tests {
         object.push(0xa0);
         object.push(0x68);
         object.extend(b"authData");
-        object.extend([0x58, u8::try_from(data.len()).unwrap()]);
+        object.push(0x59);
+        object.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
         object.extend(*data);
         object
     }
@@ -695,5 +1060,89 @@ mod tests {
             ..packed
         };
         assert_eq!(verify(&none), Ok(registered));
+    }
+
+    #[test]
+    fn registers_and_signs_in_with_the_specs_es256_vector_that_verifies_the_user() {
+        let vector = &level_3::ES256_PACKED;
+        let object = hex(vector.attestation_object);
+        // Its attestation holds a certificate, which is not taken.
+        assert_eq!(vector.register(object.clone()), Err(Refusal::Attestation));
+
+        let registered = vector.register(as_none(&object)).unwrap();
+
+        let (key, eligible) = (&registered.public_key, registered.backup_eligible);
+        assert_eq!(key.algorithm(), ES256);
+        assert!(vector.sign_in(key, eligible, hex(vector.signature)).is_ok());
+        assert_eq!(
+            vector.sign_in(key, eligible, vector.forged_signature()),
+            Err(Refusal::Signature)
+        );
+    }
+
+    #[test]
+    fn registers_the_specs_self_attested_vector_only_as_its_key_signed_it() {
+        let vector = &level_3::ES256_SELF;
+        let mut object = hex(vector.attestation_object);
+        assert_eq!(
+            vector
+                .register(object.clone())
+                .unwrap()
+                .public_key
+                .algorithm(),
+            ES256
+        );
+        // The last byte of the attestation's signature, before the text "authData" and its head.
+        let auth_data = object.windows(8).position(|at| at == b"authData").unwrap();
+        object[auth_data - 2] ^= 0x01;
+        assert_eq!(vector.register(object), Err(Refusal::Attestation));
+    }
+
+    #[test]
+    fn verifies_the_specs_signatures_whose_ceremonies_are_refused_for_no_user_verification() {
+        for (vector, algorithm, verified_at_registration, verified_at_sign_in) in [
+            (level_3::ES256_NONE, ES256, false, false),
+            (level_3::ES256_SELF, ES256, true, false),
+            (level_3::ES256_LONG_ID, ES256, false, true),
+            (level_3::RS256_PACKED, RS256, true, false),
+            (level_3::ED25519_PACKED, EDDSA, false, false),
+        ] {
+            let section = vector.section;
+            let object = as_none(&hex(vector.attestation_object));
+            let (data, _) = attestation_object(&object).unwrap();
+            let data = AuthenticatorData::try_from(data).unwrap();
+            let backup_eligible = data.has(BACKUP_ELIGIBLE);
+            let key = data.attested.unwrap().public_key;
+            assert_eq!(key.algorithm(), algorithm, "{section}");
+
+            let registered = vector.register(object.clone()).map(drop);
+            let refused = Err(Refusal::UserNotVerified);
+            if verified_at_registration {
+                assert_eq!(registered, Ok(()), "{section}");
+            } else {
+                assert_eq!(registered, refused, "{section}");
+            }
+            let signed_in = |signature| vector.sign_in(&key, backup_eligible, signature).map(drop);
+            if verified_at_sign_in {
+                assert_eq!(signed_in(hex(vector.signature)), Ok(()), "{section}");
+                assert_eq!(
+                    signed_in(vector.forged_signature()),
+                    Err(Refusal::Signature),
+                    "{section}"
+                );
+            } else {
+                assert_eq!(signed_in(hex(vector.signature)), refused, "{section}");
+            }
+
+            let signed = signed_message(
+                &hex(vector.authenticator_data),
+                &hex(vector.assertion_client_data),
+            );
+            assert!(key.verifies(&signed, &hex(vector.signature)), "{section}");
+            assert!(
+                !key.verifies(&signed, &vector.forged_signature()),
+                "{section}"
+            );
+        }
     }
 }
