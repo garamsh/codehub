@@ -65,7 +65,9 @@ pub trait Members: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`.
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::OrganisationNotFound`] where it is
+    /// deleted.
     async fn members(
         &self,
         caller: &Caller,
@@ -78,7 +80,9 @@ pub trait Members: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`.
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::OrganisationNotFound`] where it is
+    /// deleted.
     async fn teams(
         &self,
         caller: &Caller,

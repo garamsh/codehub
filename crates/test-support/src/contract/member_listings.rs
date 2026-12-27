@@ -336,3 +336,37 @@ pub async fn only_an_admin_reads_members_teams_and_grants<H: Deployment>() {
         }
     }
 }
+
+/// A deleted organisation lists no members, teams or grants: its admin is told there is none, and
+/// who was never a member is refused as for an organisation that never was.
+pub async fn a_deleted_organisation_lists_no_members_teams_or_grants<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let eve = harness.caller("eve").await;
+    let port = members(&harness);
+    let acme = organisation("acme");
+    harness
+        .repositories()
+        .delete_organisation(&ada, &acme, 1_000)
+        .await
+        .unwrap();
+
+    let gone = MembersError::Directory(DirectoryError::OrganisationNotFound(acme.clone()));
+    let listed = port.members(&ada, &acme, page(None, 10)).await;
+    assert_eq!(listed.unwrap_err(), gone);
+    let teams = port.teams(&ada, &acme, page(None, 10)).await;
+    assert_eq!(teams.unwrap_err(), gone);
+    let app = repository("app");
+    let grants = port.grants(&ada, &acme, &app, page(None, 10)).await;
+    assert_eq!(
+        grants.unwrap_err(),
+        MembersError::Directory(DirectoryError::RepositoryNotFound(acme.clone(), app))
+    );
+
+    let denied = MembersError::Access(AccessError::Denied(Action::AdministerMembers));
+    let listed = port.members(&eve, &acme, page(None, 10)).await;
+    assert_eq!(listed.unwrap_err(), denied);
+    let teams = port.teams(&eve, &acme, page(None, 10)).await;
+    assert_eq!(teams.unwrap_err(), denied);
+}

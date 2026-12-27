@@ -548,7 +548,8 @@ impl Membership for PostgresMembership {
             .statements
             .query_as::<(String, String)>(
                 "select principal::text, role from members where organisation = $1 \
-                 and ($2::uuid is null or principal > $2::uuid) order by principal limit $3",
+                 and ($2::uuid is null or principal > $2::uuid) \
+                 order by members.principal limit $3",
             )
             .bind(organisation.as_str())
             .bind(after.map(conversion::principal_column))

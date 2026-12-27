@@ -11656,7 +11656,7 @@
                     "null"
                   ],
                   "format": "int64",
-                  "description": "When the value was last set, in Unix seconds; `null` where when it was set is not known."
+                  "description": "When the value was last set, in Unix seconds; `null` where when it was set is not known. A value changed by a server of an earlier version may keep the earlier time."
                 }
               }
             }
@@ -12468,8 +12468,7 @@
             "minItems": 1,
             "description": "Every grant the holder has in the repository, in the order of prefix and then access."
           }
-        },
-        "additionalProperties": false
+        }
       },
       "TeamHolder": {
         "description": "A team, by the grants every member in it holds.",
@@ -12497,8 +12496,7 @@
             "minItems": 1,
             "description": "Every grant the holder has in the repository, in the order of prefix and then access."
           }
-        },
-        "additionalProperties": false
+        }
       },
       "Holder": {
         "oneOf": [

@@ -14,7 +14,9 @@ use crate::port::driven::organisation::membership::{
     Access, Grant, Held, Holder, Membership, Role,
 };
 use crate::port::driven::organisation::principal_directory::PrincipalDirectory;
-use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory,
+};
 use crate::port::driving::organisation::members::{
     ListedHolder, ListedHolderKind, ListedMember, ListedTeam, Members, MembersError,
 };
@@ -84,6 +86,19 @@ impl MembersService {
         .await?)
     }
 
+    /// Requires that `organisation` is not deleted: its members and teams outlast it until it is
+    /// purged, and are not listed.
+    async fn require_live(&self, organisation: &OrganisationName) -> Result<(), MembersError> {
+        let live = self
+            .directory
+            .live_organisations(std::slice::from_ref(organisation))
+            .await?;
+        if live.is_empty() {
+            return Err(DirectoryError::OrganisationNotFound(organisation.clone()).into());
+        }
+        Ok(())
+    }
+
     async fn grant(
         &self,
         organisation: &OrganisationName,
@@ -123,6 +138,7 @@ impl Members for MembersService {
         page: PageRequest<PrincipalId>,
     ) -> Result<Page<ListedMember, PrincipalId>, MembersError> {
         self.require_admin(caller, organisation).await?;
+        self.require_live(organisation).await?;
         let found = self
             .membership
             .members_of(organisation, page.after, page.limit.get() + 1)
@@ -152,6 +168,7 @@ impl Members for MembersService {
         page: PageRequest<TeamName>,
     ) -> Result<Page<ListedTeam, TeamName>, MembersError> {
         self.require_admin(caller, organisation).await?;
+        self.require_live(organisation).await?;
         let found = self
             .membership
             .teams_of(organisation, page.after.as_ref(), page.limit.get() + 1)

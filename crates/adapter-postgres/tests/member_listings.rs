@@ -21,3 +21,8 @@ async fn an_admin_reads_who_holds_grants_in_a_repository() {
 async fn only_an_admin_reads_members_teams_and_grants() {
     member_listings::only_an_admin_reads_members_teams_and_grants::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_deleted_organisation_lists_no_members_teams_or_grants() {
+    member_listings::a_deleted_organisation_lists_no_members_teams_or_grants::<Harness>().await;
+}
