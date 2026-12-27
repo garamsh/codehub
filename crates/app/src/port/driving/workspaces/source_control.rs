@@ -520,6 +520,9 @@ pub struct ProposalSummary {
     pub files: usize,
     /// The lines it adds and removes in those files; `None` beyond [`MAX_DIFF_FILES`] of them.
     pub lines: Option<LineCounts>,
+    /// Of the files it changes that the reader may read, those landing it on `main` as it is now
+    /// would refuse as conflicting, in path order.
+    pub conflicts: Vec<Path>,
 }
 
 /// One page of a repository's proposals.

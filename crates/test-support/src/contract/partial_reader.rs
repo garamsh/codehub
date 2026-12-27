@@ -17,7 +17,9 @@ use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileEr
 use app::port::driven::organisation::authorisation_decision::Action;
 use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driving::checks::jobs::Jobs;
-use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
+use app::port::driving::checks::{
+    Checks, ChecksError, Plan, PlanError, PlanOutcome, PlannedCheck, RunReason,
+};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::workspaces::source_control::{
@@ -855,5 +857,163 @@ pub async fn a_partial_readers_proposals_count_only_what_it_may_read<H: RunnerDe
     assert_eq!(
         counts,
         [(MAX_DIFF_FILES + 1, None), (1, Some(2)), (1, Some(1))]
+    );
+}
+
+/// Each check of `plan` with what would become of it, by name.
+fn outcomes(plan: &Plan) -> Vec<(String, PlanOutcome)> {
+    let mut outcomes: Vec<_> = plan
+        .checks
+        .iter()
+        .map(|planned| (planned.check.to_string(), planned.outcome.clone()))
+        .collect();
+    outcomes.sort_by(|left, right| left.0.cmp(&right.0));
+    outcomes
+}
+
+/// A reader of folder `a` is answered a proposal's plan and conflicts from the changes under `a`
+/// alone: a proposal that also changes `b`, breaks its check file and conflicts there answers as
+/// its twin that does not. What would become of a check that reads `b`, itself or through a check
+/// it needs, is not told. Who reads everything is answered as for a draft of the same changes.
+pub async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read<
+    H: RunnerDeployment,
+>() {
+    const BASE: &str = "1\n2\n3\n";
+    const OURS: &str = "ours\n2\n3\n";
+    const THEIRS: &str = "theirs\n2\n3\n";
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks_in(
+        &repo,
+        &ada,
+        "checks",
+        &[
+            (
+                "a",
+                &[
+                    check("unit").reading(&["src/**"]),
+                    check("needy").needing(&["//b:secret"]),
+                    check("chain").needing(&["needy"]),
+                ],
+            ),
+            ("b", &[check("secret")]),
+        ],
+    )
+    .await;
+    land(&repo, &ada, "base", &[("a/src/x", BASE), ("b/y", BASE)])
+        .await
+        .unwrap();
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    pass_all(&harness, &bot).await;
+    let broken = format!("b/{}", harness.definitions().file());
+    harness.teach(
+        "broken",
+        Err(CheckFileError::Invalid {
+            line: 1,
+            reason: "no checks".to_owned(),
+        }),
+    );
+    proposed(&harness, &repo, &ada, "mine", &[("a/src/x", OURS)]).await;
+    proposed(
+        &harness,
+        &repo,
+        &ada,
+        "both",
+        &[("a/src/x", OURS), ("b/y", OURS), (&broken, "broken")],
+    )
+    .await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let plan = async |caller: &Caller, name: &str| {
+        harness
+            .checks()
+            .proposal_plan(caller, repo.id, &name.parse().unwrap())
+            .await
+    };
+    let conflicts = async |caller: &Caller| -> Vec<(String, Vec<String>)> {
+        harness
+            .source_control()
+            .proposals(caller, repo.id, None, 20)
+            .await
+            .unwrap()
+            .proposals
+            .into_iter()
+            .map(|proposal| {
+                (
+                    proposal.name.to_string(),
+                    proposal.conflicts.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect()
+    };
+    let named = |name: &str, paths: &[&str]| -> (String, Vec<String>) {
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        (name.to_owned(), paths)
+    };
+
+    let mine = plan(&rae, "mine").await.unwrap();
+    assert_eq!(plan(&rae, "both").await.unwrap(), mine);
+    assert_eq!(
+        outcomes(&mine),
+        [
+            ("a:chain".to_owned(), PlanOutcome::Withheld),
+            ("a:needy".to_owned(), PlanOutcome::Withheld),
+            (
+                "a:unit".to_owned(),
+                PlanOutcome::Run(vec![RunReason::InputsChanged])
+            ),
+        ]
+    );
+    let drafted = harness
+        .checks()
+        .plan(&ada, repo.id, &draft("mine"))
+        .await
+        .unwrap();
+    assert_eq!(plan(&ada, "mine").await.unwrap(), drafted);
+    // The control: who may read `b` meets the check file the proposal broke there.
+    assert!(plan(&ada, "both").await.is_err());
+
+    // `main` changes what only `both` changes under `b`.
+    land(&repo, &ada, "under-b", &[("b/y", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(
+        conflicts(&rae).await,
+        [named("both", &[]), named("mine", &[])]
+    );
+    assert_eq!(
+        conflicts(&ada).await,
+        [named("both", &["b/y"]), named("mine", &[])]
+    );
+    assert_eq!(
+        plan(&rae, "both").await.unwrap(),
+        plan(&rae, "mine").await.unwrap()
+    );
+
+    land(&repo, &ada, "under-a", &[("a/src/x", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(
+        conflicts(&rae).await,
+        [named("both", &["a/src/x"]), named("mine", &["a/src/x"])]
+    );
+    let refused = |answer: Result<Plan, ChecksError>| format!("{:?}", answer.unwrap_err());
+    assert_eq!(
+        refused(plan(&rae, "both").await),
+        refused(plan(&rae, "mine").await)
+    );
+    // A file on `main` where a proposal has a folder is a conflict too.
+    proposed(&harness, &repo, &ada, "clash", &[("a/c/x", OURS)]).await;
+    land(&repo, &ada, "a-file", &[("a/c", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(conflicts(&rae).await[1], named("clash", &["a/c"]));
+    let missing = plan(&rae, "none").await;
+    assert!(
+        matches!(
+            missing,
+            Err(ChecksError::Plan(PlanError::MissingProposal(_)))
+        ),
+        "{missing:?}"
     );
 }

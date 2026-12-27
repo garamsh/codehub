@@ -174,6 +174,7 @@ async fn lists_proposals_by_name_a_page_at_a_time_with_what_each_changes() {
             "files": 1,
             "added": 2,
             "removed": 1,
+            "conflicts": [],
         }], "next": "fix/one"})
     );
     let rest = api

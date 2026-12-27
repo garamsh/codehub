@@ -406,7 +406,7 @@ pub(crate) async fn new_commit(
 }
 
 /// Derives `changeset`'s trees, loading each tree the derivation asks for.
-async fn derive_trees(
+pub(crate) async fn derive_trees(
     derived: &dyn DerivedData,
     repository: RepositoryId,
     changeset: &Changeset,

@@ -12,7 +12,7 @@ use tracing::Instrument;
 
 use crate::domain::checks::check::CheckScope;
 use crate::domain::index::browsing::{ChangesetInfo, ChangesetPage, FolderEntry};
-use crate::domain::ledger::changeset::Change;
+use crate::domain::ledger::changeset::{Change, Changeset};
 use crate::domain::ledger::proposal::ProposalName;
 use crate::domain::ledger::release::{ReleaseName, ReleaseRef};
 use crate::domain::organisation::name::{DraftName, OrganisationName, RepositoryName};
@@ -60,7 +60,7 @@ use crate::use_case::index::browsing::{
 use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
 use crate::use_case::index::read_file::read_file;
-use crate::use_case::ledger::land::{LandingJudge, land_judged};
+use crate::use_case::ledger::land::{LandingJudge, derive_trees, land_judged, rebase};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::landing_gates::LandingGates;
 use crate::use_case::ledger::proposal_refs::Proposing;
@@ -474,6 +474,51 @@ impl<P> SourceControlService<P> {
 }
 
 impl<P> SourceControlService<P> {
+    /// The paths among those the caller may read that landing `changes`, made on `base`, on
+    /// `main` would refuse as conflicting.
+    async fn conflicts_with(
+        &self,
+        readable: &Readable<'_>,
+        repository: RepositoryId,
+        base: Option<Address>,
+        main: Option<Address>,
+        changes: BTreeMap<Path, Change>,
+    ) -> Result<Vec<Path>, SourceControlError> {
+        let rebased = rebase(
+            &*self.objects,
+            &*self.log,
+            &*self.derived,
+            repository,
+            base,
+            main,
+            changes,
+        )
+        .await;
+        // A file where the other side has a folder is found only as the trees are derived.
+        let refused = match rebased {
+            Ok(changes) => {
+                let landing = Changeset {
+                    parents: main.into_iter().collect(),
+                    author: String::new(),
+                    timestamp: 0,
+                    message: String::new(),
+                    changes,
+                };
+                derive_trees(&*self.derived, repository, &landing)
+                    .await
+                    .map(drop)
+            }
+            Err(error) => Err(error),
+        };
+        match refused {
+            Ok(()) => Ok(Vec::new()),
+            Err(LandError::Conflicts(conflicts)) => {
+                Ok(readable.filter(conflicts.into_keys().collect()).await?)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The organisation of `repository` and its name there, where `caller` may read it.
     async fn names(
         &self,
@@ -1501,6 +1546,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             (Some(_), Some((last, _))) => Some(last.clone()),
             (Some(_), None) | (None, _) => None,
         };
+        let main = self.log.read_ref(repository, Ref::Main).await?;
         let mut proposals = Vec::with_capacity(listed.len());
         for (name, id) in listed {
             let info: ChangesetInfo =
@@ -1509,7 +1555,17 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             let files =
                 readable_changes(&*self.derived, &readable, repository, base, id, None).await?;
             let changed = changed_of(&files);
+            // Only the changes the caller may read are tried, so what the proposal does
+            // elsewhere is neither named nor counted as a conflict (ADR 0112).
+            let tried = changed
+                .iter()
+                .map(|one| (one.path.clone(), one.change))
+                .collect();
+            let conflicts = self
+                .conflicts_with(&readable, repository, base, main, tried)
+                .await?;
             proposals.push(ProposalSummary {
+                conflicts,
                 name,
                 changeset: id,
                 about: info.about,

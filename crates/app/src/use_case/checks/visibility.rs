@@ -221,6 +221,7 @@ pub(crate) async fn visible_plan(
                     .collect(),
                 outcome: match planned.outcome {
                     PlanOutcome::Cached => PlanOutcome::Cached,
+                    PlanOutcome::Withheld => PlanOutcome::Withheld,
                     PlanOutcome::Run(reasons) => PlanOutcome::Run(
                         reasons
                             .into_iter()
@@ -233,6 +234,46 @@ pub(crate) async fn visible_plan(
                 },
                 ..planned
             }
+        })
+        .collect();
+    Ok(Plan { checks })
+}
+
+/// `plan` with what would become of a check left untold where the caller may not read the check's
+/// whole scope, which spans the checks of `definitions` it needs, directly or through another: for
+/// a plan of a change the caller may not have seen whole, whose outcome would otherwise say what
+/// its inputs did (ADR 0112). A scope of the whole repository is read by who may read its whole
+/// contents, and `reader` is not one.
+pub(crate) async fn withhold_unread(
+    reader: &Reader<'_>,
+    plan: Plan,
+    definitions: &[CheckDefinition],
+) -> Result<Plan, AccessError> {
+    let scopes: Vec<Option<CheckScope>> = plan
+        .checks
+        .iter()
+        .map(|planned| {
+            definitions
+                .iter()
+                .find(|definition| definition.id() == planned.check)
+                .map(|definition| CheckScope::of(definition, definitions))
+        })
+        .collect();
+    let prefixes: BTreeSet<Prefix> = scopes
+        .iter()
+        .flatten()
+        .flat_map(|scope| scope.prefixes().cloned())
+        .collect();
+    let readable = reader.read([], prefixes, None).await?;
+    let checks = plan
+        .checks
+        .into_iter()
+        .zip(scopes)
+        .map(|(mut planned, scope)| {
+            if !scope.is_some_and(|scope| readable.scope(&scope)) {
+                planned.outcome = PlanOutcome::Withheld;
+            }
+            planned
         })
         .collect();
     Ok(Plan { checks })

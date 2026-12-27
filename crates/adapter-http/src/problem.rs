@@ -839,6 +839,9 @@ impl From<PlanError> for Problem {
         match error {
             PlanError::Rebase(error) => error.into(),
             PlanError::Drafts(error) => error.into(),
+            missing @ PlanError::MissingProposal(_) => {
+                Self::new(StatusCode::NOT_FOUND, missing.to_string())
+            }
             PlanError::Derived(error) => error.into(),
             PlanError::Objects(error) => error.into(),
             PlanError::Planning(error) => error.into(),

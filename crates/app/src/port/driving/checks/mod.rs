@@ -16,6 +16,7 @@ use std::fmt;
 use crate::domain::checks::check::{CheckId, Pattern};
 use crate::domain::checks::job::{Job, JobId};
 use crate::domain::checks::summary::ChecksSummary;
+use crate::domain::ledger::proposal::ProposalName;
 use crate::domain::organisation::name::DraftName;
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
@@ -90,6 +91,19 @@ pub trait Checks: Send + Sync {
         job: JobId,
     ) -> Result<Job, ChecksError>;
 
+    /// The plan of the proposal `proposal`, of the changes to the paths `caller` may read and no
+    /// other; what would become of a check is told only where `caller` may read its whole scope.
+    ///
+    /// # Errors
+    ///
+    /// As [`Checks::plan`], with [`PlanError::MissingProposal`] where there is no such proposal.
+    async fn proposal_plan(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        proposal: &ProposalName,
+    ) -> Result<Plan, ChecksError>;
+
     /// The plan of the caller's draft `draft` in `repository`: every check its tree would define,
     /// in `needs` order, each either run or taken from the cache, with keys computed against the
     /// tree as if the draft landed now.
@@ -132,6 +146,9 @@ pub struct PlannedCheck {
 pub enum PlanOutcome {
     /// A run of the check's key has passed; the check takes that result.
     Cached,
+    /// Not told: the caller may not read the whole of what the check reads. Only a proposal's
+    /// plan answers this.
+    Withheld,
     /// The check would run, for each of these reasons.
     Run(Vec<RunReason>),
 }
@@ -154,6 +171,8 @@ pub enum PlanError {
     Rebase(LandError),
     /// The draft store holds no such draft, or failed.
     Drafts(DraftStoreError),
+    /// The repository has no proposal of this name.
+    MissingProposal(ProposalName),
     /// Derived data failed.
     Derived(DerivedDataError),
     /// The object store failed.
@@ -180,6 +199,7 @@ impl fmt::Display for PlanError {
         match self {
             Self::Rebase(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
+            Self::MissingProposal(name) => write!(f, "there is no proposal/{name}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
             Self::Planning(error) => write!(f, "{error}"),

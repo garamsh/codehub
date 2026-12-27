@@ -69,3 +69,9 @@ async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_confli
 async fn a_partial_readers_proposals_count_only_what_it_may_read() {
     partial_reader::a_partial_readers_proposals_count_only_what_it_may_read::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read() {
+    partial_reader::a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read::<Harness>()
+        .await;
+}
