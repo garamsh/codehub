@@ -353,6 +353,39 @@ async fn prints_a_repositorys_identity_to_a_reader_and_hides_it_from_others() {
 }
 
 #[tokio::test]
+async fn lists_every_repository_a_reader_may_read_across_pages() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let bob = server.user("bob");
+    let org = unique("org");
+    ada.ok(&["org", "create", &org]).await;
+    ada.ok(&["repo", "create", &format!("{org}/app")]).await;
+    let more: Vec<String> = (0..120).map(|index| format!("r{index:03}")).collect();
+    server.create_repositories(&org, &more).await;
+
+    let listed = ada.ok(&["repo", "list", &org]).await;
+    let json: Value =
+        serde_json::from_str(&ada.ok(&["repo", "list", &org, "--json"]).await).unwrap();
+    let hidden = bob.ok(&["repo", "list", &org]).await;
+
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), 121, "{listed}");
+    let first: Vec<&str> = lines.first().unwrap().split(' ').collect();
+    assert_eq!(first.first().copied(), Some(format!("{org}/app").as_str()));
+    assert_eq!(first.get(2..), Some(["private", "-"].as_slice()));
+    assert!(lines.last().unwrap().starts_with(&format!("{org}/r119 ")));
+    let names: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repository| repository["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 121);
+    assert_eq!(names.get(1), Some(&"r000"));
+    assert_eq!(hidden, "");
+}
+
+#[tokio::test]
 async fn deletes_and_undeletes_a_repository_and_an_organisation() {
     let server = serve().await;
     let ada = server.user("ada");

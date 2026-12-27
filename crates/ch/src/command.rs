@@ -84,6 +84,9 @@ pub async fn execute(
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
         Command::Repo {
+            command: RepoCommand::List { organisation },
+        } => list_repositories(context, &organisation, json, out).await,
+        Command::Repo {
             command: RepoCommand::Show { repository },
         } => show_repository(context, &repository, json, out).await,
         Command::Repo {
@@ -538,6 +541,45 @@ async fn create_repository(
         )?;
         Ok(())
     }
+}
+
+/// Prints every repository of `organisation` the caller may read, reading the listing a page at a
+/// time until it has no next page.
+async fn list_repositories(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let mut repositories = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = api.repositories(organisation, cursor.as_deref()).await?;
+        repositories.extend(page.repos);
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if json {
+        return print_json(out, &repositories);
+    }
+    for repository in &repositories {
+        let public = match repository.public {
+            Some(true) => "public",
+            Some(false) => "private",
+            None => "-",
+        };
+        let main = repository.main.as_deref().unwrap_or("-");
+        writeln!(
+            out,
+            "{organisation}/{} {} {public} {main}",
+            repository.name, repository.id
+        )?;
+    }
+    Ok(())
 }
 
 async fn show_repository(
