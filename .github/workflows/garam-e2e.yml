@@ -6,6 +6,23 @@ name: garam-e2e
 # neither. Action pins take the form ci.yml states.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # A pull request that changes only these does not run: `make e2e-garam` reads none of them. It
+    # builds no image and no chart (deploy/) and neither builds nor serves the app (web/).
+    # A path not listed runs the workflow. A push is not filtered.
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - ".github/CODEOWNERS"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/dependabot.yml"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/images.yml"
+      - ".github/workflows/kind-faults.yml"
+      - ".github/workflows/mutants.yml"
+      - ".github/workflows/release.yml"
+      - "deploy/**"
+      - "web/**"
   push:
     branches: [main, "goal/**"]
 
@@ -17,6 +34,8 @@ concurrency:
 
 jobs:
   garam-e2e:
+    # A draft pull request takes no runner: the job is skipped until the pull request is marked ready.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
     environment: garam-e2e
