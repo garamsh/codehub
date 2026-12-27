@@ -9,18 +9,27 @@ use std::fmt;
 use crate::domain::organisation::deletion::Deletion;
 use crate::domain::organisation::description::Description;
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
+use crate::domain::organisation::principal::ChangedBy;
 use crate::domain::organisation::repository::RepositoryId;
 
 /// Holds the organisations and their repositories.
+///
+/// Where a deletion or its undoing waits for other changes of the organisation's permissions, who
+/// makes it as an administrator is read again once it no longer waits, and it is refused with
+/// [`DirectoryError::NotAnAdministrator`] where they are one no longer.
 #[async_trait::async_trait]
 pub trait RepositoryDirectory: Send + Sync {
-    /// Creates the organisation `name`.
+    /// Creates the organisation `name`, by `by`.
     ///
     /// # Errors
     ///
     /// [`DirectoryError::OrganisationExists`] where `name` is taken, and
     /// [`DirectoryError::OrganisationDeleted`] where a deleted organisation holds it.
-    async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError>;
+    async fn create_organisation(
+        &self,
+        name: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<(), DirectoryError>;
 
     /// Creates the repository `repository` in `organisation` with the empty description and
     /// returns its identifier.
@@ -222,6 +231,7 @@ pub trait RepositoryDirectory: Send + Sync {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        by: &ChangedBy,
     ) -> Result<RepositoryId, DirectoryError>;
 
     /// Deletes the organisation `name` and, in the same step, each of its repositories not
@@ -249,6 +259,7 @@ pub trait RepositoryDirectory: Send + Sync {
     async fn undelete_organisation(
         &self,
         name: &OrganisationName,
+        by: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError>;
 }
 
@@ -290,6 +301,8 @@ pub enum DirectoryError {
         /// When it was deleted, in seconds since 1970-01-01T00:00:00Z.
         deleted_at: i64,
     },
+    /// Who made the change as an administrator of the organisation is none.
+    NotAnAdministrator,
     /// The directory's backend failed; carries a description.
     Backend(String),
 }
@@ -313,6 +326,9 @@ impl fmt::Display for DirectoryError {
                 repository,
                 ..
             } => write!(f, "repository {organisation}/{repository} is deleted"),
+            Self::NotAnAdministrator => {
+                f.write_str("the caller no longer administers the organisation")
+            }
             Self::Backend(description) => write!(f, "directory failed: {description}"),
         }
     }

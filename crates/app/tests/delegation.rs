@@ -27,7 +27,7 @@ use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::authentication::{AuthenticationService, PROOF_WINDOW};
 use app::use_case::organisation::repositories::{RepositoriesAdapters, RepositoriesService};
 use common::Harness;
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, someone};
 
 const ISSUER: &str = "https://login.test";
 const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
@@ -101,7 +101,11 @@ async fn an_action_the_bots_scope_does_not_name_is_denied_without_asking_and_one
     let harness = Harness::start().await;
     let acme: OrganisationName = "acme".parse().unwrap();
     let app: RepositoryName = "app".parse().unwrap();
-    harness.directory.create_organisation(&acme).await.unwrap();
+    harness
+        .directory
+        .create_organisation(&acme, &someone())
+        .await
+        .unwrap();
     harness
         .directory
         .create_repository(&acme, &app)
@@ -181,7 +185,11 @@ async fn a_bot_that_is_delegated_nothing_takes_no_action() {
         .unwrap();
     let harness = Harness::start().await;
     let acme: OrganisationName = "acme".parse().unwrap();
-    harness.directory.create_organisation(&acme).await.unwrap();
+    harness
+        .directory
+        .create_organisation(&acme, &someone())
+        .await
+        .unwrap();
     let decisions = Arc::new(AllowingAll::default());
     let repositories = RepositoriesService::new(
         RepositoriesAdapters {

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use app::domain::organisation::name::{OrganisationName, TeamName};
-use app::domain::organisation::principal::PrincipalId;
+use app::domain::organisation::principal::{ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::organisation::membership::{Grant, Membership, MembershipError, Role};
 
@@ -78,6 +78,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         role: Role,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         lock(&self.state)
             .members
@@ -94,6 +95,7 @@ impl Membership for MemoryMembership {
         &self,
         organisation: &OrganisationName,
         principal: PrincipalId,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut state = lock(&self.state);
         state
@@ -113,6 +115,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: Grant,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         self.with_member(organisation, principal, |member| {
             member.grants.insert(grant);
@@ -124,6 +127,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         principal: PrincipalId,
         grant: &Grant,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         self.with_member(organisation, principal, |member| {
             member.grants.remove(grant);
@@ -134,6 +138,7 @@ impl Membership for MemoryMembership {
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         lock(&self.state)
             .teams
@@ -146,6 +151,7 @@ impl Membership for MemoryMembership {
         &self,
         organisation: &OrganisationName,
         team: &TeamName,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         lock(&self.state)
             .teams
@@ -159,6 +165,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut state = lock(&self.state);
         let member = state
@@ -180,6 +187,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         principal: PrincipalId,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         self.with_team(organisation, team, |held| {
             held.members.remove(&principal);
@@ -191,6 +199,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: Grant,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         self.with_team(organisation, team, |held| {
             held.grants.insert(grant);
@@ -202,6 +211,7 @@ impl Membership for MemoryMembership {
         organisation: &OrganisationName,
         team: &TeamName,
         grant: &Grant,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         self.with_team(organisation, team, |held| {
             held.grants.remove(grant);
@@ -210,8 +220,10 @@ impl Membership for MemoryMembership {
 
     async fn set_public(
         &self,
+        _: &OrganisationName,
         repository: RepositoryId,
         public: bool,
+        _: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut state = lock(&self.state);
         if public {

@@ -29,11 +29,13 @@ use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
+use crate::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
+use crate::use_case::environment::BackgroundEnvironment;
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::organisation::administration::Administration;
 use crate::use_case::organisation::authentication::AuthenticationService;
@@ -115,6 +117,29 @@ pub struct Assembly {
 
 /// The source control the application ships: the landing of checks queued after each landing.
 pub type ShippedSourceControl = SourceControlService<Arc<PostLandChecks>>;
+
+/// A relay that queues, through post-land checks over `adapters` and `attempts`, the checks of the
+/// landings `grace` ago or earlier that left theirs unqueued. The files its reverts merge are kept
+/// from collection by `marks` (ADR 0083).
+pub fn owed_checks_relay<E>(
+    adapters: PostLandChecksAdapters,
+    marks: Arc<dyn CollectionMarks>,
+    attempts: LandingAttempts,
+    environment: Arc<E>,
+    grace: Duration,
+) -> OwedChecksRelay<E>
+where
+    E: BackgroundEnvironment + Send + Sync,
+{
+    let adapters = PostLandChecksAdapters {
+        objects: Arc::new(KeptObjects {
+            objects: adapters.objects,
+            marks,
+        }),
+        ..adapters
+    };
+    OwedChecksRelay::new(adapters, attempts, environment, grace)
+}
 
 impl Assembly {
     /// The object store, whose writes keep what they write from collection (ADR 0083).

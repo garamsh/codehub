@@ -94,6 +94,7 @@ mod tests {
     use app::domain::organisation::deletion::Deletion;
     use app::domain::organisation::description::Description;
     use app::domain::organisation::name::{OrganisationName, RepositoryName};
+    use app::domain::organisation::principal::ChangedBy;
     use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryEntry};
     use app::port::driven::store::object_store::{Grant, Holder, ObjectStoreError, Written};
 
@@ -117,7 +118,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RepositoryDirectory for Directory {
-        async fn create_organisation(&self, _: &OrganisationName) -> Result<(), DirectoryError> {
+        async fn create_organisation(
+            &self,
+            _: &OrganisationName,
+            _: &ChangedBy,
+        ) -> Result<(), DirectoryError> {
             Ok(())
         }
 
@@ -237,6 +242,7 @@ mod tests {
             &self,
             _: &OrganisationName,
             _: &RepositoryName,
+            _: &ChangedBy,
         ) -> Result<RepositoryId, DirectoryError> {
             Ok(RepositoryId::new(1))
         }
@@ -252,6 +258,7 @@ mod tests {
         async fn undelete_organisation(
             &self,
             _: &OrganisationName,
+            _: &ChangedBy,
         ) -> Result<Vec<RepositoryId>, DirectoryError> {
             Ok(Vec::new())
         }

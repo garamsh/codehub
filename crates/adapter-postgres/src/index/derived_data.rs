@@ -107,6 +107,7 @@ impl DerivedData for PostgresDerivedData {
         if let Some(root) = self.database.cache().root(repository, changeset) {
             return Ok(root);
         }
+        let era = self.database.cache().era();
         let column = repository_column(repository)?;
         let root = self
             .database
@@ -125,7 +126,9 @@ impl DerivedData for PostgresDerivedData {
             .map_err(backend)?
             .ok_or(DerivedDataError::NotFound(changeset))?;
         let root = conversion::address(root).map_err(DerivedDataError::Backend)?;
-        self.database.cache().put_root(repository, changeset, root);
+        self.database
+            .cache()
+            .put_root(era, repository, changeset, root);
         Ok(root)
     }
 
@@ -137,6 +140,7 @@ impl DerivedData for PostgresDerivedData {
         if let Some(encoding) = self.database.cache().folder(repository, address) {
             return Tree::decode(&encoding).map_err(backend);
         }
+        let era = self.database.cache().era();
         let column = repository_column(repository)?;
         let encoding = self
             .database
@@ -157,7 +161,7 @@ impl DerivedData for PostgresDerivedData {
         let tree = Tree::decode(&encoding).map_err(backend)?;
         self.database
             .cache()
-            .put_folder(repository, address, encoding.into());
+            .put_folder(era, repository, address, encoding.into());
         Ok(tree)
     }
 
@@ -322,6 +326,7 @@ impl DerivedData for PostgresDerivedData {
         if let Some(skip) = self.database.cache().skip(repository, changeset) {
             return Ok(Some(skip));
         }
+        let era = self.database.cache().era();
         let column = repository_column(repository)?;
         let statements = self.database.statements;
         let skip = self
@@ -332,7 +337,9 @@ impl DerivedData for PostgresDerivedData {
             .map(|row| skip_from_row(row).map_err(DerivedDataError::Backend))
             .transpose()?;
         if let Some(skip) = skip {
-            self.database.cache().put_skip(repository, changeset, skip);
+            self.database
+                .cache()
+                .put_skip(era, repository, changeset, skip);
         }
         Ok(skip)
     }

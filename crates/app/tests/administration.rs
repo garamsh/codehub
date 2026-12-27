@@ -10,7 +10,7 @@ use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
 use app::domain::organisation::deletion::{Deletion, Retention};
 use app::domain::organisation::description::Description;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
-use app::domain::organisation::principal::{Caller, PrincipalId};
+use app::domain::organisation::principal::{Caller, ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::path::{Path, Prefix};
 use app::port::driven::organisation::authorisation_decision::{
@@ -138,8 +138,12 @@ struct Racing {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl RepositoryDirectory for Racing {
-    async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
-        self.inner.create_organisation(name).await?;
+    async fn create_organisation(
+        &self,
+        name: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<(), DirectoryError> {
+        self.inner.create_organisation(name, by).await?;
         Err(DirectoryError::OrganisationExists(name.clone()))
     }
 
@@ -264,9 +268,10 @@ impl RepositoryDirectory for Racing {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        by: &ChangedBy,
     ) -> Result<RepositoryId, DirectoryError> {
         self.inner
-            .undelete_repository(organisation, repository)
+            .undelete_repository(organisation, repository, by)
             .await
     }
 
@@ -281,8 +286,9 @@ impl RepositoryDirectory for Racing {
     async fn undelete_organisation(
         &self,
         name: &OrganisationName,
+        by: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
-        self.inner.undelete_organisation(name).await
+        self.inner.undelete_organisation(name, by).await
     }
 }
 

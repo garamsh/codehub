@@ -7,7 +7,7 @@ use app::port::driven::checks::job_queue::JobQueueError;
 use app::port::driven::checks::runner_registry::RunnerRegistryError;
 use app::port::driven::index::derived_data::DerivedDataError;
 use app::port::driven::ledger::changeset_log::ChangesetLogError;
-use app::port::driven::organisation::authorisation_decision::AuthorisationError;
+use app::port::driven::organisation::authorisation_decision::{Action, AuthorisationError};
 use app::port::driven::organisation::identity_verification::IdentityError;
 use app::port::driven::organisation::membership::{Access, MembershipError};
 use app::port::driven::organisation::principal_directory::PrincipalDirectoryError;
@@ -340,6 +340,9 @@ impl From<DirectoryError> for Problem {
             | DirectoryError::RepositoryDeleted { .. }) => {
                 Self::new(StatusCode::CONFLICT, held.to_string())
             }
+            DirectoryError::NotAnAdministrator => {
+                AccessError::Denied(Action::DeleteOrganisation).into()
+            }
             DirectoryError::Backend(_) => Self::failed(&error),
         }
     }
@@ -354,6 +357,15 @@ impl From<MembershipError> for Problem {
             ),
             MembershipError::NoSuchTeam(team) => {
                 Self::new(StatusCode::NOT_FOUND, format!("there is no team {team}"))
+            }
+            MembershipError::OrganisationNotFound(name) => {
+                DirectoryError::OrganisationNotFound(name).into()
+            }
+            MembershipError::RepositoryNotFound(repository) => {
+                AccessError::RepositoryNotFound(repository).into()
+            }
+            MembershipError::NotAnAdministrator => {
+                AccessError::Denied(Action::AdministerMembers).into()
             }
             MembershipError::Backend(_) => Self::failed(&error),
         }

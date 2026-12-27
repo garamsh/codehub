@@ -59,7 +59,7 @@ use app::domain::organisation::credential::{Credential, Presentation};
 use app::domain::organisation::delegation::{Delegation, Scope};
 use app::domain::organisation::deletion::Retention;
 use app::domain::organisation::name::{DraftName, OrganisationName, RepositoryName};
-use app::domain::organisation::principal::{Caller, Identity, PrincipalId};
+use app::domain::organisation::principal::{Caller, ChangedBy, Identity, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::domain::store::file::{File, FileKind};
@@ -418,6 +418,16 @@ pub trait Deployment: Sized + Send + Sync {
                 .unwrap();
             Repo { harness: self, id }
         }
+    }
+}
+
+/// A party that is a member nowhere, for a change a test makes with no use case to allow it.
+#[must_use]
+pub fn someone() -> ChangedBy {
+    ChangedBy {
+        principal: PrincipalId::new_v7(1, [1; 10]),
+        actor: None,
+        as_administrator: false,
     }
 }
 
