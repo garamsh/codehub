@@ -389,8 +389,8 @@ checks-selected:
 	$(file >>$(OUTPUT),lint=$(strip $(filter lint format web helm-check without-garam,$(NEEDED))))
 	$(file >>$(OUTPUT),packages=$(if $(filter changed,$(CHECK_SET)),$(CHANGED_PACKAGES)))
 	$(file >>$(OUTPUT),tests=$(if $(filter test,$(NEEDED)),true,false))
-	$(file >>$(OUTPUT),shards=$(if $(filter whole,$(CHECK_SET)),[1$(COMMA)2],[1]))
-	$(file >>$(OUTPUT),total=$(if $(filter whole,$(CHECK_SET)),2,1))
+	$(file >>$(OUTPUT),shards=[1$(COMMA)2$(COMMA)3])
+	$(file >>$(OUTPUT),total=3)
 	@:
 
 # Mutation testing of the domain ring and the use cases of landing, write-back, merge and
