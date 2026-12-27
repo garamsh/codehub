@@ -1303,16 +1303,13 @@ mod tests {
     /// Whether what `land_at` answers says that the outcome is not known.
     async fn outcome_unknown(answers: Vec<Option<(u16, &'static str)>>) -> bool {
         let (url, _) = landings(answers).await;
-        match land_at(&url).await.unwrap_err() {
-            Failure::Other(message) => {
-                assert!(message.contains("is not known"), "{message}");
-                true
-            }
-            failure => {
-                assert_eq!(failure, Failure::Denied("no draft d".to_owned()));
-                false
-            }
-        }
+        let failure = land_at(&url).await.unwrap_err();
+        let unknown = matches!(&failure, Failure::Other(said) if said.contains("is not known"));
+        assert!(
+            unknown || failure == Failure::Denied("no draft d".to_owned()),
+            "{failure}"
+        );
+        unknown
     }
 
     #[tokio::test]
