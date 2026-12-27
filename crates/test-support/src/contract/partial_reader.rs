@@ -1155,8 +1155,8 @@ pub async fn conflicts_are_not_worked_out_past_the_most_files<H: RunnerDeploymen
     );
 }
 
-/// Listing and planning a proposal whose file `main` also changed, on other lines, merge the two
-/// to answer, and leave the object store holding what it held.
+/// Listing and planning a proposal, and planning a draft, whose file `main` also changed, on
+/// other lines, merge the two to answer, and leave the object store holding what it held.
 pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
@@ -1165,6 +1165,8 @@ pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>(
         .await
         .unwrap();
     proposed(&harness, &repo, &ada, "mine", &[("a/x", "1\n2\nmine\n")]).await;
+    repo.stage(&ada, &draft("open"), &[("a/x", "1\n2\nopen\n")])
+        .await;
     land(&repo, &ada, "first", &[("a/x", "main\n2\n3\n")])
         .await
         .unwrap();
@@ -1188,6 +1190,11 @@ pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>(
     harness
         .checks()
         .proposal_plan(&ada, repo.id, &"mine".parse().unwrap())
+        .await
+        .unwrap();
+    harness
+        .checks()
+        .plan(&ada, repo.id, &draft("open"))
         .await
         .unwrap();
 

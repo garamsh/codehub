@@ -79,6 +79,22 @@ enum Command {
         /// The workflow that is the GitHub repository's check.
         #[arg(long, default_value = ".github/workflows/ci.yml")]
         workflow: String,
+        /// The file GitHub's side is kept in: what it holds is not asked for again.
+        #[arg(long)]
+        facts: Option<PathBuf>,
+        /// The seconds waited before each call to GitHub; 8 keeps under 500 an hour.
+        #[arg(long, default_value_t = 8)]
+        pace: u64,
+        /// The clone, --from and --to of the replay: the commits between that no record holds
+        /// are counted as cut off.
+        #[arg(long, requires_all = ["from", "to"])]
+        clone: Option<PathBuf>,
+        /// The commit the first batch was seeded with.
+        #[arg(long, requires = "clone")]
+        from: Option<String>,
+        /// The last commit that was to be replayed.
+        #[arg(long, requires = "clone")]
+        to: Option<String>,
     },
 }
 
@@ -203,7 +219,18 @@ async fn run(cli: Cli) -> Result<(), Stop> {
             record,
             github,
             workflow,
+            facts,
+            pace,
+            clone,
+            from,
+            to,
         } => {
+            let mut range = Vec::new();
+            if let (Some(clone), Some(from), Some(to)) = (clone, from, to) {
+                range = Repository::new(clone).first_parents(&from, &to).await?;
+                // The first is the seed.
+                range.drain(..range.len().min(1));
+            }
             let batches = record
                 .iter()
                 .map(|path| record::read(path))
@@ -225,9 +252,10 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                 program: "gh".into(),
                 repository: github,
                 workflow,
+                pace: Duration::from_secs(pace),
             };
-            let facts = github.facts(&commits).await?;
-            print!("{}", report(&batches, &facts));
+            let facts = github.facts(&commits, facts.as_deref()).await?;
+            print!("{}", report(&batches, &facts, &range));
             Ok(())
         }
     }

@@ -65,6 +65,12 @@ jobs:
             free -h
             df -h /
           } | tee results/machine.txt
+      # The measured commit's compose.yaml leaves PostgreSQL's /dev/shm at Docker's 64 MB, which
+      # parallel queries outgrow (docs/guide/scale-baseline.md). Every measured commit gets the same.
+      - name: Give PostgreSQL 1 GiB of shared memory
+        run: |
+          printf 'services:\n  postgres:\n    shm_size: 1gb\n' >"$RUNNER_TEMP/shm.yaml"
+          echo "COMPOSE_FILE=$PWD/compose.yaml:$RUNNER_TEMP/shm.yaml" >>"$GITHUB_ENV"
       # The harness's connections at 35 a second exceed the shell's default of 1024 open files.
       - name: Measure
         timeout-minutes: 300
