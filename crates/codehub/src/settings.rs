@@ -1061,10 +1061,10 @@ pub struct LandingOptions {
 /// When the background work queues the checks a landing still owes.
 #[derive(Args, Debug)]
 pub struct OwedChecksOptions {
-    /// How old an owed-checks entry is, in seconds, before its checks are queued in the
-    /// background: the time a landing has to queue them itself (ADR 0076).
-    #[arg(long, env = "CODEHUB_OWED_CHECKS_GRACE_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=3600))]
-    pub owed_checks_grace_seconds: u64,
+    /// Not used, and accepted for one version: the checks follow `main` by position, so there
+    /// is no landing to wait for.
+    #[arg(long, env = "CODEHUB_OWED_CHECKS_GRACE_SECONDS", value_parser = clap::value_parser!(u64).range(0..=3600))]
+    pub owed_checks_grace_seconds: Option<u64>,
 }
 
 /// How long deleted organisations and repositories are kept.
@@ -2338,7 +2338,7 @@ mod tests {
                 web_garam_url: None,
             }),
             owed_checks: OwedChecksOptions {
-                owed_checks_grace_seconds: 1,
+                owed_checks_grace_seconds: Some(1),
             },
             landing: LandingOptions {
                 landing_attempts: LandingAttempts::DEFAULT,

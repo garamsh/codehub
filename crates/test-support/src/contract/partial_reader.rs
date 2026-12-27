@@ -42,7 +42,7 @@ fn result(outcome: Outcome, output: &[u8]) -> JobResult {
 
 /// Makes `name` a member of `acme` holding `access` on each of `prefixes` of its repository
 /// `app`, as `admin` grants it, and returns its caller.
-async fn member<H: RunnerDeployment>(
+pub(super) async fn member<H: RunnerDeployment>(
     harness: &H,
     admin: &Caller,
     name: &str,
@@ -1204,4 +1204,34 @@ pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>(
         "{listed:?}"
     );
     assert_eq!(held().await, before);
+}
+
+/// The job that stands for a folder's unreadable definitions is shown to who may read that folder,
+/// and to no one who may not.
+pub async fn unreadable_definitions_are_shown_to_who_may_read_their_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let broken = "not a check file";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: broken.to_owned(),
+        }),
+    );
+    let file = harness.definitions().file().to_string();
+    let svc = member(&harness, &ada, "svc-reader", &[("svc", Access::Read)]).await;
+    let docs = member(&harness, &ada, "docs-reader", &[("docs", Access::Read)]).await;
+    let name = draft("broken");
+    repo.stage(&ada, &name, &[(&format!("svc/{file}"), broken)])
+        .await;
+    let landed = repo.land(&ada, &name, "broken").await.unwrap();
+    harness.follow().await;
+
+    let checks = harness.checks();
+    let shown = checks.jobs_of(&svc, repo.id, landed, 0).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    let hidden = checks.jobs_of(&docs, repo.id, landed, 0).await.unwrap();
+    assert_eq!(hidden, []);
 }

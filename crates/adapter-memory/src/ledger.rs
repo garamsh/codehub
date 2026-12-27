@@ -506,6 +506,21 @@ impl Ledger for MemoryLedger {
             .collect())
     }
 
+    async fn move_at(
+        &self,
+        repository: Count,
+        reference: &Text,
+        position: Count,
+    ) -> Result<Option<Recorded<MoveRecord>>, LedgerError> {
+        Ok(lock(&self.state)
+            .moves
+            .get(&(repository, reference.clone()))
+            .into_iter()
+            .flatten()
+            .find(|kept| kept.record.position == position)
+            .cloned())
+    }
+
     async fn session(
         &self,
         repository: Count,

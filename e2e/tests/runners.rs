@@ -229,19 +229,32 @@ fn definition(name: &str, command: &str, extra: &str) -> String {
     checks_file(&[check(name, command, extra)])
 }
 
-/// Lands `files` as one changeset for `user` and returns its identifier.
+/// Lands `files` as one changeset for `user`, waits until the server has planned its checks, and
+/// returns its identifier.
 #[cfg(test)]
 async fn land(user: &TokenUser, files: &[(&str, &str)]) -> String {
     for (path, content) in files {
         user.stage("work", path, content).await;
     }
-    user.ok(&["land", "-m", "change", "--draft", "work"])
+    let landed = user
+        .ok(&["land", "-m", "change", "--draft", "work"])
         .await
         .trim()
-        .to_owned()
+        .to_owned();
+    planned(user, &landed).await;
+    landed
 }
 
-/// Lands `definitions` as `.codehub/checks.toml` and returns the changeset.
+/// Waits until the server has planned the checks of `changeset`.
+#[cfg(test)]
+async fn planned(user: &TokenUser, changeset: &str) {
+    eventually("the checks to be planned", async || {
+        (checks(user, changeset).await["planned"] == true).then_some(())
+    })
+    .await;
+}
+
+/// Lands `definitions` as `.codehub/checks.toml`, as [`land`] does, and returns the changeset.
 #[cfg(test)]
 async fn land_checks(user: &TokenUser, definitions: &str) -> String {
     land(user, &[(".codehub/checks.toml", definitions)]).await
@@ -483,7 +496,9 @@ async fn a_failing_blocking_check_reverts_the_landing_as_a_new_changeset() {
     assert_eq!(alice.ch(&["read", "bad.txt"]).await.code, Some(5));
     assert_eq!(alice.ok(&["read", "keep.txt"]).await, "keep\n");
     // `last-green` skipped the landing that failed: the revert carries no blocking check, so it
-    // is the revert that is green.
+    // is the revert that is green, once it is planned.
+    planned(alice, revert).await;
+    let listed = checks(alice, &landed).await;
     assert_ne!(listed["last_green"], landed.as_str());
     assert_eq!(listed["last_green"], revert);
 }

@@ -692,9 +692,18 @@ pub struct Check {
     pub ended_at: Option<i64>,
 }
 
+/// What a server that does not say whether it has queued the checks means.
+const fn queued() -> bool {
+    true
+}
+
 /// The checks of a changeset.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Checks {
+    /// `false` while the server is still to queue the checks of the changeset, so that `checks`
+    /// is not yet all of them. A server that does not say has queued them.
+    #[serde(default = "queued")]
+    pub planned: bool,
     /// The checks.
     pub checks: Vec<Check>,
 }

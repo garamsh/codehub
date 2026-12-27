@@ -4,6 +4,7 @@ use app::domain::checks::revert::Revert;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
+use app::port::driven::checks::unstated_jobs::{UnstatedJobs, UnstatedJobsError};
 use sqlx::{PgConnection, PgPool};
 
 use crate::checks::job_rows::{JobRow, job_columns, jobs, now_seconds};
@@ -33,6 +34,10 @@ impl PostgresCheckPlanning {
 
 fn backend(error: impl ToString) -> CheckPlanningError {
     CheckPlanningError::Backend(error.to_string())
+}
+
+fn unstated(error: impl ToString) -> UnstatedJobsError {
+    UnstatedJobsError::Backend(error.to_string())
 }
 
 fn number(id: JobId) -> Result<i64, CheckPlanningError> {
@@ -81,6 +86,48 @@ async fn insert(
         .fetch_one(connection)
         .await
         .map_err(backend)
+}
+
+#[async_trait::async_trait]
+impl UnstatedJobs for PostgresCheckPlanning {
+    async fn unstated(
+        &self,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<Job>, UnstatedJobsError> {
+        // The states are written out, as the partial index names them.
+        let rows = self
+            .statements
+            .query_as::<JobRow>(concat!(
+                "select ",
+                job_columns!(),
+                " from jobs where not stated \
+                     and state in ('passed', 'failed', 'timed_out', 'cancelled', 'cached') \
+                     and id > $1 order by id limit $2"
+            ))
+            .bind(
+                after
+                    .map(number)
+                    .transpose()
+                    .map_err(unstated)?
+                    .unwrap_or(0),
+            )
+            .bind(i64::try_from(limit).map_err(unstated)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(unstated)?;
+        jobs::<CheckPlanningError>(rows).map_err(unstated)
+    }
+
+    async fn stated(&self, job: JobId) -> Result<(), UnstatedJobsError> {
+        self.statements
+            .query("update jobs set stated = true where id = $1")
+            .bind(number(job).map_err(unstated)?)
+            .execute(&self.pool)
+            .await
+            .map_err(unstated)?;
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]

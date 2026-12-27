@@ -657,13 +657,15 @@ impl CheckDefinition {
         } else {
             format!("{}/{file}", folder_text(folder))
         };
-        Self::new(
+        let mut check = Self::new(
             CheckName::unreadable(),
             Command(command),
             BTreeSet::new(),
             true,
             Timeout::default_timeout(),
-        )
+        );
+        check.folder = folder.clone();
+        check
     }
 }
 

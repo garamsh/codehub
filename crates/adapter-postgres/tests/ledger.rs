@@ -335,6 +335,7 @@ async fn removing_a_body_empties_the_request_its_attempt_kept_and_keeps_the_row(
         kind: Kind::Approve,
         content: Content {
             conclusion: Some("yes".parse().unwrap()),
+            ..Content::default()
         },
         replaces: None,
         body: Some(body.digest()),

@@ -20,7 +20,7 @@ use ledger::domain::field::{Count, Text, Time};
 use ledger::domain::landing::Landing;
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::RefPosition;
-use ledger::domain::who::{Actor, CODEHUB, Method, Proof};
+use ledger::domain::who::{Actor, CHECKS, CODEHUB, Method, Proof};
 use ledger::port::driven::landings::{Asked, Changed, Landings, Outcome};
 use ledger::port::driven::ledger::{Attempt, LedgerError};
 use sqlx::postgres::PgConnectOptions;
@@ -271,11 +271,7 @@ async fn what_a_landing_records_is_read_back_as_it_was_digested() {
     assert_eq!(kept.versions[0].record.first, None);
     assert_eq!(setup.grounds(attempt).await.landed, Some(landed));
 
-    let mut owed = BTreeSet::new();
-    while let Some(claimed) = setup.harness.owed().claim(0, i64::MAX, 1).await.unwrap() {
-        setup.harness.owed().delete(claimed).await.unwrap();
-        owed.insert(claimed.changeset);
-    }
+    let owed = setup.harness.owed().of(setup.repository).await.unwrap();
     assert_eq!(
         owed,
         BTreeSet::from([[1; 32], [2; 32]].map(Address::from_digest))
@@ -375,6 +371,22 @@ async fn a_landing_judged_before_a_promotion_is_judged_again() {
     assert_eq!(setup.harness.ledger().takeovers().await.unwrap().len(), 1);
 }
 
+/// Nor is the id the checks system states under.
+#[tokio::test]
+async fn the_checks_systems_id_is_no_principal() {
+    let setup = Setup::new().await;
+    let mut connection = connection(&setup).await;
+    let refused = sqlx::query("insert into principals (id) values ($1::uuid)")
+        .bind(CHECKS.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.as_database_error().unwrap().constraint(),
+        Some("principals_not_checks")
+    );
+}
+
 /// The id codehub records its own moves under is nobody who can sign in or be given anything.
 #[tokio::test]
 async fn codehubs_own_id_is_no_principal() {
@@ -393,7 +405,7 @@ async fn codehubs_own_id_is_no_principal() {
     );
     // The control: the next id is one.
     sqlx::query(make)
-        .bind("00000000-0000-7000-8000-000000000001")
+        .bind("00000000-0000-7000-8000-000000000002")
         .execute(&mut connection)
         .await
         .unwrap();

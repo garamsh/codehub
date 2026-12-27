@@ -10411,9 +10411,14 @@
       "Checks": {
         "type": "object",
         "required": [
+          "planned",
           "checks"
         ],
         "properties": {
+          "planned": {
+            "type": "boolean",
+            "description": "`false` while the changeset is on `main` and its checks are still to be queued, so that `checks` is not yet all of them; `true` afterwards, though none were queued, and for a changeset that is not on `main`. The same for every reader of the repository."
+          },
           "checks": {
             "type": "array",
             "items": {
