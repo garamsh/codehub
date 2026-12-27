@@ -2,7 +2,7 @@
 //! the store with all it carries (ADR 0113), and then `main` moved to it with its record in the
 //! ledger (ADR 0115, ADR 0128).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -30,7 +30,7 @@ use crate::domain::store::address::Address;
 use crate::domain::store::derivation::{self, DerivationError, Step};
 use crate::domain::store::file::{File, FileKind};
 use crate::domain::store::path::Path;
-use crate::domain::store::tree::{DeriveError, Tree, Trees};
+use crate::domain::store::tree::{Delta, DeriveError, Tree, Trees};
 use crate::domain::workspaces::draft::Draft;
 use crate::observability;
 use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
@@ -843,6 +843,20 @@ pub(crate) async fn derive_trees_knowing(
     let mut roots = Vec::with_capacity(changeset.parents.len());
     for parent in &changeset.parents {
         roots.push(derived.root(repository, *parent).await?);
+    }
+    // Every subtree the delta reaches, each walked to once: deriving again after each missing
+    // one would walk the delta as often as it reaches directories.
+    if let Some(&root) = roots.first() {
+        let delta = Delta::new(&changeset.changes);
+        let parent = match known.entry(root) {
+            btree_map::Entry::Occupied(held) => held.into_mut(),
+            btree_map::Entry::Vacant(free) => free.insert(derived.tree(repository, root).await?),
+        };
+        let mut reads = delta.reads(parent);
+        while let Some(address) = reads.unread(known) {
+            let tree = derived.tree(repository, address).await?;
+            known.insert(address, tree);
+        }
     }
     loop {
         match derivation::derive(&Trees { known }, changeset, &roots) {

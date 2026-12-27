@@ -313,7 +313,12 @@ impl Checks for ChecksService {
             &name,
             repository,
         );
-        let made = plan(&self.plan_ports(), repository, &draft).await;
+        // The plan is a read, so what a merge makes on the way to it is not stored.
+        let ports = PlanPorts {
+            objects: Arc::new(DiscardingObjects::over(Arc::clone(&self.objects))),
+            ..self.plan_ports()
+        };
+        let made = plan(&ports, repository, &draft).await;
         self.shown_plan(&reader, repository, made).await
     }
 
