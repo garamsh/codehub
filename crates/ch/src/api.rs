@@ -418,7 +418,9 @@ impl<'a> Api<'a> {
 
     /// Lands `draft`, as one attempt with an id of its own. Where the connection breaks once the
     /// request may have reached the server, and on an answer of 429 or 503, the same attempt is
-    /// asked again, which answers what became of it and lands nothing twice.
+    /// asked again, which answers what became of it and lands nothing twice. A server older than
+    /// attempts answers one that landed as missing, so where the first answer was lost a 404 says
+    /// nothing of what became of it.
     ///
     /// # Errors
     ///
@@ -439,22 +441,31 @@ impl<'a> Api<'a> {
         let mut tries = 1;
         loop {
             let answered = async {
-                let (response, _) =
+                let (response, asked) =
                     send_when_free(|| self.build(Method::POST, &path, Some(&body))).await?;
                 let status = response.status();
-                Ok::<_, reqwest::Error>((status, response.bytes().await?))
+                Ok::<_, reqwest::Error>((status, asked, response.bytes().await?))
             }
             .await;
             match answered {
-                Ok((status, bytes)) => return landing_answer(status, &bytes),
+                Ok((StatusCode::NOT_FOUND, asked, _)) if sent || asked > 1 => {
+                    return Err(not_known(
+                        draft,
+                        "the server answers that there is no such draft, as one that landed is \
+                         answered by a server older than this `ch`",
+                    ));
+                }
+                Ok((status, _, bytes)) => return landing_answer(status, &bytes),
                 // Nothing was asked of a server that never answered at all.
                 Err(error) if !sent && error.is_connect() => return Err(error.into()),
                 Err(error) if tries >= BUSY_TRIES => {
-                    return Err(Failure::Other(format!(
-                        "the connection broke while landing, so whether `{draft}` landed is not \
-                         known; `ch log` shows what is on main: {}",
-                        error.without_url()
-                    )));
+                    return Err(not_known(
+                        draft,
+                        &format!(
+                            "the connection broke while landing: {}",
+                            error.without_url()
+                        ),
+                    ));
                 }
                 Err(_) => sent = true,
             }
@@ -1006,6 +1017,13 @@ fn refused(status: StatusCode, body: &[u8], operation: Operation) -> Failure {
     Failure::from_problem(operation, status.as_u16(), &problem)
 }
 
+/// The failure of a landing of `draft` nobody can say the outcome of, because of `cause`.
+fn not_known(draft: &str, cause: &str) -> Failure {
+    Failure::Other(format!(
+        "whether `{draft}` landed is not known; `ch log` shows what is on main: {cause}"
+    ))
+}
+
 /// What the answer `status` with `body` says of a landing.
 fn landing_answer(status: StatusCode, body: &[u8]) -> Result<Landed, Failure> {
     if !status.is_success() {
@@ -1280,6 +1298,31 @@ mod tests {
         let second = attempts.lock().unwrap().clone();
         assert_eq!(second.len(), 1);
         assert_ne!(second[0], first[0]);
+    }
+
+    /// Whether what `land_at` answers says that the outcome is not known.
+    async fn outcome_unknown(answers: Vec<Option<(u16, &'static str)>>) -> bool {
+        let (url, _) = landings(answers).await;
+        match land_at(&url).await.unwrap_err() {
+            Failure::Other(message) => {
+                assert!(message.contains("is not known"), "{message}");
+                true
+            }
+            failure => {
+                assert_eq!(failure, Failure::Denied("no draft d".to_owned()));
+                false
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_missing_once_a_landing_was_sent_leaves_its_outcome_unknown() {
+        let missing = r#"{"type":"about:blank","title":"","status":404,"detail":"no draft d"}"#;
+        let busy = r#"{"type":"about:blank","title":"","status":503,"detail":"busy"}"#;
+        assert!(outcome_unknown(vec![None, Some((404, missing))]).await);
+        assert!(outcome_unknown(vec![Some((503, busy)), Some((404, missing))]).await);
+        // The control: a draft missing the first time never was there to land.
+        assert!(!outcome_unknown(vec![Some((404, missing))]).await);
     }
 
     #[test]

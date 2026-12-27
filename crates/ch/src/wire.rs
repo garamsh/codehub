@@ -363,6 +363,18 @@ pub struct Landed {
     /// The id of the attempt; absent as `position` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<String>,
+    /// What of the workspace landed; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it.
+    pub version: u64,
 }
 
 /// A file at the head of the repository.

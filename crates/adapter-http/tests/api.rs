@@ -162,6 +162,8 @@ async fn answers_a_landing_asked_again_with_its_attempt() {
     assert_eq!(landed.body["version"], 1);
     assert!(landed.body["change"].is_u64());
     assert_eq!(landed.body["attempt"], ATTEMPT);
+    let workspace = json!({"instance": 0, "version": 1});
+    assert_eq!(landed.body["workspace"], workspace);
     let again = land("x", ATTEMPT).await;
     assert_eq!((again.status, again.body), (StatusCode::OK, landed.body));
 

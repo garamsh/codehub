@@ -8701,7 +8701,7 @@
               "busy",
               "unknown"
             ],
-            "description": "What a landing was answered with: `conflict`, paths do not merge; `changed`, what it was judged on kept changing, ask again; `expired`, the store no longer held the commit, ask again; `busy`, nothing was judged, wait; `unknown`, whether it landed is not known, ask again with the same `attempt`. Absent from every other problem."
+            "description": "What a landing was answered with: `conflict`, paths do not merge; `changed`, what it was judged on kept changing, ask again; `expired`, the store no longer held the commit, ask again; `busy`, what the caller may do could not be asked in time, so nothing landed, wait; `unknown`, whether it landed is not known, ask again with the same `attempt`. Absent from every other problem."
           },
           "attempt": {
             "type": "string",
@@ -9106,12 +9106,32 @@
           },
           "version": {
             "type": "integer",
-            "description": "The version of the change that arrived, from 1."
+            "description": "The version of the change that arrived, from 1. The workspace's own is `workspace.version`."
           },
           "attempt": {
             "type": "string",
             "format": "uuid",
             "description": "The attempt's id, the caller's or the one the server made."
+          },
+          "workspace": {
+            "type": "object",
+            "required": [
+              "instance",
+              "version"
+            ],
+            "description": "What of the workspace landed, as it was when it landed, also where the attempt is asked again. Absent where no workspace landed.",
+            "properties": {
+              "instance": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Which opening of the workspace landed."
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The version of the workspace that landed, not the change's. A workspace at a later one holds what was recorded since."
+              }
+            }
           }
         }
       },

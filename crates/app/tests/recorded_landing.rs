@@ -52,3 +52,28 @@ async fn a_hold_that_ended_is_taken_again_once() {
 async fn a_version_records_how_it_was_made() {
     recorded_landing::a_version_records_how_it_was_made::<Harness>().await;
 }
+
+#[tokio::test]
+async fn an_answer_is_as_old_as_its_question() {
+    recorded_landing::an_answer_is_as_old_as_its_question::<Harness>().await;
+}
+
+#[tokio::test]
+async fn many_paths_are_asked_about_side_by_side() {
+    recorded_landing::many_paths_are_asked_about_side_by_side::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_outside_too_slow_for_its_limit_refuses_within_one_round() {
+    recorded_landing::an_outside_too_slow_for_its_limit_refuses_within_one_round::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_attempt_nobody_can_judge_is_not_known() {
+    recorded_landing::an_attempt_nobody_can_judge_is_not_known::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_proposals_conflict_names_no_path_the_caller_may_not_read() {
+    recorded_landing::a_proposals_conflict_names_no_path_the_caller_may_not_read::<Harness>().await;
+}

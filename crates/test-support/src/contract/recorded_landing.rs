@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 
@@ -22,7 +23,8 @@ use app::port::driven::organisation::authorisation_decision::{
 use app::port::driven::organisation::membership::Access;
 use app::port::driving::organisation::AccessError;
 use app::port::driving::workspaces::source_control::{
-    LandError, Landed, Landing, PathConflict, SourceControl, SourceControlError,
+    LandError, Landed, LandedWorkspace, Landing, PathConflict, ProposalError, SourceControl,
+    SourceControlError,
 };
 use app::use_case::ledger::landing_attempts::LandingAttempts;
 use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
@@ -116,11 +118,21 @@ impl Landings for LosesTheFirstAnswer {
 }
 
 /// An authorisation decision of an outside: the harness's, save that no one reads what is below
-/// `hidden`, and that it counts what it was asked.
+/// `hidden`, that it takes its time over each path written, fails where told, and counts what it
+/// was asked.
 struct Outside {
     inner: Arc<dyn AuthorisationDecision>,
     hidden: Option<Path>,
     asked: AtomicU32,
+    /// How many milliseconds it takes over a path written.
+    slow: AtomicU32,
+    /// The action it does not answer for.
+    silent: Mutex<Option<Action>>,
+    /// How many paths written it is deciding now, and the most it ever was.
+    deciding: AtomicU32,
+    most: AtomicU32,
+    /// When it was asked about a path written, each time, since the epoch.
+    written: Mutex<Vec<Duration>>,
 }
 
 #[async_trait::async_trait]
@@ -132,6 +144,18 @@ impl AuthorisationDecision for Outside {
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        if *self.silent.lock().unwrap() == Some(action) {
+            return Err(AuthorisationError::Backend("it is down".to_owned()));
+        }
+        if let (Action::Write, Resource::Path { .. }) = (action, resource) {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            self.written.lock().unwrap().push(now);
+            let deciding = self.deciding.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(deciding, Ordering::SeqCst);
+            let slow = u64::from(self.slow.load(Ordering::SeqCst));
+            tokio::time::sleep(Duration::from_millis(slow)).await;
+            self.deciding.fetch_sub(1, Ordering::SeqCst);
+        }
         if let (Action::Read, Resource::Path { path, .. }) = (action, resource)
             && Some(path) == self.hidden.as_ref()
         {
@@ -147,6 +171,11 @@ impl Outside {
             inner: harness.authorisation().clone(),
             hidden: hidden.map(|path| path.parse().unwrap()),
             asked: AtomicU32::new(0),
+            slow: AtomicU32::new(0),
+            silent: Mutex::new(None),
+            deciding: AtomicU32::new(0),
+            most: AtomicU32::new(0),
+            written: Mutex::new(Vec::new()),
         })
     }
 }
@@ -264,6 +293,12 @@ pub async fn an_attempt_asked_again_leaves_what_was_recorded_since<H: Deployment
         .unwrap();
     assert_eq!(landed.attempt, attempt(1));
     assert_eq!((landed.position, landed.version), (1, 1));
+    // One stage before it landed; the change's version and the workspace's are not one number.
+    let opened = LandedWorkspace {
+        instance: 0,
+        version: 1,
+    };
+    assert_eq!(landed.workspace, Some(opened));
     let service = harness.source_control();
     let again = land_as(&service, &repo, &ada, "work", Some(attempt(1))).await;
 
@@ -284,6 +319,11 @@ pub async fn an_attempt_asked_again_leaves_what_was_recorded_since<H: Deployment
         .await
         .unwrap();
     assert_eq!(rest.position, 2);
+    let later = LandedWorkspace {
+        version: 2,
+        ..opened
+    };
+    assert_eq!((rest.version, rest.workspace), (1, Some(later)));
     assert_eq!(repo.read("b").await.as_deref(), Some("b1\n"));
 }
 
@@ -453,7 +493,7 @@ pub async fn an_outsides_answers_are_recorded_and_grow_old<H: Deployment>() {
     let repo = harness.repository(&ada, "acme").await;
     repo.stage(&ada, &draft("work"), &[("a", "1\n"), ("b", "1\n")])
         .await;
-    repo.stage(&ada, &draft("more"), &[("c", "1\n")]).await;
+    stage_all(&repo, &ada, "more", &many(17)).await;
     let outside = Outside::over(&harness, None);
     let landings = Between::new(harness.landings(), nothing(), nothing());
     let service = over(&harness, landings.clone(), outside.clone());
@@ -481,7 +521,8 @@ pub async fn an_outsides_answers_are_recorded_and_grow_old<H: Deployment>() {
         assert_eq!(until - question.asked_at.unix_micros(), limit);
     }
 
-    // The ledger finds the answer too old once, so it is asked for again.
+    // The ledger finds an answer too old once, so the oldest, those of the paths asked about
+    // first and together, are asked for again, and no other is.
     let before = outside.asked.load(Ordering::SeqCst);
     let old = Refusing::new(harness.landings(), 1, |_| {
         Ok(Outcome::Changed(Changed::Permissions))
@@ -489,8 +530,194 @@ pub async fn an_outsides_answers_are_recorded_and_grow_old<H: Deployment>() {
     let service = over(&harness, old.clone(), outside.clone());
     land_as(&service, &repo, &ada, "more", None).await.unwrap();
     assert_eq!(old.asked.load(Ordering::SeqCst), 2);
-    // Reading the repository, then the one path twice.
-    assert_eq!(outside.asked.load(Ordering::SeqCst) - before, 1 + 2);
+    // Reading the repository, then the 17 paths, then 16 of them.
+    assert_eq!(outside.asked.load(Ordering::SeqCst) - before, 1 + 17 + 16);
+}
+
+/// A question is told in the database's time as asked when it was, and no later, whether it was
+/// asked before the landing read what it is judged on or after; how long the outside took over it
+/// makes the answer no older than that.
+pub async fn an_answer_is_as_old_as_its_question<H: Deployment>() {
+    const SLOW: u32 = 700;
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("work"), &[("a", "1\n")]).await;
+    let outside = Outside::over(&harness, None);
+    outside.slow.store(SLOW, Ordering::SeqCst);
+    // The ledger refuses the first move for the answer's age, so it is asked for again.
+    let old = Refusing::new(harness.landings(), 1, |_| {
+        Ok(Outcome::Changed(Changed::Permissions))
+    });
+    let landings = Between::new(old, nothing(), nothing());
+    let service = over(&harness, landings.clone(), outside.clone());
+
+    land_as(&service, &repo, &ada, "work", None).await.unwrap();
+
+    let recorded = landings.recorded.lock().unwrap().clone();
+    let asked = outside.written.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(recorded.len(), 2);
+    for (recording, asked) in recorded.iter().zip(asked) {
+        let Permissions::Questions(questions) = &recording.used.permissions else {
+            panic!("{:?}", recording.used);
+        };
+        let told = questions.first().unwrap().asked_at.unix_micros();
+        let asked = i64::try_from(asked.as_micros()).unwrap();
+        assert!(told <= asked, "{told} is after {asked}");
+        assert!(
+            asked - told < i64::from(SLOW) * 1000 / 2,
+            "{told} is long before {asked}"
+        );
+    }
+}
+
+/// The names and contents of `count` files.
+fn many(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|n| (format!("f{n:03}"), "1\n".to_owned()))
+        .collect()
+}
+
+/// Stages `files` in `caller`'s draft `name`.
+async fn stage_all<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+    files: &[(String, String)],
+) {
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    repo.stage(caller, &draft(name), &files).await;
+}
+
+/// A landing whose paths would take the outside longer than its answers are good for one after
+/// another lands, since they are asked about side by side, and never about more than a few at once.
+pub async fn many_paths_are_asked_about_side_by_side<H: Deployment>() {
+    const PATHS: usize = 128;
+    const SLOW: u32 = 50;
+    const LIMIT: Duration = Duration::from_secs(4);
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    stage_all(&repo, &ada, "work", &many(PATHS)).await;
+    let outside = Outside::over(&harness, None);
+    outside.slow.store(SLOW, Ordering::SeqCst);
+    let service = over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT);
+    assert!(Duration::from_millis(u64::from(SLOW)) * u32::try_from(PATHS).unwrap() > LIMIT);
+
+    let landed = land_as(&service, &repo, &ada, "work", None).await;
+
+    assert_eq!(landed.map(|landed| landed.position), Ok(1));
+    let most = outside.most.load(Ordering::SeqCst);
+    assert!((2..=8).contains(&most), "{most}");
+    // Reading the repository, then each path once.
+    let asked = outside.asked.load(Ordering::SeqCst);
+    assert_eq!(asked, 1 + u32::try_from(PATHS).unwrap());
+}
+
+/// Where the outside does not answer for every path within the limit the landing is refused within
+/// one round of asking, before the gate and in it; what waits for the gate then lands, and has not
+/// waited for a second round.
+pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deployment>() {
+    const PATHS: usize = 256;
+    const SLOW: u32 = 50;
+    const LIMIT: Duration = Duration::from_millis(1000);
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    stage_all(&repo, &ada, "work", &many(PATHS)).await;
+    repo.stage(&ada, &draft("other"), &[("other", "1\n")]).await;
+    let round = Duration::from_millis(u64::from(SLOW)) * u32::try_from(PATHS).unwrap() / 8;
+    assert!(round > LIMIT);
+    let paths = u32::try_from(PATHS).unwrap();
+
+    let outside = Outside::over(&harness, None);
+    outside.slow.store(SLOW, Ordering::SeqCst);
+    let service = over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT);
+    let refused = land_as(&service, &repo, &ada, "work", None).await;
+    assert_eq!(refused, Err(LandError::AnswersTooOld));
+    let asked = outside.asked.load(Ordering::SeqCst);
+    assert!(asked <= 1 + paths, "{asked}");
+
+    // The outside is quick before the gate. As `main` is moved the answers have grown too old, and
+    // it is slow from then on.
+    let outside = Outside::over(&harness, None);
+    let slowed: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let slowing = {
+        let (outside, slowed) = (outside.clone(), Arc::clone(&slowed));
+        Box::new(move |asked| -> BoxFuture<'static, ()> {
+            let (outside, slowed) = (outside.clone(), Arc::clone(&slowed));
+            Box::pin(async move {
+                if asked == 0 {
+                    tokio::time::sleep(LIMIT).await;
+                    outside.slow.store(SLOW, Ordering::SeqCst);
+                    *slowed.lock().unwrap() = Some(Instant::now());
+                }
+            })
+        })
+    };
+    let landings = Between::new(harness.landings(), slowing, nothing());
+    let service = over(&harness, landings.clone(), outside.clone()).with_outside_limit(LIMIT);
+    let slow = land_as(&service, &repo, &ada, "work", None);
+    let other = async {
+        // Once the other landing holds the gate.
+        while landings.asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let landed = land_as(&service, &repo, &ada, "other", None).await;
+        (landed, slowed.lock().unwrap().unwrap().elapsed())
+    };
+    let (refused, (landed, waited)) = futures_util::future::join(slow, other).await;
+    assert_eq!(refused, Err(LandError::AnswersTooOld));
+    assert_eq!(landed.map(|landed| landed.position), Ok(1));
+    assert!(waited < round * 2, "{waited:?}");
+    let asked = outside.asked.load(Ordering::SeqCst);
+    // Each path before the gate and once in it, and the other landing's own.
+    assert!(asked <= 2 * (1 + paths) + 3, "{asked}");
+}
+
+/// An attempt asked again of an outside that does not answer for who may read the repository may
+/// have landed, so its outcome is not known; one asked for the first time has not.
+pub async fn an_attempt_nobody_can_judge_is_not_known<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("work"), &[("a", "1\n")]).await;
+    repo.stage(&ada, &draft("more"), &[("b", "1\n")]).await;
+    let outside = Outside::over(&harness, None);
+    let service = over(&harness, harness.landings(), outside.clone());
+    let landed = land_as(&service, &repo, &ada, "work", Some(attempt(1)))
+        .await
+        .unwrap();
+    let landing = || Landing {
+        message: String::new(),
+        timestamp: 0,
+    };
+    let down = AccessError::Authorisation(AuthorisationError::Backend("it is down".to_owned()));
+
+    *outside.silent.lock().unwrap() = Some(Action::Read);
+    let unknown = land_as(&service, &repo, &ada, "work", Some(attempt(1))).await;
+    assert_eq!(
+        unknown,
+        Err(LandError::Unknown {
+            attempt: attempt(1)
+        })
+    );
+    // The control: without an attempt nothing can have landed.
+    let refused = service
+        .land(&ada, repo.id, &draft("more"), landing(), None)
+        .await;
+    assert_eq!(refused, Err(SourceControlError::Access(down.clone())));
+
+    // Who may read the repository is told what the ledger has of the attempt.
+    *outside.silent.lock().unwrap() = Some(Action::Write);
+    let again = land_as(&service, &repo, &ada, "work", Some(attempt(1))).await;
+    assert_eq!(again, Ok(landed));
+    let refused = land_as(&service, &repo, &ada, "more", Some(attempt(2))).await;
+    assert_eq!(refused, Err(LandError::Access(down)));
 }
 
 /// A conflict on a path the caller may not read says that there is one, and names the others.
@@ -532,6 +759,50 @@ pub async fn a_conflict_names_no_path_the_caller_may_not_read<H: Deployment>() {
         ])))
     );
     assert_eq!(repo.main().await, main);
+}
+
+/// A proposal whose file is under a file its proposer may not read says that there is one, and does
+/// not name it.
+pub async fn a_proposals_conflict_names_no_path_the_caller_may_not_read<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("seed"), &[("secret", "1\n")]).await;
+    repo.land(&ada, &draft("seed"), "seed").await.unwrap();
+    repo.stage(&ada, &draft("under"), &[("secret/below", "1\n")])
+        .await;
+    let propose = async |service: SourceControlService| {
+        let landing = Landing {
+            message: "m".to_owned(),
+            timestamp: 0,
+        };
+        let name = "p".parse().unwrap();
+        service
+            .put_proposal_ref(&ada, repo.id, &name, &draft("under"), None, landing)
+            .await
+    };
+
+    let hiding = Outside::over(&harness, Some("secret"));
+    let refused = propose(over(&harness, harness.landings(), hiding)).await;
+    assert_eq!(
+        refused,
+        Err(SourceControlError::Proposal(ProposalError::Changeset(
+            LandError::UnreadableConflicts(BTreeMap::new())
+        )))
+    );
+
+    // The control: who may read the file is told which it is.
+    let refused = propose(harness.source_control()).await;
+    let conflict = (
+        "secret".parse().unwrap(),
+        PathConflict::FileAgainstDirectory,
+    );
+    assert_eq!(
+        refused,
+        Err(SourceControlError::Proposal(ProposalError::Changeset(
+            LandError::Conflicts(BTreeMap::from([conflict]))
+        )))
+    );
 }
 
 /// A landing whose answer is lost is looked up by its attempt: made, it is answered as it landed;

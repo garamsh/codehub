@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use ch::wire::{
     Access, Actor, BlameLine, Check, CheckState, Created, File, Grant, Header, History, Kind,
-    Landed, Landing, Member, NewName, NewRunner, PathEntry, Precondition, Principal, Problem, Ref,
-    Repository, Revert, Role, Runner, StagedFile, TransferGrant, TransferMethod, Upload, Version,
+    Landed, LandedWorkspace, Landing, Member, NewName, NewRunner, PathEntry, Precondition,
+    Principal, Problem, Ref, Repository, Revert, Role, Runner, StagedFile, TransferGrant,
+    TransferMethod, Upload, Version,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -170,9 +171,21 @@ fn has_the_fields_of_every_schema() {
             change: Some(1),
             version: Some(1),
             attempt: Some(attempt.clone()),
+            workspace: Some(LandedWorkspace {
+                instance: 1,
+                version: 1,
+            }),
         },
         &schemas["Landed"],
         "Landed",
+    );
+    assert_fields(
+        &LandedWorkspace {
+            instance: 1,
+            version: 1,
+        },
+        &schemas["Landed"]["properties"]["workspace"],
+        "Landed.workspace",
     );
     assert_fields(
         &File {

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ledger::domain::body::{Permissions, Used};
 use ledger::domain::digest::CommitName;
@@ -701,6 +702,7 @@ impl LandingJudge for RevertedChecks<'_> {
     async fn allow(
         &self,
         _grounds: &Grounds,
+        _read: Instant,
         paths: &BTreeSet<&Path>,
     ) -> Result<Allowed, LandError> {
         Ok(Allowed {

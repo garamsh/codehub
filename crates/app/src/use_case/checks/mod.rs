@@ -40,6 +40,7 @@ use crate::port::driven::organisation::repository_directory::RepositoryDirectory
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::{Checks, ChecksError, Plan, PlanError};
+use crate::port::driving::workspaces::source_control::LandError;
 use crate::use_case::checks::plan::{PlanPorts, plan};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::tree_checks::tree_files;
@@ -265,6 +266,9 @@ impl Checks for ChecksService {
                     PlanError::HiddenDefinitions
                 }
                 .into());
+            }
+            Err(PlanError::Rebase(LandError::Conflicts(conflicts))) => {
+                return Err(PlanError::Rebase(reader.conflicts(conflicts).await?).into());
             }
             made => made?,
         };

@@ -333,6 +333,18 @@ fn collects_by_default_and_stops_where_collection_is_off() {
 }
 
 #[test]
+fn limits_the_decision_points_answers_only_where_told() {
+    let limit = |extra: &[&str]| {
+        let objects = render(extra);
+        let config = &object(&objects, "ConfigMap", "codehub")["data"];
+        config.get("CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS").cloned()
+    };
+    assert_eq!(limit(&[]), None);
+    let set = limit(&["--set", "authzen.answerLimitSeconds=120"]);
+    assert_eq!(set, Some(Value::from("120")));
+}
+
+#[test]
 fn serves_the_npm_registries_where_the_public_url_is_given() {
     let objects = render(&[]);
     let config = &object(&objects, "ConfigMap", "codehub")["data"];

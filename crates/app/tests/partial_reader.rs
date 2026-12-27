@@ -64,3 +64,8 @@ async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_confli
     >()
     .await;
 }
+
+#[tokio::test]
+async fn a_plans_conflict_names_no_path_its_maker_may_not_read() {
+    partial_reader::a_plans_conflict_names_no_path_its_maker_may_not_read::<Harness>().await;
+}

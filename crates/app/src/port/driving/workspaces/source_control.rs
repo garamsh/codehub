@@ -918,6 +918,17 @@ pub struct Landed {
     pub version: u64,
     /// The id of the attempt that landed it.
     pub attempt: Id,
+    /// What of the workspace landed; none for a revert, which has none.
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it that landed, though more may have been recorded since.
+    pub version: u64,
 }
 
 /// Which previous versions a history follows (ADR 0081).
@@ -1014,12 +1025,16 @@ pub enum LandError {
     /// The store's hold on the commit had ended before `main` was moved (ADR 0113); the landing
     /// was not applied.
     Expired,
-    /// The connection broke as `main` was moved, so whether the landing was applied is not known.
+    /// Whether the landing was applied is not known: the connection broke as `main` was moved, or
+    /// the caller of an attempt asked again could not be judged.
     /// Asked again with `attempt` it is.
     Unknown {
         /// The id of the attempt.
         attempt: Id,
     },
+    /// An outside does not answer for every path before its first answers are too old to land by
+    /// (ADR 0117); the landing was not applied.
+    AnswersTooOld,
     /// The attempt id was used for something else.
     AttemptReused,
     /// The draft changes no path, so there is nothing to judge and `main` does not move.
@@ -1073,6 +1088,10 @@ impl fmt::Display for LandError {
             Self::Unknown { attempt } => {
                 write!(f, "the outcome of the attempt {attempt} is not known")
             }
+            Self::AnswersTooOld => write!(
+                f,
+                "the answers that allow the landing grow too old before it is made"
+            ),
             Self::AttemptReused => write!(f, "the attempt id was used for something else"),
             Self::NothingChanged => write!(f, "the draft changes nothing"),
             Self::BaseNotOnMain => write!(f, "the draft's base is not on main"),

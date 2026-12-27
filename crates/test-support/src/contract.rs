@@ -79,7 +79,9 @@ use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::index::derived_data::DerivedData;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::ledger::release_refs::ReleaseRefs;
-use app::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use app::port::driven::organisation::authorisation_decision::{
+    AuthorisationDecision, OUTSIDE_LIMIT,
+};
 use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, RepositoryChange,
 };
@@ -303,6 +305,7 @@ pub trait Deployment: Sized + Send + Sync {
             max_upload_size: MAX_UPLOAD_SIZE,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
+            outside_limit: OUTSIDE_LIMIT,
             lease: LEASE,
             idle_expiry: None,
             spiffe: SPIFFE_GRANTS.parse().unwrap(),

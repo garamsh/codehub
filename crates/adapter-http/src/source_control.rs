@@ -285,6 +285,14 @@ pub struct LandedBody {
     change: u64,
     version: u64,
     attempt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<LandedWorkspaceBody>,
+}
+
+#[derive(Serialize)]
+struct LandedWorkspaceBody {
+    instance: u64,
+    version: u64,
 }
 
 /// What failed on the way to a landing: `busy` where what the caller may do could not be asked,
@@ -494,6 +502,10 @@ pub async fn land(
     Params((organisation, repository, draft)): Params<(String, String, String)>,
     Body(landing): Body<LandBody>,
 ) -> Result<Json<LandedBody>, Problem> {
+    let attempt = landing
+        .attempt
+        .map(|attempt| parse("attempt id", &attempt))
+        .transpose()?;
     let repository = ports
         .repositories
         .find_repository(
@@ -502,17 +514,14 @@ pub async fn land(
             &parse("repository name", &repository)?,
         )
         .await
-        .map_err(|error| {
-            if let RepositoriesError::Access(error) = error {
-                not_landed(SourceControlError::Access(error))
-            } else {
-                error.into()
+        .map_err(|error| match (error, attempt) {
+            // It may have landed before, which only who may read the repository is told.
+            (RepositoriesError::Access(AccessError::Authorisation(error)), Some(attempt)) => {
+                Problem::from(LandError::Unknown { attempt }).because(&error)
             }
+            (RepositoriesError::Access(error), _) => not_landed(SourceControlError::Access(error)),
+            (error, _) => error.into(),
         })?;
-    let attempt = landing
-        .attempt
-        .map(|attempt| parse("attempt id", &attempt))
-        .transpose()?;
     let landing = Landing {
         message: landing.message.unwrap_or_default(),
         timestamp: now(),
@@ -529,6 +538,10 @@ pub async fn land(
         change: landed.change,
         version: landed.version,
         attempt: landed.attempt.to_string(),
+        workspace: landed.workspace.map(|workspace| LandedWorkspaceBody {
+            instance: workspace.instance,
+            version: workspace.version,
+        }),
     }))
 }
 

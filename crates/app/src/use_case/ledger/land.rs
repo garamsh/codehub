@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use aws_lc_rs::rand;
 use chunking::{ChunkList, WHOLE_FILE_MAX};
@@ -36,7 +37,9 @@ use crate::port::driven::index::derived_data::DerivedData;
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::port::driven::store::commits::{Commits, NewCommit};
 use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
-use crate::port::driving::workspaces::source_control::{LandError, Landed, Landing, PathConflict};
+use crate::port::driving::workspaces::source_control::{
+    LandError, Landed, LandedWorkspace, Landing, PathConflict,
+};
 use crate::use_case::index::ancestry;
 use crate::use_case::index::read_file::file_at;
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
@@ -159,6 +162,10 @@ pub(crate) fn landed(landed: &records::Landed, attempt: Id) -> Result<Landed, La
         change: landed.arrived.change.get(),
         version: landed.arrived.version.get(),
         attempt,
+        workspace: landed.work.draft.as_ref().map(|draft| LandedWorkspace {
+            instance: draft.instance.get(),
+            version: draft.version.get(),
+        }),
     })
 }
 
@@ -190,7 +197,8 @@ pub(crate) struct Allowed {
 
 /// What a landing must meet to land, judged on each attempt against what that attempt would land.
 pub(crate) trait LandingJudge: Sync {
-    /// What allows the landing to change `paths`, by `grounds` or by an outside asked.
+    /// What allows the landing to change `paths`, by `grounds`, whose answer had come by `read`, or
+    /// by an outside asked.
     ///
     /// # Errors
     ///
@@ -198,15 +206,17 @@ pub(crate) trait LandingJudge: Sync {
     fn allow(
         &self,
         grounds: &Grounds,
+        read: Instant,
         paths: &BTreeSet<&Path>,
     ) -> impl Future<Output = Result<Allowed, LandError>> + Send;
 
-    /// Forgets what [`LandingJudge::allow`] keeps, since the ledger found the permissions used
-    /// taken away or too old, or the repository gone.
+    /// Forgets what [`LandingJudge::allow`] keeps that is no longer good, since the ledger found
+    /// the permissions used taken away or too old, or the repository gone.
     ///
     /// # Errors
     ///
-    /// The [`LandError`] of a repository that is no longer there.
+    /// The [`LandError`] of a repository that is no longer there, and
+    /// [`LandError::AnswersTooOld`] where asking again would find the same.
     fn forget(&self) -> impl Future<Output = Result<(), LandError>> + Send;
 
     /// Whether `changes`, the delta rebased onto `main`, may land on `main`; the attempt moves
@@ -362,6 +372,7 @@ async fn attempt(
         .grounds(landings)
         .instrument(tracing::info_span!("landing.read_main"))
         .await?;
+    let read = Instant::now();
     let work = request.work(staged)?;
     if let Some(before) = grounds.landed {
         return if before.work.is_same_landing(&work) {
@@ -371,7 +382,7 @@ async fn attempt(
         };
     }
     let allowed = judge
-        .allow(&grounds, &staged.changes.keys().collect())
+        .allow(&grounds, read, &staged.changes.keys().collect())
         .instrument(tracing::info_span!("landing.allow"))
         .await?;
     let main = grounds.main.map(address).transpose()?;

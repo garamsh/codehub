@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use ledger::domain::body::{self, Permissions, Question, Used};
-use ledger::domain::field::{Id, Text, Time};
+use ledger::domain::field::{FieldError, Id, Text, Time};
 use ledger::domain::landing::Grounds;
 use ledger::domain::who::{self, Who};
 use ledger::port::driven::landings::Landings;
@@ -52,7 +53,7 @@ use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
     ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landed, Landing,
-    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathConflict, PathDiff,
+    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff,
     ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
     Walk, Workspace, WorkspaceError,
 };
@@ -199,14 +200,32 @@ struct Writing<'a> {
     repository: RepositoryId,
     /// The principal as the ledger names it.
     principal: Id,
-    /// When the question that allowed every path was asked.
-    asked: Mutex<Option<Instant>>,
+    /// How long an outside's answer is used, from when it was asked.
+    limit: Duration,
+    /// The paths an outside allowed, each with when that was asked.
+    answers: Mutex<BTreeMap<Path, Answer>>,
 }
 
+/// When an outside was asked about a path it allowed.
+#[derive(Clone, Copy)]
+struct Answer {
+    asked: Instant,
+    /// Whether it was asked again as the landing held the gate, which it is once.
+    again: bool,
+}
+
+/// How many paths an outside is asked about at once, as one question where it takes many.
+const ASKED_TOGETHER: usize = 16;
+
+/// How many such questions of one landing wait for their answers at once.
+const QUESTIONS_AT_ONCE: usize = 8;
+
 impl Writing<'_> {
-    /// Asks whether the caller may write each of `paths`, and keeps when it was asked.
-    async fn ask(&self, paths: impl Iterator<Item = &Path>) -> Result<Instant, AccessError> {
-        let at = Instant::now();
+    fn answers(&self) -> MutexGuard<'_, BTreeMap<Path, Answer>> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn require(&self, paths: &[&Path]) -> Result<(), AccessError> {
         require_paths(
             self.authorisation,
             self.caller,
@@ -214,18 +233,86 @@ impl Writing<'_> {
             self.name,
             self.repository,
             Access::Write,
-            paths,
+            paths.iter().copied(),
         )
-        .await?;
-        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
-        Ok(at)
+        .await
     }
 
-    /// What allows the caller to write `paths`: codehub's own grants as `grounds` read them, or
-    /// the answers of an outside, asked again where the last are too old to land by.
+    /// Asks whether the caller may write each of `paths`. An outside is asked a few at a time and
+    /// side by side, and when is kept of each; `again` says that the landing holds the gate.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::PathsDenied`] naming every path denied, [`LandError::AnswersTooOld`] where
+    /// the first answers grow too old before the last are given, and the outside's failure.
+    async fn ask(&self, paths: &[&Path], again: bool) -> Result<(), LandError> {
+        if paths.is_empty() || self.authorisation.decides_by_grants() {
+            return Ok(self.require(paths).await?);
+        }
+        let started = Instant::now();
+        let questions: Vec<_> = paths
+            .chunks(ASKED_TOGETHER)
+            .map(|together| async move {
+                // The first answer of this round is too old by now, so the rest are of no use.
+                if started.elapsed() >= self.limit {
+                    return Err(self.too_old(paths.len()));
+                }
+                let asked = Instant::now();
+                match self.require(together).await {
+                    Ok(()) => Ok((asked, together, BTreeSet::new())),
+                    Err(AccessError::PathsDenied { paths, .. }) => Ok((asked, together, paths)),
+                    Err(error) => Err(error.into()),
+                }
+            })
+            .collect();
+        let answered: Vec<_> = stream::iter(questions)
+            .buffer_unordered(QUESTIONS_AT_ONCE)
+            .try_collect()
+            .await?;
+        let mut denied = BTreeSet::new();
+        let mut answers = self.answers();
+        for (asked, together, refused) in answered {
+            answers.extend(
+                together
+                    .iter()
+                    .map(|path| ((*path).clone(), Answer { asked, again })),
+            );
+            denied.extend(refused);
+        }
+        drop(answers);
+        if !denied.is_empty() {
+            return Err(AccessError::PathsDenied {
+                access: Access::Write,
+                paths: denied,
+            }
+            .into());
+        }
+        if started.elapsed() >= self.limit {
+            return Err(self.too_old(paths.len()));
+        }
+        Ok(())
+    }
+
+    /// The refusal of a landing of `paths` paths whose answers do not stay good until it is made,
+    /// told to the operator, who alone can change that.
+    fn too_old(&self, paths: usize) -> LandError {
+        tracing::warn!(
+            paths,
+            limit_seconds = self.limit.as_secs_f64(),
+            "the decision point's answers for a landing grow too old before the landing is made: \
+             raise CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS, or set CODEHUB_AUTHZEN_EVALUATIONS where \
+             the decision point takes many questions in one request"
+        );
+        LandError::AnswersTooOld
+    }
+
+    /// What allows the caller to write `paths`: codehub's own grants as `grounds`, read by `read`,
+    /// hold them, or the answers of an outside. Of those the ones too old to land by are asked for
+    /// again, each once, so that the landing holds the gate no longer than asking them all takes.
     async fn allow(
         &self,
         grounds: &Grounds,
+        read: Instant,
         paths: &BTreeSet<&Path>,
     ) -> Result<Allowed, LandError> {
         if self.authorisation.decides_by_grants() {
@@ -246,52 +333,94 @@ impl Writing<'_> {
                 answers_until: None,
             });
         }
-        let last = *self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = match last {
-            Some(at) if at.elapsed() < OUTSIDE_LIMIT => at,
-            Some(_) | None => self.ask(paths.iter().copied()).await?,
+        let answers = loop {
+            let answers = self.answers().clone();
+            let old: Vec<&Path> = paths
+                .iter()
+                .copied()
+                .filter(|path| {
+                    answers
+                        .get(*path)
+                        .is_none_or(|answer| answer.asked.elapsed() >= self.limit)
+                })
+                .collect();
+            if old.is_empty() {
+                break answers;
+            }
+            if old
+                .iter()
+                .any(|path| answers.get(*path).is_some_and(|answer| answer.again))
+            {
+                return Err(self.too_old(paths.len()));
+            }
+            self.ask(&old, true).await?;
         };
-        // Told in the database's time, by which the ledger holds the limit. That time was read
-        // before `elapsed` is, so the question is told no younger than it is.
-        let age = i64::try_from(at.elapsed().as_micros()).unwrap_or(i64::MAX);
-        let asked_at = Time::from_unix_micros(grounds.now.unix_micros().saturating_sub(age))?;
-        let limit = i64::try_from(OUTSIDE_LIMIT.as_micros()).unwrap_or(i64::MAX);
         let resource = body::Resource {
             kind: Text::from("repository"),
             id: Text::from(format!("{}/{}", self.organisation, self.name).as_str()),
         };
-        let question = |path: &&Path| Question {
-            principal: self.principal,
-            actor: actor(self.caller),
-            action: Text::from("write"),
-            resource: Some(resource.clone()),
-            path: Some(Text::new(path.to_bytes())),
-            allowed: true,
-            asked_at,
-        };
+        let mut oldest = None;
+        let mut questions = BTreeSet::new();
+        for (path, answer) in answers.iter().filter(|(path, _)| paths.contains(*path)) {
+            let asked_at = in_the_databases_time(grounds.now, read, answer.asked)?;
+            oldest = Some(oldest.map_or(asked_at, |oldest: Time| oldest.min(asked_at)));
+            questions.insert(Question {
+                principal: self.principal,
+                actor: actor(self.caller),
+                action: Text::from("write"),
+                resource: Some(resource.clone()),
+                path: Some(Text::new(path.to_bytes())),
+                allowed: true,
+                asked_at,
+            });
+        }
+        let limit = i64::try_from(self.limit.as_micros()).unwrap_or(i64::MAX);
+        let answers_until = oldest
+            .map(|oldest| Time::from_unix_micros(oldest.unix_micros().saturating_add(limit)))
+            .transpose()?;
         Ok(Allowed {
             used: Used {
                 paths: paths
                     .iter()
                     .map(|path| Text::new(path.to_bytes()))
                     .collect(),
-                permissions: Permissions::Questions(paths.iter().map(question).collect()),
+                permissions: Permissions::Questions(questions),
             },
-            answers_until: Some(Time::from_unix_micros(
-                asked_at.unix_micros().saturating_add(limit),
-            )?),
+            answers_until,
         })
     }
 
-    /// Forgets the answers, and refuses where the repository is no longer there.
+    /// Refuses where the repository is no longer there. Otherwise the ledger found the oldest
+    /// answers of an outside too old, so those are forgotten and asked for again, and where that
+    /// was done already the landing is refused.
     async fn forget(&self) -> Result<(), LandError> {
-        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let here = self.directory.names_of(self.repository).await;
-        match here.map_err(AccessError::from)? {
-            Some(_) => Ok(()),
-            None => Err(AccessError::RepositoryNotFound(self.repository).into()),
+        if here.map_err(AccessError::from)?.is_none() {
+            return Err(AccessError::RepositoryNotFound(self.repository).into());
         }
+        let mut answers = self.answers();
+        let Some(oldest) = answers.values().min_by_key(|answer| answer.asked).copied() else {
+            return Ok(());
+        };
+        if oldest.again {
+            return Err(self.too_old(answers.len()));
+        }
+        answers.retain(|_, answer| answer.asked != oldest.asked);
+        Ok(())
     }
+}
+
+/// `at` in the database's time, by which the ledger holds the limit, where the database said it was
+/// `now` in an answer that had come by `read`. Never later than it was, since the database read its
+/// clock before its answer came.
+fn in_the_databases_time(now: Time, read: Instant, at: Instant) -> Result<Time, FieldError> {
+    let micros = |elapsed: Duration| i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX);
+    let now = now.unix_micros();
+    Time::from_unix_micros(match read.checked_duration_since(at) {
+        // One more, for the part of a microsecond that is cut off.
+        Some(before) => now.saturating_sub(micros(before)).saturating_sub(1),
+        None => now.saturating_add(micros(at.saturating_duration_since(read))),
+    })
 }
 
 /// The party acting for `caller`, as the ledger names it.
@@ -320,34 +449,14 @@ struct ChangedCheckScopes<'a> {
     writing: Writing<'a>,
 }
 
-impl ChangedCheckScopes<'_> {
-    /// `conflicts` with no path the caller may not read, and that there is one where there is
-    /// (ADR 0115, "Answers").
-    async fn named_to_the_caller(
-        &self,
-        mut conflicts: BTreeMap<Path, PathConflict>,
-    ) -> Result<LandError, LandError> {
-        let readable = self
-            .reader
-            .read(conflicts.keys().cloned(), [], None)
-            .await?;
-        let all = conflicts.len();
-        conflicts.retain(|path, _| readable.path(path));
-        Ok(if conflicts.len() == all {
-            LandError::Conflicts(conflicts)
-        } else {
-            LandError::UnreadableConflicts(conflicts)
-        })
-    }
-}
-
 impl LandingJudge for ChangedCheckScopes<'_> {
     async fn allow(
         &self,
         grounds: &Grounds,
+        read: Instant,
         paths: &BTreeSet<&Path>,
     ) -> Result<Allowed, LandError> {
-        self.writing.allow(grounds, paths).await
+        self.writing.allow(grounds, read, paths).await
     }
 
     async fn forget(&self) -> Result<(), LandError> {
@@ -468,6 +577,8 @@ pub struct SourceControlService<P = NoAfterLanding> {
     max_upload_size: u64,
     max_file_size: u64,
     attempts: LandingAttempts,
+    /// How long an outside's answer is used for a landing, from when it was asked.
+    outside_limit: Duration,
     /// How long a workspace is held without a record; `None` where it never expires.
     idle_expiry: Option<Duration>,
     /// Whether `propose` lets a caller that may not write work in its draft (ADR 0105).
@@ -518,6 +629,7 @@ impl SourceControlService {
             max_upload_size,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
+            outside_limit: OUTSIDE_LIMIT,
             idle_expiry: None,
             proposers_draft: false,
             after_landing: NoAfterLanding,
@@ -532,6 +644,16 @@ impl<P> SourceControlService<P> {
     #[must_use]
     pub fn with_landing_attempts(self, attempts: LandingAttempts) -> Self {
         Self { attempts, ..self }
+    }
+
+    /// This source control landing by no answer of an outside asked longer than `limit` ago (ADR
+    /// 0117); until this is called, than [`OUTSIDE_LIMIT`].
+    #[must_use]
+    pub fn with_outside_limit(self, limit: Duration) -> Self {
+        Self {
+            outside_limit: limit,
+            ..self
+        }
     }
 
     /// This source control keeping from collection, by `marks`, the files a snapshot records and
@@ -602,6 +724,7 @@ impl<P> SourceControlService<P> {
             max_upload_size,
             max_file_size,
             attempts,
+            outside_limit,
             idle_expiry,
             proposers_draft,
             gates,
@@ -626,6 +749,7 @@ impl<P> SourceControlService<P> {
             max_upload_size,
             max_file_size,
             attempts,
+            outside_limit,
             idle_expiry,
             proposers_draft,
             after_landing,
@@ -1288,7 +1412,14 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         landing: Landing,
         attempt: Option<Id>,
     ) -> Result<Landed, SourceControlError> {
-        let (organisation, name) = self.names(caller, repository).await?;
+        let (organisation, name) = match (self.names(caller, repository).await, attempt) {
+            // Whether the attempt landed before may not be told to a caller nobody could judge.
+            (Err(AccessError::Authorisation(error)), Some(attempt)) => {
+                tracing::warn!(%error, "who asks after a landing could not be judged");
+                return Err(LandError::Unknown { attempt }.into());
+            }
+            (names, _) => names?,
+        };
         let principal = land::principal(caller.principal().id())?;
         let request = Request {
             repository,
@@ -1327,14 +1458,16 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             name: &name,
             repository,
             principal,
-            asked: Mutex::new(None),
+            limit: self.outside_limit,
+            answers: Mutex::new(BTreeMap::new()),
         };
         // Of a draft that changes nothing this asks no path, so it is refused for that and not
         // for want of a permission.
-        let refused = match writing.ask(staged.changes.keys()).await {
-            Err(error) => Some(LandError::from(error)),
-            Ok(_) if staged.changes.is_empty() => Some(LandError::NothingChanged),
-            Ok(_) => None,
+        let paths: Vec<&Path> = staged.changes.keys().collect();
+        let refused = match writing.ask(&paths, false).await {
+            Err(error) => Some(error),
+            Ok(()) if paths.is_empty() => Some(LandError::NothingChanged),
+            Ok(()) => None,
         };
         if let Some(error) = refused {
             // What landed before is no less so for what the caller may no longer do, nor for the
@@ -1408,9 +1541,11 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             )
             .await;
             let recorded = match recorded {
-                Err(LandError::Conflicts(conflicts)) => {
-                    Err(judge.named_to_the_caller(conflicts).await?)
-                }
+                Err(LandError::Conflicts(conflicts)) => Err(judge
+                    .reader
+                    .conflicts(conflicts)
+                    .await
+                    .map_err(LandError::from)?),
                 recorded => recorded,
             };
             drop(one_at_a_time);
@@ -1760,7 +1895,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         } else {
             landing
         };
-        Ok(self
+        let put = self
             .proposing()
             .put(
                 repository,
@@ -1770,7 +1905,18 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 landing,
                 expected,
             )
-            .await?)
+            .await;
+        if let Err(ProposalError::Changeset(LandError::Conflicts(conflicts))) = put {
+            let reader = Reader::new(
+                &*self.authorisation,
+                caller,
+                &organisation,
+                &repository_name,
+                repository,
+            );
+            return Err(ProposalError::Changeset(reader.conflicts(conflicts).await?).into());
+        }
+        Ok(put?)
     }
 
     async fn delete_proposal_ref(

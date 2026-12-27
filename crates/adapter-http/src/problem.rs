@@ -232,6 +232,15 @@ impl Problem {
         self
     }
 
+    /// The same, of a request that lands nothing, which no landing's answer is said of.
+    #[must_use]
+    fn of_no_landing(self) -> Self {
+        Self {
+            landing: None,
+            ..self
+        }
+    }
+
     /// The request took longer than the server allows.
     pub(crate) fn timed_out() -> Self {
         Self::new(
@@ -614,6 +623,14 @@ impl From<LandError> for Problem {
                     "whether the landing was made is not known; ask again with the same attempt",
                 )
             },
+            LandError::AnswersTooOld => Self {
+                retry_after: Some(RETRY_AFTER_UNJUDGED),
+                ..Self::unavailable(
+                    "what you may do could not be asked quickly enough, so nothing landed; try \
+                     again",
+                )
+            }
+            .answering("busy"),
             LandError::AttemptReused => Self::new(
                 StatusCode::CONFLICT,
                 "the attempt id was used for another landing",
@@ -747,7 +764,13 @@ impl From<ProposalError> for Problem {
                 "a file of the draft stands where a directory is, or under a file",
                 conflicts.keys().map(ToString::to_string),
             ),
-            ProposalError::Changeset(error) => error.into(),
+            ProposalError::Changeset(LandError::UnreadableConflicts(conflicts)) => Self::naming(
+                StatusCode::CONFLICT,
+                "a file of the draft stands where a directory is, or under a file, on a path you \
+                 may not read",
+                conflicts.keys().map(ToString::to_string),
+            ),
+            ProposalError::Changeset(error) => Self::from(error).of_no_landing(),
             ProposalError::Log(error) => error.into(),
             ProposalError::Derived(error) => error.into(),
         }
@@ -911,7 +934,7 @@ impl From<ChecksError> for Problem {
 impl From<PlanError> for Problem {
     fn from(error: PlanError) -> Self {
         match error {
-            PlanError::Rebase(error) => error.into(),
+            PlanError::Rebase(error) => Self::from(error).of_no_landing(),
             PlanError::Drafts(error) => error.into(),
             PlanError::Derived(error) => error.into(),
             PlanError::Objects(error) => error.into(),
@@ -992,10 +1015,14 @@ mod tests {
             assert_eq!(landing.attempt.as_deref(), attempt);
             assert_eq!(problem.retry_after, None);
         }
-        let busy = Problem::unjudged(&AuthorisationError::Backend("down".to_owned()));
-        assert_eq!(busy.status.as_u16(), 503);
-        assert_eq!(busy.retry_after, Some(5));
-        assert_eq!(busy.landing.unwrap().answer, "busy");
+        for busy in [
+            Problem::unjudged(&AuthorisationError::Backend("down".to_owned())),
+            Problem::from(LandError::AnswersTooOld),
+        ] {
+            assert_eq!(busy.status.as_u16(), 503);
+            assert_eq!(busy.retry_after, Some(5));
+            assert_eq!(busy.landing.unwrap().answer, "busy");
+        }
         for error in [
             LandError::AttemptReused,
             LandError::NothingChanged,
@@ -1003,6 +1030,25 @@ mod tests {
         ] {
             let problem = Problem::from(error);
             assert_eq!((problem.status.as_u16(), problem.landing), (409, None));
+        }
+    }
+
+    /// What refuses a plan or a proposal names the paths as a landing does, and is no answer of a
+    /// landing.
+    #[test]
+    fn a_plan_and_a_proposal_carry_no_answer_of_a_landing() {
+        for conflicts in [LandError::Conflicts, LandError::UnreadableConflicts] {
+            let error = || {
+                let path = "a".parse().unwrap();
+                conflicts(BTreeMap::from([(path, PathConflict::FileAgainstDirectory)]))
+            };
+            for problem in [
+                Problem::from(PlanError::Rebase(error())),
+                Problem::from(ProposalError::Changeset(error())),
+            ] {
+                assert_eq!((problem.status.as_u16(), problem.landing), (409, None));
+                assert_eq!(problem.paths, ["a"]);
+            }
         }
     }
 }

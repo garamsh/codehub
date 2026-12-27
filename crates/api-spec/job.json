@@ -743,7 +743,7 @@
               "busy",
               "unknown"
             ],
-            "description": "What a landing was answered with: `conflict`, paths do not merge; `changed`, what it was judged on kept changing, ask again; `expired`, the store no longer held the commit, ask again; `busy`, nothing was judged, wait; `unknown`, whether it landed is not known, ask again with the same `attempt`. Absent from every other problem."
+            "description": "What a landing was answered with: `conflict`, paths do not merge; `changed`, what it was judged on kept changing, ask again; `expired`, the store no longer held the commit, ask again; `busy`, what the caller may do could not be asked in time, so nothing landed, wait; `unknown`, whether it landed is not known, ask again with the same `attempt`. Absent from every other problem."
           },
           "attempt": {
             "type": "string",

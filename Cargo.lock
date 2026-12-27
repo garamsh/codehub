@@ -323,6 +323,7 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "chunking",
+ "futures-util",
  "gix-imara-diff",
  "layout-rule",
  "ledger",

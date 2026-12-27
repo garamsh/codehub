@@ -1463,6 +1463,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         max_upload_size: object_options.max_object_size,
         max_file_size: object_options.max_file_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
+        outside_limit: serving.authorisation.answer_limit(),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
         spiffe,
