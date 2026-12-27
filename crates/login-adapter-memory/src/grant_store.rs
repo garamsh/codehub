@@ -40,6 +40,14 @@ struct KeptCode {
 }
 
 impl State {
+    /// Forgets the device authorizations and authorization codes the person named `subject`
+    /// approved.
+    fn forget_approvals(&mut self, subject: &Subject) {
+        self.devices
+            .retain(|kept| kept.state != DeviceState::Decided(Decision::Approve(*subject)));
+        self.codes.retain(|kept| kept.code.subject != *subject);
+    }
+
     /// Forgets the grants whose every token expired by `now`, with their tokens, and the access
     /// tokens that expired.
     fn forget_expired_grants(&mut self, now: i64) {
@@ -59,11 +67,13 @@ impl MemoryGrantStore {
         Self::default()
     }
 
-    /// Suspends the person named `subject`: every grant that names them is revoked, and none is
-    /// kept or refreshed for them until [`MemoryGrantStore::unsuspend`].
+    /// Suspends the person named `subject`: every grant that names them is revoked and
+    /// what they approved forgotten, and no grant is kept or refreshed for them until
+    /// [`MemoryGrantStore::unsuspend`].
     pub fn suspend(&self, subject: &Subject) {
         let mut state = self.state();
         state.suspended.insert(*subject);
+        state.forget_approvals(subject);
         for grant in state.grants.values_mut() {
             if grant.subject == *subject {
                 grant.revoked = true;
@@ -71,9 +81,12 @@ impl MemoryGrantStore {
         }
     }
 
-    /// Ends the suspension of the person named `subject`; their grants stay revoked.
+    /// Ends the suspension of the person named `subject`; their grants stay revoked,
+    /// and an approval recorded beside the suspension is forgotten too.
     pub fn unsuspend(&self, subject: &Subject) {
-        self.state().suspended.remove(subject);
+        let mut state = self.state();
+        state.suspended.remove(subject);
+        state.forget_approvals(subject);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

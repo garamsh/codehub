@@ -84,7 +84,7 @@ Open the address in a browser, enter the code, and log in as `alice@example.test
 logged in as CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMGExMWMSBWxvY2Fs at http://127.0.0.1:18080/dex, principal 019b3c1e-8a40-7c2d-9e51-3f0a6b2d4c71
 ```
 
-`ch` keeps the server, the token and the selected repository in `$XDG_CONFIG_HOME/ch/state.json` (`~/.config/ch/state.json` where the variable is unset), readable by you only.
+`ch` keeps the server, the token and the selected repository in `$XDG_CONFIG_HOME/ch/state.json` (`~/.config/ch/state.json` where the variable is unset), readable by you only. Where the identity provider gives a refresh token, `ch` keeps it there too and renews the token with it shortly before it expires; the file `state.json.lock` beside it keeps two runs from renewing at once.
 
 ## 4. Create an organisation and a repository, and select it
 

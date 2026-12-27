@@ -32,6 +32,7 @@ use jwt_signer::Signer;
 use login::domain::passkey::relying_party::RelyingParty;
 use login::domain::provider::issuer::Issuer;
 use login::port::driving::passkey::ceremonies::Ceremonies;
+use login::port::driving::passkey::own_passkeys::OwnPasskeys;
 use login::port::driving::people::accounts::People;
 use login::port::driving::provider::authorization_flow::AuthorizationFlow;
 use login::port::driving::provider::device_flow::DeviceFlow;
@@ -88,6 +89,8 @@ pub struct LoginRoutes {
     pub people: Arc<dyn People>,
     /// The passkey ceremonies, behind the pages.
     pub passkeys: Arc<dyn Ceremonies>,
+    /// A person's own passkeys, behind the account page.
+    pub own_passkeys: Arc<dyn OwnPasskeys>,
     /// The relying party of the passkeys, whose origin alone may post to the pages.
     pub relying_party: RelyingParty,
     /// The proxies whose `X-Forwarded-For` names where a request came from.
@@ -133,6 +136,8 @@ pub fn router(routes: LoginRoutes) -> Router {
         .route(sign_in::ACCOUNT_PATH, get(account::show))
         .route("/account/passkeys/options", post(account::begin_passkey))
         .route("/account/passkeys", post(account::finish_passkey))
+        .route("/account/passkeys/rename", post(account::rename_passkey))
+        .route("/account/passkeys/delete", post(account::delete_passkey))
         .route(
             "/account/recovery-codes",
             post(account::replace_recovery_codes),

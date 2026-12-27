@@ -25,7 +25,9 @@ use login::use_case::people::{Accounts, PeopleSettings};
 use login::use_case::provider::{
     DEVICE_STARTS, IntrospectionClient, Lifetimes, Provider, ProviderSettings,
 };
-use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingTokenSigning};
+use login_adapter_memory::{
+    MemoryGrantStore, MemoryPasskeyStore, MemoryPeopleStore, RecordingTokenSigning,
+};
 
 /// The issuer every test's provider is.
 pub const ISSUER: &str = "https://login.example.com";
@@ -426,19 +428,22 @@ pub struct PasskeyHarness {
     pub admin: String,
 }
 
-/// The passkey use cases with the default settings for the relying party of [`ISSUER`], over
-/// `store` and the people store of [`people`].
+/// The passkey use cases with the default settings for the relying party of [`ISSUER`], over the
+/// store `wrap` makes of the in-memory one and the people store of [`people`].
 ///
 /// # Panics
 ///
 /// Never: the issuer names a domain.
 #[cfg(test)]
-pub async fn passkeys_over(store: Arc<dyn PasskeyStore>) -> PasskeyHarness {
+pub async fn passkeys_over(
+    wrap: impl FnOnce(MemoryPasskeyStore) -> Arc<dyn PasskeyStore>,
+) -> PasskeyHarness {
     let people = people().await;
+    let store = wrap(MemoryPasskeyStore::new(people.people.clone()));
     let relying_party = RelyingParty::of_issuer(&ISSUER.parse().unwrap()).unwrap();
     let admin = people
         .accounts
-        .recover(ADMIN_CODE, source("10.0.0.1"), NOW)
+        .recover(ADMIN_CODE, source("10.0.0.1"), None, NOW)
         .await
         .unwrap()
         .as_str()
@@ -490,6 +495,10 @@ struct SuspendedOnReading {
 impl PeopleStore for SuspendedOnReading {
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
         self.inner.person(subject).await
+    }
+
+    async fn people(&self) -> Result<Vec<Person>, PeopleStoreError> {
+        self.inner.people().await
     }
 
     async fn put_invitation(

@@ -33,11 +33,11 @@ const USER_CODE_MAX_BYTES: usize = 32;
 /// that a link cannot send the person who signs in anywhere else (issue #470, lead decision of
 /// 2026-12-27).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct Next {
-    path: String,
-    /// The earliest sign-in the page takes, where it sent the person to sign in again.
-    signed_in_since: Option<i64>,
-}
+pub(crate) struct Next(String);
+
+/// The sign-in page's parameter that has it ask a browser signed in already. It only shows the
+/// page: whether the sign-in is new enough is read from the session by what asked for it.
+const AGAIN: &str = "again";
 
 impl Next {
     /// `written` where it is the account page, the admins' page, or the device page with no query
@@ -48,14 +48,9 @@ impl Next {
         let authorization = written
             .and_then(|written| written.split_once('?'))
             .filter(|(path, _)| *path == AUTHORIZATION_PATH)
-            .and_then(|(_, query)| {
-                Some(Self {
-                    path: authorization::address(query)?,
-                    signed_in_since: authorization::sent_at(&Form::parse(query.as_bytes())?),
-                })
-            });
+            .and_then(|(_, query)| authorization::address(query));
         if let Some(authorization) = authorization {
-            return authorization;
+            return Self(authorization);
         }
         let known = written.filter(|written| {
             let (path, query) = written
@@ -74,28 +69,29 @@ impl Next {
                 _ => false,
             }
         });
-        Self {
-            path: known.unwrap_or(ACCOUNT_PATH).to_owned(),
-            signed_in_since: None,
-        }
+        Self(known.unwrap_or(ACCOUNT_PATH).to_owned())
     }
 
-    /// The path, with its query.
+    /// The path to go to once signed in, with its query.
     pub(crate) fn as_str(&self) -> &str {
-        &self.path
+        &self.0
     }
 
-    /// Whether the page takes a person who signed in at `authenticated_at`, `None` where that is
-    /// not known.
-    fn takes(&self, authenticated_at: Option<i64>) -> bool {
-        self.signed_in_since
-            .is_none_or(|since| authenticated_at.is_some_and(|at| at >= since))
+    /// The authorization request a sign-in that returns here is for, where it is for one.
+    fn request(&self) -> Option<&str> {
+        let (path, _) = self.0.split_once('?')?;
+        (path == AUTHORIZATION_PATH).then_some(self.as_str())
     }
 
     /// The sign-in page's address that returns here.
     pub(crate) fn sign_in(&self) -> String {
-        let encoded: String = form_urlencoded::byte_serialize(self.path.as_bytes()).collect();
+        let encoded: String = form_urlencoded::byte_serialize(self.0.as_bytes()).collect();
         format!("{SIGN_IN_PATH}?next={encoded}")
+    }
+
+    /// The sign-in page's address that returns here and asks a person signed in already.
+    pub(crate) fn sign_in_again(&self) -> String {
+        format!("{}&{AGAIN}=1", self.sign_in())
     }
 }
 
@@ -115,24 +111,26 @@ pub(crate) fn signed_in(mut answer: Response, token: &str) -> Response {
     }
 }
 
-/// The sign-in page, or where it returns to for a browser signed in already, unless that asks for a
-/// newer sign-in.
+/// The sign-in page, or where it returns to for a browser signed in already, unless it was
+/// sent here to sign in again.
 pub(crate) async fn show(
     State(routes): State<Arc<LoginRoutes>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let next = Next::of(query(&uri).as_ref().and_then(|form| form.get("next")));
+    let form = query(&uri);
+    let next = Next::of(form.as_ref().and_then(|form| form.get("next")));
+    let again = form.is_some_and(|form| form.get(AGAIN).is_some());
+    let mut notice = "";
     if let Some(token) = session(&headers) {
         match routes.people.signed_in(token, (routes.clock)()).await {
-            Ok(Some(signed_in)) if next.takes(signed_in.authenticated_at) => {
-                return see_other(next.as_str());
-            }
-            Ok(_) => {}
+            Ok(Some(_)) if !again => return see_other(next.as_str()),
+            Ok(Some(_)) => notice = "<p role=\"status\">Sign in again to go on.</p>",
+            Ok(None) => {}
             Err(error) => return failed(&error),
         }
     }
-    sign_in_page(StatusCode::OK, &next, "")
+    sign_in_page(StatusCode::OK, &next, notice)
 }
 
 /// The sign-in page returning to `next`, with `notice`, HTML its caller escaped, above it.
@@ -169,7 +167,11 @@ pub(crate) async fn recover(
     let next = Next::of(form.get("next"));
     let source = routes.trusted_proxies.source(peer.ip(), &headers);
     let code = form.get("code").unwrap_or_default();
-    match routes.people.recover(code, source, (routes.clock)()).await {
+    match routes
+        .people
+        .recover(code, source, next.request(), (routes.clock)())
+        .await
+    {
         Ok(token) => signed_in(see_other(next.as_str()), token.as_str()),
         Err(PeopleError::UnknownCode) => sign_in_page(
             StatusCode::BAD_REQUEST,
@@ -183,6 +185,7 @@ pub(crate) async fn recover(
         ),
         Err(
             error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
             | PeopleError::NotAdmin
             | PeopleError::InvalidName(_)
             | PeopleError::UnknownInvitation
@@ -255,7 +258,7 @@ pub(crate) async fn finish_passkey(
     let ceremony = cookie(&headers, CEREMONY_COOKIE).unwrap_or_default();
     match routes
         .passkeys
-        .finish_sign_in(ceremony, &response, (routes.clock)())
+        .finish_sign_in(ceremony, &response, next.request(), (routes.clock)())
         .await
     {
         Ok(token) => {
@@ -298,9 +301,11 @@ fn passkey_failed(failure: &dyn std::fmt::Display) -> Response {
 pub(crate) fn passkey_refused(error: &PasskeyError) -> Response {
     match error {
         PasskeyError::NotSignedIn => refused_json(StatusCode::UNAUTHORIZED, "sign in first"),
+        PasskeyError::NotRecent => refused_json(StatusCode::FORBIDDEN, &error.to_string()),
         PasskeyError::UnknownCeremony
         | PasskeyError::UnknownCredential
         | PasskeyError::CredentialTaken
+        | PasskeyError::LastPasskey
         | PasskeyError::Refused(_) => refused_json(StatusCode::BAD_REQUEST, &error.to_string()),
         PasskeyError::TooManyRequests { window } => retry_after(
             refused_json(StatusCode::TOO_MANY_REQUESTS, &error.to_string()),
@@ -400,19 +405,14 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_sent_the_person_to_sign_in_again_takes_only_a_sign_in_since_then() {
-        let next = Next::of(Some("/authorize?client_id=web&signed_in_since=100"));
-        assert!(next.takes(Some(100)));
-        assert!(!next.takes(Some(99)));
-        assert!(!next.takes(None));
-        assert!(Next::of(Some("/authorize?client_id=web")).takes(None));
-    }
-
-    #[test]
     fn the_sign_in_address_carries_where_it_returns_encoded() {
         assert_eq!(
             Next::of(Some("/device?user_code=BCDF-GHJK")).sign_in(),
             "/sign-in?next=%2Fdevice%3Fuser_code%3DBCDF-GHJK"
+        );
+        assert_eq!(
+            Next::of(Some("/account")).sign_in_again(),
+            "/sign-in?next=%2Faccount&again=1"
         );
     }
 }

@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::domain::passkey::ceremony::PendingCeremony;
-use crate::domain::passkey::credential::{Credential, CredentialId};
+use crate::domain::passkey::credential::{Credential, CredentialId, PasskeyName};
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::SecretHash;
 
@@ -34,15 +34,12 @@ pub trait PasskeyStore: Send + Sync {
         now: i64,
     ) -> Result<Option<PendingCeremony>, PasskeyStoreError>;
 
-    /// The ids of the passkeys of the person named `subject`.
+    /// The passkeys of the person named `subject`, the oldest first.
     ///
     /// # Errors
     ///
     /// [`PasskeyStoreError::Unavailable`] where the store fails.
-    async fn credential_ids(
-        &self,
-        subject: &Subject,
-    ) -> Result<Vec<CredentialId>, PasskeyStoreError>;
+    async fn credentials(&self, subject: &Subject) -> Result<Vec<Credential>, PasskeyStoreError>;
 
     /// Keeps `credential`; whether it was, which it is not where a passkey of its id is kept, for
     /// any person.
@@ -73,6 +70,43 @@ pub trait PasskeyStore: Send + Sync {
         to: u32,
         backed_up: bool,
     ) -> Result<bool, PasskeyStoreError>;
+
+    /// Calls the passkey of `id` `name` where it is of the person named `subject`; whether it is.
+    ///
+    /// # Errors
+    ///
+    /// [`PasskeyStoreError::Unavailable`] where the store fails.
+    async fn rename_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+        name: &PasskeyName,
+    ) -> Result<bool, PasskeyStoreError>;
+
+    /// Forgets the passkey of `id` where it is of the person named `subject`, and in the same step
+    /// the sessions signed in with it. The person's last passkey is forgotten only while they have
+    /// an unused recovery code, read in that step too, so that a deletion or a redemption beside
+    /// it leaves them one or the other.
+    ///
+    /// # Errors
+    ///
+    /// [`PasskeyStoreError::Unavailable`] where the store fails.
+    async fn delete_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+    ) -> Result<Deletion, PasskeyStoreError>;
+}
+
+/// What became of a passkey the store was asked to forget.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deletion {
+    /// It and its sessions are forgotten.
+    Deleted,
+    /// The person has no passkey of the id.
+    Unknown,
+    /// It is the person's last and they have no unused recovery code; nothing changed.
+    LastWithoutRecoveryCode,
 }
 
 /// Why the store did not do what it was asked.

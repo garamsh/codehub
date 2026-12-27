@@ -80,7 +80,8 @@ fn refused(error: &PeopleError, user_code: &str) -> Response {
             user_code,
             "<p role=\"alert\">Too many codes were tried lately. Try again in ten minutes.</p>",
         ),
-        PeopleError::NotAdmin
+        PeopleError::NotRecent
+        | PeopleError::NotAdmin
         | PeopleError::InvalidName(_)
         | PeopleError::UnknownInvitation
         | PeopleError::UnknownPerson

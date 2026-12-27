@@ -13,11 +13,12 @@ use login::domain::passkey::public_key::CredentialPublicKey;
 use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::passkey::passkey_store::PasskeyStore;
+use login::port::driven::passkey::passkey_store::{Deletion, PasskeyStore};
 use login::port::driven::people::people_store::{PeopleStore, StandingChange};
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseOptions, PostgresPasskeyStore, PostgresPeopleStore,
 };
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
 /// The Unix time the tests start at.
 const NOW: i64 = 1_800_000_000;
@@ -160,10 +161,7 @@ async fn a_passkey_reads_back_and_its_id_is_kept_once() {
     let kept = credential(1, ada());
     assert_eq!(store.put_credential(&kept).await, Ok(true));
     assert_eq!(store.credential(&kept.id).await, Ok(Some(kept.clone())));
-    assert_eq!(
-        store.credential_ids(&ada()).await,
-        Ok(vec![kept.id.clone()])
-    );
+    assert_eq!(store.credentials(&ada()).await, Ok(vec![kept.clone()]));
 
     let other: Subject = Subject::new_v7(1_766_000_000_000, [3; ID_RANDOM_BYTES]);
     database
@@ -175,7 +173,7 @@ async fn a_passkey_reads_back_and_its_id_is_kept_once() {
     assert_eq!(store.put_credential(&credential(1, other)).await, Ok(false));
     assert_eq!(store.credential(&kept.id).await, Ok(Some(kept)));
     assert_eq!(store.put_credential(&credential(2, other)).await, Ok(true));
-    assert_eq!(store.credential_ids(&other).await.unwrap().len(), 1);
+    assert_eq!(store.credentials(&other).await.unwrap().len(), 1);
     assert_eq!(
         store
             .credential(&CredentialId::try_from(vec![9; 16]).unwrap())
@@ -233,6 +231,8 @@ async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
         token: SecretHash::of(token),
         authenticated_at: NOW,
         expires_at: NOW + 100,
+        passkey: None,
+        signed_in_for: None,
     };
 
     assert_eq!(
@@ -274,5 +274,144 @@ async fn a_session_is_started_only_for_a_kept_person_not_suspended() {
     assert_eq!(
         people.start_session(&ada(), &start("four"), NOW).await,
         Ok(true)
+    );
+}
+
+/// A session of `token` signed in with the passkey `passkey` where given.
+#[cfg(test)]
+fn session(token: &str, passkey: Option<&Credential>) -> SessionStart {
+    SessionStart {
+        token: SecretHash::of(token),
+        authenticated_at: NOW,
+        expires_at: NOW + 100,
+        passkey: passkey.map(|credential| credential.id.clone()),
+        signed_in_for: None,
+    }
+}
+
+#[tokio::test]
+async fn a_passkey_is_renamed_and_deleted_only_by_its_person_and_ends_its_sessions() {
+    let (store, people, _database) = stores().await;
+    let (lost, kept) = (credential(1, ada()), credential(2, ada()));
+    for credential in [&lost, &kept] {
+        assert_eq!(store.put_credential(credential).await, Ok(true));
+    }
+    for (token, passkey) in [("lost", Some(&lost)), ("kept", Some(&kept)), ("code", None)] {
+        assert_eq!(
+            people
+                .start_session(&ada(), &session(token, passkey), NOW)
+                .await,
+            Ok(true)
+        );
+    }
+    let other = Subject::new_v7(1_766_000_000_000, [3; ID_RANDOM_BYTES]);
+    let name = "Lost phone".parse().unwrap();
+
+    assert_eq!(
+        store.rename_credential(&other, &lost.id, &name).await,
+        Ok(false)
+    );
+    assert_eq!(
+        store.delete_credential(&other, &lost.id).await,
+        Ok(Deletion::Unknown)
+    );
+    assert_eq!(
+        store.rename_credential(&ada(), &lost.id, &name).await,
+        Ok(true)
+    );
+    let renamed = store.credential(&lost.id).await.unwrap().unwrap();
+    assert_eq!(renamed.name, name);
+    assert_eq!(
+        store.delete_credential(&ada(), &lost.id).await,
+        Ok(Deletion::Deleted)
+    );
+
+    assert_eq!(store.credentials(&ada()).await, Ok(vec![kept]));
+    for (token, is_kept) in [("lost", false), ("kept", true), ("code", true)] {
+        let read = people.session(&SecretHash::of(token), NOW).await.unwrap();
+        assert_eq!(read.is_some(), is_kept, "{token}");
+    }
+    // A sign-in that read the passkey before its deletion starts no session after it.
+    assert_eq!(
+        people
+            .start_session(&ada(), &session("late", Some(&lost)), NOW)
+            .await,
+        Ok(false)
+    );
+}
+
+#[tokio::test]
+async fn the_last_passkey_is_kept_where_no_recovery_code_is() {
+    let (store, people, _database) = stores().await;
+    let last = credential(1, ada());
+    store.put_credential(&last).await.unwrap();
+
+    assert_eq!(
+        store.delete_credential(&ada(), &last.id).await,
+        Ok(Deletion::LastWithoutRecoveryCode)
+    );
+    assert_eq!(store.credentials(&ada()).await.unwrap().len(), 1);
+
+    people
+        .replace_recovery_codes(&ada(), &[SecretHash::of("code")])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.delete_credential(&ada(), &last.id).await,
+        Ok(Deletion::Deleted)
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_waits_for_what_its_persons_row_is_held_for_and_reads_what_it_left() {
+    let (_, people, database) = stores().await;
+    let connected = database.connect().await;
+    let store = PostgresPasskeyStore::new(&connected);
+    let last = credential(1, ada());
+    store.put_credential(&last).await.unwrap();
+    people
+        .replace_recovery_codes(&ada(), &[SecretHash::of("code")])
+        .await
+        .unwrap();
+    // A redemption of the one code, which has not committed.
+    let mut redeeming = PgConnection::connect(&database.url()).await.unwrap();
+    redeeming.execute("begin").await.unwrap();
+    redeeming
+        .execute(AssertSqlSafe(format!(
+            "select 1 from login.people where subject = '{ADA}' for share"
+        )))
+        .await
+        .unwrap();
+    redeeming
+        .execute("delete from login.recovery_codes")
+        .await
+        .unwrap();
+
+    let deleting = {
+        let (store, id) = (store.clone(), last.id.clone());
+        tokio::spawn(async move { store.delete_credential(&ada(), &id).await })
+    };
+    let mut watcher = PgConnection::connect(&database.url()).await.unwrap();
+    let mut waited = false;
+    for _ in 0..1_000 {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+        waited = waiting > 0;
+        if waited || deleting.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    redeeming.execute("commit").await.unwrap();
+
+    assert!(waited, "the deletion did not wait");
+    assert_eq!(
+        deleting.await.unwrap(),
+        Ok(Deletion::LastWithoutRecoveryCode)
     );
 }

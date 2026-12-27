@@ -1,11 +1,11 @@
 //! The passkeys' state in the tables of schema `login`.
 
 use login::domain::passkey::ceremony::{CHALLENGE_BYTES, Challenge, PendingCeremony, Purpose};
-use login::domain::passkey::credential::{Credential, CredentialId, Transports};
+use login::domain::passkey::credential::{Credential, CredentialId, PasskeyName, Transports};
 use login::domain::passkey::public_key::CredentialPublicKey;
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::passkey::passkey_store::{PasskeyStore, PasskeyStoreError};
+use login::port::driven::passkey::passkey_store::{Deletion, PasskeyStore, PasskeyStoreError};
 use sqlx::PgPool;
 
 use crate::database::LoginDatabase;
@@ -151,21 +151,17 @@ impl PasskeyStore for PostgresPasskeyStore {
         }))
     }
 
-    async fn credential_ids(
-        &self,
-        subject: &Subject,
-    ) -> Result<Vec<CredentialId>, PasskeyStoreError> {
-        let ids: Vec<Vec<u8>> = sqlx::query_scalar(
-            "select credential_id from login.passkeys where subject = $1::uuid \
-             order by created_at, credential_id",
+    async fn credentials(&self, subject: &Subject) -> Result<Vec<Credential>, PasskeyStoreError> {
+        let rows: Vec<CredentialRow> = sqlx::query_as(
+            "select credential_id, subject::text, public_key, sign_count, backup_eligible, \
+             backed_up, aaguid, transports, name, created_at \
+             from login.passkeys where subject = $1::uuid order by created_at, credential_id",
         )
         .bind(subject.to_string())
         .fetch_all(&self.pool)
         .await
         .map_err(unavailable)?;
-        ids.into_iter()
-            .map(|id| CredentialId::try_from(id).map_err(|_| unreadable("credential id")))
-            .collect()
+        rows.into_iter().map(credential).collect()
     }
 
     async fn put_credential(&self, credential: &Credential) -> Result<bool, PasskeyStoreError> {
@@ -224,5 +220,66 @@ impl PasskeyStore for PostgresPasskeyStore {
         .await
         .map_err(unavailable)?;
         Ok(updated.rows_affected() == 1)
+    }
+
+    async fn rename_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+        name: &PasskeyName,
+    ) -> Result<bool, PasskeyStoreError> {
+        let updated = sqlx::query(
+            "update login.passkeys set name = $3 where credential_id = $1 and subject = $2::uuid",
+        )
+        .bind(id.as_bytes())
+        .bind(subject.to_string())
+        .bind(name.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn delete_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+    ) -> Result<Deletion, PasskeyStoreError> {
+        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        // What decides a deletion is read once the person's row is held, for which another
+        // deletion, the redemption or replacement of a recovery code and the start of a session
+        // each wait.
+        sqlx::query("select 1 from login.people where subject = $1::uuid for no key update")
+            .bind(subject.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+        let (own, others, codes): (bool, bool, bool) = sqlx::query_as(
+            "select \
+               exists (select 1 from login.passkeys \
+                       where subject = $1::uuid and credential_id = $2), \
+               exists (select 1 from login.passkeys \
+                       where subject = $1::uuid and credential_id <> $2), \
+               exists (select 1 from login.recovery_codes where subject = $1::uuid)",
+        )
+        .bind(subject.to_string())
+        .bind(id.as_bytes())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        if !own {
+            return Ok(Deletion::Unknown);
+        }
+        if !others && !codes {
+            return Ok(Deletion::LastWithoutRecoveryCode);
+        }
+        // The sessions signed in with it go with it (migration 0006).
+        sqlx::query("delete from login.passkeys where credential_id = $1")
+            .bind(id.as_bytes())
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(Deletion::Deleted)
     }
 }

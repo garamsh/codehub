@@ -58,6 +58,7 @@ pub(crate) async fn accept(State(routes): State<Arc<LoginRoutes>>, body: Bytes) 
         Err(PeopleError::UnknownInvitation) => unknown(),
         Err(
             error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
             | PeopleError::NotAdmin
             | PeopleError::InvalidName(_)
             | PeopleError::UnknownPerson

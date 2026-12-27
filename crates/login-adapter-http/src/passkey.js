@@ -1,6 +1,7 @@
 // Runs the passkey ceremonies of the login module's pages: a button with `data-passkey`
 // `sign-in` or `register` asks the module for the options, has the browser create or get the
-// credential, sends the response back and follows the address the module answers with.
+// credential, sends the response back and follows the address the module answers with, which a
+// refusal names too where the person must sign in again first.
 "use strict";
 
 function bytes(text) {
@@ -25,6 +26,9 @@ async function post(path, body) {
   });
   const read = await answer.json();
   if (!answer.ok) {
+    if (read.redirect) {
+      window.location.assign(read.redirect);
+    }
     throw new Error(read.error || "the sign-in service refused the request");
   }
   return read;
