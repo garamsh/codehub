@@ -317,12 +317,17 @@ fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Fa
     let mut differing = Vec::new();
     for commit in &all.commits {
         let codehub = all.verdicts.get(commit);
-        let github = facts.get(*commit).and_then(|facts| facts.on_main);
-        match codehub.zip(github) {
-            Some((&codehub, (github, _))) if codehub == github => same += 1,
-            Some((&codehub, _)) => differing.push(format!(
-                "{commit}: {} on codehub only",
-                if codehub { "passed" } else { "did not pass" }
+        let github = facts.get(*commit);
+        match codehub.zip(github.and_then(|facts| Some((facts.on_main?, facts)))) {
+            Some((&codehub, ((github, _), _))) if codehub == github => same += 1,
+            Some((&codehub, (_, facts))) => differing.push(format!(
+                "{commit}: {} on codehub only; on GitHub {}",
+                if codehub { "passed" } else { "did not pass" },
+                if facts.rerun_to_green {
+                    "a failed job passed when run again"
+                } else {
+                    "no failed job was run again to a pass"
+                }
             )),
             None => unknown += 1,
         }
@@ -403,8 +408,8 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
         ("Hours `main` was broken", github_broken, codehub_broken),
         (
             "Failures the daily full run finds",
-            String::new(),
-            String::new(),
+            "not done".to_owned(),
+            "not done".to_owned(),
         ),
         (
             "Landings refused or wrong that were right on GitHub",
@@ -436,7 +441,7 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
          - codehub's hours broken run from a landing that was reverted until its checks had \
          ended.\n\
          - The seed of each batch, which finds the caches empty, is in no cell.\n\
-         - Empty for both: the daily full run is started by hand.\n",
+         - The daily full run was not made for this replay.\n",
     );
     let _ = writeln!(
         text,
@@ -531,6 +536,7 @@ mod tests {
             waiting_seconds: None,
             machine_seconds: Some(check * 2),
             on_main: Some((passed, ended)),
+            rerun_to_green: false,
         }
     }
 
@@ -546,13 +552,19 @@ mod tests {
         ];
         let facts = BTreeMap::from([
             ("p".to_owned(), facts(1, false, 1)),
-            ("q".to_owned(), facts(1, true, 2)),
+            (
+                "q".to_owned(),
+                Facts {
+                    rerun_to_green: true,
+                    ..facts(1, true, 2)
+                },
+            ),
         ]);
         let text = report(&[events], &facts);
         for line in [
             "0 landings the same, 2 different, 0 with nothing to compare.",
-            "- p: passed on codehub only",
-            "- q: did not pass on codehub only",
+            "- p: passed on codehub only; on GitHub no failed job was run again to a pass",
+            "- q: did not pass on codehub only; on GitHub a failed job passed when run again",
         ] {
             assert!(text.contains(line), "no line {line:?} in\n{text}");
         }

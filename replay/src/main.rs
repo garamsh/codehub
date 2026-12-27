@@ -82,6 +82,9 @@ enum Command {
         /// The file GitHub's side is kept in: what it holds is not asked for again.
         #[arg(long)]
         facts: Option<PathBuf>,
+        /// The seconds waited before each call to GitHub; 8 keeps under 500 an hour.
+        #[arg(long, default_value_t = 8)]
+        pace: u64,
     },
 }
 
@@ -207,6 +210,7 @@ async fn run(cli: Cli) -> Result<(), Stop> {
             github,
             workflow,
             facts,
+            pace,
         } => {
             let batches = record
                 .iter()
@@ -229,11 +233,9 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                 program: "gh".into(),
                 repository: github,
                 workflow,
+                pace: Duration::from_secs(pace),
             };
-            let facts = match facts {
-                Some(file) => github.facts_kept(&commits, &file).await?,
-                None => github.facts(&commits).await?,
-            };
+            let facts = github.facts(&commits, facts.as_deref()).await?;
             print!("{}", report(&batches, &facts));
             Ok(())
         }
