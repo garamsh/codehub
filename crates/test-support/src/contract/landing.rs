@@ -1211,7 +1211,7 @@ pub async fn reading_is_asked_of_a_landing_whatever_main_holds<H: Deployment>() 
         .await;
     assert_eq!(
         land_by(&failing, &repo, &ada, "open").await,
-        Err(SourceControlError::Land(LandError::AlreadyOnMain))
+        Err(SourceControlError::Land(LandError::NothingChanged))
     );
 }
 

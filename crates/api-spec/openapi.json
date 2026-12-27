@@ -12343,14 +12343,14 @@
               "running",
               "none"
             ],
-            "description": "`running` while a check has not ended; `failed` where every check ended and one did not pass, a cancelled, skipped or timed-out one included; `passed` where each passed, by a run or from the cache; `none` where the changeset has no checks."
+            "description": "`running` while a check has not ended; `failed` where every check ended and one did not pass, a cancelled, skipped or timed-out one included; `passed` where each passed, by a run or from the cache; `none` where the changeset has no checks the reader is shown."
           },
           "reverted": {
             "type": "boolean",
             "description": "Whether a revert of the changeset landed on `main`."
           }
         },
-        "description": "Where a changeset's checks stand together, told to every reader of the repository."
+        "description": "Where a changeset's checks stand together: those of them the reader is shown, the checks whose declaring file it may read."
       },
       "Changeset": {
         "type": "object",
