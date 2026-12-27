@@ -34,7 +34,7 @@ use crate::domain::store::tree::{DeriveError, Tree, Trees};
 use crate::domain::workspaces::draft::Draft;
 use crate::observability;
 use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
-use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::port::driven::store::commits::{Commits, NewCommit};
 use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
