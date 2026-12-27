@@ -15,6 +15,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **Calls a process makes** carry timeouts taken from the adapter's constructor: identity 10 s, decision point 10 s (at most 14), object store connect 3 s and read 10 s. A timeout is a 5xx, never a refusal of the caller.
 - **Shutdown:** on SIGTERM the process answers `/readyz` with 503, goes on serving for a fifth of the deadline (at most 5 s), then stops accepting and finishes what is in flight until 25 s. The chart's grace period of each role exceeds that and the chart does not render where it does not.
 - **PostgreSQL** pool, acquire and statement timeouts are ADR 0054's and are not repeated here.
+- **A pool asks a connection whether it is alive when it is returned, and before use only where it was idle for more than a second**, for the primary and the read replica alike (`crates/adapter-postgres/src/database.rs`). One made before the pool last moved to another primary is closed whatever its idle time. A connection cut within that second is found out by the request that takes it: a read or a repeatable write runs again on another (ADR 0054), and a write that is not run again answers that request with an error.
 
 ### What the server reports
 
