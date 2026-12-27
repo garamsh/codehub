@@ -82,17 +82,11 @@ env -i HOME="$HOME" PATH="$PATH" CI=true LANG=C.UTF-8 \
   >"$REPLAY_RESULTS/runner.log" 2>&1 &
 pids+=("$!")
 
-cp .codehub/checks.toml "$REPLAY_WORK/checks.toml"
-# A probe of whether the checks run: no failure reverts its landing, so every commit lands.
-if [ "${REPLAY_BLOCKING:-true}" = false ]; then
-  sed -i '/^name = /a blocking = false' "$REPLAY_WORK/checks.toml"
-fi
-
 status=0
 "$REPLAY_BIN/replay" run --server "$server" --repository replay/codehub \
   --token-file "$REPLAY_WORK/token" --record "$REPLAY_RESULTS/record.jsonl" \
   --clone . --from "$REPLAY_FROM" --to "$REPLAY_TO" --wait-checks \
-  --extra ".codehub/checks.toml=$REPLAY_WORK/checks.toml" \
+  --extra .codehub/checks.toml=.codehub/checks.toml \
   --extra .codehub/checks.mk=.codehub/checks.mk || status=$?
 
 # Each landing's checks as the API holds them, with more of their output than the record keeps.

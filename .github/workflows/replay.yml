@@ -1,32 +1,68 @@
 name: replay
 
-# One batch of the replay of issue #515 inside one job, with no credential of anything outside it:
-# codehub, its services, one host runner and the replay tool (replay/ci/batch.sh). The checks of
-# each replayed landing run on the runner, on this machine.
+# The replay of issue #515, with no credential of anything outside the job: the commits after
+# `from` up to `to` along first parents, in batches of `batch` merges. Each batch is one job with a
+# codehub of its own, seeded with the folder before its first merge: the server, its services, one
+# host runner and the replay tool (replay/ci/batch.sh), the checks of each landing running on the
+# same machine. Each job leaves its record as the artifact replay-batch-<n>; over all of them,
+# downloaded with `gh run download <run>`,
+# `replay report --github <owner>/<repo> --record replay-batch-0/record.jsonl --record ...`
+# prints the comparison.
 on:
-  # While it is being made: a few commits, to see whether the four checks run inside codehub.
-  push:
-    branches: [replay-515-run]
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The commit of main the first batch is seeded with
+        type: string
+        required: true
+      to:
+        description: The last commit of main to replay; empty for the head
+        type: string
+        default: ""
+      batch:
+        description: Merges a batch lands; a job ends after 330 minutes
+        type: string
+        default: "15"
 
 permissions:
   contents: read
 
 jobs:
-  batch:
+  plan:
+    if: github.ref == 'refs/heads/main'
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned
     # label is published.
     runs-on: ubuntu-24.04
+    outputs:
+      batches: ${{ steps.batches.outputs.batches }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Divide the range into batches
+        id: batches
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          BATCH: ${{ inputs.batch }}
+        run: replay/ci/plan.sh "$FROM" "${TO:-HEAD}" "$BATCH" | tee -a "$GITHUB_OUTPUT"
+
+  batch:
+    needs: plan
+    runs-on: ubuntu-24.04
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
     steps:
       - name: Record runner image
         run: |
           echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
           nproc
           free -h
-      # The `test` check's build alone takes 15 GiB, beside codehub's own build and the images.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,16 +90,16 @@ jobs:
             cp "target/release/$program" "$RUNNER_TEMP/bin/"
           done
       - name: Replay
-        timeout-minutes: 290
+        timeout-minutes: 310
+        env:
+          REPLAY_FROM: ${{ matrix.batch.from }}
+          REPLAY_TO: ${{ matrix.batch.to }}
         run: |
-          REPLAY_TO=$(git rev-parse origin/main)
-          REPLAY_FROM=$(git rev-parse origin/main~2)
-          export REPLAY_TO REPLAY_FROM
           REPLAY_BIN="$RUNNER_TEMP/bin" REPLAY_WORK="$RUNNER_TEMP/replay" \
-            REPLAY_RESULTS="$RUNNER_TEMP/results" REPLAY_BLOCKING=false replay/ci/batch.sh
+            REPLAY_RESULTS="$RUNNER_TEMP/results" replay/ci/batch.sh
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: replay-batch
+          name: replay-batch-${{ matrix.batch.number }}
           path: ${{ runner.temp }}/results
