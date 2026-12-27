@@ -288,6 +288,36 @@ async fn web_refuses_a_client_signer_beside_none_and_private_key_jwt_without_its
             ][..],
             "not transit",
         ),
+        (
+            &[("CODEHUB_WEB_CLIENT_TRANSIT_KEY", "codehub-web-client")][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY goes with CODEHUB_WEB_CLIENT_SIGNER=transit",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+                ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+                ("CODEHUB_WEB_CLIENT_TRANSIT_KEY", "codehub-web-client"),
+            ][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY goes with CODEHUB_WEB_CLIENT_SIGNER=transit",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+                ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+                ("CODEHUB_WEB_CLIENT_KEY_ID", ""),
+            ][..],
+            "CODEHUB_WEB_CLIENT_KEY_ID: empty",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "transit"),
+                ("CODEHUB_WEB_CLIENT_TRANSIT_KEY", ""),
+            ][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY: empty",
+        ),
     ] {
         let stderr = refused(command(&with(extra), None));
         assert!(stderr.contains(named), "{extra:?}: {stderr}");

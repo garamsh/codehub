@@ -26,6 +26,9 @@ use session::{Sealer, Sessions};
 /// How long a request the role makes to the issuer, the API or the object store may take.
 const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The Transit key that signs the assertions where `--web-client-transit-key` is not given.
+const CLIENT_TRANSIT_KEY: &str = "codehub-web-client";
+
 /// How long, after SIGTERM or SIGINT, the role lets requests in flight finish.
 pub(crate) const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(25);
 
@@ -73,13 +76,9 @@ pub struct WebOptions {
     #[arg(long, env = "CODEHUB_WEB_CLIENT_KEY_ID")]
     pub web_client_key_id: Option<String>,
     /// The Transit key that signs the assertions, for `--web-client-signer transit`, with the
-    /// Transit settings every key shares.
-    #[arg(
-        long,
-        env = "CODEHUB_WEB_CLIENT_TRANSIT_KEY",
-        default_value = "codehub-web-client"
-    )]
-    pub web_client_transit_key: String,
+    /// Transit settings every key shares; `codehub-web-client` where it is not given.
+    #[arg(long, env = "CODEHUB_WEB_CLIENT_TRANSIT_KEY")]
+    pub web_client_transit_key: Option<String>,
     /// The scope asked for at sign-in.
     #[arg(
         long,
@@ -154,6 +153,13 @@ impl WebOptions {
     /// Whether the web role is configured: its public origin is given.
     pub(crate) const fn is_set(&self) -> bool {
         self.web_public_url.is_some()
+    }
+
+    /// The Transit key the client's assertions are signed with where they are signed in Transit.
+    pub(crate) fn client_transit_key(&self) -> &str {
+        self.web_client_transit_key
+            .as_deref()
+            .unwrap_or(CLIENT_TRANSIT_KEY)
     }
 }
 
@@ -277,11 +283,29 @@ pub(crate) struct Built {
 
 /// What signs the role's assertions to the issuer, none where it is a public client. A signer
 /// or a key given beside `none` is refused, so that a role meant to sign does not run as a
-/// public client.
+/// public client, and a key id or a Transit key name given empty names no key.
 fn client_signer(
     options: &WebOptions,
     transit: &TransitOptions,
 ) -> Result<Option<Arc<dyn Signer>>, Error> {
+    for (value, setting) in [
+        (&options.web_client_key_id, "CODEHUB_WEB_CLIENT_KEY_ID"),
+        (
+            &options.web_client_transit_key,
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY",
+        ),
+    ] {
+        if value.as_deref() == Some("") {
+            return Err(Error::Web(format!("{setting}: empty")));
+        }
+    }
+    if options.web_client_transit_key.is_some()
+        && options.web_client_signer != Some(SignerKind::Transit)
+    {
+        return Err(Error::IncompatibleSettings(
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY goes with CODEHUB_WEB_CLIENT_SIGNER=transit",
+        ));
+    }
     if options.web_client_auth == WebClientAuth::None {
         if options.web_client_signer.is_some()
             || options.web_client_key_file.is_some()
@@ -327,14 +351,14 @@ fn client_signer(
                 ));
             }
             if options.web_sealer == Some(WebSealerKind::Transit)
-                && options.web_client_transit_key == options.web_transit_key
+                && options.client_transit_key() == options.web_transit_key
             {
                 return Err(Error::IncompatibleSettings(
                     "CODEHUB_WEB_CLIENT_TRANSIT_KEY and CODEHUB_WEB_TRANSIT_KEY name the same \
                      Transit key; the signer and the sealer each have a key of their own",
                 ));
             }
-            select_transit(transit, &options.web_client_transit_key)?
+            select_transit(transit, options.client_transit_key())?
         }
     };
     crate::signer_of(mode, OUTBOUND_TIMEOUT).map(Some)

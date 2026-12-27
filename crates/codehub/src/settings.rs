@@ -1756,7 +1756,7 @@ impl<'a> Serving<'a> {
                     && web.web_client_auth == WebClientAuth::PrivateKeyJwt
                     && web.web_client_signer == Some(SignerKind::Transit)
             })
-            .map(|web| web.web_client_transit_key.as_str());
+            .map(WebOptions::client_transit_key);
         let pairs = [
             (
                 authzen,
@@ -2303,7 +2303,7 @@ mod tests {
                 web_client_signer: None,
                 web_client_key_file: None,
                 web_client_key_id: None,
-                web_client_transit_key: "codehub-web-client".to_owned(),
+                web_client_transit_key: None,
                 web_scope: "openid offline_access".to_owned(),
                 web_resource: None,
                 web_audience: None,
@@ -3756,7 +3756,7 @@ mod tests {
                 config.web.web_public_url = public_url;
                 config.web.web_client_auth = crate::web::WebClientAuth::PrivateKeyJwt;
                 config.web.web_client_signer = Some(SignerKind::Transit);
-                config.web.web_client_transit_key = key;
+                config.web.web_client_transit_key = Some(key);
             })
         };
         let on = Some("https://codehub.example");
