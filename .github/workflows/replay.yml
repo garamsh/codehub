@@ -7,7 +7,8 @@ name: replay
 # same machine. Each job leaves its record as the artifact replay-batch-<n>; over all of them,
 # downloaded with `gh run download <run>`,
 # `replay report --github <owner>/<repo> --record replay-batch-0/record.jsonl --record ...`
-# prints the comparison.
+# prints the comparison; with `--clone . --from <from> --to <to>` it also counts the commits no record
+# holds as cut off.
 on:
   workflow_dispatch:
     inputs:

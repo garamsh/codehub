@@ -350,6 +350,7 @@ impl Replay {
                 },
                 name: check.name,
                 state: check.state,
+                blocking: check.blocking,
             })
             .collect();
         self.record.add(Event::Checked {

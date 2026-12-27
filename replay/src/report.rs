@@ -104,6 +104,7 @@ struct Outcomes {
 struct Totals<'a> {
     commits: Vec<&'a str>,
     landed: usize,
+    landings: BTreeSet<&'a str>,
     same: usize,
     asked_to_main: Vec<u64>,
     concluded: Vec<u64>,
@@ -125,6 +126,17 @@ struct Totals<'a> {
     by_check: BTreeMap<&'a str, Outcomes>,
     /// Whether every check that had something to run passed, by landed commit.
     verdicts: BTreeMap<&'a str, bool>,
+    /// The same for the seeds, which are compared apart.
+    seed_verdicts: Vec<(&'a str, Option<bool>)>,
+    /// The commits refused behind a revert, directly or through another refused for it.
+    behind_revert: BTreeSet<&'a str>,
+    /// The landed commits whose checks were seen to their end.
+    ended: BTreeSet<&'a str>,
+    /// Whether any check of a landing after the seeds blocked, and any did not.
+    blocking: bool,
+    advisory: bool,
+    /// The landings after the seeds with a check that did not pass.
+    failing: usize,
     absent: BTreeMap<&'a str, String>,
 }
 
@@ -136,6 +148,7 @@ impl<'a> Totals<'a> {
         let mut off: BTreeSet<&str> = BTreeSet::new();
         // The checks that had no target to run at their commit.
         let mut nothing: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut reverted_here: BTreeSet<&str> = BTreeSet::new();
         for event in events {
             match event {
                 Event::Start { from, server, .. } => {
@@ -161,6 +174,7 @@ impl<'a> Totals<'a> {
                     }
                     paths_of.insert(commit, paths);
                     self.commits.push(commit);
+                    self.landings.insert(commit);
                     self.landed += 1;
                     self.asked_to_main
                         .push(landed_ms.saturating_sub(*asked_ms) / 1000);
@@ -190,6 +204,12 @@ impl<'a> Totals<'a> {
                     self.commits.push(commit);
                     off.extend(changes.iter().map(String::as_str));
                     let line = format!("{commit}: {reason} [{}]", paths.join(", "));
+                    if held_by.iter().any(|by| {
+                        reverted_here.contains(by.as_str())
+                            || self.behind_revert.contains(by.as_str())
+                    }) {
+                        self.behind_revert.insert(commit);
+                    }
                     if held_by.is_empty() {
                         self.refused.push(line);
                     } else {
@@ -224,14 +244,29 @@ impl<'a> Totals<'a> {
                     self.unseen += unseen(checks);
                     self.unended += usize::from(after_ms.is_none());
                     let machine = machine_seconds(checks);
+                    let mut verdict = None;
+                    for check in checks {
+                        if nothing.contains(&(commit.as_str(), check.name.as_str())) {
+                            continue;
+                        }
+                        let passed = matches!(check.state.as_str(), "passed" | "cached");
+                        verdict = Some(verdict.unwrap_or(true) && passed);
+                    }
+                    let verdict = verdict.filter(|_| after_ms.is_some());
                     if commit == seed {
+                        self.seed_verdicts.push((commit, verdict));
                         let machine = machine.map_or_else(
                             || "no check seen running".to_owned(),
                             |seconds| format!("{seconds} s of checks"),
                         );
                         self.seeds.push(format!("{commit}: {machine}"));
                     } else {
-                        let mut verdict = None;
+                        if after_ms.is_some() {
+                            self.ended.insert(commit);
+                        }
+                        self.blocking |= checks.iter().any(|check| check.blocking);
+                        self.advisory |= checks.iter().any(|check| !check.blocking);
+                        self.failing += usize::from(verdict == Some(false));
                         for check in checks {
                             let outcomes = self.by_check.entry(&check.name).or_default();
                             if nothing.contains(&(commit.as_str(), check.name.as_str())) {
@@ -244,10 +279,8 @@ impl<'a> Totals<'a> {
                                 _ => &mut outcomes.not_passed,
                             };
                             *count += 1;
-                            let passed = matches!(check.state.as_str(), "passed" | "cached");
-                            verdict = Some(verdict.unwrap_or(true) && passed);
                         }
-                        if let Some(passed) = verdict.filter(|_| after_ms.is_some()) {
+                        if let Some(passed) = verdict {
                             self.verdicts.insert(commit, passed);
                         }
                         self.concluded.extend(after_ms.map(|after| after / 1000));
@@ -265,6 +298,7 @@ impl<'a> Totals<'a> {
                             after_ms.filter(|_| *reverted).unwrap_or(0) / 1000;
                     }
                     if *reverted {
+                        reverted_here.insert(commit);
                         off.extend(
                             paths_of
                                 .get(commit.as_str())
@@ -295,7 +329,12 @@ impl<'a> Totals<'a> {
 }
 
 /// How each check ended, and whether the landings concluded as GitHub's run on `main` did.
-fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Facts>) {
+fn check_tables(
+    text: &mut String,
+    all: &Totals<'_>,
+    facts: &BTreeMap<String, Facts>,
+    range: &[String],
+) {
     text.push_str(
         "\n| Check, after the seeds | Run and passed | Result reused | Did not pass | \
          Nothing to run |\n|---|---|---|---|---|\n",
@@ -314,6 +353,7 @@ fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Fa
     }
     let mut same = 0;
     let mut unknown = 0;
+    let (mut behind_revert, mut cut_off, mut other) = (0, 0, 0);
     let mut differing = Vec::new();
     for commit in &all.commits {
         let codehub = all.verdicts.get(commit);
@@ -329,9 +369,25 @@ fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Fa
                     "no failed job was run again to a pass"
                 }
             )),
-            None => unknown += 1,
+            None => {
+                unknown += 1;
+                if all.behind_revert.contains(commit) {
+                    behind_revert += 1;
+                } else if all.landings.contains(commit) && !all.ended.contains(commit) {
+                    cut_off += 1;
+                } else {
+                    other += 1;
+                }
+            }
         }
     }
+    let recorded: BTreeSet<&str> = all.commits.iter().copied().collect();
+    let missing = range
+        .iter()
+        .filter(|commit| !recorded.contains(commit.as_str()))
+        .count();
+    unknown += missing;
+    cut_off += missing;
     let _ = writeln!(
         text,
         "\nConclusion against GitHub's run of the check on `main`, over the checks that had \
@@ -342,12 +398,41 @@ fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Fa
     for line in differing {
         let _ = writeln!(text, "- {line}");
     }
+    let _ = writeln!(
+        text,
+        "\nNothing to compare, by cause: {behind_revert} refused after an earlier landing was \
+         reverted, {cut_off} where the run was cut off, {other} other."
+    );
     text.push('\n');
 }
 
-/// The report in Markdown over `batches`, one record each. A cell that could not be read is
-/// empty, and a note below the table says why.
-pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String {
+/// Each seed's conclusion on codehub beside GitHub's run on `main`.
+fn seed_lines(all: &Totals<'_>, facts: &BTreeMap<String, Facts>) -> Vec<String> {
+    let said = |passed: Option<bool>| match passed {
+        Some(true) => "passed",
+        Some(false) => "did not pass",
+        None => "no conclusion",
+    };
+    all.seed_verdicts
+        .iter()
+        .map(|(commit, codehub)| {
+            let github = facts
+                .get(*commit)
+                .and_then(|facts| facts.on_main)
+                .map(|(passed, _)| passed);
+            format!(
+                "{commit}: codehub {}, GitHub's run on `main` {}",
+                said(*codehub),
+                said(github)
+            )
+        })
+        .collect()
+}
+
+/// The report in Markdown over `batches`, one record each. `range` is the commits the batches
+/// were to replay, for those no record holds; empty where not told. A cell that could not be
+/// read is empty, and a note below the table says why.
+pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>, range: &[String]) -> String {
     let mut all = Totals::default();
     for events in batches {
         all.batch(events);
@@ -362,7 +447,18 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
     let waiting = of_landed(|facts| facts.waiting_seconds);
     let machine = of_landed(|facts| facts.machine_seconds);
     let github_broken = broken_seconds(facts).map(hours).unwrap_or_default();
-    let codehub_broken = all.codehub_broken.map(hours).unwrap_or_default();
+    // Where no check blocked, nothing was there to revert a landing or to time.
+    let advisory = all.advisory && !all.blocking;
+    let codehub_broken = if advisory {
+        "not done".to_owned()
+    } else {
+        all.codehub_broken.map(hours).unwrap_or_default()
+    };
+    let reverts = if advisory {
+        format!("not done: no check blocked ({} did not pass)", all.failing)
+    } else {
+        all.reverted.len().to_string()
+    };
     let failures: usize = all.unavailable.values().sum();
 
     let mut text = format!(
@@ -400,11 +496,7 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
             spread(&all.waiting),
         ),
         ("Machine time of checks", mean(&machine), mean(&all.machine)),
-        (
-            "Reverts of an innocent change",
-            "0".to_owned(),
-            all.reverted.len().to_string(),
-        ),
+        ("Reverts of an innocent change", "0".to_owned(), reverts),
         ("Hours `main` was broken", github_broken, codehub_broken),
         (
             "Failures the daily full run finds",
@@ -449,7 +541,7 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
          This counts paths; it is no measured time.",
         all.landed, all.only_apart, all.none_apart
     );
-    check_tables(&mut text, &all, facts);
+    check_tables(&mut text, &all, facts, range);
     if all.unseen > 0 || all.unended > 0 {
         let _ = writeln!(
             text,
@@ -463,8 +555,10 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
         .iter()
         .map(|(hour, count)| format!("{hour}: {count} unanswered or failed tries"))
         .collect();
+    let compared_seeds = seed_lines(&all, facts);
     for (title, lines) in [
         ("Seeds, the first landing of each batch", all.seeds),
+        ("Seeds against GitHub's conclusion", compared_seeds),
         ("Folders that differ", all.differing),
         ("Refused", all.refused),
         ("Reverted", all.reverted),
@@ -517,6 +611,7 @@ mod tests {
                 ran_ms: Some(ran * 1000),
                 exit_code: Some(i64::from(reverted)),
                 tail: if reverted { "a test broke\n" } else { "" }.to_owned(),
+                blocking: true,
             }],
             reverted,
         }
@@ -560,11 +655,63 @@ mod tests {
                 },
             ),
         ]);
-        let text = report(&[events], &facts);
+        let text = report(&[events], &facts, &[]);
         for line in [
             "0 landings the same, 2 different, 0 with nothing to compare.",
             "- p: passed on codehub only; on GitHub no failed job was run again to a pass",
             "- q: did not pass on codehub only; on GitHub a failed job passed when run again",
+        ] {
+            assert!(text.contains(line), "no line {line:?} in\n{text}");
+        }
+    }
+
+    #[test]
+    fn counts_apart_why_a_commit_has_no_comparison() {
+        let refused = |commit: &str, held_by: &str| Event::Refused {
+            commit: commit.to_owned(),
+            reason: "codehub's base is not the commit's".to_owned(),
+            paths: vec!["a".to_owned()],
+            changes: vec!["a".to_owned()],
+            held_by: vec![held_by.to_owned()],
+        };
+        let events = vec![
+            start("s"),
+            landed("s", "a", &[], 1),
+            checked("s", 1, 1, true),
+            refused("p", "s"),
+            refused("q", "p"),
+            landed("r", "b", &[], 1),
+            landed("t", "c", &[], 1),
+            checked("t", 1, 1, false),
+        ];
+        let range: Vec<String> = ["p", "q", "r", "t", "u"].map(str::to_owned).into();
+        let facts = BTreeMap::from([("s".to_owned(), facts(1, false, 1))]);
+        let text = report(&[events], &facts, &range);
+        for line in [
+            "0 landings the same, 0 different, 5 with nothing to compare.",
+            "2 refused after an earlier landing was reverted, 2 where the run was cut off, \
+             1 other.",
+            "- s: codehub did not pass, GitHub's run on `main` did not pass",
+        ] {
+            assert!(text.contains(line), "no line {line:?} in\n{text}");
+        }
+    }
+
+    #[test]
+    fn claims_no_revert_count_where_no_check_blocked() {
+        let mut failed = checked("p", 1, 1, true);
+        if let Event::Checked {
+            checks, reverted, ..
+        } = &mut failed
+        {
+            *reverted = false;
+            checks[0].blocking = false;
+        }
+        let events = vec![start("s"), landed("p", "a", &[], 1), failed];
+        let text = report(&[events], &BTreeMap::new(), &[]);
+        for line in [
+            "| Reverts of an innocent change | 0 | not done: no check blocked (1 did not pass) |",
+            "| Hours `main` was broken |  | not done |",
         ] {
             assert!(text.contains(line), "no line {line:?} in\n{text}");
         }
@@ -615,7 +762,7 @@ mod tests {
             ("b".to_owned(), facts(100, false, 3600)),
             ("c".to_owned(), facts(200, true, 9000)),
         ]);
-        let text = report(&[first, second], &facts);
+        let text = report(&[first, second], &facts, &[]);
         for line in [
             "2 batches, 4 commits after their seeds: 3 landed, 1 of them with the same folder, \
              1 refused, 1 reverted.",
