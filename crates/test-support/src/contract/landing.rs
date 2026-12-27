@@ -1049,8 +1049,30 @@ pub async fn a_deletion_of_what_main_has_not_changes_nothing<H: Deployment>() {
     delete(&repo, &ada, "late", &["f"]).await;
     delete(&repo, &ada, "first", &["f"]).await;
     let first = repo.land(&ada, &draft("first"), "first").await.unwrap();
-    assert_eq!(repo.land(&ada, &draft("late"), "late").await, refused);
+    assert_eq!(
+        repo.land(&ada, &draft("late"), "late").await,
+        Err(SourceControlError::Land(LandError::AlreadyOnMain))
+    );
     assert_eq!(repo.main().await, Some(first));
+}
+
+/// Changes another landed first are told apart from a draft that changes nothing, and nothing
+/// lands.
+pub async fn a_draft_main_has_the_changes_of_already_is_told_so<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    seed(&repo, &ada, &[("f", "f1\n")]).await;
+    let (first, late) = (draft("first"), draft("late"));
+    repo.stage(&ada, &first, &[("f", "f2\n")]).await;
+    repo.stage(&ada, &late, &[("f", "f2\n")]).await;
+    let landed = repo.land(&ada, &first, "first").await.unwrap();
+
+    assert_eq!(
+        repo.land(&ada, &late, "late").await,
+        Err(SourceControlError::Land(LandError::AlreadyOnMain))
+    );
+    assert_eq!(repo.main().await, Some(landed));
 }
 
 /// A decision point that lets nobody read what is under `hidden/`, and otherwise answers as
@@ -1122,8 +1144,23 @@ async fn land_unread<H: Deployment>(
     .map(|_| ())
 }
 
-/// Whoever writes a path it may not read is answered the same whether `main` has a file it
-/// deletes there or none, so its answer tells nothing of what `main` holds.
+/// Whoever writes a path it may not read is answered the same whether `main` has that content
+/// there or another, so its answer tells nothing of what `main` holds.
+pub async fn an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    seed(&repo, &ada, &[("hidden/f", "f1\n")]).await;
+
+    repo.stage(&ada, &draft("same"), &[("hidden/f", "f1\n")])
+        .await;
+    assert_eq!(land_unread(&repo, &ada, "same").await, Ok(()));
+    repo.stage(&ada, &draft("other"), &[("hidden/f", "f2\n")])
+        .await;
+    assert_eq!(land_unread(&repo, &ada, "other").await, Ok(()));
+}
+
+/// The same of a deletion, whether `main` has a file at the path or not.
 pub async fn an_unread_path_deleted_is_answered_alike_whatever_main_has<H: Deployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;

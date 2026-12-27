@@ -1,6 +1,6 @@
 # ADR 0128: Until commits have Git names a landing is recorded by their addresses, and codehub records its own acts under an id no principal has
 
-> Status: accepted
+> Status: accepted; that a landing of paths `main` has the same already lands superseded by ADR-0130
 > Date: 2026-12-27
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

@@ -441,3 +441,29 @@ async fn asks_for_a_selected_repository_before_acting_on_one() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("ch use"));
 }
+
+#[tokio::test]
+async fn says_what_of_a_landing_changes_nothing_and_exits_4() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    put(&ada, "default", "a.txt", "one\n").await;
+    ada.ok(&["land", "-m", "add"]).await;
+
+    // A file put and deleted again, which `main` never had.
+    put(&ada, "never", "b.txt", "new\n").await;
+    ada.ok(&["put", "--delete", "b.txt", "--draft", "never"])
+        .await;
+    let never = ada.ch(&["land", "-m", "never", "--draft", "never"]).await;
+    assert_eq!(never.code, Some(4), "{}", never.stderr);
+    assert_eq!(never.stderr, "ch: the draft changes nothing\n");
+
+    // Two drafts of one change: the later finds it on `main`.
+    put(&ada, "first", "a.txt", "two\n").await;
+    put(&ada, "late", "a.txt", "two\n").await;
+    ada.ok(&["land", "-m", "first", "--draft", "first"]).await;
+    let late = ada.ch(&["land", "-m", "late", "--draft", "late"]).await;
+    assert_eq!(late.code, Some(4), "{}", late.stderr);
+    assert_eq!(late.stderr, "ch: main already has these changes\n");
+    assert!(late.stdout.is_empty());
+}

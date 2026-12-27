@@ -21,6 +21,7 @@ use app::domain::store::address::Address;
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::Path;
 use app::domain::workspaces::draft::{DraftId, Edit};
+use app::port::driven::ledger::changeset_log::ChangesetLog as _;
 use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, OUTSIDE_LIMIT, Resource,
 };
@@ -628,10 +629,19 @@ pub async fn a_draft_that_changes_nothing_is_refused_unless_its_attempt_landed<H
     assert_eq!(repo.main().await, Some(landed.changeset));
     assert_eq!(moves(&repo).await.len(), 1);
 
-    // The control: a path `main` has the same already is one the draft changes.
+    // A file put as `main` has it already changes nothing either.
     repo.stage(&ada, &work, &[("a", "a1\n")]).await;
     let same = land_as(&service, &repo, &ada, "work", Some(attempt(2))).await;
-    assert_eq!(same.unwrap().position, 2);
+    assert_eq!(same, Err(LandError::NothingChanged));
+
+    // The control: beside one that differs it lands, and only that one is changed.
+    repo.stage(&ada, &work, &[("b", "b1\n")]).await;
+    let beside = land_as(&service, &repo, &ada, "work", Some(attempt(2))).await;
+    let beside = beside.unwrap();
+    assert_eq!(beside.position, 2);
+    let changeset = harness.log().get(repo.id, beside.changeset).await.unwrap();
+    let changed: Vec<String> = changeset.changes.keys().map(ToString::to_string).collect();
+    assert_eq!(changed, ["b"]);
 }
 
 /// A permission taken away once the landing was judged refuses it, and nothing lands.

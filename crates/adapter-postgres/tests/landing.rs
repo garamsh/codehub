@@ -89,6 +89,16 @@ async fn a_deletion_of_what_main_has_not_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_draft_main_has_the_changes_of_already_is_told_so() {
+    landing::a_draft_main_has_the_changes_of_already_is_told_so::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise() {
+    landing::an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise::<Harness>().await;
+}
+
+#[tokio::test]
 async fn an_unread_path_deleted_is_answered_alike_whatever_main_has() {
     landing::an_unread_path_deleted_is_answered_alike_whatever_main_has::<Harness>().await;
 }

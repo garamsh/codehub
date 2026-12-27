@@ -1085,6 +1085,8 @@ pub enum LandError {
     AttemptReused,
     /// The draft changes no path, so there is nothing to judge and `main` does not move.
     NothingChanged,
+    /// The draft's changes are on `main` already, made since its base, so `main` does not move.
+    AlreadyOnMain,
     /// The draft's base is not `main` or a first-parent ancestor of it.
     BaseNotOnMain,
     /// The draft's tree could not be derived.
@@ -1142,6 +1144,7 @@ impl fmt::Display for LandError {
             ),
             Self::AttemptReused => write!(f, "the attempt id was used for something else"),
             Self::NothingChanged => write!(f, "the draft changes nothing"),
+            Self::AlreadyOnMain => write!(f, "main already has these changes"),
             Self::BaseNotOnMain => write!(f, "the draft's base is not on main"),
             Self::Tree(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),

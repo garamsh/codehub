@@ -488,12 +488,15 @@ async fn attempt(
         Some(main) => Some(derived.root(repository, main).await?),
         None => None,
     };
+    let mut changes = rebased.changes;
+    // After the judging, which is so the same whatever `main` holds at these paths.
+    drop_files_held(derived, repository, root, &mut changes).await?;
     let changeset = Changeset {
         parents: main.into_iter().collect(),
         author: request.author.clone(),
         timestamp: landing.timestamp,
         message: landing.message.clone(),
-        changes: rebased.changes,
+        changes,
     };
 
     let edits = edits(ports, repository, root, &changeset, whole)
@@ -516,7 +519,7 @@ async fn attempt(
             .tells_unchanged(&staged.changes.keys().collect())
             .await?
     {
-        return Err(LandError::NothingChanged);
+        return Err(nothing_to_land(derived, repository, main, staged).await?);
     }
     let mut record = records::Landing {
         work,
@@ -574,6 +577,53 @@ async fn attempt(
         }
     }
     Err(LandError::Expired)
+}
+
+/// Why `staged`, which changes nothing on `main`, lands nothing: it changes nothing on its own
+/// base either, or `main` has had its changes since.
+async fn nothing_to_land(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    main: Option<Address>,
+    staged: &Draft,
+) -> Result<LandError, DerivedDataError> {
+    if staged.base == main {
+        return Ok(LandError::NothingChanged);
+    }
+    let mut changes = staged.changes.clone();
+    drop_deletions_of_nothing(derived, repository, staged.base, &mut changes).await?;
+    let root = match staged.base {
+        Some(base) => Some(derived.root(repository, base).await?),
+        None => None,
+    };
+    drop_files_held(derived, repository, root, &mut changes).await?;
+    Ok(if changes.is_empty() {
+        LandError::NothingChanged
+    } else {
+        LandError::AlreadyOnMain
+    })
+}
+
+/// Removes from `changes` each file the tree at `root` holds already at its path, with the same
+/// content and kind.
+async fn drop_files_held(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    root: Option<Address>,
+    changes: &mut BTreeMap<Path, Change>,
+) -> Result<(), DerivedDataError> {
+    let mut held = Vec::new();
+    for (path, change) in changes.iter() {
+        if let Change::File(file) = change
+            && file_at(derived, repository, root, path).await? == Some(*file)
+        {
+            held.push(path.clone());
+        }
+    }
+    for path in held {
+        changes.remove(&path);
+    }
+    Ok(())
 }
 
 /// The digest of what `changeset` changes in the tree at `root`, its parent's; none where it
