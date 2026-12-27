@@ -82,5 +82,5 @@ jobs:
           for result in $RESULTS; do test "$result" = success; done
       - name: No image was left out
         env:
-          RAN: ${{ join(needs.image.outputs.*, ' ') }}
+          RAN: ${{ needs.image.outputs.server }} ${{ needs.image.outputs.runner }} ${{ needs.image.outputs.ch }}
         run: make images-covered
