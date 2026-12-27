@@ -80,7 +80,27 @@ describe("readSession", () => {
 			endsAt: 2000,
 			expiresAt: 1300,
 			garamUrl: null,
+			permissionsUrl: null,
 		});
+	});
+
+	test("reads where permissions are managed, an address of the web alone", async () => {
+		const read = async (permissions_url: unknown) => {
+			const { fetch } = role({
+				"/auth/session": () =>
+					Response.json({
+						name: "Ada",
+						ends_at: 2000,
+						expires_at: 1300,
+						garam_url: null,
+						permissions_url,
+					}),
+			});
+			return (await readSession(fetch))?.permissionsUrl;
+		};
+		expect(await read("https://garam.test/p")).toBe("https://garam.test/p");
+		expect(await read(null)).toBe(null);
+		expect(await read("javascript:alert(1)")).toBe(null);
 	});
 
 	test("is null where the role answers 401, and an error on another failure or shape", async () => {

@@ -25,6 +25,7 @@ import {
 	type Session,
 	signInUrl,
 } from "./session";
+import { SettingsScreen } from "./settings-screen";
 import { TopBar } from "./top-bar";
 import { forget, useLoad } from "./use-load";
 
@@ -219,6 +220,7 @@ function Screens({
 				api={api}
 				fetch={content}
 				place={place}
+				permissionsUrl={session.permissionsUrl ?? null}
 			/>
 		</ViewerContext>
 	);
@@ -233,6 +235,7 @@ function Screen({
 	api,
 	fetch,
 	place,
+	permissionsUrl,
 }: {
 	route: Route;
 	org: string | null;
@@ -243,6 +246,7 @@ function Screen({
 	api: Api;
 	fetch: Fetch;
 	place: Place;
+	permissionsUrl: string | null;
 }) {
 	const now = Math.floor(Date.now() / 1000);
 	switch (route.kind) {
@@ -345,6 +349,17 @@ function Screen({
 					repo={route.repo}
 					id={route.id}
 					file={route.file}
+					now={now}
+				/>
+			);
+		case "settings":
+			return (
+				<SettingsScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					hash={place.hash}
+					permissionsUrl={permissionsUrl}
 					now={now}
 				/>
 			);

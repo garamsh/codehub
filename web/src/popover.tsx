@@ -5,11 +5,14 @@ export function Popover({
 	className,
 	label,
 	button,
+	closes = false,
 	children,
 }: {
 	className: string;
 	label?: string;
 	button: ReactNode;
+	/** Whether choosing a button of the panel closes it. */
+	closes?: boolean;
 	children: ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
@@ -38,7 +41,23 @@ export function Popover({
 			>
 				{button}
 			</button>
-			{open && <div className="menu">{children}</div>}
+			{open && (
+				// biome-ignore lint/a11y/noStaticElementInteractions: it only hears its buttons' clicks.
+				// biome-ignore lint/a11y/useKeyWithClickEvents: a button's key press is a click.
+				<div
+					className="menu"
+					onClick={(event) => {
+						if (closes && (event.target as Element).closest("button")) {
+							setOpen(false);
+							event.currentTarget.parentElement
+								?.querySelector("button")
+								?.focus();
+						}
+					}}
+				>
+					{children}
+				</div>
+			)}
 		</div>
 	);
 }

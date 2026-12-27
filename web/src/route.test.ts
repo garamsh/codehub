@@ -11,6 +11,7 @@ import {
 	proposalHref,
 	screenKey,
 	screenTitle,
+	settingsHref,
 } from "./route";
 
 describe("parseRoute", () => {
@@ -159,5 +160,18 @@ test("leads to a change's checks and one check of them", () => {
 	expect(screenKey(path, `?${query}`)).toBe(screenKey(path, "?cursor=a%26b"));
 	expect(screenTitle(parseRoute(path, `?${query}`), null)).toBe(
 		"검사 ab · acme/app · codehub",
+	);
+});
+
+test("reads and writes the settings' address, a section's in its hash", () => {
+	expect(parseRoute("/o/r/settings", "")).toEqual({
+		kind: "settings",
+		org: "o",
+		repo: "r",
+	});
+	expect(parseRoute("/o/r/settings/x", "").kind).toBe("missing");
+	expect(settingsHref("o", "r", "secrets")).toBe("/o/r/settings#secrets");
+	expect(screenTitle(parseRoute("/o/r/settings", ""), "o")).toBe(
+		"설정 · o/r · codehub",
 	);
 });

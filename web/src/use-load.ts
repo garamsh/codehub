@@ -72,6 +72,8 @@ export function useLoad<T>(
 	key: string,
 	load: () => Promise<T>,
 	changing?: (value: T) => boolean,
+	/** Counts the changes made to what `key` names: a new count reads it again. */
+	version = 0,
 ): Loaded<T> {
 	const [state, setState] = useState(() => ({ key, loaded: recall<T>(key) }));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` names what `load` reads.
@@ -109,7 +111,7 @@ export function useLoad<T>(
 			current = false;
 			stop?.();
 		};
-	}, [key]);
+	}, [key, version]);
 	return state.key === key ? state.loaded : recall<T>(key);
 }
 
