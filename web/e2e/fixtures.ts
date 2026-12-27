@@ -362,6 +362,9 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 		if (id === undefined) {
 			return { proposals: PROPOSALS.map(proposal), next: null };
 		}
+		if (id !== "plan" || query.get("name") !== "database-version") {
+			return undefined;
+		}
 		return {
 			checks: [
 				["빌드와 시험", "run"],

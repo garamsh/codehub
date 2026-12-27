@@ -55,5 +55,6 @@ test("says why the server planned no check", () => {
 	const said = (status: number) => planProblem(new ApiError(status, ""));
 	expect(said(409)).toContain("main과 겹쳐");
 	expect(said(422)).toBe("검사 설정을 읽지 못했습니다.");
+	expect(said(404)).toBe("이 변경의 검사는 아직 볼 수 없습니다.");
 	expect(said(403)).toBe("볼 권한이 없습니다.");
 });

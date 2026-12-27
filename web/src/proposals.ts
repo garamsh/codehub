@@ -63,7 +63,7 @@ export function proposalPlan(
 ): Promise<PlannedCheck[]> {
 	return getJson(
 		api,
-		`${repoPath(org, repo)}/proposals/${encodeURIComponent(name)}/checks/plan`,
+		`${repoPath(org, repo)}/proposals/plan?name=${encodeURIComponent(name)}`,
 		(body) => list(record(body, "plan").checks, "checks", parsePlanned),
 	);
 }

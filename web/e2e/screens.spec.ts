@@ -453,9 +453,6 @@ test("lists the open changes, searches them in the address and opens one", async
 	await expect(page).toHaveURL(/\/proposals\/install\/pictures$/);
 	await expect(page).toHaveTitle(
 		"변경 install/pictures · 가람/codehub · codehub",
-	); // No check is asked of a name with a `/`, whose route the web role does not forward.
-	await expect(page.getByRole("complementary")).toContainText(
-		"이 변경의 검사는 아직 볼 수 없습니다.",
 	);
 
 	await page.goBack();
@@ -485,6 +482,16 @@ test("shows one open change with its difference and the checks it would run", as
 	);
 	await page.getByRole("link", { name: "deployment.md" }).press("Enter");
 	await expect(page).toHaveURL(/\/proposals\/database-version\?file=/);
+});
+
+test("says that a change's checks cannot be seen where the server plans none", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/proposals/install/pictures`);
+	await expect(page.getByRole("complementary")).toContainText(
+		"이 변경의 검사는 아직 볼 수 없습니다.",
+	);
 });
 
 test("passes the accessibility check on open changes and overflows at no width", async ({
