@@ -2763,7 +2763,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 149, "{all:?}");
+        assert_eq!(all.len(), 150, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2784,7 +2784,12 @@ mod tests {
             "introspection-issuer",
             "introspection-audience",
         ];
-        let decision_settings = ["authorisation", "authzen-url", "authzen-evaluations"];
+        let decision_settings = [
+            "authorisation",
+            "authzen-url",
+            "authzen-evaluations",
+            "authzen-answer-limit-seconds",
+        ];
         let runner_settings = [
             "runner-claim-hold",
             "runner-heartbeat-interval",
