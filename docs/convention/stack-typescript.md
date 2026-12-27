@@ -25,6 +25,14 @@
 - `tsconfig.json` is `strict`, with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`; `tsc --noEmit` checks every file under `src` and `e2e` and the two configuration files.
 - JSON from the server is `unknown` until a function checks its shape and returns a typed value or throws naming what is missing. No `as` cast of a response body to its type.
 
+## Addresses
+
+- A screen's content is named by its address: another file, folder, changeset (`?at=`), view (`?view=`), tab, settings panel or page of a list gets an address and a history entry, and Back, reload and a shared link show the same screen.
+- A selected line, a sort, a filter and a search term are kept in the address with `replaceState`, adding no entry. A dialog, a menu, an open folder of a tree, a notice and a form being written leave the address as it is.
+- Whatever moves to another screen is an `<a href>`; `navigation.ts` moves within the app without loading the page.
+- A screen opened again draws what it last read from memory (`useLoad`) and reads it anew. A 401, 403 or 404 and signing out drop it; none of it goes to browser storage.
+- Back restores the scroll position, and each screen sets its own `document.title`.
+
 ## Comments and docs
 
 - `/** ... */` above every exported function, type and component; `//` inside a body.

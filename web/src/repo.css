@@ -1,0 +1,290 @@
+/* A repository's screen, after repo-1920-dark of the branch design/web-ui. */
+
+.repo {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 320px;
+	gap: 40px;
+	width: min(1480px, 100% - 32px);
+	margin: 28px auto 36px;
+}
+
+.toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 14px;
+}
+
+.toolbar .file-find {
+	width: 300px;
+	min-width: 0;
+}
+
+.toolbar > .popover {
+	margin-left: auto;
+}
+
+.last-change {
+	min-height: 46px;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 0 16px;
+}
+
+.last-change .message {
+	color: var(--muted-foreground);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.last-change small {
+	margin-left: auto;
+	font-size: 13px;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+
+.folder li {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 11px;
+	height: 40px;
+	padding: 0 16px;
+	border-top: 1px solid var(--border);
+	/* Rows out of sight are not laid out, so that a folder of thousands opens at once. */
+	content-visibility: auto;
+	contain-intrinsic-size: auto 40px;
+}
+
+.folder:first-child li:first-child {
+	border-top: 0;
+}
+
+.folder .name {
+	width: 230px;
+	flex: none;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.folder .name::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+.folder .message {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+}
+
+.folder small {
+	font-size: 13px;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+
+/* The outline of a focused row stays inside it, where its neighbours do not cover it. */
+.folder .name:focus-visible {
+	outline: none;
+}
+
+.folder li:focus-within {
+	outline: 2px solid var(--ring);
+	outline-offset: -2px;
+}
+
+.readme {
+	margin-top: 20px;
+}
+
+.readme .bar {
+	height: 46px;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 0 16px;
+	border-bottom: 1px solid var(--border);
+}
+
+.readme .bar b {
+	font-weight: 550;
+}
+
+.markdown {
+	padding: 24px 28px;
+	font-size: 15px;
+	line-height: 25px;
+	overflow-wrap: anywhere;
+}
+
+.markdown > * + * {
+	margin-top: 25px;
+}
+
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+	font-weight: 650;
+	margin-bottom: 10px;
+}
+
+.markdown h2 {
+	font-size: 22px;
+	line-height: 30px;
+}
+
+.markdown h3 {
+	font-size: 18px;
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+	font-size: 15px;
+}
+
+.markdown :is(h2, h3, h4, h5, h6) + * {
+	margin-top: 0;
+}
+
+.markdown a {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.markdown ul {
+	list-style: disc;
+	padding-left: 22px;
+}
+
+.markdown ol {
+	padding-left: 22px;
+}
+
+.markdown blockquote {
+	margin-inline: 0;
+	padding-left: 14px;
+	border-left: 2px solid var(--border);
+	color: var(--muted-foreground);
+}
+
+.markdown code {
+	font-size: 0.9em;
+	background: var(--muted);
+	border-radius: 4px;
+	padding: 1px 4px;
+}
+
+.markdown pre {
+	overflow: auto;
+	padding: 12px 14px;
+	border-radius: 8px;
+	background: var(--muted);
+	white-space: pre;
+	overflow-wrap: normal;
+}
+
+.markdown pre code {
+	background: none;
+	padding: 0;
+}
+
+.markdown .table {
+	overflow: auto;
+}
+
+.markdown table {
+	border-collapse: collapse;
+}
+
+.markdown :is(th, td) {
+	border: 1px solid var(--border);
+	padding: 4px 10px;
+	text-align: left;
+}
+
+.info section {
+	padding-bottom: 20px;
+	margin-bottom: 20px;
+	border-bottom: 1px solid var(--border);
+}
+
+.info section:last-child {
+	border: 0;
+}
+
+.info h2 {
+	font-size: 14px;
+	font-weight: 600;
+	margin-bottom: 10px;
+}
+
+.info p {
+	line-height: 22px;
+	margin-bottom: 10px;
+	overflow-wrap: anywhere;
+}
+
+.info .line {
+	min-height: 30px;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	color: var(--sidebar-foreground);
+}
+
+.info .line small {
+	margin-left: auto;
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.info .faces {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.folder-only {
+	width: min(1480px, 100% - 32px);
+	margin: 28px auto 36px;
+}
+
+.folder-only h1 {
+	font-size: 16px;
+	line-height: 32px;
+	font-weight: 600;
+	margin-bottom: 14px;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+	.repo {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.folder .name {
+		width: auto;
+		flex: 1;
+	}
+
+	.folder .message {
+		display: none;
+	}
+
+	.last-change .message {
+		flex: 1;
+	}
+}
