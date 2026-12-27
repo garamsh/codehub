@@ -8,6 +8,7 @@ use serde::Serialize;
 
 pub use crate::api::{Status, succeeded};
 use crate::cpu::PostgresCpu;
+use crate::logs::Logged;
 
 /// The kind of operation a latency belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -191,6 +192,7 @@ impl Recorder {
             external_calls: None,
             postgres_cpu: None,
             rate: None,
+            server_log: None,
         }
     }
 }
@@ -360,6 +362,8 @@ pub struct Report {
     pub postgres_cpu: Option<PostgresCpu>,
     /// Set by the `landing-rate` scenario.
     pub rate: Option<Rate>,
+    /// What the replicas logged, where `--logs` kept it.
+    pub server_log: Option<Logged>,
 }
 
 impl Report {
@@ -482,6 +486,9 @@ impl Report {
                 calls.introspection_calls,
                 calls.introspections_per_request
             );
+        }
+        if let Some(logged) = &self.server_log {
+            text.push_str(&logged.lines());
         }
         text
     }

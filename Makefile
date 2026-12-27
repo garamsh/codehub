@@ -99,9 +99,10 @@ test-pg-modes: build services
 loadtest-smoke: build services
 	"$(BIN)/loadtest" --scenario all --agents 4 --duration 5
 	rm -f "$(CARGO_TARGET_DIR)"/loadtest-smoke-rate-*.json
-	"$(BIN)/loadtest" --scenario landing-rate --files 200 --rate 5 --duration 5 --database-delay-ms 0,1 --json "$(CARGO_TARGET_DIR)/loadtest-smoke-rate.json"
+	"$(BIN)/loadtest" --scenario landing-rate --files 200 --rate 5 --duration 5 --database-delay-ms 0,1 --json "$(CARGO_TARGET_DIR)/loadtest-smoke-rate.json" --logs "$(CARGO_TARGET_DIR)/loadtest-smoke-logs"
 	test -f "$(CARGO_TARGET_DIR)/loadtest-smoke-rate-5-0.json"
 	test -f "$(CARGO_TARGET_DIR)/loadtest-smoke-rate-5-1.json"
+	test -s "$(CARGO_TARGET_DIR)/loadtest-smoke-logs/landing-rate-replica-0.log"
 
 # The full run for the scale baseline: release binaries, 200 agents, LOADTEST_DURATION seconds per
 # scenario; the figures are also written to target/loadtest.json.
@@ -114,7 +115,8 @@ loadtest: services
 # The scenario landing-rate in the release build: LOADTEST_RATE landings a second for
 # LOADTEST_DURATION seconds against a repository of LOADTEST_FILES files, with LOADTEST_DELAY_MS
 # added to each round trip to the database; the figures are also written to
-# target/loadtest-rate-<files>-<rate>-<delay>.json. LOADTEST_RATE and LOADTEST_DELAY_MS take
+# target/loadtest-rate-<files>-<rate>-<delay>.json, and the replicas' logs and metrics to
+# target/loadtest-rate-<files>-logs/. LOADTEST_RATE and LOADTEST_DELAY_MS take
 # comma-separated lists: the repository is seeded once and each rate is measured at each delay.
 LOADTEST_FILES ?= 10000
 LOADTEST_RATE ?= 3.5
@@ -122,7 +124,7 @@ LOADTEST_DELAY_MS ?= 0
 
 loadtest-rate: services
 	cargo build --locked --release -p codehub -p loadtest
-	cargo run --locked --release -p loadtest -- --scenario landing-rate --files $(LOADTEST_FILES) --rate $(LOADTEST_RATE) --database-delay-ms $(LOADTEST_DELAY_MS) --duration $(LOADTEST_DURATION) --json target/loadtest-rate-$(LOADTEST_FILES).json
+	cargo run --locked --release -p loadtest -- --scenario landing-rate --files $(LOADTEST_FILES) --rate $(LOADTEST_RATE) --database-delay-ms $(LOADTEST_DELAY_MS) --duration $(LOADTEST_DURATION) --json target/loadtest-rate-$(LOADTEST_FILES).json --logs target/loadtest-rate-$(LOADTEST_FILES)-logs
 
 build:
 	cargo build --workspace --all-targets --locked
