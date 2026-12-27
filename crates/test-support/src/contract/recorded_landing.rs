@@ -457,6 +457,11 @@ pub async fn an_attempt_asked_again_leaves_what_was_recorded_since<H: Deployment
     let work = draft("work");
     repo.stage(&ada, &work, &[("a", "a1\n")]).await;
     let late = repo.upload_for(&ada, &work, "b1\n").await;
+    let held = harness
+        .source_control()
+        .workspace(&ada, repo.id, &work)
+        .await
+        .unwrap();
     let recording = {
         let (service, ada, id) = (Arc::new(harness.source_control()), ada.clone(), repo.id);
         Box::new(move |_| -> BoxFuture<'static, ()> {
@@ -491,7 +496,7 @@ pub async fn an_attempt_asked_again_leaves_what_was_recorded_since<H: Deployment
     assert_eq!((landed.position, landed.version), (1, 1));
     // One stage before it landed; the change's version and the workspace's are not one number.
     let opened = LandedWorkspace {
-        instance: 0,
+        instance: held.instance.get(),
         version: 1,
     };
     assert_eq!(landed.workspace, Some(opened));
