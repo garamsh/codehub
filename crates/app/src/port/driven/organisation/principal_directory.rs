@@ -56,6 +56,17 @@ pub trait PrincipalDirectory: Send + Sync {
         &self,
         principal: PrincipalId,
     ) -> Result<Vec<Identity>, PrincipalDirectoryError>;
+
+    /// What [`PrincipalDirectory::identities`] answers for each of `principals`, in the order
+    /// given, asked at once.
+    ///
+    /// # Errors
+    ///
+    /// [`PrincipalDirectoryError::Backend`] where the directory fails.
+    async fn identities_among(
+        &self,
+        principals: &[PrincipalId],
+    ) -> Result<Vec<Vec<Identity>>, PrincipalDirectoryError>;
 }
 
 /// Why the principal directory refused or did not answer.

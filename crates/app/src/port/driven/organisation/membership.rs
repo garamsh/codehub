@@ -2,6 +2,7 @@
 //! grants members and teams hold (ADR 0021, ADR 0105), and which repositories are public.
 
 use std::fmt;
+use std::str::FromStr;
 
 use crate::domain::organisation::name::{OrganisationName, TeamName};
 use crate::domain::organisation::principal::{ChangedBy, PrincipalId};
@@ -54,6 +55,57 @@ pub struct Grant {
     pub prefix: Prefix,
     /// What it allows on them.
     pub access: Access,
+}
+
+/// Who holds grants in a repository. Principals come before teams, each kind in its own order.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Holder {
+    /// A member, by its own grants.
+    Principal(PrincipalId),
+    /// A team, by the grants every member in it holds.
+    Team(TeamName),
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Principal(principal) => write!(f, "principal:{principal}"),
+            Self::Team(team) => write!(f, "team:{team}"),
+        }
+    }
+}
+
+/// A text that is no [`Holder`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NotAHolder;
+
+impl fmt::Display for NotAHolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a holder of grants")
+    }
+}
+
+impl std::error::Error for NotAHolder {}
+
+impl FromStr for Holder {
+    type Err = NotAHolder;
+
+    fn from_str(text: &str) -> Result<Self, NotAHolder> {
+        match text.split_once(':') {
+            Some(("principal", id)) => id.parse().map(Self::Principal).map_err(|_| NotAHolder),
+            Some(("team", name)) => name.parse().map(Self::Team).map_err(|_| NotAHolder),
+            Some(_) | None => Err(NotAHolder),
+        }
+    }
+}
+
+/// The grants one holder has in a repository.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Held {
+    /// Who holds them.
+    pub holder: Holder,
+    /// Each grant's prefix and what it allows, in no promised order.
+    pub grants: Vec<(Prefix, Access)>,
 }
 
 /// Holds the roles and grants of each organisation's members, its teams with their members and
@@ -231,6 +283,58 @@ pub trait Membership: Send + Sync {
         after: Option<&OrganisationName>,
         count: usize,
     ) -> Result<Vec<OrganisationName>, MembershipError>;
+
+    /// At most `count` members of `organisation` with their roles, in the order of their ids,
+    /// starting after `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn members_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError>;
+
+    /// At most `count` teams of `organisation` with how many members each holds, in name order,
+    /// starting after `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn teams_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&TeamName>,
+        count: usize,
+    ) -> Result<Vec<(TeamName, u64)>, MembershipError>;
+
+    /// How many members each of the teams `teams` of `organisation` holds, in the order given;
+    /// none for a team the organisation does not have.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn team_sizes(
+        &self,
+        organisation: &OrganisationName,
+        teams: &[TeamName],
+    ) -> Result<Vec<u64>, MembershipError>;
+
+    /// At most `count` holders of a grant in `repository` of `organisation`, each with all its
+    /// grants there, in the order of [`Holder`], starting after `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn grant_holders(
+        &self,
+        organisation: &OrganisationName,
+        repository: RepositoryId,
+        after: Option<&Holder>,
+        count: usize,
+    ) -> Result<Vec<Held>, MembershipError>;
 
     /// Whether each of `repositories` is public, in the order given.
     ///

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use app::domain::organisation::name::{OrganisationName, TeamName};
 use app::domain::organisation::principal::{ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
-use app::port::driven::organisation::membership::{Grant, Membership, MembershipError, Role};
+use app::port::driven::organisation::membership::{
+    Grant, Held, Holder, Membership, MembershipError, Role,
+};
 
 use crate::authorisation_decision::MemoryAuthorisationDecision;
 use crate::lock;
@@ -276,6 +278,88 @@ impl Membership for MemoryMembership {
             })
             .take(count)
             .map(|(organisation, _)| organisation.clone())
+            .collect())
+    }
+
+    async fn members_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError> {
+        let state = lock(&self.state);
+        Ok(state
+            .members
+            .iter()
+            .filter(|((of, principal), _)| {
+                of == organisation && after.is_none_or(|after| *principal > after)
+            })
+            .take(count)
+            .map(|((_, principal), member)| (*principal, member.role))
+            .collect())
+    }
+
+    async fn teams_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&TeamName>,
+        count: usize,
+    ) -> Result<Vec<(TeamName, u64)>, MembershipError> {
+        let state = lock(&self.state);
+        Ok(state
+            .teams
+            .iter()
+            .filter(|((of, name), _)| of == organisation && after.is_none_or(|after| name > after))
+            .take(count)
+            .map(|((_, name), team)| (name.clone(), team.members.len() as u64))
+            .collect())
+    }
+
+    async fn team_sizes(
+        &self,
+        organisation: &OrganisationName,
+        teams: &[TeamName],
+    ) -> Result<Vec<u64>, MembershipError> {
+        let state = lock(&self.state);
+        Ok(teams
+            .iter()
+            .map(|name| {
+                let team = state.teams.get(&(organisation.clone(), name.clone()));
+                team.map_or(0, |team| team.members.len() as u64)
+            })
+            .collect())
+    }
+
+    async fn grant_holders(
+        &self,
+        organisation: &OrganisationName,
+        repository: RepositoryId,
+        after: Option<&Holder>,
+        count: usize,
+    ) -> Result<Vec<Held>, MembershipError> {
+        let state = lock(&self.state);
+        let members = state
+            .members
+            .iter()
+            .filter(|((of, _), _)| of == organisation)
+            .map(|((_, principal), member)| (Holder::Principal(*principal), &member.grants));
+        let teams = state
+            .teams
+            .iter()
+            .filter(|((of, _), _)| of == organisation)
+            .map(|((_, name), team)| (Holder::Team(name.clone()), &team.grants));
+        Ok(members
+            .chain(teams)
+            .filter(|(holder, _)| after.is_none_or(|after| holder > after))
+            .filter_map(|(holder, grants)| {
+                let grants: Vec<_> = grants
+                    .iter()
+                    .filter(|grant| grant.repository == repository)
+                    .map(|grant| (grant.prefix.clone(), grant.access))
+                    .collect();
+                (!grants.is_empty()).then_some(Held { holder, grants })
+            })
+            .take(count)
             .collect())
     }
 

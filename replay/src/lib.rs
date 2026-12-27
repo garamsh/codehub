@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 pub mod record;
 pub mod report;
+pub mod targets;
 pub mod token;
 pub mod tree;
 

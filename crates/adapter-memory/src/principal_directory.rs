@@ -79,4 +79,15 @@ impl PrincipalDirectory for MemoryPrincipalDirectory {
             .cloned()
             .unwrap_or_default())
     }
+
+    async fn identities_among(
+        &self,
+        principals: &[PrincipalId],
+    ) -> Result<Vec<Vec<Identity>>, PrincipalDirectoryError> {
+        let held = lock(&self.principals);
+        Ok(principals
+            .iter()
+            .map(|principal| held.identities.get(principal).cloned().unwrap_or_default())
+            .collect())
+    }
 }

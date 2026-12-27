@@ -26,6 +26,7 @@ pub mod landings;
 pub mod large_files;
 pub mod ledger;
 pub mod listing;
+pub mod member_listings;
 mod merged;
 pub mod npm;
 pub mod object_store;

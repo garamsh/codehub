@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::domain::checks::secret::{SecretName, SecretValue, environment_size};
+use crate::domain::checks::secret::{ListedSecret, SecretName, SecretValue, environment_size};
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::checks::job_secrets::JobSecrets;
@@ -120,8 +120,8 @@ impl Secrets for SecretsService {
         &self,
         caller: &Caller,
         repository: RepositoryId,
-    ) -> Result<Vec<SecretName>, SecretsError> {
+    ) -> Result<Vec<ListedSecret>, SecretsError> {
         self.require_secrets(caller, repository).await?;
-        Ok(self.vault.store.names(repository).await?)
+        Ok(self.vault.store.listed(repository).await?)
     }
 }

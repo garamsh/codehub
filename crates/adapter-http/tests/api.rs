@@ -852,6 +852,13 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
             format!("/v1/orgs/acme/repos/app/grants?principal={bob}&prefix=&access=write"),
             None,
         ),
+        (Method::GET, "/v1/orgs/acme/members".to_owned(), None),
+        (Method::GET, "/v1/orgs/acme/teams".to_owned(), None),
+        (
+            Method::GET,
+            "/v1/orgs/acme/repos/app/grants".to_owned(),
+            None,
+        ),
     ];
     for (method, uri, body) in operations {
         let request = |token: Option<&str>| {
@@ -1130,6 +1137,48 @@ async fn serves_the_committed_openapi_document() {
     assert_eq!(served.status, StatusCode::OK);
     assert_eq!(served.body, committed_document());
     assert_eq!(served.body["openapi"], "3.1.0");
+}
+
+/// Each holder stays exactly one of `Holder`'s shapes with a field the document does not name, so
+/// that adding one later breaks no reader that checks answers against it.
+#[test]
+fn a_holder_with_a_field_added_is_still_one_of_its_shapes() {
+    let document = committed_document();
+    let schemas = &document["components"]["schemas"];
+    let shapes = ["PrincipalHolder", "TeamHolder"];
+    for shape in shapes {
+        let mut holder = serde_json::Map::new();
+        for field in schemas[shape]["required"].as_array().unwrap() {
+            holder.insert(field.as_str().unwrap().to_owned(), Value::Null);
+        }
+        holder.insert("added_later".to_owned(), Value::Null);
+        let matched: Vec<&str> = shapes
+            .into_iter()
+            .filter(|of| {
+                let schema = &schemas[*of];
+                let required = schema["required"].as_array().unwrap();
+                let closed = schema["additionalProperties"] == Value::Bool(false);
+                required
+                    .iter()
+                    .all(|field| holder.contains_key(field.as_str().unwrap()))
+                    && (!closed
+                        || holder
+                            .keys()
+                            .all(|field| schema["properties"].get(field).is_some()))
+            })
+            .collect();
+        assert_eq!(matched, [shape]);
+    }
+    let alternatives: Vec<&str> = schemas["Holder"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["$ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        alternatives,
+        shapes.map(|shape| format!("#/components/schemas/{shape}"))
+    );
 }
 
 /// The method and path template of each operation the codehub document describes.
@@ -3049,7 +3098,12 @@ async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
     assert_eq!(set.body, Value::Null);
     let listed = api.get(SECRETS, &bob).await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    assert_eq!(listed.body, json!({"secrets": [{"name": "NPM_TOKEN"}]}));
+    let updated_at = listed.body["secrets"][0]["updated_at"].as_i64();
+    assert!(updated_at.is_some_and(|at| at > 0), "{}", listed.body);
+    assert_eq!(
+        listed.body,
+        json!({"secrets": [{"name": "NPM_TOKEN", "updated_at": updated_at}]})
+    );
 
     let bad_name = api
         .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))
