@@ -83,6 +83,12 @@ async fn a_merged_file_stored_in_chunks_is_not_read_again() {
     large_files::a_merged_file_stored_in_chunks_is_not_read_again::<Harness>().await;
 }
 
+#[tokio::test]
+async fn a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing() {
+    large_files::a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing::<Harness>()
+        .await;
+}
+
 /// The migration that makes `store.chunk_list_sha256` copies the SHA-256 of each file already
 /// named, once however many holders registered its list, and none of a file still pending.
 #[tokio::test]
@@ -117,7 +123,7 @@ async fn the_files_named_before_the_table_are_copied_into_it() {
         .unwrap();
     }
 
-    sqlx::raw_sql(include_str!("../migrations/0057_chunk_list_sha256.sql"))
+    sqlx::raw_sql(include_str!("../migrations/0056_chunk_list_sha256.sql"))
         .execute(&pool)
         .await
         .unwrap();

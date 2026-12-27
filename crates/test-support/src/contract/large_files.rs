@@ -756,6 +756,8 @@ struct ReadObjects {
     read: Mutex<BTreeSet<Address>>,
     /// The one object that cannot be read, where there is one.
     unreadable: Mutex<Option<Address>>,
+    /// The one object answered with bytes that are not its own, where there is one.
+    corrupt: Mutex<Option<Address>>,
 }
 
 impl ReadObjects {
@@ -807,7 +809,11 @@ impl ObjectStore for ReadObjects {
             return Err(ObjectStoreError::Backend("cannot be read".to_owned()));
         }
         self.read.lock().unwrap().insert(address);
-        self.inner.get(repository, address).await
+        let mut bytes = self.inner.get(repository, address).await?;
+        if *self.corrupt.lock().unwrap() == Some(address) {
+            bytes[0] ^= 1;
+        }
+        Ok(bytes)
     }
 
     async fn size(
@@ -846,6 +852,7 @@ fn reading<D: Deployment>(deployment: &D) -> (Arc<ReadObjects>, impl SourceContr
         inner: Arc::clone(deployment.objects()),
         read: Mutex::default(),
         unreadable: Mutex::default(),
+        corrupt: Mutex::default(),
     });
     let mut assembly = deployment.assembly();
     assembly.objects = objects.clone();
@@ -950,6 +957,31 @@ pub async fn a_file_named_with_nothing_kept_is_read_once<D: Deployment>() {
         .await
         .unwrap();
     assert_eq!(objects.take(&[&b, &third]), 0);
+}
+
+/// A chunk the store answers with other bytes than its own fails the landing that reads it:
+/// `main` stays, and no SHA-256 of the file is kept.
+pub async fn a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let (objects, source_control) = reading(&deployment);
+
+    let bytes = stage_named(&repo, &ada, "work", "big.bin", 1).await;
+    let list = Address::of(&chunks(1).1.encode());
+    deployment.forget_file_sha256(repo.id).await;
+    *objects.corrupt.lock().unwrap() = Some(Address::of(&bytes[1]));
+
+    assert!(
+        land_through(&source_control, &ada, repo.id, "work")
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.main().await, None);
+    assert_eq!(
+        deployment.holds().file_sha256(repo.id, list).await.unwrap(),
+        None
+    );
 }
 
 /// Lines of 1 KiB, `mib` MiB of them, each starting with `tag`.

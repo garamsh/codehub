@@ -81,3 +81,9 @@ async fn a_file_named_with_nothing_kept_is_read_once() {
 async fn a_merged_file_stored_in_chunks_is_not_read_again() {
     large_files::a_merged_file_stored_in_chunks_is_not_read_again::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing() {
+    large_files::a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing::<Harness>()
+        .await;
+}

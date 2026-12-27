@@ -280,7 +280,15 @@ impl WholeFiles {
             .chunks()
         {
             let address = Address::from_digest(chunk.digest);
-            hasher.update(ports.objects.get(repository, address).await?);
+            let bytes = ports.objects.get(repository, address).await?;
+            // What is kept is never read again, so it is computed from the chunks' own bytes alone.
+            if Address::of(&bytes) != address {
+                return Err(ObjectStoreError::Backend(format!(
+                    "the bytes stored as chunk {address} are not that chunk's"
+                ))
+                .into());
+            }
+            hasher.update(bytes);
         }
         let sha256 = hasher.finalize().into();
         ports
