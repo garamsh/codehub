@@ -103,6 +103,14 @@ pub struct CheckRun {
     pub exit_code: Option<i64>,
     /// The end of what it printed, where it did not pass.
     pub tail: String,
+    /// Whether its failure reverts the landing.
+    #[serde(default = "blocks")]
+    pub blocking: bool,
+}
+
+/// Records from before the field was kept are of blocking checks.
+fn blocks() -> bool {
+    true
 }
 
 /// The record of one replay.
