@@ -4161,7 +4161,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/files/{path}": {
       "get": {
-        "summary": "Read a file at `main`: its kind and a grant to download its content.",
+        "summary": "Read a file at `main` or at a changeset: its kind and a grant to download its content.",
         "parameters": [
           {
             "name": "org",
@@ -4188,6 +4188,15 @@
             "description": "A file path: components separated by `/`.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "description": "A changeset address; the file is read as of it, and as of `main` where absent.",
+            "schema": {
+              "$ref": "#/components/schemas/Address"
             }
           }
         ],
@@ -4233,7 +4242,7 @@
             }
           },
           "404": {
-            "description": "The repository or the file does not exist, or the caller may not read the repository.",
+            "description": "The repository, the changeset `at` or the file there does not exist, or the caller may not read the repository.",
             "content": {
               "application/problem+json": {
                 "schema": {

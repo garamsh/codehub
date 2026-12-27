@@ -255,3 +255,47 @@ async fn a_path_history_answers_each_versions_author_and_time() {
     assert!(newest["timestamp"].is_i64());
     assert_eq!(newest["message"], "land");
 }
+
+#[tokio::test]
+async fn reads_a_file_as_of_the_changeset_at_names() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let (first, _) = two_landings(&api, &ada).await;
+    let read = |query: String| {
+        let (api, ada) = (&api, &ada);
+        async move {
+            api.get(
+                &format!("/v1/orgs/acme/repos/app/files/src/a.txt{query}"),
+                ada,
+            )
+            .await
+        }
+    };
+
+    let old = read(format!("?at={first}")).await;
+    assert_eq!(old.status, StatusCode::OK);
+    assert_eq!(api.download("acme", &old.body["download"]).await, "one\n");
+    let main = read(String::new()).await;
+    assert_eq!(api.download("acme", &main.body["download"]).await, "two\n");
+
+    let nothing = app::domain::store::address::Address::of(b"nothing");
+    let unknown = read(format!("?at={nothing}")).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.content_type, PROBLEM);
+    // As `history` and the list of changesets answer it.
+    for route in ["history/src/a.txt", "changesets"] {
+        let other = api
+            .get(
+                &format!("/v1/orgs/acme/repos/app/{route}?at={nothing}"),
+                &ada,
+            )
+            .await;
+        assert_eq!(
+            (other.status, other.body),
+            (unknown.status, unknown.body.clone())
+        );
+    }
+    let malformed = read("?at=nonsense".to_owned()).await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(malformed.content_type, PROBLEM);
+}

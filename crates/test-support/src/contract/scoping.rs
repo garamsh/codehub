@@ -44,14 +44,14 @@ pub async fn two_repositories_keep_independent_main_refs<H: Deployment>() {
     assert!(
         harness
             .source_control()
-            .read_file(&ada, one.id, &path)
+            .read_file(&ada, one.id, None, &path)
             .await
             .is_ok()
     );
     assert_eq!(
         harness
             .source_control()
-            .read_file(&ada, two.id, &path)
+            .read_file(&ada, two.id, None, &path)
             .await,
         Err(SourceControlError::ReadFile(ReadFileError::NotFound(path)))
     );
@@ -184,7 +184,7 @@ pub async fn staging_then_landing_then_reading_returns_the_download_grant_of_the
 
     repo.land(&ada, &draft, "add run").await.unwrap();
     let read = source_control
-        .read_file(&ada, repo.id, &path)
+        .read_file(&ada, repo.id, None, &path)
         .await
         .unwrap();
 

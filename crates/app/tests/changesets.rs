@@ -675,3 +675,8 @@ async fn a_refused_folder_is_asked_about_a_hundred_paths_at_a_time() {
 async fn the_log_reads_a_first_parent_chain_a_part_at_a_time() {
     changesets::the_log_reads_a_first_parent_chain_a_part_at_a_time::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_file_is_read_as_of_the_changeset_named() {
+    changesets::a_file_is_read_as_of_the_changeset_named::<Harness>().await;
+}

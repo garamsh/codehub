@@ -1590,11 +1590,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         &self,
         caller: &Caller,
         repository: RepositoryId,
+        at: Option<Address>,
         path: &Path,
     ) -> Result<FileContent, SourceControlError> {
         self.require_path(caller, repository, Access::Read, path)
             .await?;
-        Ok(read_file(&*self.objects, &*self.log, &*self.derived, repository, path).await?)
+        Ok(read_file(
+            &*self.objects,
+            &*self.log,
+            &*self.derived,
+            repository,
+            at,
+            path,
+        )
+        .await?)
     }
 
     async fn history(
