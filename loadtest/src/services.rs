@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 use crate::Failure;
+use crate::logs::{self, Sink};
 
 /// How long a start or a request to a service may take.
 const BOUND: Duration = Duration::from_secs(60);
@@ -204,7 +205,8 @@ impl Replica {
     /// Starts `binary`, the built `codehub`, on `127.0.0.1:0` against the database at
     /// `database_url` and `bucket`,
     /// with `settings` set after the check environment's, and waits for the line that names its
-    /// address.
+    /// address. What it prints after that, and its log, go to `sink`; without one they are read
+    /// and dropped.
     ///
     /// # Errors
     ///
@@ -215,6 +217,7 @@ impl Replica {
         database_url: &str,
         bucket: &Bucket,
         settings: &[(&str, String)],
+        sink: Option<Sink>,
     ) -> Result<Self, Failure> {
         let mut child = Command::new(binary)
             .env("CODEHUB_LISTEN", "127.0.0.1:0")
@@ -233,7 +236,13 @@ impl Replica {
             .env("CODEHUB_ACCEPT_RATE_BURST", "10000")
             .envs(settings.iter().map(|(name, value)| (*name, value)))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .env("CODEHUB_LOG_FORMAT", "json")
+            .env("CODEHUB_LOG", "info")
+            .stdout(if sink.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
@@ -241,6 +250,10 @@ impl Replica {
             .stderr
             .take()
             .ok_or_else(|| Failure::new("codehub has no stderr"))?;
+        // The log is on standard output, read from the start so the child never blocks on it.
+        if let Some(log) = child.stdout.take() {
+            logs::drain(log, sink.clone());
+        }
         let mut lines = BufReader::new(pipe).lines();
         let line = tokio::time::timeout(BOUND, lines.next_line())
             .await
@@ -250,7 +263,7 @@ impl Replica {
             return Err(Failure::new(format!("codehub did not start: {line}")));
         };
         // The pipe is read to its end so the child never blocks writing to it.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        logs::drain(lines.into_inner(), sink);
         Ok(Self {
             child,
             base: format!("http://{address}"),

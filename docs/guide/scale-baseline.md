@@ -78,18 +78,16 @@ The scenario `landing-rate` (`make loadtest-rate`) measures landing at the rates
 - **Round trips.** The relay counts a round trip each time a replica writes after an answer. Before the run, 10 landings are landed one at a time and the round trips of each land request alone are counted: the least, the median and the most are printed. Every round trip of the run, staging and the replicas' background work included, is also divided by the landings that succeeded.
 - **Its own window.** A landing that starts in the window runs to its end; none is cut at the deadline. A run fails where any landing does not succeed.
 - **One seed, several measurements.** `--rate` and `--database-delay-ms` take comma-separated lists, and each rate is measured at each delay, rate by rate, on the one seed. Each measurement starts once every landing of the one before has ended, counts its own round trips first, and changes files the ones before did not. Each prints its table and writes its own JSON; one that fails does not stop the rest, and the exit code says so at the end. The harness fetches its tokens again every minute, so a seed of hours keeps a valid one.
-- `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds, with no delay and then 1 ms on one seed, in the debug build, and checks that it wrote the two files.
+- **The replicas' logs.** With `--logs <folder>`, as `make loadtest-rate` gives it, each replica's log is written to a file with tokens and signed URLs cut out, each replica's `/metrics` is saved after the seed and after each measurement, and each table ends with the requests logged by status and the server errors by cause.
+- `make loadtest-smoke` runs it with 200 files at 5 a second for 5 seconds, with no delay and then 1 ms on one seed, in the debug build, and checks that it wrote the two files and a log.
 
 ### The runs for the figures
 
-Each run seeds a fresh database, prints how long the seed took, and writes the figures of each rate and delay to `target/loadtest-rate-<files>-<rate>-<delay>.json`. The four runs of 1,000,000 files are one command, which seeds once and measures the four in turn.
+The workflow `loadtest` (`.github/workflows/loadtest.yml`, run by hand) runs one of the commands below on one GitHub-hosted runner, under `ulimit -n 65536`, and keeps the tables, the JSON files, the logs and the metrics as its artifact. Its inputs name the commit whose server is measured, the file count, the rates and the delays. Each command seeds a fresh database once, prints how long the seed took, measures each rate at each delay on it, and writes `target/loadtest-rate-<files>-<rate>-<delay>.json`. The harness holds more connections at 35 a second than the common default of 1,024 open files allows.
 
 | Files | Landings a second | Delay (ms) | Command |
 |---|---|---|---|
-| 100,000 | 3.5 | 0 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=0` |
-| 100,000 | 3.5 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5 LOADTEST_DELAY_MS=1` |
-| 100,000 | 35 | 0 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=0` |
-| 100,000 | 35 | 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=35 LOADTEST_DELAY_MS=1` |
+| 100,000 | 3.5, 35 | 0, 1 | `make loadtest-rate LOADTEST_FILES=100000 LOADTEST_RATE=3.5,35 LOADTEST_DELAY_MS=0,1` |
 | 1,000,000 | 3.5, 35 | 0, 1 | `make loadtest-rate LOADTEST_FILES=1000000 LOADTEST_RATE=3.5,35 LOADTEST_DELAY_MS=0,1` |
 
 - Each runs for `LOADTEST_DURATION` seconds, 60 unless given. The issue's own command, `cargo run --release -p loadtest -- --scenario landing-rate`, is the same run at 10,000 files, 3.5 a second and no delay, with the variables of `dev/test.env` set.
@@ -97,5 +95,53 @@ Each run seeds a fresh database, prints how long the seed took, and writes the f
 
 ### Figures
 
-None are recorded yet. The runs above are garamsh/codehub#505's, and their figures go here with the commit and machine they hold for.
+Measured on 2026-12-27 at 30e5fb7deca8b611ce7b8c8876393b20055601c2 (the server of that commit, with the log capture of the harness added), 100,000 files, by two runs of the workflow side by side, each on a runner of its own. **A figure here is compared only with one taken by the same workflow on the same runner label**, and the two runs show how much two such runners differ. 1,000,000 files are not measured.
 
+| | Run A | Run B |
+|---|---|---|
+| Runner | `ubuntu-24.04`, image 20261129.29.1 | `ubuntu-24.04`, image 20261129.29.1 |
+| CPU | 4 × AMD EPYC 9V45 | 4 × AMD EPYC 9V74 |
+| Memory / disk | 15,983 MiB / 145 GB | 15,983 MiB / 145 GB |
+| Seed of 100,000 files | 2,020.9 s | 2,390.8 s |
+
+The replicas, the harness and the services share the runner's 4 CPUs. The run queue averaged 24 (A) and 20 (B) over the whole job, so these are figures of a runner with less CPU than the load asks for.
+
+Times are p50 / p95 / p99 in seconds. "Landing" counts from the scheduled start to success. "Land request" is every land request, failed ones included. "Round trips" are those of one land request alone (least, median, most).
+
+| Rate / delay | Run | Started / succeeded | Most at once | Landing | Land request | Round trips | Per landing over the run | PostgreSQL CPU, cores (median / max) |
+|---|---|---|---|---|---|---|---|---|
+| 3.5 / 0 ms | A | 210 / 210 | 194 | 92.6 / 97.5 / 98.7 | 38.3 / 67.3 / 69.0 | 3,211, 3,230, 3,265 | 5,644 | 1.92 / 2.19 |
+| 3.5 / 0 ms | B | 210 / 210 | 199 | 93.6 / 96.6 / 97.3 | 37.5 / 60.2 / 63.3 | 3,210, 3,235, 3,286 | 5,623 | 1.96 / 2.53 |
+| 3.5 / 1 ms | A | 210 / 210 | 200 | 97.4 / 101.3 / 102.3 | 39.4 / 71.7 / 73.3 | 3,301, 3,306, 3,332 | 5,637 | 1.91 / 2.16 |
+| 3.5 / 1 ms | B | 210 / 210 | 195 | 96.2 / 99.8 / 100.3 | 38.9 / 64.5 / 67.0 | 3,263, 3,286, 3,333 | 5,638 | 1.93 / 2.57 |
+| 35 / 0 ms | A | 2,100 / 184 | 1,026 | 357.8 / 371.9 / 387.4 | 28.2 / 42.1 / 70.4 | 3,206, 3,235, 3,252 | 14,319 | 2.22 / 2.61 |
+| 35 / 0 ms | B | 2,100 / 2 | 1,080 | 378.2 / 378.2 / 378.2 | 0.002 / 82.6 / 82.6 | 3,212, 3,217, 3,280 | 1,031,495 | 2.39 / 2.80 |
+| 35 / 1 ms | A | 2,100 / 29 | 1,026 | 321.3 / 323.5 / 323.9 | 8.9 / 9.9 / 10.1 | 3,257, 3,277, 3,308 | 63,926 | 2.33 / 2.60 |
+| 35 / 1 ms | B | 2,100 / 0 | 1,036 | none | none | 3,260, 3,280, 3,299 | none | 2.49 / 2.95 |
+
+At 3.5 a second every landing succeeded and no request failed, but the 210 took about 146 to 150 s to finish: about 1.4 a second were completed.
+
+At 35 a second no request answered 500. The failures were two:
+
+| Run, delay | 503 | 401 |
+|---|---|---|
+| A, 0 ms | 1,076 | 840 |
+| A, 1 ms | 1,076 | 995 |
+| B, 0 ms | 1,076 | 1,022 |
+| B, 1 ms | 1,076 | 1,024 |
+
+- **503:** each replica serves 512 requests at once (`--max-in-flight`), 1,024 together, and 2,100 landings less 1,024 is 1,076.
+- **401:** the harness keeps the token it took when a landing started for that whole landing, and the realm's tokens last 300 s. A landing still running then is refused. This is the harness's limit, not the server's, so **the successes and latencies at 35 a second are not a measure of what the server can complete**.
+
+Where the time of a landing goes at 3.5 a second, from the replicas' metrics (run A / run B, delay 0; 220 landings with the probes):
+
+| | Mean |
+|---|---|
+| Land request | 41.4 / 39.7 s |
+| of which waiting at the repository's landing gate | 13.7 / 15.2 s |
+| Gate held | 1.0 / 1.0 s |
+| `select encoding from trees`, about 1,000 times a landing | 6.7 / 6.3 ms each |
+| `select address from content_holds`, 60 times a landing | 92 / 120 ms each |
+| Acquiring a database connection, all requests | 27 / 23 ms each |
+
+The rest of a landing's time before its land request is staging its 20 files (stage p50 2.4 / 2.6 s each).

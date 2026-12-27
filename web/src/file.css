@@ -8,7 +8,8 @@
 }
 
 /* The code's colours, the drawing's where dark. */
-.file {
+.file,
+.changeset {
 	--code-number-line: oklch(0.55 0.006 260);
 	--code-comment: oklch(0.5 0.01 260);
 	--code-string: oklch(0.45 0.12 150);
@@ -18,7 +19,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-	.file {
+	.file,
+	.changeset {
 		--code-number-line: oklch(0.6 0.006 260);
 		--code-comment: oklch(0.64 0.01 260);
 		--code-string: oklch(0.79 0.12 150);
@@ -181,6 +183,21 @@
 	margin-right: 0;
 }
 
+.last-change .history-link {
+	height: 32px;
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	padding-left: 6px;
+	white-space: nowrap;
+}
+
+.last-change a:hover,
+.who a:hover {
+	text-decoration: underline;
+}
+
 .square {
 	width: 32px;
 	height: 32px;
@@ -316,23 +333,23 @@
 	color: var(--foreground);
 }
 
-.lines .comment {
+:is(.lines, .diff) .comment {
 	color: var(--code-comment);
 }
 
-.lines .string {
+:is(.lines, .diff) .string {
 	color: var(--code-string);
 }
 
-.lines .keyword {
+:is(.lines, .diff) .keyword {
 	color: var(--code-keyword);
 }
 
-.lines .type {
+:is(.lines, .diff) .type {
 	color: var(--code-type);
 }
 
-.lines .number {
+:is(.lines, .diff) .number {
 	color: var(--code-number);
 }
 

@@ -1,10 +1,10 @@
-import { authorName } from "./author";
+import { useAuthorName } from "./author";
 import type { By } from "./data";
 
 /** Who made a change, by the short name. Where that stands for a longer text, the text shows
  * on hover and on focus, and assistive technology reads it. */
 export function AuthorName({ by }: { by: By }) {
-	const name = authorName(by);
+	const name = useAuthorName(by);
 	if (!name) {
 		return null;
 	}
